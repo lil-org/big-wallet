@@ -163,8 +163,11 @@ test("compile-only selections never expand to an unfiltered native test run", as
     assert.equal((await auditFixtureSelection(both)).ok, true);
 });
 
-async function verifyReport(directory, submitted, report) {
+async function verifyReport(directory, submitted, report, planned = {
+    origin: "host-plan", runId: submitted.runId, vmId: submitted.vmId, stages: stagePlan(createManifest(submitted)),
+}) {
     await writeFile(join(directory, "result.json"), JSON.stringify(report));
+    await writeFile(join(directory, "planned-result.json"), JSON.stringify(planned));
     return spawnSync(process.execPath, [
         fileURLToPath(new URL("../verify_discovery.mjs", import.meta.url)),
         fileURLToPath(new URL("../test_manifest.mjs", import.meta.url)), directory,
@@ -177,11 +180,15 @@ test("the host accepts a 16 MiB resolved plan and rejects one extra byte", async
     const directory = await mkdtemp(join(tmpdir(), "wallet-resolved-plan-"));
     t.after(() => rm(directory, {recursive: true, force: true}));
     const report = {...submitted, finishedAt: "2026-11-09T00:00:00Z", status: "passed",
-        stages: plan.map(stage => ({...stage, status: "passed"}))};
+        stages: plan.map(stage => ({...stage, status: "passed", log: `${stage.id}.log`}))};
     const path = join(directory, "resolved-plan.json");
     await writeFile(path, JSON.stringify(plan).padEnd(16 * 1024 ** 2));
     const accepted = await verifyReport(directory, submitted, report);
     assert.equal(accepted.status, 0, accepted.stderr);
+    assert.deepEqual(JSON.parse(accepted.stdout), {stages: plan, artifacts: {
+        files: ["planned-result.json", "resolved-plan.json", ...plan.map(stage => `${stage.id}.log`)].sort(),
+        bundles: {}, directories: [],
+    }});
     await appendFile(path, " ");
     const rejected = await verifyReport(directory, submitted, report);
     assert.notEqual(rejected.status, 0);
@@ -203,6 +210,24 @@ test("the host rejects a passing report with blocked discoveries, even if its re
     const other = await verifyReport(directory, submitted, {...report, runId: "another-run"});
     assert.notEqual(other.status, 0);
     assert.match(other.stderr, /does not belong to the requested job/);
+});
+
+test("the shared verifier rejects an archived host plan with changed identity or stage policy", async t => {
+    const submitted = job({stages: ["runtime"], onlyTesting: ["WalletDomain"], configuration: "Debug"});
+    const stages = stagePlan(createManifest(submitted));
+    const directory = await mkdtemp(join(tmpdir(), "wallet-host-plan-"));
+    t.after(() => rm(directory, {recursive: true, force: true}));
+    const report = {...submitted, finishedAt: "2026-11-09T00:00:00Z", status: "passed",
+        stages: stages.map(stage => ({...stage, status: "passed", log: `${stage.id}.log`}))};
+    await writeFile(join(directory, "resolved-plan.json"), JSON.stringify(stages));
+    for (const change of [plan => { plan.runId = "another-run"; }, plan => { plan.origin = "guest"; },
+        plan => { plan.stages[0].group = "test"; }, plan => { plan.stages = []; }]) {
+        const planned = {origin: "host-plan", runId: submitted.runId, vmId: submitted.vmId, stages: structuredClone(stages)};
+        change(planned);
+        const result = await verifyReport(directory, submitted, report, planned);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /Archived host plan/);
+    }
 });
 
 test("unresolved discovery cannot disappear from a successful result", async () => {

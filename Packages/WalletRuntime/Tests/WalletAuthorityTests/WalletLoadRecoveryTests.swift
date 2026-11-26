@@ -805,6 +805,37 @@ final class WalletLoadRecoveryTests: XCTestCase {
         XCTAssertNoThrow(try manager.repository.validity.token(forExporting: wallet))
     }
 
+    func testChangedRecoveryPublishesOnceWithoutCreatingACompleteSnapshot() async throws {
+        let reader = makeReader()
+        reader.attributes.append(reader.walletAttributes(id: "broken"))
+        reader.walletData["broken"] = Data("invalid".utf8)
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager, succeeds: false)
+        let wallet = try XCTUnwrap(manager.walletsForDisplay.first)
+        let token = try manager.repository.validity.token(forExporting: wallet)
+        let publications = Mutex([[String]]())
+        let observer = NotificationCenter.default.addObserver(forName: .walletsLoadStateChanged, object: manager, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                XCTAssertEqual(manager.loadState, .failed(.corrupt))
+                XCTAssertFalse(manager.hasLoadedSnapshot)
+                XCTAssertTrue(manager.wallets.isEmpty)
+                publications.withLock { $0.append(manager.walletsForDisplay.map(\.id)) }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        reader.attributes.append(reader.walletAttributes(id: "another-wallet"))
+        reader.walletData["another-wallet"] = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertFalse(token.isCurrent)
+        XCTAssertNil(manager.reviewCatalog())
+        XCTAssertEqual(publications.withLock { $0 }, [["another-wallet", "wallet"]])
+
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertEqual(publications.withLock { $0.count }, 1)
+        XCTAssertTrue(manager.offersWalletRecovery)
+    }
+
     func testHealthyReloadPreservesValidityAndReadyPresentation() async throws {
         let reader = makeReader()
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))

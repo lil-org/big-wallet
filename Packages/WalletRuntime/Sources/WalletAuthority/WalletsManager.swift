@@ -236,9 +236,20 @@ public final class WalletsManager: NSObject {
     private let metadata: WalletsMetadataService?
     private let publishLocalChange: @MainActor () -> Void
     private nonisolated let notifications: WalletStoreChangeNotifications
-    public private(set) var wallets = [WalletSnapshot]()
-    public private(set) var loadState = LoadState.idle
-    public private(set) var hasLoadedSnapshot = false
+    private struct LoadPresentation: Equatable {
+        let state: LoadState
+        let recoveryEpoch: UInt64?
+    }
+
+    private struct PublishedSnapshot {
+        let store: WalletRepository.State?
+        let load: LoadPresentation
+    }
+
+    private var published = PublishedSnapshot(store: nil, load: .init(state: .idle, recoveryEpoch: nil))
+    public var wallets: [WalletSnapshot] { published.store?.wallets ?? [] }
+    public var loadState: LoadState { published.load.state }
+    public var hasLoadedSnapshot: Bool { published.store != nil }
     public var isStoreReady: Bool { walletPresentation.isStoreReady }
     public var offersWalletRecovery: Bool { walletPresentation.offersRecovery }
     public var walletsForDisplay: [WalletSnapshot] { walletPresentation.wallets }
@@ -284,14 +295,12 @@ public final class WalletsManager: NSObject {
 
     private var validity: WalletStoreValidity { repository.validity }
     private var hasCurrentPublishedSnapshot: Bool {
+        guard let store = published.store else { return false }
         let current = validity.snapshot
-        return loadState == .ready && current.isValid && repositoryRevision == current.revision &&
-            publishedExternalChangeRevision == current.externalChangeRevision
+        return loadState == .ready && current.isValid && store.revision == current.revision &&
+            store.externalChangeRevision == current.externalChangeRevision
     }
     private var reloadTask: Task<Bool, Never>?
-    private var publishedExternalChangeRevision: UInt64 = 0
-    private var repositoryRevision: UInt64 = 0
-    private var publishedRecoveryEpoch: UInt64?
     private var isObservingExternalChanges = false
     private var externalReload: Task<Void, Never>?
     let authorityID: UUID
@@ -368,8 +377,7 @@ public final class WalletsManager: NSObject {
             switch result {
             case .loaded(let state):
                 shouldPublish = apply(state)
-            case .failed(_, let revision):
-                repositoryRevision = max(repositoryRevision, revision)
+            case .failed:
                 shouldPublish = false
             case .cancelled:
                 reconcileLoadPresentation()
@@ -400,10 +408,9 @@ public final class WalletsManager: NSObject {
             case .loaded(.corrupt): state = .failed(.corrupt)
             }
         }
-        let recoveryEpoch = state == .failed(.corrupt) ? current.epoch : nil
-        guard loadState != state || recoveryEpoch != publishedRecoveryEpoch else { return }
-        publishedRecoveryEpoch = recoveryEpoch
-        loadState = state
+        let load = LoadPresentation(state: state, recoveryEpoch: state == .failed(.corrupt) ? current.epoch : nil)
+        guard load != published.load else { return }
+        published = PublishedSnapshot(store: published.store, load: load)
         NotificationCenter.default.post(name: .walletsLoadStateChanged, object: self)
     }
 
@@ -662,11 +669,9 @@ public final class WalletsManager: NSObject {
 
     @discardableResult
     private func apply(_ state: WalletRepository.State) -> Bool {
-        guard state.revision >= repositoryRevision, state.revision >= validity.snapshot.revision else { return false }
-        repositoryRevision = state.revision
-        publishedExternalChangeRevision = state.externalChangeRevision
-        wallets = state.wallets
-        hasLoadedSnapshot = true
+        guard state.revision >= (published.store?.revision ?? 0),
+              state.revision >= validity.snapshot.revision else { return false }
+        published = PublishedSnapshot(store: state, load: published.load)
         let currentWalletIDs = Set(wallets.map(\.id))
         initialBackupBindings = initialBackupBindings.filter {
             currentWalletIDs.contains($0.key) && $0.value.challenge.isPending(for: authorityID)
@@ -717,7 +722,7 @@ public final class WalletsManager: NSObject {
 actor WalletRepository {
     enum LoadResult: Sendable {
         case loaded(State)
-        case failed(WalletsManager.LoadFailure, revision: UInt64)
+        case failed
         case cancelled
     }
 
@@ -833,8 +838,7 @@ actor WalletRepository {
         } catch is CancellationError {
             return .cancelled
         } catch {
-            let failure = error as? WalletsManager.LoadFailure ?? .unavailable
-            return .failed(failure, revision: revision)
+            return .failed
         }
     }
 

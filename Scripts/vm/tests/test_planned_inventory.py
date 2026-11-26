@@ -233,21 +233,24 @@ class RunSnapshotBindingTests(unittest.TestCase):
         stages = host.stage_planned_result(exchange, job)['stages']
         report = {key: job[key] for key in ('kind', 'runId', 'vmId', 'profile', 'source')}
         report.update({'status': 'passed', 'finishedAt': 'fixture',
-                       'stages': [{**stage, 'status': 'passed'} for stage in stages]})
+                       'stages': [{**stage, 'status': 'passed', 'log': stage['id'] + '.log'} for stage in stages]})
         host.atomic_json(artifacts / 'result.json', report)
         (artifacts / 'resolved-plan.json').write_text(json.dumps(stages))
 
         live = self.tools / 'verify_discovery.mjs'
         live.write_text('throw new Error("Ran the edited checkout verifier");')
-        self.assertEqual(host.resolved_stage_plan(exchange, job), stages)
+        verified = host.verify_run_result(exchange, job)
+        self.assertEqual(verified['stages'], stages)
+        self.assertEqual(verified['artifacts'], {'files': sorted(['planned-result.json', 'resolved-plan.json',
+            *(stage['id'] + '.log' for stage in stages)]), 'bundles': {}, 'directories': []})
         live.unlink()
-        self.assertEqual(host.resolved_stage_plan(exchange, job), stages)
+        self.assertEqual(host.verify_run_result(exchange, job), verified)
 
         captured = exchange / 'source/Scripts/vm/verify_discovery.mjs'
         captured.write_text('process.stdout.write("[]");')
         with patch.object(host, 'manifest_node', side_effect=AssertionError('Launched Node with modified input')), \
                 self.assertRaisesRegex(host.RunnerError, 'verify_discovery.mjs'):
-            host.resolved_stage_plan(exchange, job)
+            host.verify_run_result(exchange, job)
 
     def test_product_inventory_helper_is_bound_to_the_snapshot_before_planning(self):
         self.assertEqual(host.run_tests(self.args, self.state, self.environment), 0)
@@ -639,7 +642,7 @@ class PlannedInventoryTests(unittest.TestCase):
             raise OSError('fixture: clone cleanup failed')
         with self.cloning_fixture(clone) as (args, *_), \
                 patch.object(host, 'monitor_vm', wraps=original_monitor), \
-                patch.object(host, 'resolved_stage_plan', return_value=[]), \
+                patch.object(host, 'verify_run_result', return_value={'stages': []}), \
                 patch.object(host.subprocess, 'Popen', side_effect=launch), \
                 patch.object(host, 'prepared_guest_hook', return_value=SimpleNamespace(
                     exchange_complete=True, cancel=lambda: None)), \
@@ -799,7 +802,7 @@ class PlannedInventoryTests(unittest.TestCase):
                 initial = {'runId': self.job['runId'], 'status': 'passed', 'finishedAt': 'guest-result',
                            'preflight': {'macos': {'expected': macos, 'actual': macos, 'available': True}}} if phase == 'acceptance' else None
                 with self.running_monitor_fixture(report=initial, late_success=phase != 'acceptance') as (args, child, _, remove), \
-                        patch.object(host, 'resolved_stage_plan', return_value=[]), \
+                        patch.object(host, 'verify_run_result', return_value={'stages': []}), \
                         patch.object(host, 'read_json', side_effect=transient), \
                         patch.object(host, 'atomic_json', side_effect=failing_write):
                     with self.assertRaisesRegex(OSError, 'durable report write failed'):

@@ -597,85 +597,20 @@ def stopped(host, directory, result):
     return True
 
 
-def required_suite_artifacts(host, plan, resolved, report):
-    stages = report.get('stages')
-    if (not isinstance(plan, dict) or plan.get('origin') != 'host-plan' or plan.get('runId') != report.get('runId') or
-            plan.get('vmId') != report.get('vmId') or not isinstance(plan.get('stages'), list) or
-            not isinstance(resolved, list) or not isinstance(stages, list) or not stages or len(stages) != len(resolved) or
-            [stage for stage in resolved if not stage.get('discoveryStage')] != plan['stages']):
-        raise host.RunnerError('The full-suite report does not match its archived stage plan')
-    discoveries = {stage['id']: stage['nativeDiscovery'] for stage in plan['stages'] if 'nativeDiscovery' in stage}
-    files = {'planned-result.json', 'resolved-plan.json'}
-    bundles = {}
-    stage_ids = set()
-    for planned, stage in zip(resolved, stages):
-        name = planned.get('id') if isinstance(planned, dict) else None
-        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name) or
-                name in stage_ids or not isinstance(stage, dict) or stage.get('id') != name or stage.get('status') != 'passed'):
-            raise host.RunnerError('The full-suite report does not attest each planned stage')
-        stage_ids.add(name)
-        if any(stage.get(key) != planned.get(key) for key in ('nativeAudit', 'nativeDiscovery', 'discoveryStage')):
-            raise host.RunnerError(f'The full-suite report changed its resolved policy for {name}')
-        if planned.get('discoveryStage'):
-            discovery = discoveries.get(planned['discoveryStage'])
-            if not discovery or discovery.get('executionID') != name or stage.get('productsVerified') is not True:
-                raise host.RunnerError(f'The full-suite test has no verified discovery obligation: {name}')
-        references = {'log': f'{name}.log'}
-        if 'nativeDiscovery' in planned:
-            evidence = stage.get('discovery', {})
-            binding = evidence.get('plan', {})
-            build = evidence.get('build', {})
-            expected = {'artifact': f'{name}.discovery.json', 'log': f'{name}.log'}
-            if (any(evidence.get(key) != value for key, value in expected.items()) or
-                    binding.get('artifact') != f'{name}.discovery.xctestrun' or
-                    binding.get('decodedArtifact') != f'{name}.discovery.plan.json' or
-                    not isinstance(build.get('artifact'), str) or not build['artifact'].startswith('build-') or
-                    not build['artifact'].endswith('.log') or
-                    not isinstance(evidence.get('products'), list) or not evidence['products']):
-                raise host.RunnerError(f'The full-suite report lacks its discovery artifacts for {name}')
-            files.update((evidence['artifact'], binding['artifact'], binding['decodedArtifact'], build['artifact']))
-        for audit, field, filename in (
-                ('approvalAudit', 'approvalEvidence', 'systematic-coverage.json'),
-                ('upgradeAudit', 'upgradeEvidence', 'upgrade-report.json'),
-                ('parserFuzzAudit', 'parserFuzzEvidence', 'parser-fuzz-report.json'),
-                ('mutationAudit', 'mutationEvidence', 'mutation-report.json')):
-            if audit in planned:
-                references[field] = f'failures/{name}/{filename}'
-        if 'nativeAudit' in planned:
-            bundle = f'{name}.xcresult'
-            if stage.get('resultBundle') != bundle or not isinstance(planned['nativeAudit'], dict):
-                raise host.RunnerError(f'The full-suite report lacks its planned result bundle for {name}')
-            inventory = stage.get('resultBundleInventorySHA256')
-            if not isinstance(inventory, str) or not re.fullmatch(r'[a-f0-9]{64}', inventory):
-                raise host.RunnerError(f'The full-suite report lacks its audited XCTest bundle inventory for {name}')
-            bundles[bundle] = inventory
-            files.update((f'{name}.summary.json', f'{name}.tests.json'))
-            if planned['nativeAudit'].get('kind') == 'safari':
-                references['safariEvidence'] = f'{name}.safari.json'
-        if planned.get('preparationResult'):
-            references['preparationResult'] = f'{name}.safari-preparation.json'
-        if 'nativeAudit' in planned or 'nativeDiscovery' in planned or planned.get('preparationResult'):
-            simulator = stage.get('simulatorPreparation')
-            if (not isinstance(simulator, dict) or simulator.get('artifact') != f'{name}.simulators.json' or
-                    simulator.get('status') != 'passed' or not isinstance(simulator.get('steps'), list)):
-                raise host.RunnerError(f'The full-suite report lacks its simulator preparation for {name}')
-            files.add(simulator['artifact'])
-            for item in simulator['steps']:
-                log = item.get('log') if isinstance(item, dict) else None
-                if not isinstance(log, str) or not re.fullmatch(re.escape(name) + r'\.simulator-[1-9][0-9]*-[a-z]+\.log', log):
-                    raise host.RunnerError(f'The full-suite report has an invalid simulator log reference for {name}')
-                files.add(log)
-        if any(stage.get(field) != filename for field, filename in references.items()):
-            raise host.RunnerError(f'The full-suite report lacks its planned artifact references for {name}')
-        files.update(references.values())
-    return files, bundles
-
-
-def suite_archive_identity(host, artifacts, report):
-    plan = host.read_json(canonical(host, artifacts / 'planned-result.json'))
-    resolved = json.loads(host.bounded_json_bytes(canonical(host, artifacts / 'resolved-plan.json'), 'Resolved XCTest plan'))
-    files, bundles = required_suite_artifacts(host, plan, resolved, report)
+def suite_archive_identity(host, artifacts, inventory):
+    if (not isinstance(inventory, dict) or not isinstance(inventory.get('files'), list) or
+            not inventory['files'] or not isinstance(inventory.get('bundles'), dict) or
+            not isinstance(inventory.get('directories'), list)):
+        raise host.RunnerError('The full-suite result has no verified artifact inventory')
+    files, bundles, directories = inventory['files'], inventory['bundles'], inventory['directories']
+    for name in [*files, *bundles, *directories]:
+        if (not isinstance(name, str) or not name or Path(name).is_absolute() or
+                Path(name).as_posix() != name or '..' in Path(name).parts):
+            raise host.RunnerError('The verified artifact inventory contains an invalid path')
+    if any(not isinstance(value, str) or not re.fullmatch(r'[a-f0-9]{64}', value) for value in bundles.values()):
+        raise host.RunnerError('The verified artifact inventory contains an invalid bundle digest')
     digest = hashlib.sha256()
+    digest.update(json.dumps(inventory, sort_keys=True, separators=(',', ':')).encode())
 
     def fingerprint(path, info):
         # APFS file identity and change time detect replacement or in-place edits without rereading large bundles.
@@ -693,7 +628,6 @@ def suite_archive_identity(host, artifacts, report):
                 else:
                     yield Path(entry.path), info
 
-    evidence_directories = {str(Path(name).parent) for name in files if name.startswith('failures/')}
     try:
         for name in sorted(files):
             path = canonical(host, artifacts / name)
@@ -701,14 +635,14 @@ def suite_archive_identity(host, artifacts, report):
             if not info.st_size and path.suffix != '.log':
                 raise host.RunnerError(f'Empty full-suite artifact: {name}')
             fingerprint(path, info)
-        for name in sorted(bundles.keys() | evidence_directories):
+        for name in sorted(bundles.keys() | set(directories)):
             directory = canonical(host, artifacts / name, directory=True)
-            inventory = []
+            bundle_inventory = []
             for path, info in members(directory):
                 fingerprint(path, info)
                 if name in bundles:
-                    inventory.append(f'{path.relative_to(directory)}\0{info.st_size}\0'.encode())
-            if name in bundles and hashlib.sha256(b''.join(sorted(inventory))).hexdigest() != bundles[name]:
+                    bundle_inventory.append(f'{path.relative_to(directory)}\0{info.st_size}\0'.encode())
+            if name in bundles and hashlib.sha256(b''.join(sorted(bundle_inventory))).hexdigest() != bundles[name]:
                 raise host.RunnerError(f'The full-suite archive is missing required artifacts or has changed sizes inside {name}')
     except FileNotFoundError as error:
         raise host.RunnerError(f'The full-suite archive is missing required artifacts: {error.filename}') from error
@@ -737,7 +671,12 @@ def checked_result(host, result, step, *, full=False):
         if (run_directory.parent != Path(result['stagingDirectory']) / 'results' or
                 run_directory.name != report.get('runId') or path != run_directory / 'artifacts/result.json'):
             raise host.RunnerError('The full-suite result does not belong to the staged run archive')
-        archive = suite_archive_identity(host, path.parent, report)
+        if 'resultSHA256' not in step:
+            job = host.read_json(canonical(host, run_directory / 'job.json'))
+            step['artifacts'] = host.verify_run_result(run_directory, job)['artifacts']
+            if host.hash_regular_file(path) != digest:
+                raise host.RunnerError('The full-suite report changed before promotion')
+        archive = suite_archive_identity(host, path.parent, step.get('artifacts'))
         if 'resultSHA256' in step and step.get('archiveIdentitySHA256') != archive:
             raise host.RunnerError('The full-suite archive changed since validation')
         step['archiveIdentitySHA256'] = archive

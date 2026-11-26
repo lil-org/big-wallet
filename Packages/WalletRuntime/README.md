@@ -208,6 +208,9 @@ run only for the current, installed destination.
 
 ### Account editing
 
+Wallet loading publishes one immutable value containing the last complete catalog
+and its load presentation. Catalog revisions travel with that snapshot; readiness
+and approval reads also consult the repository's synchronous validity gate.
 Healthy wallet refreshes retain the ready presentation and do not revoke in-flight
 imports, exports, or previews. Repository-observed catalog failures invalidate
 operation tokens before UI publication. Recovery permits new operations without

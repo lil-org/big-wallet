@@ -183,6 +183,78 @@ export async function verifyArchivedTestRuns(stages, report, artifacts) {
     }
 }
 
+function requiredDiscoveryArtifacts(stage, evidence) {
+    const prefix = `${stage.id}.discovery`;
+    const references = [
+        [evidence?.artifact, `${prefix}.json`],
+        [evidence?.log, `${stage.id}.log`],
+        [evidence?.roots?.artifact, `${prefix}.roots.json`],
+        [evidence?.metadata?.artifact, `${prefix}.products.json`],
+        [evidence?.plan?.artifact, `${prefix}.xctestrun`],
+        [evidence?.plan?.decodedArtifact, `${prefix}.plan.json`],
+    ];
+    const build = stage.dependencies?.find(id => id.startsWith("build-") && evidence?.build?.artifact === `${id}.log`);
+    if (!build || references.some(([actual, expected]) => actual !== expected)) {
+        throw new Error(`Missing or malformed XCTest discovery evidence for ${stage.id}`);
+    }
+    return [...references.map(([, expected]) => expected), `${build}.log`];
+}
+
+export function requiredRunArtifacts(stages, report) {
+    const records = new Map(report.stages.map(record => [record.id, record]));
+    const files = new Set(["planned-result.json", "resolved-plan.json"]);
+    const bundles = {};
+    const directories = new Set();
+    for (const stage of stages) {
+        const record = records.get(stage.id);
+        const requireReference = (actual, expected) => {
+            if (actual !== expected) { throw new Error(`Unexpected artifact reference for ${stage.id}: ${expected}`); }
+            files.add(expected);
+        };
+        requireReference(record.log, `${stage.id}.log`);
+        if (stage.nativeDiscovery) {
+            for (const path of requiredDiscoveryArtifacts(stage, record.discovery)) { files.add(path); }
+        }
+        for (const [policy, field, filename] of [
+            ["approvalAudit", "approvalEvidence", "systematic-coverage.json"],
+            ["upgradeAudit", "upgradeEvidence", "upgrade-report.json"],
+            ["parserFuzzAudit", "parserFuzzEvidence", "parser-fuzz-report.json"],
+            ["mutationAudit", "mutationEvidence", "mutation-report.json"],
+        ]) {
+            if (!stage[policy]) { continue; }
+            const directory = `failures/${stage.id}`;
+            requireReference(record[field], `${directory}/${filename}`);
+            directories.add(directory);
+        }
+        if (stage.nativeAudit) {
+            const bundle = `${stage.id}.xcresult`;
+            if (record.resultBundle !== bundle || !/^[a-f0-9]{64}$/.test(record.resultBundleInventorySHA256 ?? "")) {
+                throw new Error(`Missing audited result bundle for ${stage.id}`);
+            }
+            bundles[bundle] = record.resultBundleInventorySHA256;
+            files.add(`${stage.id}.summary.json`);
+            files.add(`${stage.id}.tests.json`);
+            if (stage.nativeAudit.kind === "safari") { requireReference(record.safariEvidence, `${stage.id}.safari.json`); }
+        }
+        if (stage.preparationResult) { requireReference(record.preparationResult, `${stage.id}.safari-preparation.json`); }
+        if (stage.nativeAudit || stage.nativeDiscovery || stage.preparationResult) {
+            const simulator = record.simulatorPreparation;
+            requireReference(simulator?.artifact, `${stage.id}.simulators.json`);
+            if (simulator.status !== "passed" || !Array.isArray(simulator.steps)) {
+                throw new Error(`Missing simulator preparation for ${stage.id}`);
+            }
+            for (const step of simulator.steps) {
+                const suffix = step.log?.startsWith(`${stage.id}.`) ? step.log.slice(stage.id.length + 1) : "";
+                if (!/^simulator-[1-9][0-9]*-[a-z]+\.log$/.test(suffix)) {
+                    throw new Error(`Invalid simulator log reference for ${stage.id}`);
+                }
+                files.add(step.log);
+            }
+        }
+    }
+    return {files: [...files].sort(), bundles, directories: [...directories].sort()};
+}
+
 export function stagesAfterDiscovery(stage, identifiers, evidence, existingIDs) {
     const execution = executionStage(stage, identifiers, evidence);
     if (!execution) { return []; }
@@ -195,12 +267,8 @@ export function stagesAfterDiscovery(stage, identifiers, evidence, existingIDs) 
 
 export async function readRecordedDiscovery(stage, record, artifacts) {
     const evidence = record.discovery;
-    const prefix = `${stage.id}.discovery`;
-    if (!evidence || evidence.artifact !== `${prefix}.json` || evidence.log !== `${stage.id}.log` ||
-        !stage.dependencies?.some(id => id.startsWith("build-") && evidence.build?.artifact === `${id}.log`) ||
-        evidence.roots?.artifact !== `${prefix}.roots.json` || evidence.metadata?.artifact !== `${prefix}.products.json` ||
-        evidence.plan?.artifact !== `${prefix}.xctestrun` || evidence.plan.decodedArtifact !== `${prefix}.plan.json` ||
-        typeof evidence.plan.path !== "string" || !isAbsolute(evidence.plan.path) || resolve(evidence.plan.path) !== evidence.plan.path ||
+    requiredDiscoveryArtifacts(stage, evidence);
+    if (typeof evidence.plan.path !== "string" || !isAbsolute(evidence.plan.path) || resolve(evidence.plan.path) !== evidence.plan.path ||
         !evidence.plan.path.includes("/DerivedData/") || !evidence.plan.path.endsWith(".xctestrun") ||
         !Array.isArray(evidence.products) || !evidence.products.length) { throw new Error("Missing or malformed XCTest discovery evidence"); }
     const raw = await readDiscoveryFile(join(artifacts, evidence.artifact));

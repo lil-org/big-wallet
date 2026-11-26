@@ -378,6 +378,10 @@ macOS/iOS Safari roundtrips, and pass an unfiltered local `run all`. The default
 runner then boots the promoted VM and verifies its OS. Find `result.json` and
 `supervisor.log` under `<state-dir>/upgrades/<upgrade-id>/`.
 
+The shared run verifier supplies the required artifact inventory when the upgrade
+accepts its full-suite result. Promotion and resume reuse that inventory and check
+the archive for missing, replaced, or modified files without rebuilding test policy.
+
 Ctrl-C detaches the client. Set `upgrade_id` to the printed ID to resume. Add
 `--interactive` for guest login or consent. If setup already started headlessly,
 stop that setup and resume with `--interactive`.

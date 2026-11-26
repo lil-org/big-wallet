@@ -83,7 +83,7 @@ class ExchangeMonitorTests(unittest.TestCase):
             self.assertEqual(job, self.job)
             if self.invalid_discovery:
                 raise host.RunnerError('Fixture discovery does not match its selected configuration')
-            return host.read_json(exchange / 'artifacts/planned-result.json')['stages']
+            return {'stages': host.read_json(exchange / 'artifacts/planned-result.json')['stages']}
 
         with ExitStack() as stack:
             launch = stack.enter_context(patch.object(host.subprocess, 'Popen', return_value=self.vm))
@@ -91,7 +91,7 @@ class ExchangeMonitorTests(unittest.TestCase):
             stack.enter_context(patch.object(host.time, 'sleep', side_effect=self.sleep))
             stack.enter_context(patch.object(host, 'check_capacity', side_effect=check_capacity))
             stack.enter_context(patch.object(host, 'stop_owned_process', side_effect=self.stop_vm))
-            stack.enter_context(patch.object(host, 'resolved_stage_plan', side_effect=verify_discovery))
+            stack.enter_context(patch.object(host, 'verify_run_result', side_effect=verify_discovery))
             result = host.monitor_vm(SimpleNamespace(command='run'), self.root, self.root / 'owned.vbvm',
                 self.exchange, self.run_id, self.root / 'tools', {'minimumHostFreeBytes': 1}, timeout,
                 setup_hook=self.hook, keep_operation=True, previous_stops=previous_stops)

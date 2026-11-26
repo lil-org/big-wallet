@@ -69,8 +69,8 @@ class SafariPreparationTests(unittest.TestCase):
             self.stack.enter_context(patch.object(host, name, return_value=value))
         self.stack.enter_context(patch.object(host, 'clone_vm', side_effect=shutil.copytree))
         self.stack.enter_context(patch.object(host, 'snapshot_source', side_effect=self.snapshot))
-        self.stack.enter_context(patch.object(host, 'resolved_stage_plan',
-            side_effect=lambda exchange, job: host.read_json(exchange / 'artifacts/resolved-plan.json')))
+        self.stack.enter_context(patch.object(host, 'verify_run_result',
+            side_effect=lambda exchange, job: {'stages': host.read_json(exchange / 'artifacts/resolved-plan.json')}))
         self.real_monitor = host.monitor_vm
         self.stack.enter_context(patch.object(host, 'monitor_vm', side_effect=self.monitor))
         self.stack.enter_context(patch.object(host, 'stage_provisioning', side_effect=AssertionError('No installer staging')))

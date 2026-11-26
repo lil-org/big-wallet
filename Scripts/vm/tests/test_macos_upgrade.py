@@ -78,6 +78,15 @@ class MacOSUpgradeTests(unittest.TestCase):
         self.parent_record = (self.state / 'baseline.json').read_bytes()
         self.parent_disk = (self.baseline / 'Disk.img').read_bytes()
         self.calls = []
+        self.accepted_runs = {}
+        self.verifications = self.stack.enter_context(patch.object(host, 'verify_run_result', side_effect=self.verified_result))
+
+    def verified_result(self, exchange, job):
+        report, verified = self.accepted_runs[exchange]
+        if host.read_json(exchange / 'artifacts/result.json') != report:
+            raise host.RunnerError('The fixture report changed before verification')
+        self.assertEqual(job['runId'], report['runId'])
+        return copy.deepcopy(verified)
 
     def make_vm(self, path):
         (path / '.vbdata').mkdir(parents=True)
@@ -144,6 +153,12 @@ class MacOSUpgradeTests(unittest.TestCase):
             report['stages'][1]['resultBundleInventorySHA256'] = hashlib.sha256(inventory).hexdigest()
         path = directory / 'result.json'
         host.atomic_json(path, report)
+        host.atomic_json(directory.parent / 'job.json', {'runId': report['runId'], 'vmId': vm_id})
+        if full:
+            artifacts = {'files': ['planned-result.json', 'resolved-plan.json', 'scripts.fixture_check.log',
+                f'{native}.log', simulator_log, *(f'{native}.{suffix}.json' for suffix in ('summary', 'tests', 'safari', 'simulators'))],
+                'bundles': {f'{native}.xcresult': report['stages'][1]['resultBundleInventorySHA256']}, 'directories': []}
+            self.accepted_runs[directory.parent] = (copy.deepcopy(report), {'stages': stages, 'artifacts': artifacts})
         return path, report
 
     def setup(self, args, state, environment, *, result_callback, force_verification=False):
@@ -1006,50 +1021,52 @@ class MacOSUpgradeTests(unittest.TestCase):
         self.assertTrue(withdrawn.is_dir())
         self.assertFalse(self.result['fullSuiteVerified'])
 
-    def test_archive_accepts_a_16_mib_resolved_plan_and_rejects_one_extra_byte(self):
-        path, report = self.report()
-        resolved = path.parent / 'resolved-plan.json'
-        resolved.write_bytes(resolved.read_bytes().ljust(16 * 1024 ** 2))
-        upgrade.suite_archive_identity(host, path.parent, report)
-        with resolved.open('ab') as file:
-            file.write(b' ')
-        with self.assertRaisesRegex(host.RunnerError, 'Resolved XCTest plan exceeds 16 MiB'):
-            upgrade.suite_archive_identity(host, path.parent, report)
+    def test_verified_artifact_inventory_is_reused_and_sealed(self):
+        path, _ = self.report()
+        step = {'result': str(path)}
+        upgrade.checked_result(host, self.result, step, full=True)
+        self.assertEqual(self.verifications.call_count, 1)
+        upgrade.checked_result(host, self.result, step, full=True)
+        self.assertEqual(self.verifications.call_count, 1)
 
-    def test_discovery_artifacts_are_required_and_sealed_with_the_resolved_plan(self):
-        for missing in (None, 'discover.fixture.discovery.json', 'discover.fixture.discovery.xctestrun',
-                        'discover.fixture.discovery.plan.json', 'build-fixture.log',
-                        'discover.fixture.simulators.json'):
+        step['artifacts']['files'].remove('scripts.fixture_check.log')
+        with self.assertRaisesRegex(host.RunnerError, 'archive changed'):
+            upgrade.checked_result(host, self.result, step, full=True)
+        self.assertEqual(self.verifications.call_count, 1)
+        del step['artifacts']
+        with self.assertRaisesRegex(host.RunnerError, 'no verified artifact inventory'):
+            upgrade.checked_result(host, self.result, step, full=True)
+
+    def test_discovery_artifacts_from_the_verified_inventory_are_required_and_sealed(self):
+        names = ['discover.fixture.discovery.json', 'discover.fixture.discovery.xctestrun',
+                 'discover.fixture.discovery.plan.json', 'discover.fixture.discovery.roots.json',
+                 'discover.fixture.discovery.products.json', 'build-fixture.log', 'discover.fixture.simulators.json']
+        for missing in (None, *names):
             with self.subTest(missing=missing):
-                path, report = self.report()
+                path, _ = self.report()
                 artifacts = path.parent
-                discovery = {'id': 'discover.fixture', 'group': 'test', 'status': 'pending',
-                    'nativeDiscovery': {'executionID': 'test.fixture', 'platform': 'macos', 'configuration': 'Debug'}}
-                plan = host.read_json(artifacts / 'planned-result.json')
-                plan['stages'].append(discovery)
-                host.atomic_json(artifacts / 'planned-result.json', plan)
-                host.atomic_json(artifacts / 'resolved-plan.json', plan['stages'])
-                evidence = {'artifact': 'discover.fixture.discovery.json', 'log': 'discover.fixture.log',
-                    'build': {'artifact': 'build-fixture.log'},
-                    'plan': {'artifact': 'discover.fixture.discovery.xctestrun', 'decodedArtifact': 'discover.fixture.discovery.plan.json'},
-                    'products': [{'path': '/fixture/test-binary'}]}
-                report['stages'].append({**discovery, 'status': 'passed', 'log': 'discover.fixture.log', 'discovery': evidence,
-                    'simulatorPreparation': {'artifact': 'discover.fixture.simulators.json', 'status': 'passed', 'steps': []}})
-                for name in (evidence['artifact'], evidence['log'], *evidence['plan'].values(),
-                             *evidence['build'].values(), 'discover.fixture.simulators.json'):
+                inventory = copy.deepcopy(self.accepted_runs[artifacts.parent][1]['artifacts'])
+                inventory['files'].extend(names)
+                for name in names:
                     (artifacts / name).write_text('{}')
                 if missing:
                     (artifacts / missing).unlink()
                     with self.assertRaisesRegex(host.RunnerError, 'missing required artifacts'):
-                        upgrade.suite_archive_identity(host, artifacts, report)
+                        upgrade.suite_archive_identity(host, artifacts, inventory)
                 else:
-                    original = upgrade.suite_archive_identity(host, artifacts, report)
-                    (artifacts / evidence['artifact']).write_text('[]')
-                    self.assertNotEqual(upgrade.suite_archive_identity(host, artifacts, report), original)
-                    altered = copy.deepcopy(report)
-                    altered['stages'][-1]['nativeDiscovery']['configuration'] = 'Release'
-                    with self.assertRaisesRegex(host.RunnerError, 'resolved policy'):
-                        upgrade.suite_archive_identity(host, artifacts, altered)
+                    original = upgrade.suite_archive_identity(host, artifacts, inventory)
+                    (artifacts / names[0]).write_text('[]')
+                    self.assertNotEqual(upgrade.suite_archive_identity(host, artifacts, inventory), original)
+
+    def test_verified_inventory_rejects_paths_outside_the_archive(self):
+        path, _ = self.report()
+        original = self.accepted_runs[path.parent.parent][1]['artifacts']
+        for name in ('../result.json', str(path), './result.json'):
+            with self.subTest(name=name):
+                inventory = copy.deepcopy(original)
+                inventory['files'].append(name)
+                with self.assertRaisesRegex(host.RunnerError, 'invalid path'):
+                    upgrade.suite_archive_identity(host, path.parent, inventory)
 
     def test_missing_stage_log_on_resume_keeps_original_baseline(self):
         withdrawn = self.interrupt_before_swap()

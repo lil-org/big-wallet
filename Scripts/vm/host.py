@@ -696,7 +696,7 @@ def stage_planned_result(exchange, job):
     return result
 
 
-def resolved_stage_plan(exchange, job):
+def verify_run_result(exchange, job):
     manifest_path = verified_manifest_path(exchange, job)
     node = manifest_node()
     try:
@@ -1191,7 +1191,7 @@ def monitor_vm(args, state, vm, exchange, run_id, binaries, environment, timeout
         try:
             job = read_json(exchange / 'job.json')
             if job['kind'] == 'run':
-                resolved_stage_plan(exchange, job)
+                verify_run_result(exchange, job)
         except (RunnerError, OSError, ValueError, TypeError, KeyError) as error:
             result = finalize_owned_interruption(state, exchange, run_id, 'guest_discovery_does_not_match_test_plan', host_error=str(error))
             active = read_json(path)
@@ -2243,7 +2243,7 @@ def prepare_safari_activation(args, state, environment, operation):
         check_setup_stop(operation)
         preflight = result.get('preflight', {})
         actual_stages = result.get('stages', [])
-        expected_stages = resolved_stage_plan(exchange, job)
+        expected_stages = verify_run_result(exchange, job)['stages']
         verified_source = result.get('source')
         source_matches = (isinstance(verified_source, dict) and
                           all(verified_source.get(key) == value for key, value in source.items()) and
@@ -2796,6 +2796,7 @@ def host_services():
         snapshot_source=snapshot_source,
         stop_owned_process=stop_owned_process,
         validate_vm=validate_vm,
+        verify_run_result=verify_run_result,
         xcode_upgrade_module=xcode_upgrade_module,
     )
 

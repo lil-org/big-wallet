@@ -553,7 +553,7 @@ class LifecycleTests(unittest.TestCase):
         class Child:
             def poll(self): return 0
         with patch.object(host.subprocess, 'Popen', return_value=Child()), \
-                patch.object(host, 'resolved_stage_plan', return_value=[{'id': 'worker.fixture', 'status': 'pending'}]) as verify:
+                patch.object(host, 'verify_run_result', return_value={'stages': [{'id': 'worker.fixture', 'status': 'pending'}]}) as verify:
             result = host.monitor_vm(SimpleNamespace(command='run'), self.root,
                                      self.root / 'unused.vbvm', exchange, 'run-fixture', self.root, {}, 100)
         verify.assert_called_once_with(exchange, job)
