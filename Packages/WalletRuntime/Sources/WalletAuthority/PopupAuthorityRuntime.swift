@@ -39,7 +39,8 @@ public final class PopupAuthorityRuntime {
         definitionResult = composition.dependencies.definitionResult
         invalidateCache = composition.dependencies.invalidateCache
         self.preparation = preparation
-        metadata = dependencies.makeMetadata()
+        let metadata = dependencies.makeMetadata()
+        self.metadata = metadata
         let vault = dependencies.makeVault(composition.configuration, composition.dependencies)
         self.vault = vault
         let processor = composition.makeRequestProcessor(solanaEndpoints: solanaEndpoints)
@@ -64,7 +65,7 @@ public final class PopupAuthorityRuntime {
                 unlockWallets: { [vault, messages] in
                     await vault.unlockResult(reason: $0, cancelTitle: messages[.cancel], scope: $1)
                 },
-                reloadMetadata: { [metadata] in metadata.reload() }),
+                refreshAccountNames: { [metadata] in await metadata.refreshIfNeeded().value }),
             loadsTransactionContext: true, transactionApprovalOperations: preparation,
             invalidateNetworkCache: invalidateCache,
             selectionNetworkResolver: { [networks] in networks.network(chainIdHex: $0) },

@@ -239,6 +239,9 @@ final class StoredKeyStorage {
         if requireCompleteAccounts, object["activeAccounts"] != nil,
            !(object["activeAccounts"] is [[String: Any]]) { return nil }
         if let active = object["activeAccounts"] as? [[String: Any]] {
+            if requireCompleteAccounts, active.isEmpty {
+                return object["type"] as? String == KeyType.mnemonic.rawValue && object["address"] == nil ? [] : nil
+            }
             let accounts = active.compactMap { accountObject -> WalletRawAccountRecord? in
                 guard let address = accountObject["address"] as? String,
                       let path = accountObject["derivationPath"] as? String else { return nil }

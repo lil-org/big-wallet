@@ -21,6 +21,15 @@ final class WalletContainer: Hashable, Equatable {
         self.id = id
         self.key = key
     }
+
+    convenience init?(validating id: String, data: Data) {
+        guard !id.isEmpty, id.utf8.count <= 256,
+              let key = WalletStoredKey.importJSON(json: data, requireCompleteAccounts: true) else { return nil }
+        self.init(id: id, key: key)
+        let snapshot = WalletSnapshot(self)
+        guard snapshot.accounts.count == key.accountCount,
+              WalletAccountCatalog(snapshots: [snapshot]).hasValidAccounts else { return nil }
+    }
     
     func getAccount(password: SecretBytes, coin: WalletCoin) throws -> WalletAccount {
         let wallet = key.wallet(password: password)

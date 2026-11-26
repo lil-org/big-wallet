@@ -12,6 +12,7 @@ struct EthereumDappRequestProcessor {
         body: SafariRequest.Ethereum,
         signingContent: SigningReviewContent?,
         catalog: WalletReviewCatalog?,
+        selectionNetwork: EthereumNetwork?,
         networkResolver: @MainActor (Int) -> ApprovalNetworkResolution,
         customDefinitionResult: @MainActor (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     ) -> UnboundDappRequestPreparation {
@@ -31,11 +32,13 @@ struct EthereumDappRequestProcessor {
                 return .immediate(.existingEthereumAccounts)
             }
             guard let catalog else { return .needsCatalog }
+            guard let context = request.accountSelectionContext,
+                  Int(hexString: context.ethereumChainId) != nil else { return .unavailable }
             let action = SelectAccountAction(
                 coinType: .ethereum,
                 selectedAccounts: Set(catalog.suggestedAccounts(coin: .ethereum)),
                 initiallyConnectedProviders: [],
-                network: nil
+                network: selectionNetwork
             )
             return .approval(.selectAccount(action))
         case .signTypedMessage, .signPersonalMessage:

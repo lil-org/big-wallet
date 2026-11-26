@@ -112,7 +112,12 @@ export function corpus(mode) {
         const cases = [rawCase(mode, "empty", Buffer.alloc(0), {accepted: false, strictAccepted: false}), rawCase(mode, "invalid-utf8", Buffer.from([0xff]), {accepted: false, strictAccepted: false}),
             jsonCase(mode, "non-object", "[]", {accepted: false, strictAccepted: false})];
         for (const fixture of fixtures.keystores) { cases.push(jsonCase(mode, fixture.id, fixture.document, {accepted: true, strictAccepted: fixture.id !== "ethereum-pbkdf2"})); }
-        const storedDocument = {...clone(fixtures.keystores[0].document), activeAccounts: []};
+        const accountless = clone(fixtures.keystores.find(fixture => fixture.id === "walletcore-mnemonic").document);
+        delete accountless.address;
+        delete accountless.coin;
+        accountless.activeAccounts = [];
+        cases.push(jsonCase(mode, "accountless-mnemonic", accountless, {accepted: true, strictAccepted: true, accountCount: 0}));
+        const storedDocument = fixtures.keystores.find(fixture => fixture.id === "walletcore-aes256").document;
         const base = JSON.stringify(storedDocument);
         cases.push(jsonCase(mode, "input-limit-inclusive", base + " ".repeat(1_048_576 - Buffer.byteLength(base)), {accepted: true, strictAccepted: true}));
         cases.push(jsonCase(mode, "input-limit-exceeded", base + " ".repeat(1_048_577 - Buffer.byteLength(base)), {accepted: false, strictAccepted: true, rejection: "limitExceeded"}));
@@ -131,6 +136,8 @@ export function corpus(mode) {
         const incomplete = clone(fixtures.keystores[2].document);
         incomplete.activeAccounts = [{address: incomplete.address}];
         cases.push(jsonCase(mode, "incomplete-account-metadata", incomplete, {accepted: true, strictAccepted: false}));
+        incomplete.activeAccounts.push({address: incomplete.address, coin: 60, derivationPath: "m/44'/60'/0'/0/0"});
+        cases.push(jsonCase(mode, "partially-complete-account-metadata", incomplete, {accepted: true, strictAccepted: false, accountCount: 1}));
         const scrypt = clone(fixtures.keystores[1].document);
         for (const [n, r, p, accepted] of [[262_144, 1, 8, true], [262_144, 1, 9, false], [3, 1, 1, false]]) {
             const changed = clone(scrypt);

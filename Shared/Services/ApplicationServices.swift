@@ -62,8 +62,13 @@ final class ApplicationServices {
         AlchemyJWTProvider.prewarmForApplicationLifecycle(provider: { authorization })
     }
 
-    func recordReviewRequest(at date: Date) { runtime.recordReviewRequest(at: date) }
+    func recordReviewRequest(at date: Date) {
+        Task { await runtime.recordReviewRequest(at: date) }
+    }
     func invalidateNetworkCache() { runtime.invalidateNetworkCache() }
+    func rename(_ wallet: WalletSnapshot, account: WalletAccount?, to name: String, access: WalletAccessSession) async throws {
+        try await runtime.rename(wallet, account: account, to: name, access: access)
+    }
 
 #if os(macOS)
     func makeNativeApprovalCoordinator(handle: RequestHandle, nativeDeliveryNonce: NativeDeliveryNonce) -> NativeApprovalCoordinator {

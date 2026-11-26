@@ -38,7 +38,7 @@ func requestProcessorForTesting(
     ethereumNetworkResolver: @escaping @MainActor @Sendable (Int) -> ApprovalNetworkResolution = {
         AuthorityTestNetworks.resolver.approvalResolution(chainId: $0)
     },
-    selectionNetworkResolver: @escaping @MainActor @Sendable (String?) -> EthereumNetwork? = {
+    selectionNetworkResolver: @escaping @Sendable (String?) -> EthereumNetwork? = {
         AuthorityTestNetworks.withChainIdHex($0)
     },
     customDefinitionResult: @escaping @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = { _ in .unavailable },
@@ -71,7 +71,8 @@ func prepareRequestSynchronouslyForTesting(
     } else {
         content = nil
     }
-    return processor.resolvePreparation(binding, catalog: catalog, ethereumSigningContent: content)
+    return processor.resolvePreparation(binding, catalog: catalog, ethereumSigningContent: content,
+        selectionNetwork: processor.initialSelectionNetwork(for: binding.request))
 }
 
 @MainActor
@@ -84,13 +85,6 @@ func resolveApprovalForTesting(
 ) async -> DurableApprovalExecutor.Resolution {
     await DappApprovalResolver.resolve(consent, refreshWalletCatalog: refreshWalletCatalog,
         networkResolver: networkResolver, customDefinitionResult: customDefinitionResult, isCurrent: isCurrent)
-}
-
-func accountSelectionCompletionForTesting(
-    permit: ExtensionBridge.ApprovedExecutionPermit,
-    fallbackNetwork: () -> EthereumNetwork? = { AuthorityTestNetworks.ethereum }
-) -> ApprovedCompletion? {
-    ApprovedCompletion.accountSelection(permit: permit, fallbackNetwork: fallbackNetwork)
 }
 
 func storeDependenciesForTesting(

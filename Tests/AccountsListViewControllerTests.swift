@@ -8,6 +8,77 @@ import XCTest
 
 @MainActor
 final class AccountsListViewControllerTests: XCTestCase {
+    private func editableField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { self.editableField(in: $0) }.first
+    }
+
+    func testNameEditorOnlySavesChangedText() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let windowController = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+        windowController.approvalPeer = PeerMeta(title: "wallet.example")
+        let cases: [(String?, String, [String])] = [
+            (nil, "", []), ("Savings", "Savings", []), (nil, "Savings", ["Savings"]), ("Savings", "", [""])
+        ]
+        for (initial, draft, expected) in cases {
+            var saved = [String]()
+            host.controller.presentNameEditor(for: try XCTUnwrap(host.manager.wallets.first), initialName: initial, placeholder: Strings.multicoinWallet) { saved.append($0) }
+            let sheet = try XCTUnwrap(host.window.attachedSheet)
+            let field = try XCTUnwrap(sheet.contentView.flatMap { editableField(in: $0) })
+            XCTAssertEqual(field.stringValue, initial ?? "")
+            field.stringValue = draft
+            let previous = host.access.scheduler.expirations.count
+            host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+            await expectEventually { host.access.scheduler.expirations.count > previous && host.window.attachedSheet == nil }
+            XCTAssertEqual(saved, expected)
+        }
+    }
+
+    func testOpenNameEditorReportsStoreFailureAtConfirmation() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let windowController = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+        windowController.approvalPeer = PeerMeta(title: "wallet.example")
+        host.controller.presentNameEditor(for: try XCTUnwrap(host.manager.wallets.first), initialName: "Savings", placeholder: Strings.multicoinWallet) { _ in
+            XCTFail("Saved a name while the wallet store was unavailable")
+        }
+        let sheet = try XCTUnwrap(host.window.attachedSheet)
+        let field = try XCTUnwrap(sheet.contentView.flatMap { editableField(in: $0) })
+        field.stringValue = "Daily"
+        host.reader.attributesStatus = errSecInteractionNotAllowed
+        await assertWalletReload(host.manager, succeeds: false)
+        host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        await expectEventually { host.sheetContains(Strings.failedToSaveName) }
+    }
+
+    func testOpenNameEditorRechecksOnlyTheSelectedLabelTarget() async throws {
+        for renamingAccount in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let windowController = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+            windowController.approvalPeer = PeerMeta(title: "wallet.example")
+            let wallet = try XCTUnwrap(host.manager.wallets.first)
+            let account = try XCTUnwrap(wallet.accounts.first)
+            var saved = false
+            host.controller.presentNameEditor(for: wallet, account: renamingAccount ? account : nil,
+                initialName: nil, placeholder: Strings.multicoinWallet) { _ in saved = true }
+            let sheet = try XCTUnwrap(host.window.attachedSheet)
+            let field = try XCTUnwrap(sheet.contentView.flatMap { editableField(in: $0) })
+            field.stringValue = "Savings"
+            let data = try XCTUnwrap(host.reader.walletData[wallet.id])
+            var changed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            changed["address"] = String(repeating: "0", count: 40)
+            host.reader.walletData[wallet.id] = try JSONSerialization.data(withJSONObject: changed)
+            await assertWalletReload(host.manager)
+
+            host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+            await expectEventually { saved || host.sheetContains(Strings.failedToSaveName) }
+            XCTAssertEqual(saved, !renamingAccount)
+            XCTAssertEqual(host.sheetContains(Strings.failedToSaveName), renamingAccount)
+        }
+    }
+
     func testHealthyRefreshPreservesAnAlreadyRevealedSecret() async throws {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }
@@ -116,6 +187,24 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertEqual(NSPasteboard.general.changeCount, previous)
     }
 
+    func testConfirmedWalletDeletionReportsAKeychainFailure() async throws {
+        let host = try await WalletOperationRecoveryHost(deleteStatus: errSecInteractionNotAllowed)
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        try await host.begin(.delete)
+        let windowController = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+        windowController.approvalPeer = PeerMeta(title: "wallet.example")
+        host.authentication.complete()
+
+        await expectEventually { host.window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.contentView)
+        func containsFailure(_ view: NSView) -> Bool {
+            (view as? NSTextField)?.stringValue == Strings.failedToRemoveWallet || view.subviews.contains(where: containsFailure)
+        }
+        XCTAssertTrue(containsFailure(sheet))
+        XCTAssertNotNil(host.reader.walletData[wallet.id])
+    }
+
     func testSuspendedAuthenticationDoesNotRetainTheAccountsController() async throws {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }
@@ -189,6 +278,68 @@ final class AccountsListViewControllerTests: XCTestCase {
             await expectEventually(timeout: 5) { host.didPerform(secondOperation) }
             XCTAssertFalse(host.didPerform(firstOperation))
         }
+    }
+
+    func testCreatedWalletOffersBackupRetryWhenInitialAuthorizationIsUnavailable() async throws {
+        for failingRead in [1, 2] {
+            let failed = expectation(description: "New wallet reread after persistence")
+            let reads = Mutex(0)
+            let host = try await WalletOperationRecoveryHost(newWalletReadStatus: {
+                let read = reads.withLock { $0 += 1; return $0 }
+                guard read == failingRead else { return errSecSuccess }
+                failed.fulfill()
+                return errSecInteractionNotAllowed
+            })
+            defer { host.close() }
+            let previousIDs = Set(host.manager.wallets.map(\.id))
+            host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+            await fulfillment(of: [failed], timeout: 5)
+            let created = try XCTUnwrap(host.manager.wallets.first { !previousIDs.contains($0.id) })
+            XCTAssertNotNil(host.reader.walletData[created.id])
+            XCTAssertTrue(host.manager.canExport(created))
+            XCTAssertFalse(host.access.access.isLocked)
+            await expectEventually { host.sheetContains(Strings.walletBackupFailed) }
+            XCTAssertTrue(host.sheetContains(String(format: Strings.createdWalletBackupHelp, Strings.showSecretWords)))
+        }
+    }
+
+    func testCopyReadFailureReportsFailureWithoutChangingClipboard() async throws {
+        try await assertCopyFailure { host, wallet in
+            host.reader.walletReadStatuses[wallet.id] = errSecInteractionNotAllowed
+        }
+    }
+
+    func testCopyReportsMalformedPasswordWithoutChangingClipboard() async throws {
+        try await assertCopyFailure { host, _ in host.setStoredPassword(Data([0xff])) }
+    }
+
+    func testCopyReportsMissingPasswordWithoutChangingClipboard() async throws {
+        try await assertCopyFailure { host, _ in host.setStoredPassword(nil) }
+    }
+
+    private func assertCopyFailure(after change: (WalletOperationRecoveryHost, WalletSnapshot) -> Void) async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        try await host.begin(.export)
+        host.authentication.complete()
+        await expectEventually(timeout: 5) { host.didPerform(.export) }
+        func copyButton(in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.title == Strings.copy { return button }
+            return view.subviews.lazy.compactMap { copyButton(in: $0) }.first
+        }
+        let content = try XCTUnwrap(host.window.attachedSheet?.contentView)
+        let button = try XCTUnwrap(copyButton(in: content))
+        let before = NSPasteboard.general.changeCount
+        let readCount = host.reader.walletReadCount
+        change(host, wallet)
+        NotificationCenter.default.post(name: .walletDisplayNamesChanged, object: nil)
+        XCTAssertTrue(host.didPerform(.export))
+        button.performClick(nil)
+        await expectEventually { host.reader.walletReadCount > readCount && host.sheetContains(Strings.copyFailed) }
+        XCTAssertEqual(NSPasteboard.general.changeCount, before)
+        XCTAssertTrue(host.manager.canExport(wallet))
+        XCTAssertFalse(host.access.access.isLocked)
     }
 
     func testWalletCreationSurvivesLosingItsInitialBackupPresentation() async throws {
@@ -342,6 +493,226 @@ final class AccountsListViewControllerTests: XCTestCase {
         await expectEventually { manager.isStoreReady && controller.content.addButton.isEnabled }
         XCTAssertEqual(controller.tableView.numberOfRows, rows)
         XCTAssertTrue(controller.content.loadStatusView?.isHidden == true)
+    }
+
+    func testColdCorruptStoreShowsHealthyWalletWithBackupAndPublicActions() async throws {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = ["broken", "healthy"].map { reader.walletAttributes(id: $0) }
+        reader.walletData = ["broken": Data(), "healthy": WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture]
+        let inventory = HeldWalletInventory()
+        let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+            inventory.waitIfHeld()
+            return reader.copyMatching(query, result)
+        }))
+        await assertWalletReload(manager, succeeds: false)
+        let controller = try managementController(manager: manager)
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+
+        XCTAssertEqual(controller.tableView.numberOfRows, 2)
+        XCTAssertFalse(controller.content.addButton.isEnabled)
+        let menu = try XCTUnwrap(controller.menuForRow(1))
+        XCTAssertTrue(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickShowKey:") }).isEnabled)
+        XCTAssertTrue(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickEditAccountName:") }).isEnabled)
+        XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickRemoveWallet:") }).isEnabled)
+        let banner = try XCTUnwrap(controller.content.loadStatusView)
+        let label = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        label.stringValue = Array(repeating: Strings.walletRecoveryAvailable, count: 2).joined(separator: "\n")
+        controller.view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(banner.frame.height, 64)
+        XCTAssertGreaterThan(try XCTUnwrap(controller.tableView.enclosingScrollView).frame.height, 0)
+
+        let retry = try XCTUnwrap(controller.content.loadRetryButton)
+        inventory.holdNextRead()
+        defer { inventory.release() }
+        retry.performClick(nil)
+        await fulfillment(of: [inventory.entered], timeout: 3)
+        let spinner = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? NSProgressIndicator }.first)
+        XCTAssertFalse(spinner.isHidden)
+        XCTAssertFalse(retry.isEnabled)
+        let retryMenu = try XCTUnwrap(controller.menuForRow(1))
+        XCTAssertTrue(try XCTUnwrap(retryMenu.items.first { $0.action == NSSelectorFromString("didClickShowKey:") }).isEnabled)
+        inventory.release()
+        await expectEventually { retry.isEnabled && spinner.isHidden }
+    }
+
+    func testNameConfirmationAllowsTheHealthyWalletInACorruptCatalog() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let windowController = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+        windowController.approvalPeer = PeerMeta(title: "wallet.example")
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        var saved: String?
+        host.controller.presentNameEditor(for: wallet, initialName: nil, placeholder: Strings.multicoinWallet) { saved = $0 }
+        let sheet = try XCTUnwrap(host.window.attachedSheet)
+        let field = try XCTUnwrap(sheet.contentView.flatMap { editableField(in: $0) })
+        field.stringValue = "Savings"
+        host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        await expectEventually { saved == "Savings" && host.window.attachedSheet == nil }
+        XCTAssertTrue(host.manager.canExport(wallet))
+        XCTAssertFalse(host.controller.content.addButton.isEnabled)
+        let remove = NSSelectorFromString("didClickRemoveAccount:")
+        XCTAssertFalse(try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == remove }).isEnabled)
+    }
+
+    func testManualBackupReportsMalformedOrMissingPasswordAfterUnlock() async throws {
+        for password in [Data([0xff]), nil] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let wallet = try XCTUnwrap(host.manager.wallets.first)
+            let showKey = NSSelectorFromString("didClickShowKey:")
+            let item = try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == showKey })
+            let reads = host.reader.passwordReadCount
+            host.setStoredPassword(password)
+            host.confirmWarning { _ = host.controller.perform(showKey, with: item) }
+
+            await expectEventually { host.sheetContains(Strings.walletBackupFailed) }
+            XCTAssertGreaterThan(host.reader.passwordReadCount, reads)
+            XCTAssertFalse(host.didPerform(.export))
+            XCTAssertTrue(host.manager.canExport(wallet))
+            XCTAssertFalse(host.access.access.isLocked)
+        }
+    }
+
+    func testManualBackupReportsCredentialReadFailureAfterAuthentication() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let authenticated = expectation(description: "Backup grant issued")
+        host.controller.authenticate = { _, _, challenge in
+            let status = Mutex(WalletCredentialIdentity.Status.current)
+            let grant = challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { status.withLock { $0 } }))
+            XCTAssertNotNil(grant)
+            status.withLock { $0 = .unavailable }
+            authenticated.fulfill()
+            return grant
+        }
+
+        try await host.begin(.export, waitingFor: authenticated)
+        await expectEventually { host.sheetContains(Strings.walletBackupFailed) }
+        XCTAssertFalse(host.didPerform(.export))
+    }
+
+    func testRecoveryBackupReportsWalletReadFailureBeforeAndAfterAuthentication() async throws {
+        for alreadyAuthenticated in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let wallet = try XCTUnwrap(host.manager.wallets.first)
+            host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+            host.reader.walletData["broken"] = Data()
+            await assertWalletReload(host.manager, succeeds: false)
+            XCTAssertTrue(host.manager.offersWalletRecovery)
+            let showKey = NSSelectorFromString("didClickShowKey:")
+            let item = try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == showKey })
+            XCTAssertTrue(item.isEnabled)
+
+            if alreadyAuthenticated { try await host.begin(.export) }
+            host.reader.walletReadStatuses[wallet.id] = errSecInteractionNotAllowed
+            let reads = host.reader.walletReadCount
+            if alreadyAuthenticated { host.authentication.complete() }
+            else { host.confirmWarning { _ = host.controller.perform(showKey, with: item) } }
+
+            await expectEventually { host.reader.walletReadCount > reads }
+            XCTAssertTrue(host.manager.canExport(wallet))
+            func containsFailure(_ view: NSView) -> Bool {
+                (view as? NSTextField)?.stringValue == Strings.walletBackupFailed || view.subviews.contains(where: containsFailure)
+            }
+            await expectEventually { host.window.attachedSheet?.contentView.map(containsFailure) == true }
+            XCTAssertFalse(host.didPerform(.export))
+        }
+    }
+
+    func testRecoveryBackupReportsFailureDuringFinalPresentationValidation() async throws {
+        let reads = Mutex<Int?>(nil)
+        let failed = expectation(description: "Final wallet validation read failed")
+        let host = try await WalletOperationRecoveryHost(walletReadStatus: {
+            reads.withLock { reads in
+                guard let count = reads else { return errSecSuccess }
+                reads = count + 1
+                if count == 2 {
+                    failed.fulfill()
+                    return errSecInteractionNotAllowed
+                }
+                return errSecSuccess
+            }
+        })
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertTrue(host.manager.offersWalletRecovery)
+
+        try await host.begin(.export)
+        reads.withLock { $0 = 0 }
+        host.authentication.complete()
+        await fulfillment(of: [failed], timeout: 5)
+        XCTAssertTrue(host.manager.canExport(wallet))
+        XCTAssertFalse(host.didPerform(.export))
+        func containsFailure(_ view: NSView) -> Bool {
+            (view as? NSTextField)?.stringValue == Strings.walletBackupFailed || view.subviews.contains(where: containsFailure)
+        }
+        await expectEventually { host.window.attachedSheet?.contentView.map(containsFailure) == true }
+    }
+
+    func testRecoveryBackupReportsReadFailureWhenRecheckingAMismatchedMnemonic() async throws {
+        let reads = Mutex<Int?>(nil)
+        let host = try await WalletOperationRecoveryHost(walletReadStatus: {
+            reads.withLock { count in
+                guard let previous = count else { return errSecSuccess }
+                count = previous + 1
+                return previous == 1 ? errSecInteractionNotAllowed : errSecSuccess
+            }
+        })
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        host.reader.walletData[wallet.id] = WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertTrue(host.manager.offersWalletRecovery)
+
+        try await host.begin(.export)
+        reads.withLock { $0 = 0 }
+        host.authentication.complete()
+        await expectEventually { host.sheetContains(Strings.walletBackupFailed) }
+        XCTAssertEqual(reads.withLock { $0 }, 2)
+        XCTAssertFalse(host.didPerform(.export))
+    }
+
+    func testOpenBackupWarningTracksTheSelectedWallet() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let windowController = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+        windowController.approvalPeer = PeerMeta(title: "wallet.example")
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let showKey = NSSelectorFromString("didClickShowKey:")
+        let item = try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == showKey })
+        _ = host.controller.perform(showKey, with: item)
+        let sheet = try XCTUnwrap(host.window.attachedSheet)
+        let confirm = try XCTUnwrap(sheet.defaultButtonCell)
+        XCTAssertEqual(confirm.title, Strings.iUnderstandTheRisks)
+        XCTAssertTrue(confirm.isEnabled)
+
+        let data = try XCTUnwrap(host.reader.walletData[wallet.id])
+        host.reader.attributes.append(host.reader.walletAttributes(id: "sibling"))
+        host.reader.walletData["sibling"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertTrue(confirm.isEnabled)
+
+        host.reader.walletData["sibling"] = data
+        host.reader.walletData[wallet.id] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertTrue(host.manager.canExportWallets)
+        XCTAssertFalse(confirm.isEnabled)
+
+        var changed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        changed["address"] = String(repeating: "0", count: 40)
+        host.reader.walletData[wallet.id] = try JSONSerialization.data(withJSONObject: changed)
+        await assertWalletReload(host.manager)
+        XCTAssertFalse(confirm.isEnabled)
     }
 
     func testRetiredWalletListDoesNotResumeLoadingOrPublishRows() async throws {
@@ -557,12 +928,13 @@ private final class WalletOperationRecoveryHost {
     private let previousActivationPolicy: NSApplication.ActivationPolicy
     private let walletID = "foreground-authentication"
 
-    init() async throws {
+    init(deleteStatus: OSStatus = errSecSuccess, walletReadStatus: @escaping @Sendable () -> OSStatus = { errSecSuccess },
+         newWalletReadStatus: (@Sendable () -> OSStatus)? = nil) async throws {
         let access = WalletAccessTestFixture(password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
         self.access = access
         try access.unlock()
         reader.attributes = [reader.walletAttributes(id: walletID)]
-        reader.walletData = [walletID: WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        reader.walletData = [walletID: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
         let reader = reader
         let inventory = inventory
@@ -572,6 +944,15 @@ private final class WalletOperationRecoveryHost {
         let keychain = Keychain(copyMatching: { query, result in
             if (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true {
                 inventory.waitIfHeld()
+            } else if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.\(walletID)" {
+                let status = walletReadStatus()
+                if status != errSecSuccess { return status }
+            } else if let newWalletReadStatus,
+                      let account = (query as NSDictionary)[kSecAttrAccount as String] as? String,
+                      account.hasPrefix("org.lil.wallet.wallet."),
+                      reader.walletData[String(account.dropFirst("org.lil.wallet.wallet.".count))] != nil {
+                let status = newWalletReadStatus()
+                if status != errSecSuccess { return status }
             }
             return reader.copyMatching(query, result)
         }, add: { query, _ in
@@ -588,6 +969,7 @@ private final class WalletOperationRecoveryHost {
             guard (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.\(walletID)" else {
                 return errSecParam
             }
+            guard deleteStatus == errSecSuccess else { return deleteStatus }
             deletionCount.increment()
             reader.attributes = []
             reader.walletData = [:]
@@ -612,6 +994,11 @@ private final class WalletOperationRecoveryHost {
         window.contentViewController = controller
         do { try await activate() }
         catch { close(); throw error }
+    }
+
+    func setStoredPassword(_ data: Data?) {
+        reader.passwordData = data
+        access.keychain.passwordData = data
     }
 
     func begin(_ operation: Operation, waitingFor entered: XCTestExpectation? = nil) async throws {
@@ -650,8 +1037,7 @@ private final class WalletOperationRecoveryHost {
         switch operation {
         case .delete: return deletionCount.value > 0
         case .export:
-            guard let sheet = window.attachedSheet, let content = sheet.contentView else { return false }
-            return containsMnemonic(content)
+            return sheetContains(WalletCoreProxyTestVectors.walletCoreJSONMnemonic)
         }
     }
 
@@ -660,9 +1046,11 @@ private final class WalletOperationRecoveryHost {
         retainedController = nil
     }
 
-    private func containsMnemonic(_ view: NSView) -> Bool {
-        if (view as? NSTextField)?.stringValue == WalletCoreProxyTestVectors.walletCoreJSONMnemonic { return true }
-        return view.subviews.contains(where: containsMnemonic)
+    func sheetContains(_ text: String) -> Bool {
+        func contains(_ view: NSView) -> Bool {
+            (view as? NSTextField)?.stringValue == text || view.subviews.contains(where: contains)
+        }
+        return window.attachedSheet?.contentView.map(contains) == true
     }
 
     func close() {

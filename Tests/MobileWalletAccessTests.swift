@@ -10,6 +10,193 @@ import WalletDomain
 
 @MainActor
 final class MobileWalletAccessTests: XCTestCase {
+    func testConfirmingUnchangedNameSkipsTheWrite() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        for initialName in [nil, "Savings"] as [String?] {
+            host.controller.confirmRename(try XCTUnwrap(host.manager.wallets.first), from: initialName, to: initialName ?? "") { _ in
+                XCTFail("An unchanged name was saved")
+            }
+        }
+    }
+
+    func testRenameConfirmationRenewsAccessOnlyAtTheTap() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let session = try host.controller.requireCurrentAccess()
+        let gate = TestGate<Void>()
+        defer { gate.resolve(()) }
+        let entered = expectation(description: "Name save started")
+        var savedWith: WalletAccessSession?
+        host.access.advance(by: .seconds(899))
+        let before = host.access.scheduler.expirations.count
+        host.controller.confirmRename(try XCTUnwrap(host.manager.wallets.first), from: "Savings", to: "") { session in
+            entered.fulfill()
+            await gate.wait()
+            try Task.checkCancellation()
+            savedWith = session
+        }
+        XCTAssertEqual(host.access.scheduler.expirations.count, before + 1)
+        XCTAssertNil(savedWith)
+        await fulfillment(of: [entered], timeout: 3)
+
+        host.access.advance(by: .seconds(400))
+        gate.resolve(())
+        await expectEventually { savedWith === session }
+        XCTAssertEqual(host.access.scheduler.expirations.count, before + 1)
+        host.access.advance(by: .seconds(500))
+        XCTAssertFalse(host.controller.validateCurrentAccess())
+    }
+
+    func testRenameReportsStoreFailureOnlyForCurrentSession() async throws {
+        for lock in [false, true] {
+            let host = try await MobileWalletOperationHost()
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            defer { host.close() }
+            host.reader.attributesStatus = errSecInteractionNotAllowed
+            await assertWalletReload(host.manager, succeeds: false)
+            host.controller.confirmRename(try XCTUnwrap(host.manager.wallets.first), from: nil, to: "Savings") { _ in
+                XCTFail("A rename ran after the wallet store failed")
+            }
+            if lock { host.access.access.lock(reason: .background) }
+            if lock { try await Task.sleep(for: .milliseconds(200)) }
+            else { await expectEventually { !host.controller.nameSaveFailureLabel.isHidden } }
+            XCTAssertEqual(host.controller.nameSaveFailureLabel.isHidden, lock)
+            XCTAssertNil(host.controller.presentedViewController)
+        }
+    }
+
+    func testQueuedRenameCannotUseReplacementAccess() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        host.controller.confirmRename(wallet, from: nil, to: "Savings") { _ in
+            XCTFail("Old confirmation saved using replacement access")
+        }
+
+        host.access.access.lock(reason: .background)
+        try host.access.unlock()
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertTrue(host.access.access.validateCurrentAccess())
+        XCTAssertFalse(host.controller.validateCurrentAccess())
+        XCTAssertNil(host.controller.presentedViewController)
+    }
+
+    func testRenameAllowsAReadableWalletInACorruptCatalog() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        let saved = expectation(description: "Readable wallet name saved")
+        host.controller.confirmRename(wallet, from: nil, to: "Savings") { _ in saved.fulfill() }
+        await fulfillment(of: [saved], timeout: 3)
+        XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+        XCTAssertNil(host.controller.presentedViewController)
+        XCTAssertTrue(host.manager.canExport(wallet))
+        XCTAssertFalse(try XCTUnwrap(host.controller.navigationItem.rightBarButtonItems?.first).isEnabled)
+        XCTAssertFalse(host.controller.tableView(host.controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
+    }
+
+    func testRenameConfirmationRechecksOnlyTheSelectedLabelTarget() async throws {
+        for renamingAccount in [false, true] {
+            let host = try await MobileWalletOperationHost()
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            defer { host.close() }
+            let wallet = try XCTUnwrap(host.manager.wallets.first)
+            let account = try XCTUnwrap(wallet.accounts.first)
+            let data = try XCTUnwrap(host.reader.walletData[wallet.id])
+            var changed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            changed["address"] = String(repeating: "0", count: 40)
+            host.reader.walletData[wallet.id] = try JSONSerialization.data(withJSONObject: changed)
+            await assertWalletReload(host.manager)
+
+            var saved = false
+            host.controller.confirmRename(wallet, account: renamingAccount ? account : nil, from: nil, to: "Savings") { _ in
+                saved = true
+            }
+            await expectEventually { saved || !host.controller.nameSaveFailureLabel.isHidden }
+            XCTAssertEqual(saved, !renamingAccount)
+            XCTAssertEqual(host.controller.nameSaveFailureLabel.isHidden, !renamingAccount)
+        }
+    }
+
+    func testPendingNameSaveLeavesWalletActionsAvailableAndCancelsOnLock() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        let gate = TestGate<Void>()
+        defer { gate.resolve(()); host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let entered = expectation(description: "Name save started")
+        let finished = expectation(description: "Name save cancelled")
+        var saved = false
+        host.controller.confirmRename(wallet, from: nil, to: "Savings") { _ in
+            defer { finished.fulfill() }
+            entered.fulfill()
+            await gate.wait()
+            try Task.checkCancellation()
+            saved = true
+        }
+        await fulfillment(of: [entered], timeout: 3)
+        XCTAssertTrue(host.controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(try XCTUnwrap(host.controller.navigationItem.rightBarButtonItems?.first).isEnabled)
+        host.controller.confirmRename(wallet, from: nil, to: "Daily") { _ in XCTFail("Started a duplicate name write") }
+        host.access.access.lock(reason: .background)
+        gate.resolve(())
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertFalse(saved)
+    }
+
+    func testRenameFailureIsInlineAndReleasesNameActionsWithoutWaitingForAnOpenSheet() async throws {
+        for lock in [false, true] {
+            let host = try await MobileWalletOperationHost()
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()); host.close() }
+            let entered = expectation(description: "Name save started")
+            let failed = expectation(description: "Name save failed")
+            host.controller.confirmRename(try XCTUnwrap(host.manager.wallets.first), from: nil, to: "Savings") { _ in
+                entered.fulfill()
+                await gate.wait()
+                failed.fulfill()
+                throw WalletCredentialError.failedToRead(errSecInteractionNotAllowed)
+            }
+            await fulfillment(of: [entered], timeout: 3)
+            host.controller.tableView(host.controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+            let sheet = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+            await expectEventually { !sheet.isBeingPresented }
+            if lock { host.access.access.lock(reason: .background) }
+            gate.resolve(())
+            await fulfillment(of: [failed], timeout: 3)
+            if lock {
+                await expectEventually { host.controller.presentedViewController == nil }
+                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+                XCTAssertNil(host.controller.presentedViewController)
+            } else {
+                await expectEventually { !host.controller.nameSaveFailureLabel.isHidden }
+                XCTAssertTrue(host.controller.presentedViewController === sheet)
+                XCTAssertNil(sheet.presentedViewController)
+                let rename = try XCTUnwrap(sheet.actions.first { $0.title == Strings.setName || $0.title == Strings.editName })
+                XCTAssertTrue(rename.isEnabled)
+                await withCheckedContinuation { continuation in
+                    sheet.dismissAfterCurrentTransition(animated: true) { continuation.resume() }
+                }
+                XCTAssertNil(host.controller.presentedViewController)
+                XCTAssertFalse(host.controller.nameSaveFailureLabel.isHidden)
+                let saved = expectation(description: "A new rename can start after failure")
+                host.controller.confirmRename(try XCTUnwrap(host.manager.wallets.first), from: nil, to: "Daily") { _ in saved.fulfill() }
+                await fulfillment(of: [saved], timeout: 3)
+                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+            }
+        }
+    }
+
     func testHealthyRefreshPreservesAnAlreadyRevealedSecret() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }
@@ -104,6 +291,7 @@ final class MobileWalletAccessTests: XCTestCase {
             for _ in 0..<3 { await Task.yield() }
             XCTAssertEqual(host.manager.loadState, .ready)
             XCTAssertFalse(host.didPerform(operation))
+            XCTAssertEqual(host.inventory.reads, 2)
             XCTAssertEqual(host.authentication.cancellations, 0)
 
             host.inventory.release()
@@ -111,7 +299,7 @@ final class MobileWalletAccessTests: XCTestCase {
             XCTAssertTrue(loaded)
             await expectEventually(timeout: 5) { host.didPerform(operation) }
             XCTAssertEqual(host.authentication.cancellations, 0)
-            XCTAssertEqual(host.inventory.reads, 2)
+            XCTAssertEqual(host.inventory.reads, operation == .delete ? 3 : 2)
         }
     }
 
@@ -171,17 +359,22 @@ final class MobileWalletAccessTests: XCTestCase {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()
         let reader = KeychainCopyMatchingStub()
-        reader.attributes = [reader.walletAttributes(id: "cached-wallet")]
-        reader.walletData = ["cached-wallet": WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        let ids = (0..<24).map { "cached-wallet-\($0)" }
+        reader.attributes = ids.map { reader.walletAttributes(id: $0) }
+        reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture) })
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
         let controller = instantiate(AccountsListViewController.self, from: .main)
         controller.access = fixture.access
         controller.walletsManager = manager
         controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
+        controller.view.layoutIfNeeded()
         let sections = controller.tableView.numberOfSections
         let rows = controller.tableView.numberOfRows(inSection: 0)
-        let offset = controller.tableView.contentOffset
+        let lastRow = IndexPath(row: 0, section: sections - 1)
+        controller.tableView.scrollToRow(at: lastRow, at: .bottom, animated: false)
+        XCTAssertGreaterThan(controller.tableView.contentOffset.y, controller.tableView.bounds.height)
 
         reader.attributesStatus = errSecInteractionNotAllowed
         await assertWalletReload(manager, succeeds: false)
@@ -189,13 +382,20 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(controller.dataState, .hasData)
         XCTAssertEqual(controller.tableView.numberOfSections, sections)
         XCTAssertEqual(controller.tableView.numberOfRows(inSection: 0), rows)
-        XCTAssertEqual(controller.tableView.contentOffset, offset)
+        controller.view.layoutIfNeeded()
+        let retry = try XCTUnwrap(controller.loadRetryButton)
+        XCTAssertTrue(controller.tableView.bounds.contains(retry.convert(retry.bounds, to: controller.tableView)))
         XCTAssertFalse(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
-        XCTAssertTrue(controller.loadRetryButton?.isEnabled == true)
+        XCTAssertTrue(retry.isEnabled)
         XCTAssertTrue(controller.view.isUserInteractionEnabled)
 
+        controller.tableView.scrollToRow(at: lastRow, at: .bottom, animated: false)
+        let offset = controller.tableView.contentOffset
+        NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+        XCTAssertEqual(controller.tableView.contentOffset, offset)
+
         reader.attributesStatus = errSecSuccess
-        controller.loadRetryButton?.sendActions(for: .touchUpInside)
+        retry.sendActions(for: .touchUpInside)
         await expectEventually { manager.isStoreReady && controller.loadRetryButton?.isHidden == true }
         XCTAssertTrue(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
     }
@@ -219,6 +419,273 @@ final class MobileWalletAccessTests: XCTestCase {
 
         XCTAssertEqual(manager.loadState, .failed(.unavailable))
         XCTAssertFalse(controller.view.isUserInteractionEnabled)
+    }
+
+    func testColdCorruptStoreListsHealthyWalletForBackupWithEditingDisabled() async throws {
+        let fixture = WalletAccessTestFixture()
+        try fixture.unlock()
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = ["broken", "healthy"].map { reader.walletAttributes(id: $0) }
+        reader.walletData = ["broken": Data(), "healthy": WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        let inventory = HeldMobileWalletInventory()
+        let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+            inventory.waitIfHeld()
+            return reader.copyMatching(query, result)
+        }))
+        await assertWalletReload(manager, succeeds: false)
+        let controller = instantiate(AccountsListViewController.self, from: .main)
+        controller.access = fixture.access
+        controller.walletsManager = manager
+        controller.loadViewIfNeeded()
+
+        XCTAssertEqual(controller.dataState, .hasData)
+        XCTAssertEqual(controller.tableView.numberOfSections, 1)
+        XCTAssertEqual(controller.tableView.numberOfRows(inSection: 0), 1)
+        let header = try XCTUnwrap(controller.tableView(controller.tableView, viewForHeaderInSection: 0) as? AccountsHeaderView)
+        XCTAssertTrue(header.editSectionButton.isEnabled)
+        XCTAssertFalse(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
+        XCTAssertFalse(try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first).isEnabled)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        window.layoutIfNeeded()
+        let navigation = controller.inNavigationController
+        host.addChild(navigation)
+        host.view.addSubview(navigation.view)
+        navigation.didMove(toParent: host)
+        let area = host.view.safeAreaLayoutGuide.layoutFrame
+        navigation.view.frame = CGRect(origin: area.origin, size: CGSize(width: min(375, area.width), height: min(667, area.height)))
+        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        navigation.view.layoutIfNeeded()
+
+        let retry = try XCTUnwrap(controller.loadRetryButton)
+        let banner = try XCTUnwrap(retry.superview as? UIStackView)
+        let label = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        let greek = try XCTUnwrap(Bundle.main.url(forResource: "el", withExtension: "lproj").flatMap(Bundle.init(url:)))
+        label.text = greek.localizedString(forKey: "Some wallets could not be loaded. Try backing up the wallets shown.", value: nil, table: nil)
+        retry.setTitle(greek.localizedString(forKey: "Try Again", value: nil, table: nil), for: .normal)
+        label.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: navigation.traitCollection)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(label.bounds.height + 1, label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude)).height)
+
+        func assertHittable(_ target: UIView, line: UInt = #line) {
+            let point = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: window)
+            let hit = window.hitTest(point, with: nil)
+            XCTAssertTrue(hit === target || hit?.isDescendant(of: target) == true, line: line)
+        }
+        let table = try XCTUnwrap(controller.tableView)
+        let row = IndexPath(row: 0, section: 0)
+        table.scrollToRow(at: row, at: .middle, animated: false)
+        table.layoutIfNeeded()
+        assertHittable(try XCTUnwrap(table.cellForRow(at: row)))
+        let retryRect = retry.convert(retry.bounds, to: table)
+        table.scrollRectToVisible(retryRect.insetBy(dx: 0, dy: -navigation.navigationBar.bounds.height), animated: false)
+        table.layoutIfNeeded()
+        assertHittable(retry)
+
+        let spinner = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+        inventory.holdNextRead()
+        defer { inventory.release() }
+        retry.sendActions(for: .touchUpInside)
+        await fulfillment(of: [inventory.entered], timeout: 3)
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertFalse(retry.isEnabled)
+        XCTAssertTrue(header.editSectionButton.isEnabled)
+        inventory.release()
+        await expectEventually { retry.isEnabled && !spinner.isAnimating }
+    }
+
+    func testOpenAccountSheetDisablesExportsWhenItsWalletChanges() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let table = try XCTUnwrap(host.controller.tableView)
+        table.layoutIfNeeded()
+        host.controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        let sheet = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+        let exports = sheet.actions.filter { $0.title == Strings.showPrivateKey || $0.title == Strings.showSecretWords }
+        XCTAssertEqual(exports.count, 2)
+        XCTAssertTrue(exports.allSatisfy(\.isEnabled))
+
+        host.reader.attributes.append(host.reader.walletAttributes(id: "sibling"))
+        host.reader.walletData["sibling"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertTrue(exports.allSatisfy(\.isEnabled))
+
+        host.reader.walletData["sibling"] = WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture
+        host.reader.walletData[wallet.id] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertTrue(host.manager.canExportWallets)
+        XCTAssertTrue(exports.allSatisfy { !$0.isEnabled })
+
+        var changed = try XCTUnwrap(JSONSerialization.jsonObject(with: WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture) as? [String: Any])
+        changed["address"] = String(repeating: "0", count: 40)
+        host.reader.walletData[wallet.id] = try JSONSerialization.data(withJSONObject: changed)
+        await assertWalletReload(host.manager)
+        XCTAssertTrue(exports.allSatisfy { !$0.isEnabled })
+    }
+
+    func testAuthenticatedBackupFailureIsReportedForTheSelectedWallet() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let id = try XCTUnwrap(host.manager.wallets.first?.id)
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(host.reader.walletData[id])) as? [String: Any])
+        record["address"] = String(repeating: "0", count: 40)
+        host.reader.walletData[id] = try JSONSerialization.data(withJSONObject: record)
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        let wallet = try XCTUnwrap(host.manager.walletsForDisplay.first)
+        host.controller.authenticateForExport(wallet, specificAccount: nil)
+        await fulfillment(of: [host.authentication.entered], timeout: 3)
+        host.authentication.complete()
+        await expectEventually(timeout: 5) {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.walletBackupFailed
+        }
+        XCTAssertNil(host.controller.secretPresentation.alert)
+    }
+
+    func testInitialBackupReadFailureExplainsHowToRetry() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let token = try XCTUnwrap(host.controller.beginSecretPresentation())
+        let challenge = try await host.manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current })))
+        host.reader.walletReadStatuses[wallet.id] = errSecInteractionNotAllowed
+
+        host.controller.showKey(wallet: wallet, specificAccount: nil, authorization: grant, initialBackupToken: token)
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.walletBackupFailed
+        }
+        let alert = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.message, String(format: Strings.createdWalletBackupHelp, Strings.showSecretWords))
+        XCTAssertNil(host.controller.secretPresentation.alert)
+        XCTAssertEqual(host.manager.wallets, [wallet])
+    }
+
+    func testRecoveryReportsWalletReadFailureDuringFinalDisplayValidation() async throws {
+        let failingRead = Mutex<Int?>(nil)
+        let finalRead = expectation(description: "Wallet read for final display validation")
+        let host = try await MobileWalletOperationHost(prepareWalletRead: { reader in
+            if failingRead.withLock({ $0 }) == reader.walletReadCount + 1 {
+                reader.walletReadStatuses["mobile-authentication"] = errSecInteractionNotAllowed
+                finalRead.fulfill()
+            }
+        })
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        let wallet = try XCTUnwrap(host.manager.walletsForDisplay.first)
+        XCTAssertTrue(host.manager.offersWalletRecovery)
+        host.controller.authenticateForExport(wallet, specificAccount: nil)
+        await fulfillment(of: [host.authentication.entered], timeout: 3)
+        failingRead.withLock { $0 = host.reader.walletReadCount + 3 }
+        host.authentication.complete()
+
+        await fulfillment(of: [finalRead], timeout: 5)
+        XCTAssertTrue(host.manager.canExport(wallet))
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.walletBackupFailed
+        }
+        XCTAssertNil(host.controller.secretPresentation.alert)
+    }
+
+    func testCopyReadFailureReportsFailureWithoutChangingClipboard() async throws {
+        try await assertCopyFailure { host, wallet in
+            host.reader.walletReadStatuses[wallet.id] = errSecInteractionNotAllowed
+        }
+    }
+
+    func testCopyReportsMalformedPasswordWithoutChangingClipboard() async throws {
+        try await assertCopyFailure { host, _ in host.setStoredPassword(Data()) }
+    }
+
+    func testCopyReportsMissingPasswordWithoutChangingClipboard() async throws {
+        try await assertCopyFailure { host, _ in host.setStoredPassword(nil) }
+    }
+
+    private func assertCopyFailure(after change: (MobileWalletOperationHost, WalletSnapshot) -> Void) async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let token = try XCTUnwrap(host.controller.beginSecretPresentation())
+        let challenge = try await host.manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current })))
+        host.controller.showKey(wallet: wallet, specificAccount: nil, authorization: grant, initialBackupToken: token)
+        await expectEventually { host.didPerform(.export) }
+        let before = UIPasteboard.general.changeCount
+        change(host, wallet)
+        NotificationCenter.default.post(name: .walletDisplayNamesChanged, object: nil)
+        XCTAssertTrue(host.didPerform(.export))
+
+        host.controller.secretPresentation.finish(token, copying: true)
+
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.copyFailed
+        }
+        XCTAssertNil(host.controller.secretPresentation.alert)
+        XCTAssertTrue(host.manager.canExport(wallet))
+        XCTAssertEqual(UIPasteboard.general.changeCount, before)
+    }
+
+    func testManualBackupReportsMalformedOrMissingPasswordAfterUnlock() async throws {
+        for password in [Data(), nil] {
+            let host = try await MobileWalletOperationHost()
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            defer { host.close() }
+            let wallet = try XCTUnwrap(host.manager.wallets.first)
+            host.controller.didTapExportWallet(wallet, specificAccount: nil)
+            let warning = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+            XCTAssertTrue(warning.actions.contains { $0.title == Strings.iUnderstandTheRisks && $0.isEnabled })
+            await expectEventually { warning.viewIfLoaded?.window != nil && !warning.isBeingPresented }
+            let reads = host.reader.passwordReadCount
+            host.setStoredPassword(password)
+            host.controller.authenticateForExport(wallet, specificAccount: nil, dismissing: warning)
+
+            await expectEventually {
+                (host.controller.presentedViewController as? UIAlertController)?.title == Strings.walletBackupFailed
+            }
+            XCTAssertNil(warning.presentingViewController)
+            XCTAssertGreaterThan(host.reader.passwordReadCount, reads)
+            XCTAssertNil(host.controller.secretPresentation.alert)
+            XCTAssertTrue(host.manager.canExport(wallet))
+            XCTAssertFalse(host.access.access.isLocked)
+        }
+    }
+
+    func testManualBackupRetryReportsPersistentWalletReadFailure() async throws {
+        for failureDuringExport in [false, true] {
+            let host = try await MobileWalletOperationHost()
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            defer { host.close() }
+            let wallet = try XCTUnwrap(host.manager.wallets.first)
+            if failureDuringExport { try await host.begin(.export) }
+            host.reader.walletReadStatuses[wallet.id] = errSecInteractionNotAllowed
+            let previousReads = host.reader.walletReadCount
+            if failureDuringExport { host.authentication.complete() }
+            else { host.controller.authenticateForExport(wallet, specificAccount: nil) }
+
+            await expectEventually {
+                (host.controller.presentedViewController as? UIAlertController)?.title == Strings.walletBackupFailed
+            }
+            XCTAssertGreaterThan(host.reader.walletReadCount, previousReads)
+            XCTAssertTrue(host.manager.canExport(wallet))
+            XCTAssertNil(host.controller.secretPresentation.alert)
+        }
     }
 
     func testBackgroundLocksOnlyAfterTheLastForegroundSceneLeaves() {
@@ -562,6 +1029,31 @@ final class MobileWalletAccessTests: XCTestCase {
         }
     }
 
+    func testAccessibilityScrollRenewsImportDraftButProgrammaticScrollingDoesNot() throws {
+        let fixture = WalletAccessTestFixture()
+        try fixture.unlock()
+        let controller = instantiate(ImportViewController.self, from: .main)
+        controller.access = fixture.access
+        controller.loadViewIfNeeded()
+        controller.textView.text = "disposable import draft"
+        let scroll = try XCTUnwrap(controller.textView.superview as? WalletActivityScrollView)
+        fixture.advance(by: .seconds(899))
+        let beforeScrolling = fixture.scheduler.expirations.count
+        scroll.setContentOffset(CGPoint(x: 0, y: 20), animated: false)
+        XCTAssertEqual(fixture.scheduler.expirations.count, beforeScrolling)
+
+        _ = scroll.accessibilityScroll(.down)
+        fixture.advance(by: .seconds(2))
+        XCTAssertTrue(controller.validateCurrentAccess())
+        XCTAssertEqual(controller.textView.text, "disposable import draft")
+
+        fixture.access.lock(reason: .background)
+        try fixture.unlock()
+        let afterUnlock = fixture.scheduler.expirations.count
+        XCTAssertFalse(scroll.accessibilityScroll(.up))
+        XCTAssertEqual(fixture.scheduler.expirations.count, afterUnlock)
+    }
+
     func testLockWhileLoadingAccountsCannotInstallItsViewAboveTheLockedScreen() throws {
         for locksOnAttachment in [false, true] {
             let fixture = WalletAccessTestFixture()
@@ -802,7 +1294,7 @@ private final class MobileWalletOperationHost {
     private let directory: URL
     private let defaultsSuite = "MobileWalletOperationTests.\(UUID().uuidString)"
 
-    init() async throws {
+    init(prepareWalletRead: @escaping @Sendable (KeychainCopyMatchingStub) -> Void = { _ in }) async throws {
         let access = WalletAccessTestFixture(
             password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
         self.access = access
@@ -822,13 +1314,16 @@ private final class MobileWalletOperationHost {
 
         let walletID = "mobile-authentication"
         reader.attributes = [reader.walletAttributes(id: walletID)]
-        reader.walletData = [walletID: WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        reader.walletData = [walletID: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
         let reader = reader
         let inventory = inventory
         let deletions = deletions
         manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
             if (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true { inventory.waitIfHeld() }
+            else if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.\(walletID)" {
+                prepareWalletRead(reader)
+            }
             return reader.copyMatching(query, result)
         }, delete: { query in
             guard (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.\(walletID)" else {
@@ -852,6 +1347,11 @@ private final class MobileWalletOperationHost {
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         await expectEventually { self.controller.validateSecretPresentation() }
+    }
+
+    func setStoredPassword(_ data: Data?) {
+        reader.passwordData = data
+        access.keychain.passwordData = data
     }
 
     func begin(_ operation: Operation) async throws {

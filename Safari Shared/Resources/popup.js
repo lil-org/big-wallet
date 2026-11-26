@@ -374,7 +374,8 @@ class PopupRequestController {
         this.owner = owner;
         this.request = request;
         this.presentation = {
-            accounts: null, accountReviewToken: null, chainId: null, networksKey: null, cluster: null,
+            accounts: null, accountReviewToken: null,
+            chainId: null, hasDisplayedNetwork: false, networksKey: null, cluster: null,
             lastStateJSON: null,
         };
         this.nativeState = null;
@@ -658,12 +659,13 @@ class PopupRequestController {
         setText("request-title", state.review?.title || "");
         setText("request-host", state.host || "");
         setOptionalText("request-error", "request-error", state.error);
-        hide("section-accounts");
-        hide("section-message");
-        hide("section-transaction");
-        hide("section-chain");
+        const kind = state.review?.kind;
+        setHidden("section-accounts", kind !== "accountSelection");
+        setHidden("section-message", kind !== "signMessage");
+        setHidden("section-transaction", kind !== "sendTransaction");
+        setHidden("section-chain", kind !== "addChain");
 
-        switch (state.review?.kind) {
+        switch (kind) {
             case "accountSelection":
                 this.renderAccountSelection(state);
                 break;
@@ -681,7 +683,6 @@ class PopupRequestController {
 
     renderAccountSelection(state) {
         const review = state.review;
-        show("section-accounts");
         this.reconcileAccountSelection(state);
 
         if (review.canSelectNetwork && review.networks) {
@@ -695,6 +696,12 @@ class PopupRequestController {
             if (networksKey !== this.presentation.networksKey) {
                 this.presentation.networksKey = networksKey;
                 select.innerHTML = "";
+                const placeholder = document.createElement("option");
+                placeholder.value = "";
+                placeholder.textContent = localized("selectNetwork", "Select Network");
+                placeholder.disabled = true;
+                placeholder.hidden = true;
+                select.appendChild(placeholder);
                 for (const network of review.networks) {
                     const option = document.createElement("option");
                     option.value = network.chainId;
@@ -706,17 +713,18 @@ class PopupRequestController {
                     select.appendChild(option);
                 }
             }
-            if (this.presentation.chainId !== null) {
-                select.value = this.presentation.chainId;
-            }
+            select.value = this.presentation.chainId ?? "";
         } else {
             hide("network-row");
         }
 
-        setOptionalText("accounts-empty", "accounts-empty", review.emptyMessage);
+        const hint = this.presentation.accounts === null
+            ? localized("reviewChanged", "Review changed. Check the values and apply again.")
+            : review.emptyMessage;
+        setOptionalText("accounts-empty", "accounts-empty", hint);
 
         const pageAccounts = review.accounts || [];
-        const offPageSelections = this.presentation.accounts
+        const offPageSelections = (this.presentation.accounts ?? [])
             .filter(selected => !pageAccounts.some(account => sameAccount(selected, account)))
             .map(selected => ({...selected,
                 name: selected.coin === "ethereum" ? "Ethereum" : "Solana",
@@ -745,18 +753,19 @@ class PopupRequestController {
     reconcileAccountSelection(state) {
         const review = state.review;
         if (this.presentation.accountReviewToken !== review.reviewToken) {
+            this.presentation.accounts = this.presentation.accountReviewToken === null
+                ? review.selectedAccounts.map(accountIdentity) : null;
             this.presentation.accountReviewToken = review.reviewToken;
-            this.presentation.accounts = review.selectedAccounts.map(accountIdentity);
         }
 
-        if (!review.canSelectNetwork || !Array.isArray(review.networks)) {
+        const networks = review.canSelectNetwork ? review.networks ?? [] : [];
+        if (!this.presentation.hasDisplayedNetwork && networks.length > 0) {
+            const suggestion = networks.find(network => network.isSelected) ?? networks[0];
+            this.presentation.chainId = suggestion.chainId;
+            this.presentation.hasDisplayedNetwork = true;
+        } else if (!networks.some(network => network.chainId === this.presentation.chainId)) {
             this.presentation.chainId = null;
-            return;
         }
-        const selectedNetwork = review.networks.find(
-            network => network.chainId === this.presentation.chainId
-        ) || review.networks.find(network => network.isSelected) || review.networks[0];
-        this.presentation.chainId = selectedNetwork ? selectedNetwork.chainId : null;
     }
 
     renderCheckedList(containerId, items, rowClass, fillRow, isSelected, select, itemKey) {
@@ -781,9 +790,10 @@ class PopupRequestController {
             check.setAttribute("aria-hidden", "true");
             row.appendChild(check);
             row.addEventListener("click", () => {
-                if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing") { return; }
+                if (!row.isConnected || !this.isActive || this.isSubmitting || this.interaction.kind !== "viewing") { return; }
                 select(item);
-                this.adoptState(this.state);
+                this.renderState(this.state);
+                this.updateInteractionControls();
                 const rows = [...document.getElementById(containerId).children];
                 const replacement = rows.find(row => row.dataset.selectionKey === key)
                     ?? rows[Math.min(index, rows.length - 1)];
@@ -796,28 +806,25 @@ class PopupRequestController {
     }
 
     isSelectedAccount(account) {
-        return this.presentation.accounts.some(selected => sameAccount(selected, account));
+        return this.presentation.accounts?.some(selected => sameAccount(selected, account)) ?? false;
     }
 
     toggleAccount(account) {
         if (this.isSelectedAccount(account)) {
             this.presentation.accounts = this.presentation.accounts.filter(selected => !sameAccount(selected, account));
         } else {
-            this.presentation.accounts = this.presentation.accounts.filter(selected => selected.coin !== account.coin);
+            this.presentation.accounts = (this.presentation.accounts ?? []).filter(selected => selected.coin !== account.coin);
             this.presentation.accounts.push(accountIdentity(account));
         }
     }
 
     canApproveAccountSelection(state) {
         const review = state.review;
-        if (!Array.isArray(this.presentation.accounts)) {
-            return false;
-        }
-        if (this.presentation.accounts.length === 0) {
+        if (!this.presentation.accounts?.length) {
             return review.allowsEmptySelection === true;
         }
-        const selectedEthereum = this.presentation.accounts.some(account => account.coin === "ethereum");
-        return !selectedEthereum || isCanonicalEthereumChainId(this.presentation.chainId);
+        const needsNetwork = this.presentation.accounts.some(account => account.coin === "ethereum");
+        return !needsNetwork || isCanonicalEthereumChainId(this.presentation.chainId);
     }
 
     primaryAction(state) {
@@ -830,7 +837,10 @@ class PopupRequestController {
         if (shouldRefreshAccountSelection(state)) {
             return {kind: "refresh", title: localized("refresh", "Refresh")};
         }
-        const approve = {kind: "approve", title: state?.review?.primaryTitle || localized("ok", "OK")};
+        const disconnect = state?.review?.kind === "accountSelection" && state.review.allowsEmptySelection &&
+            !this.presentation.accounts?.length;
+        const approve = {kind: "approve", title: disconnect
+            ? localized("disconnect", "Disconnect") : state?.review?.primaryTitle || localized("ok", "OK")};
         if (hasApprovalAction(state, "approve")) { return approve; }
         if (hasApprovalAction(state, "retryTransaction")) {
             return {kind: "retryTransaction", title: localized("tryAgain", "Try again")};
@@ -864,7 +874,6 @@ class PopupRequestController {
 
     renderSignMessage(state) {
         const review = state.review;
-        show("section-message");
         renderAccountRow("signing-account", review.account);
         setText("message-meta", review.meta || "");
         const clusters = review.clusters || [];
@@ -891,9 +900,9 @@ class PopupRequestController {
 
     renderTransaction(state) {
         const review = state.review;
-        show("section-transaction");
         renderAccountRow("tx-account", review.account);
         setText("tx-network", review.networkName || "");
+        setText("tx-destination", review.destination || localized("contractCreation", "Contract creation"));
         setOptionalText("tx-balance", "tx-balance-row", review.balance);
         setOptionalText("tx-value", "tx-value-row", review.valueLine);
         const feeLines = document.getElementById("tx-fee-lines");
@@ -917,7 +926,7 @@ class PopupRequestController {
             slider.setAttribute("aria-valuetext", firstFeeLine);
         }
 
-        setOptionalText("tx-data", "tx-data-details", review.dataInterpretation);
+        setOptionalText("tx-data", "tx-data-row", review.dataInterpretation);
 
         const canApplyEdits = hasApprovalAction(state, "editTransaction");
         if (canApplyEdits || this.editorDraft) {
@@ -991,9 +1000,8 @@ class PopupRequestController {
         const payload = {};
         if (this.state.review?.kind === "accountSelection") {
             if (!this.canApproveAccountSelection(this.state)) { return; }
-            payload.selectedAccounts = this.presentation.accounts;
-            if (this.state.review?.canSelectNetwork &&
-                isCanonicalEthereumChainId(this.presentation.chainId)) {
+            payload.selectedAccounts = this.presentation.accounts ?? [];
+            if (payload.selectedAccounts.some(account => account.coin === "ethereum")) {
                 payload.chainId = this.presentation.chainId;
             }
         } else if (this.state.review?.kind === "signMessage" && this.presentation.cluster) {
@@ -1195,7 +1203,8 @@ function setHidden(id, hidden) {
 }
 
 function setText(id, text) {
-    document.getElementById(id).textContent = text;
+    const element = document.getElementById(id);
+    if (element.textContent !== text) { element.textContent = text; }
 }
 
 function setOptionalText(textId, rowId, value) {
@@ -1479,7 +1488,6 @@ function fillAccountRow(container, account, alwaysShowAddress) {
 }
 
 function renderAddChain(state) {
-    show("section-chain");
     setText("chain-name", state.review?.chainName || "");
     setText("chain-rpc", state.review?.rpcURL || "");
 }
@@ -1536,9 +1544,12 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("editor-apply").addEventListener("click", () => popupQueue.currentRequest?.applyEdits());
     document.getElementById("editor-suggested").addEventListener("click", () => popupQueue.currentRequest?.applySuggested());
     document.getElementById("network-select").addEventListener("change", () => {
-        if (popupQueue.currentRequest?.isActive && !popupQueue.currentRequest.isSubmitting &&
-            popupQueue.currentRequest.interaction.kind === "viewing") {
-            popupQueue.currentRequest.presentation.chainId = document.getElementById("network-select").value;
+        const controller = popupQueue.currentRequest;
+        const chainId = document.getElementById("network-select").value;
+        if (controller?.isActive && !controller.isSubmitting && controller.interaction.kind === "viewing" &&
+            controller.state?.review?.networks?.some(network => network.chainId === chainId)) {
+            controller.presentation.chainId = chainId;
+            controller.updateApproveEnabled(controller.state);
         }
     });
     document.getElementById("tx-editor-summary").addEventListener("click", event => {

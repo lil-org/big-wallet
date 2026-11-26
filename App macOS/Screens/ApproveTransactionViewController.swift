@@ -74,6 +74,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     private var completion: ((ApprovedTransaction?) -> Void)?
     private var account: WalletAccount!
     private var walletId: String!
+    var metadata = ApplicationServices.shared.metadata
     private var balance: String?
     private var displayedGasSliderValue: Double?
     private var gasSliderInteractionStartValue: Double?
@@ -138,6 +139,8 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         super.viewDidLoad()
         review.register(self)
         guard validateReview() else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletDisplayNamesChanged, object: nil)
         (metaTextView.enclosingScrollView?.verticalScroller as? WalletActivityScroller)?.accessibilityInteraction = { [weak self] in
             guard let self, !isRetiredForAccess, review.isActive,
                   viewIfLoaded?.window?.contentViewController === self else { return false }
@@ -322,8 +325,13 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         updateSpeedAccessibilityDetail()
     }
 
-    private var displayedMetaAndBalance = ("", "")
+    private var displayedText = (name: "", meta: "", balance: "")
     private lazy var accountImageAttachmentString = NSAttributedString.accountImageAttachment(account: account)
+
+    @objc private func walletsChanged() {
+        guard validateReview() else { return }
+        updateTextView()
+    }
     
     private func updateTextView(revealNotice: Bool = false) {
         guard !isRetiredForAccess else { return }
@@ -334,12 +342,13 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
             notice: approvalSnapshot.notice
         )
         let balanceString = balance ?? ""
-        guard displayedMetaAndBalance != (meta, balanceString) else { return }
-        displayedMetaAndBalance = (meta, balanceString)
+        let name = metadata.getAccountName(walletId: walletId, account: account) ?? account.croppedAddress
+        let text = (name: name, meta: meta, balance: balanceString)
+        guard displayedText != text else { return }
         
         let fullString = NSMutableAttributedString(attributedString: accountImageAttachmentString)
         fullString.insert(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 5)]), at: 0)
-        let addressString = NSAttributedString(string: " " + account.nameOrCroppedAddress(walletId: walletId),
+        let addressString = NSAttributedString(string: " " + name,
                                                attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
         let balanceAttributedString = NSAttributedString(string: "\n" + balanceString + "\n\n",
                                                attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.tertiaryLabelColor])
@@ -350,6 +359,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         let noticeStart = fullString.length
         fullString.append(metaString)
         metaTextView.textStorage?.setAttributedString(fullString)
+        displayedText = text
         if revealNotice {
             metaTextView.scrollRangeToVisible(NSRange(location: noticeStart, length: 0))
         }
@@ -366,6 +376,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
             result.append([notice.title, notice.message].compactMap { $0 }.joined(separator: "\n"))
         }
         result.append("🌐 " + chain.name)
+        result.append("\(Strings.to): " + (transaction.to.isEmpty ? Strings.contractCreation : transaction.to))
         if let value = transaction.valueWithSymbol(
             chain: chain,
             price: price,
@@ -599,6 +610,8 @@ extension ApproveTransactionViewController:
     NativeApprovalReviewTeardown {
 
     func invalidateNativeApprovalReview() {
+        NotificationCenter.default.removeObserver(self, name: .walletsChanged, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .walletDisplayNamesChanged, object: nil)
         balanceTask?.cancel()
         priceTask?.cancel()
         cancelApproval()

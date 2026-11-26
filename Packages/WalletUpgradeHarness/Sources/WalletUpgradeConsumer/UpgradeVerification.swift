@@ -70,6 +70,7 @@ final class UpgradeVerification {
         try require(services.credentials.validateAccess(session), "Stored credential authentication is stale")
         let loaded = await services.wallets.start()
         try require(loaded, "Stored wallets could not be loaded")
+        await services.wallets.waitForNamesReload()
         report.checks.append("password-authentication")
         updateCounts(services)
     }
@@ -110,7 +111,9 @@ final class UpgradeVerification {
         try require(added.id != original.walletID && !expectations.wallets.contains { $0.walletID == added.id }, "Import reused a historical wallet identifier")
         try verifyAccounts(added, expected: original)
         report.checks.append("wallet-created")
-        services.metadata.saveWalletName(addedName, wallet: added)
+        try await services.metadata.rename(added, to: addedName) { [credentials = services.credentials] in
+            guard credentials.validateAccess(access) else { throw WalletCredentialError.authorizationUnavailable }
+        }
         try services.storage.check()
         try require(services.metadata.getWalletName(wallet: added) == addedName, "Current wallet name was not persisted")
         report.checks.append("metadata-written")
@@ -122,6 +125,7 @@ final class UpgradeVerification {
             walletIDs: ["added-ethereum": added.id], password: expectations.fixturePassword, addedWalletName: addedName)
         try writeJSON(mapping, to: state.appendingPathComponent("mutation.json"))
         report.checks.append("mutation-record-written")
+        try await checkAccountlessWallet(reopening: false)
         updateCounts(services)
     }
 
@@ -155,7 +159,65 @@ final class UpgradeVerification {
             password: mapping.password, solanaMessage: hexData(expectations.solanaMessageHex))
         report.counts.approvedSignatures += 1
         report.checks.append("approved-signatures")
+        try await checkAccountlessWallet(reopening: true)
         try unchanged(services)
+    }
+
+    private func checkAccountlessWallet(reopening: Bool) async throws {
+        guard let original = expectations.wallets.first(where: \.isMnemonic) else {
+            throw UpgradeFailure.invalid("Missing historical mnemonic wallet")
+        }
+        let root = state.appendingPathComponent("accountless-wallet", isDirectory: true)
+        if !reopening {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            for name in ["keychain.plist", "preferences.plist"] {
+                try FileManager.default.copyItem(at: fixture.appendingPathComponent(name), to: root.appendingPathComponent(name))
+            }
+        }
+        let storage = try FixtureStorage(root: root)
+        if !reopening { try storage.keychain.updateWallet(id: original.walletID, data: expectations.accountlessMnemonicRecord) }
+        let services = try ConsumerServices(storage: storage, fixtureStorage: fixtureStorage, attempts: attempts)
+        let loaded = await services.wallets.start()
+        guard loaded, let wallet = services.wallets.currentWallet(id: original.walletID) else {
+            throw UpgradeFailure.invalid("Historical mnemonic wallet could not be loaded for repair")
+        }
+        let password = expectations.fixturePassword
+        if reopening {
+            try verifyAccounts(wallet, expected: original)
+            let backup = try await services.export(wallet: wallet, account: nil, password: password, mnemonic: true)
+            try require(backup == original.mnemonicBackup, "Repaired wallet backup changed")
+            try require(storage.keychainWrites == 0 && storage.preferenceWrites == 0, "Reopening the repaired wallet rewrote storage")
+            report.counts.exports += 1
+            report.checks.append("accountless-repair-reopened")
+        } else {
+            try require(wallet.isMnemonic && wallet.accounts.isEmpty, "Accounts changed before authenticated repair")
+            let sibling = try ethereumWallet()
+            guard let account = services.wallets.currentWallet(id: sibling.walletID)?.accounts.first else {
+                throw UpgradeFailure.invalid("Healthy sibling wallet is missing")
+            }
+            try await services.sign(account: .init(walletId: sibling.walletID, account: account), expected: sibling.accounts[0],
+                password: password, solanaMessage: hexData(expectations.solanaMessageHex))
+            report.counts.approvedSignatures += 1
+            let access = try services.authenticate(password: password)
+            defer { access.invalidate() }
+            try await enableHistoricalAccounts(original, in: wallet, services: services, access: access)
+            report.checks.append("accountless-wallet-repaired")
+        }
+        try storage.check()
+    }
+
+    private func enableHistoricalAccounts(_ original: FixtureExpectations.Wallet, in wallet: WalletSnapshot,
+                                          services: ConsumerServices, access: WalletAccessSession) async throws {
+        let preview = try await services.wallets.previewSession(wallet: wallet, access: access)
+        defer { preview.invalidate() }
+        let candidates = try await preview.previewAccounts(page: 0)
+        let selected = try original.accounts.map { expected -> WalletAccount in
+            guard let account = candidates.first(where: { $0.coin.rawValue == expected.coin && $0.derivationPath == expected.derivationPath }) else {
+                throw UpgradeFailure.invalid("Historical derivation path is absent from current preview")
+            }
+            return account
+        }
+        try await services.wallets.update(wallet: wallet, enabledAccounts: selected, access: access)
     }
 
     private func restore() async throws {
@@ -183,16 +245,7 @@ final class UpgradeVerification {
             guard let id = mapping[original.fixtureID], let wallet = services.wallets.currentWallet(id: id) else {
                 throw UpgradeFailure.invalid("Restored mnemonic wallet is missing")
             }
-            let preview = try await services.wallets.previewSession(wallet: wallet, access: access)
-            defer { preview.invalidate() }
-            let candidates = try await preview.previewAccounts(page: 0)
-            let selected = try original.accounts.map { expected -> WalletAccount in
-                guard let account = candidates.first(where: { $0.coin.rawValue == expected.coin && $0.derivationPath == expected.derivationPath }) else {
-                    throw UpgradeFailure.invalid("Historical derivation path is absent from current preview")
-                }
-                return account
-            }
-            try await services.wallets.update(wallet: wallet, enabledAccounts: selected, access: access)
+            try await enableHistoricalAccounts(original, in: wallet, services: services, access: access)
         }
         report.checks.append("hd-paths-restored")
         try restoredIdentities(services, mapping: mapping)
@@ -246,6 +299,12 @@ final class UpgradeVerification {
     }
 
     private func originalMetadata(_ services: ConsumerServices) throws {
+        let key = "walletsAndAccountsNames"
+        guard let original = fixtureStorage.preferences(domain: SharedDefaults.suiteName).object(forKey: key) as? [String: String],
+              let current = services.preferences.object(forKey: key) as? [String: String] else {
+            throw UpgradeFailure.invalid("Historical names dictionary is missing")
+        }
+        try require(original.allSatisfy { current[$0.key] == $0.value }, "Historical names for enabled or disabled accounts changed")
         for expected in expectations.wallets {
             guard let wallet = services.wallets.currentWallet(id: expected.walletID) else { throw UpgradeFailure.invalid("Historical metadata wallet is missing") }
             try require(services.metadata.getWalletName(wallet: wallet) == expected.name, "Historical wallet name changed")

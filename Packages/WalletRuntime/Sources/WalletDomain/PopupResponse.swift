@@ -386,6 +386,7 @@ public struct PopupMessageReview: Encodable, Sendable {
 public struct PopupTransactionReview: Encodable, Sendable {
     public var account: PopupDisplayAccount
     public let networkName: String
+    public let destination: String
     public let balance: String?
     public let valueLine: String?
     public let feeLines: [String]
@@ -395,9 +396,10 @@ public struct PopupTransactionReview: Encodable, Sendable {
     public let editor: PopupTransactionEditor
     public let notice: PopupTransactionNotice?
 
-    public init(account: PopupDisplayAccount, networkName: String, balance: String?, valueLine: String?, feeLines: [String], dataInterpretation: String?, canBackOffRefresh: Bool, slider: PopupTransactionSlider, editor: PopupTransactionEditor, notice: PopupTransactionNotice?) {
+    public init(account: PopupDisplayAccount, networkName: String, destination: String, balance: String?, valueLine: String?, feeLines: [String], dataInterpretation: String?, canBackOffRefresh: Bool, slider: PopupTransactionSlider, editor: PopupTransactionEditor, notice: PopupTransactionNotice?) {
         self.account = account
         self.networkName = networkName
+        self.destination = destination
         self.balance = balance
         self.valueLine = valueLine
         self.feeLines = feeLines

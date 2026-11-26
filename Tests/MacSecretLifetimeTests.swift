@@ -8,6 +8,148 @@ import WalletDomain
 
 @MainActor
 final class MacSecretLifetimeTests: XCTestCase {
+    func testNameConfirmationSavesInModalAndSheetEditors() async throws {
+        for usesSheet in [false, true] {
+            let host = try await NameSaveHost()
+            var finishSave: CheckedContinuation<Void, Never>?
+            defer { finishSave?.resume(); host.close() }
+            if !usesSheet { host.windowController.approvalPeer = nil }
+            let saveStarted = expectation(description: "Confirmed name save started")
+            let saved = expectation(description: "Confirmed name saved")
+            var savedNames = [String]()
+            var didConfirm = false
+            func editableField(in view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isEditable { return field }
+                return view.subviews.lazy.compactMap { editableField(in: $0) }.first
+            }
+            let confirm = Timer(timeInterval: 0.05, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    guard !didConfirm, let prompt = usesSheet ? host.window.attachedSheet : NSApp.modalWindow else { return }
+                    didConfirm = true
+                    guard let field = prompt.contentView.flatMap({ editableField(in: $0) }) else {
+                        XCTFail("Expected a name editor")
+                        if usesSheet { host.window.endSheet(prompt, returnCode: .alertSecondButtonReturn) }
+                        else { NSApp.abortModal() }
+                        return
+                    }
+                    XCTAssertEqual(field.stringValue, "Previous name")
+                    field.stringValue = "Updated name"
+                    if usesSheet {
+                        host.window.endSheet(prompt, returnCode: .alertFirstButtonReturn)
+                    } else {
+                        NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                        prompt.orderOut(nil)
+                        host.window.makeKeyAndOrderFront(nil)
+                    }
+                }
+            }
+            RunLoop.main.add(confirm, forMode: .common)
+            RunLoop.main.add(confirm, forMode: .modalPanel)
+            defer { confirm.invalidate() }
+
+            host.controller.presentNameEditor(for: host.wallet, initialName: "Previous name", placeholder: Strings.multicoinWallet) { name in
+                host.controller.saveName(for: host.wallet) { _ in
+                    await withCheckedContinuation { continuation in
+                        finishSave = continuation
+                        saveStarted.fulfill()
+                    }
+                    try Task.checkCancellation()
+                    savedNames.append(name)
+                    saved.fulfill()
+                }
+            }
+
+            await fulfillment(of: [saveStarted], timeout: 4)
+            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+            XCTAssertTrue(host.controller.tableView.isEnabled)
+            XCTAssertTrue(host.window.contentViewController === host.controller)
+            finishSave?.resume()
+            finishSave = nil
+            await fulfillment(of: [saved], timeout: 3)
+            XCTAssertEqual(savedNames, ["Updated name"])
+            await expectEventually { host.controller.content.addButton.isEnabled && host.controller.tableView.isEnabled }
+        }
+    }
+
+    func testConfirmedNameSaveOnlyBlocksDuplicateRenamesAndStillCancelsOnLock() async throws {
+        for lockDuringSave in [false, true] {
+            let host = try await NameSaveHost()
+            var finishSave: CheckedContinuation<Void, Never>?
+            defer { finishSave?.resume(); host.close() }
+            let entered = expectation(description: "Name save is pending")
+            let finished = expectation(description: "Name save finished")
+            var saved = false
+            host.controller.saveName(for: host.wallet) { _ in
+                defer { finished.fulfill() }
+                await withCheckedContinuation { continuation in
+                    finishSave = continuation
+                    entered.fulfill()
+                }
+                try Task.checkCancellation()
+                saved = true
+            }
+            await fulfillment(of: [entered], timeout: 3)
+            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+            XCTAssertTrue(host.controller.tableView.isEnabled)
+            let header = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true) as? AccountsHeaderRowView)
+            XCTAssertTrue(header.titleButton.isEnabled)
+            let menu = try XCTUnwrap(host.controller.menuForRow(1))
+            let rename = NSSelectorFromString("didClickEditAccountName:")
+            let copy = NSSelectorFromString("didClickCopyAddress:")
+            XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.action == rename }).isEnabled)
+            XCTAssertTrue(try XCTUnwrap(menu.items.first { $0.action == copy }).isEnabled)
+
+            host.controller.saveName(for: host.wallet) { _ in XCTFail("Started a second name save while one was pending") }
+            XCTAssertTrue(host.window.contentViewController === host.controller)
+            if lockDuringSave { host.fixture.access.lock(reason: .systemSleep) }
+            finishSave?.resume()
+            finishSave = nil
+            await fulfillment(of: [finished], timeout: 3)
+            XCTAssertEqual(saved, !lockDuringSave)
+            if lockDuringSave {
+                XCTAssertTrue(host.window.contentViewController is WalletLockedViewController)
+            } else {
+                await expectEventually { host.controller.content.addButton.isEnabled && host.controller.tableView.isEnabled }
+                _ = host.controller.perform(NSSelectorFromString("didClickImportAccount"))
+                XCTAssertTrue(host.window.contentViewController is ImportViewController)
+            }
+        }
+    }
+
+    func testNameSaveExplainsPendingLegacyMigration() async throws {
+        let host = try await NameSaveHost()
+        defer { host.close() }
+        host.controller.saveName(for: host.wallet) { _ in throw WalletsMetadataService.LegacyNameMigrationRequired() }
+        func containsGuidance(_ view: NSView) -> Bool {
+            (view as? NSTextField)?.stringValue == Strings.nameMigrationRequired || view.subviews.contains(where: containsGuidance)
+        }
+        await expectEventually { host.window.attachedSheet?.contentView.map(containsGuidance) == true }
+        XCTAssertTrue(host.controller.content.addButton.isEnabled)
+        XCTAssertTrue(host.controller.tableView.isEnabled)
+    }
+
+    func testPendingNameSaveAllowsNavigationAndCancelsBeforeCommit() async throws {
+        let host = try await NameSaveHost()
+        let gate = TestGate<Void>()
+        defer { gate.resolve(()); host.close() }
+        let entered = expectation(description: "Name save started")
+        let finished = expectation(description: "Name save cancelled")
+        var saved = false
+        host.controller.saveName(for: host.wallet) { _ in
+            defer { finished.fulfill() }
+            entered.fulfill()
+            await gate.wait()
+            try Task.checkCancellation()
+            saved = true
+        }
+        await fulfillment(of: [entered], timeout: 3)
+        _ = host.controller.perform(NSSelectorFromString("didClickImportAccount"))
+        XCTAssertTrue(host.window.contentViewController is ImportViewController)
+        gate.resolve(())
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertFalse(saved)
+    }
+
     func testAccountsNavigationCancelsPendingMutationBeforeLockAndReleasesItsController() async throws {
         for (opensEditor, retainsController, locksDuringNavigation) in [
             (false, true, false), (true, true, false), (false, false, false),
@@ -223,6 +365,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             await fulfillment(of: [entered], timeout: 2)
             XCTAssertTrue(host.controller.cancelButton.isEnabled)
             XCTAssertFalse(host.controller.okButton.isEnabled)
+            XCTAssertFalse(host.controller.textField.isEnabled)
 
             if locks { host.fixture.access.lock(reason: .systemSleep) }
             else { host.controller.cancelButtonTapped(host.controller.cancelButton) }
@@ -238,6 +381,32 @@ final class MacSecretLifetimeTests: XCTestCase {
             XCTAssertTrue(host.window.contentViewController === replacement)
             XCTAssertNil(host.window.attachedSheet)
         }
+    }
+
+    func testMultilinePastePreservesImportWindowSize() async throws {
+        let host = try ImportHost()
+        defer { host.close() }
+        let size = NSSize(width: 250, height: 350)
+        host.window.setContentSize(size)
+        let controller = host.controller
+        let json = try JSONSerialization.data(withJSONObject: ["payload": Array(repeating: "sample", count: 32)], options: .prettyPrinted)
+        _ = try enter(String(decoding: json, as: UTF8.self), in: controller.textField)
+        await expectEventually { controller.okButton.isEnabled }
+        controller.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.textField.frame.height, 150)
+        XCTAssertEqual(controller.view.bounds.size, size)
+    }
+
+    func testOversizedImportExplainsTheLimitUntilTheInputIsCorrected() async throws {
+        let host = try ImportHost()
+        defer { host.close() }
+        host.controller.dependencies.validate = { $0 == "oversized" ? .inputTooLarge : .valid }
+        _ = try enter("oversized", in: host.controller.textField)
+        await expectEventually { host.controller.validationLabel.stringValue == Strings.importInputTooLarge }
+        XCTAssertFalse(host.controller.okButton.isEnabled)
+        _ = try enter("valid draft", in: host.controller.textField)
+        await expectEventually { host.controller.okButton.isEnabled }
+        XCTAssertEqual(host.controller.validationLabel.stringValue, "")
     }
 
     func testCancelClearsTheDraftAndRejectsLateValidationInTheSameAccessSession() async throws {
@@ -532,6 +701,38 @@ private final class HeldAccountMutation: WalletSourceMutating {
         try beforeCommit()
         return try commit(prepared.payload)
     }
+}
+
+@MainActor
+private final class NameSaveHost {
+    let fixture = WalletAccessTestFixture(password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
+    let controller: AccountsListViewController
+    let window: SecretLifetimeWindow
+    let windowController: WalletWindowController
+    let wallet: WalletSnapshot
+
+    init() async throws {
+        try fixture.unlock()
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = [reader.walletAttributes(id: "name-save")]
+        reader.walletData = ["name-save": WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), authorityID: fixture.authorityID)
+        await assertWalletReload(manager)
+        wallet = try XCTUnwrap(manager.wallets.first)
+        controller = AccountsListViewController(access: NativeWalletAccess(fixture.access))
+        controller.walletsManager = manager
+        window = SecretLifetimeWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        windowController = WalletWindowController(window: window)
+        windowController.approvalPeer = PeerMeta(title: "wallet.example")
+        windowController.bindAccess(fixture.access, unlock: {})
+        window.contentViewController = controller
+        window.orderFront(nil)
+    }
+
+    func close() { windowController.close() }
 }
 
 @MainActor

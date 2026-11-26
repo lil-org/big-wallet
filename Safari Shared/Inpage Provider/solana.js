@@ -53,6 +53,8 @@ const solanaSignatureApplicationError =
 const unsupportedSolanaChain = "Big Wallet does not support this Solana chain";
 const malformedSolanaResponse = "Failed to process Solana response";
 const maximumTransactionBatchSize = 64;
+const maximumWireBytes = 1_232;
+const maximumWireBase58Length = 1_683;
 const arrayBufferByteLengthNormally = getOwnPropertyDescriptorNormally(
     ArrayBuffer.prototype,
     "byteLength"
@@ -109,9 +111,9 @@ function isByteArray(value) {
     return byteView(value) !== null;
 }
 
-function bytesSnapshot(value, message) {
+function bytesSnapshot(value, message, minimumLength = 0, maximumLength = Infinity) {
     const source = byteView(value);
-    if (!source) {
+    if (!source || source.length < minimumLength || source.length > maximumLength) {
         throw new ProviderRpcError(4200, message);
     }
     const snapshot = new Uint8Array(source.length);
@@ -122,6 +124,9 @@ function bytesSnapshot(value, message) {
 }
 
 function signatureBytes(value) {
+    if (typeof value !== "string" || value.length > 88) {
+        throw new ProviderRpcError(4200, invalidSolanaSignatureResponse);
+    }
     let decoded;
     try {
         decoded = Base58.decode(value);
@@ -135,7 +140,7 @@ function signatureBytes(value) {
 }
 
 function validPublicKeyString(value) {
-    if (typeof value !== "string" || value.length === 0) { return false; }
+    if (typeof value !== "string" || value.length === 0 || value.length > 44) { return false; }
     try {
         return Base58.decode(value).length === 32;
     } catch {
@@ -278,16 +283,58 @@ function requireBase58String(value, message = invalidSolanaTransactionRequest) {
     return value;
 }
 
-function normalizedBase58Value(value, message) {
+function wirePayloadBytes(value, message) {
     if (typeof value === "string") {
-        try {
-            Base58.decode(value);
-            return value;
-        } catch {
-            throw new ProviderRpcError(4200, message);
+        if (value.length > 0 && value.length <= maximumWireBase58Length) {
+            try {
+                const bytes = Base58.decode(value);
+                if (bytes.length <= maximumWireBytes) { return bytes; }
+            } catch {}
         }
+        throw new ProviderRpcError(4200, message);
     }
-    return requireBase58String(Base58.encode(bytesSnapshot(value, message)), message);
+    return bytesSnapshot(value, message, 1, maximumWireBytes);
+}
+
+function normalizedTransactionMessage(value, message = invalidSolanaTransactionRequest) {
+    return encodedTransactionMessage(wirePayloadBytes(value, message), message, value);
+}
+
+function encodedTransactionMessage(bytes, message = invalidSolanaTransactionRequest, original) {
+    const signatureCount = bytes[(bytes[0] & 0x80) === 0 ? 0 : 1];
+    const countLength = signatureCount < 128 ? 1 : 2;
+    if (signatureCount === undefined || countLength + 64 * signatureCount + bytes.length > maximumWireBytes) {
+        throw new ProviderRpcError(4200, message);
+    }
+    return typeof original === "string" ? original : requireBase58String(Base58.encode(bytes), message);
+}
+
+function decodeShortVec(bytes, offset) {
+    let value = 0;
+    let shift = 0;
+    let cursor = offset;
+    while (cursor < bytes.length) {
+        const element = bytes[cursor];
+        cursor += 1;
+        if (shift >= 32) {
+            throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
+        }
+        value += (element & 0x7f) * Math.pow(2, shift);
+        if ((element & 0x80) === 0) {
+            return {value, offset: cursor};
+        }
+        shift += 7;
+    }
+    throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
+}
+
+function transactionMessageLayout(bytes) {
+    const count = decodeShortVec(bytes, 0);
+    const messageStart = count.offset + count.value * 64;
+    if (count.value === 0 || messageStart >= bytes.length) {
+        throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
+    }
+    return {signaturesStart: count.offset, signatureCount: count.value, messageStart};
 }
 
 function normalizedHexMessage(value) {
@@ -310,7 +357,24 @@ function serializedMessage(adapter) {
     } catch {
         throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
     }
-    return bytesSnapshot(value, invalidSolanaTransactionRequest);
+    return bytesSnapshot(value, invalidSolanaTransactionRequest, 1, maximumWireBytes);
+}
+
+function serializedTransactionBytes(transaction) {
+    let serialized;
+    try {
+        const legacy = typeof transaction.serializeMessage === "function";
+        if (typeof transaction.serialize !== "function" ||
+            !legacy && typeof transaction.message?.serialize !== "function") {
+            throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
+        }
+        serialized = legacy
+            ? transaction.serialize({requireAllSignatures: false, verifySignatures: false})
+            : transaction.serialize();
+    } catch {
+        throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
+    }
+    return bytesSnapshot(serialized, invalidSolanaTransactionRequest, 1, maximumWireBytes);
 }
 
 function transactionAdapter(transaction, message = invalidSolanaTransactionRequest) {
@@ -334,7 +398,7 @@ function transactionAdapter(transaction, message = invalidSolanaTransactionReque
         message: null,
         signatures: null,
     };
-    adapter.message = requireBase58String(Base58.encode(serializedMessage(adapter)), message);
+    adapter.message = encodedTransactionMessage(serializedMessage(adapter), message);
     const signatures = transaction.signatures;
     if (!isArrayNormally(signatures) ||
         isVersioned && requiredSignatures > signatures.length) {
@@ -469,7 +533,7 @@ function normalizedMessages(values, message) {
     }
     const messages = [];
     for (let index = 0; index < values.length; index += 1) {
-        messages.push(normalizedBase58Value(values[index], message));
+        messages.push(normalizedTransactionMessage(values[index], message));
     }
     return messages;
 }
@@ -540,10 +604,7 @@ function normalizeRequest(method, params) {
                 const adapter = transactionAdapter(raw.transaction);
                 const supplied = typeof raw.message === "undefined"
                     ? adapter.message
-                    : normalizedBase58Value(
-                        raw.message,
-                        invalidSolanaTransactionRequest
-                    );
+                    : normalizedTransactionMessage(raw.message);
                 if (supplied !== adapter.message) {
                     throw new ProviderRpcError(
                         4200,
@@ -554,10 +615,7 @@ function normalizeRequest(method, params) {
                 metadata.adapters = [adapter];
                 metadata.messages = [adapter.message];
             } else if (typeof raw.message !== "undefined") {
-                const message = normalizedBase58Value(
-                    raw.message,
-                    invalidSolanaTransactionRequest
-                );
+                const message = normalizedTransactionMessage(raw.message);
                 normalizedParams = messagePayload(message);
                 metadata.messages = [message];
             } else {
@@ -581,27 +639,15 @@ function normalizeRequest(method, params) {
                 for (let index = 0; index < adapters.length; index += 1) {
                     messages.push(adapters[index].message);
                 }
-                const suppliedValues = hasMessages
-                    ? raw.messages
-                    : hasMessage
-                        ? raw.message
-                        : messages;
-                const supplied = normalizedMessages(
-                    suppliedValues,
-                    invalidSolanaTransactionBatchRequest
-                );
-                if (supplied.length !== messages.length) {
-                    throw new ProviderRpcError(
-                        4200,
-                        mismatchedSolanaTransactionParams
-                    );
-                }
-                for (let index = 0; index < messages.length; index += 1) {
-                    if (messages[index] !== supplied[index]) {
-                        throw new ProviderRpcError(
-                            4200,
-                            mismatchedSolanaTransactionParams
-                        );
+                if (hasMessages || hasMessage) {
+                    const supplied = normalizedMessages(hasMessages ? raw.messages : raw.message, invalidSolanaTransactionBatchRequest);
+                    if (supplied.length !== messages.length) {
+                        throw new ProviderRpcError(4200, mismatchedSolanaTransactionParams);
+                    }
+                    for (let index = 0; index < messages.length; index += 1) {
+                        if (messages[index] !== supplied[index]) {
+                            throw new ProviderRpcError(4200, mismatchedSolanaTransactionParams);
+                        }
                     }
                 }
                 normalizedParams = messagesPayload(messages);
@@ -620,58 +666,28 @@ function normalizeRequest(method, params) {
         }
         case "signAndSendTransaction": {
             const raw = params || {};
-            if (typeof raw.transaction === "undefined" &&
-                typeof raw.message === "undefined") {
-                throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
-            }
-            let transaction;
-            if (typeof raw.transaction === "object" &&
-                raw.transaction !== null && !isByteArray(raw.transaction)) {
-                const adapter = transactionAdapter(raw.transaction);
-                if (typeof raw.message !== "undefined" &&
-                    normalizedBase58Value(raw.message, invalidSolanaTransactionRequest) !== adapter.message) {
-                    throw new ProviderRpcError(
-                        4200,
-                        mismatchedSolanaTransactionParams
-                    );
-                }
-                if (typeof raw.transaction.serialize !== "function") {
-                    throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
-                }
-                let serialized;
-                try {
-                    serialized = adapter.type === "legacy"
-                        ? raw.transaction.serialize({
-                            requireAllSignatures: false,
-                            verifySignatures: false,
-                        })
-                        : raw.transaction.serialize();
-                } catch {
-                    throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
-                }
-                transaction = requireBase58String(Base58.encode(
-                    bytesSnapshot(serialized, invalidSolanaTransactionRequest)
-                ));
-            } else if (typeof raw.transaction !== "undefined") {
-                transaction = normalizedBase58Value(
-                    raw.transaction,
-                    invalidSolanaTransactionRequest
-                );
-            }
             const normalized = createObjectNormally(null);
-            if (transaction) { normalized.transaction = transaction; }
-            if (!transaction && typeof raw.message !== "undefined") {
-                normalized.message = normalizedBase58Value(
-                    raw.message,
-                    invalidSolanaTransactionRequest
-                );
+            const transaction = raw.transaction;
+            const suppliedMessage = raw.message;
+            if (transaction === undefined) {
+                normalized.message = normalizedTransactionMessage(suppliedMessage);
+            } else {
+                const bytes = transaction && typeof transaction === "object" && !isByteArray(transaction)
+                    ? serializedTransactionBytes(transaction)
+                    : wirePayloadBytes(transaction, invalidSolanaTransactionRequest);
+                normalized.transaction = typeof transaction === "string" ? transaction : requireBase58String(Base58.encode(bytes));
+                if (suppliedMessage !== undefined) {
+                    const expected = Base58.encode(bytes.subarray(transactionMessageLayout(bytes).messageStart));
+                    if (normalizedTransactionMessage(suppliedMessage) !== expected) {
+                        throw new ProviderRpcError(4200, mismatchedSolanaTransactionParams);
+                    }
+                }
             }
             if (typeof raw.options !== "undefined") {
                 normalized.options = outboundDataSnapshot(raw.options);
             }
-            requireBase58String(transaction || normalized.message);
             normalizedParams = trustedOutboundRecord(normalized);
-            metadata.messages = [transaction || normalized.message];
+            metadata.messages = [normalized.transaction ?? normalized.message];
             break;
         }
         default:
@@ -1390,25 +1406,6 @@ class BigWalletSolana {
         return options;
     }
 
-    decodeShortVec(bytes, offset) {
-        let value = 0;
-        let shift = 0;
-        let cursor = offset;
-        while (cursor < bytes.length) {
-            const element = bytes[cursor];
-            cursor += 1;
-            if (shift >= 32) {
-                throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
-            }
-            value += (element & 0x7f) * Math.pow(2, shift);
-            if ((element & 0x80) === 0) {
-                return {value, offset: cursor};
-            }
-            shift += 7;
-        }
-        throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
-    }
-
     signerDetailsForMessage(messageBytes, publicKeyBytes) {
         if (messageBytes.length === 0) {
             throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
@@ -1427,7 +1424,7 @@ class BigWalletSolana {
             requiredSignaturesCount = messageBytes[1];
             accountCountOffset = 4;
         }
-        const accountCount = this.decodeShortVec(
+        const accountCount = decodeShortVec(
             messageBytes,
             accountCountOffset
         );
@@ -1458,16 +1455,13 @@ class BigWalletSolana {
     preparedStandardTransaction(transaction) {
         const transactionBytes = bytesSnapshot(
             transaction,
-            invalidSolanaTransactionRequest
+            invalidSolanaTransactionRequest,
+            1,
+            maximumWireBytes
         );
-        const signatureCount = this.decodeShortVec(transactionBytes, 0);
-        if (signatureCount.value <= 0) {
-            throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
-        }
-        const signaturesStart = signatureCount.offset;
-        const messageStart = signaturesStart + signatureCount.value * 64;
+        const {signatureCount, signaturesStart, messageStart} = transactionMessageLayout(transactionBytes);
         const address = getProviderState(this).publicKeyString;
-        if (messageStart >= transactionBytes.length || !address) {
+        if (!address) {
             throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
         }
         const messageBytes = transactionBytes.slice(messageStart);
@@ -1475,8 +1469,8 @@ class BigWalletSolana {
             messageBytes,
             new Uint8Array(Base58.decode(address))
         );
-        if (signatureCount.value !== signer.requiredSignaturesCount ||
-            signer.signerIndex >= signatureCount.value) {
+        if (signatureCount !== signer.requiredSignaturesCount ||
+            signer.signerIndex >= signatureCount) {
             throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
         }
         return {
@@ -1566,7 +1560,9 @@ class BigWalletSolana {
                 options: this.standardSignAndSendOptions(input),
                 transaction: bytesSnapshot(
                     input?.transaction,
-                    invalidSolanaTransactionRequest
+                    invalidSolanaTransactionRequest,
+                    1,
+                    maximumWireBytes
                 ),
             };
         }

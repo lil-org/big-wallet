@@ -12,16 +12,14 @@ struct PopupWalletEnvironment: Sendable {
         reviewCatalog: @escaping @MainActor @Sendable () async -> WalletReviewCatalog?,
         approvalCatalog: (@MainActor @Sendable () async -> WalletReviewCatalog?)? = nil,
         unlockWallets: @escaping @MainActor @Sendable (String, WalletSigningScope) async -> WalletUnlockResult,
-        reloadMetadata: @escaping @MainActor @Sendable () -> Void = {}
+        refreshAccountNames: @escaping @MainActor @Sendable () async -> Void = {}
     ) {
         currentReviewCatalog = {
-            reloadMetadata()
+            await refreshAccountNames()
+            guard !Task.isCancelled else { return nil }
             return await reviewCatalog()
         }
-        currentApprovalCatalog = {
-            reloadMetadata()
-            return await (approvalCatalog ?? reviewCatalog)()
-        }
+        currentApprovalCatalog = approvalCatalog ?? reviewCatalog
         unlock = unlockWallets
     }
 }

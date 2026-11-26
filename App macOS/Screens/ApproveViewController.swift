@@ -39,6 +39,8 @@ class ApproveViewController: NSViewController, NativeWalletProtectedContent {
     private var isRetiredForAccess = false
     private var review: NativeApprovalReview!
     private var walletId: String!
+    var metadata = ApplicationServices.shared.metadata
+    private var displayedAccountName: String?
     private var solanaClusterOptions: SolanaClusterOptions?
     private var selectedCluster: Solana.Cluster?
     var localWindowCloseCompletion: (() -> Void)?
@@ -92,6 +94,8 @@ class ApproveViewController: NSViewController, NativeWalletProtectedContent {
         cancelButton.setAccessibilityIdentifier("safari.approval.reject")
         
         titleLabel.stringValue = approveTitle
+        NotificationCenter.default.addObserver(self, selector: #selector(updateDisplayedMeta), name: .walletsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateDisplayedMeta), name: .walletDisplayNamesChanged, object: nil)
         updateDisplayedMeta()
         configureSolanaClusterSelectionIfNeeded()
         updateOkButtonState()
@@ -163,16 +167,19 @@ class ApproveViewController: NSViewController, NativeWalletProtectedContent {
         clusterPopUpButton?.isEnabled = cancelButton.isEnabled
     }
     
-    private func updateDisplayedMeta() {
-        guard !isRetiredForAccess else { return }
+    @objc private func updateDisplayedMeta() {
+        guard !isRetiredForAccess, decisionState != .finished, review.isActive, walletAccess.validateCurrentAccess() else { return }
+        let name = metadata.getAccountName(walletId: walletId, account: account) ?? account.croppedAddress
+        guard name != displayedAccountName else { return }
         let fullString = NSMutableAttributedString(attributedString: NSAttributedString.accountImageAttachment(account: account))
         fullString.insert(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 5)]), at: 0)
-        let addressString = NSAttributedString(string: " " + account.nameOrCroppedAddress(walletId: walletId) + "\n\n",
+        let addressString = NSAttributedString(string: " " + name + "\n\n",
                                                attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
         let metaString = NSAttributedString(string: meta, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
         fullString.append(addressString)
         fullString.append(metaString)
         metaTextView.textStorage?.setAttributedString(fullString)
+        displayedAccountName = name
     }
     
     private func callCompletion(result: Decision) {
@@ -222,6 +229,8 @@ class ApproveViewController: NSViewController, NativeWalletProtectedContent {
 extension ApproveViewController: NativeApprovalReviewTeardown {
 
     func invalidateNativeApprovalReview() {
+        NotificationCenter.default.removeObserver(self, name: .walletsChanged, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .walletDisplayNamesChanged, object: nil)
         decisionState = .finished
         if isViewLoaded { updateOkButtonState() }
         localWindowCloseCompletion?()

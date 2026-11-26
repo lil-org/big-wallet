@@ -205,6 +205,16 @@ private final class WalletActivityGestureRecognizer: UIGestureRecognizer {
 }
 
 @MainActor
+final class WalletActivityScrollView: UIScrollView {
+    var accessibilityInteraction: (() -> Bool)?
+
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        guard accessibilityInteraction?() == true else { return false }
+        return super.accessibilityScroll(direction)
+    }
+}
+
+@MainActor
 final class WalletActivityTableView: UITableView {
     var accessibilityInteraction: (() -> Bool)?
 

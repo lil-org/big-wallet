@@ -215,9 +215,35 @@ reviving pre-failure tokens. One shared reload task finishes independently of it
 callers. Cancelled callers discard its result; cancellation cannot suppress the
 current snapshot or an observed storage failure.
 Source, credential, and capacity validation still run at the operation boundary.
+When an enumerated wallet record is corrupt, the native account list offers
+authenticated backup of the other independently readable records. Each backup
+is bound to the exact record and current credential, and verifies the derived
+account address before releasing a private key or a recovery phrase. Signing
+and key/account mutations require a healthy catalog. Unavailable storage or ambiguous
+wallet identifiers disable backup as well. Recovery permits backup, renaming,
+and public address actions for the readable wallets, but not key or account edits.
+When the catalog is healthy, users can unlock a mnemonic wallet saved with no
+enabled accounts and re-enable a derived account in Edit Accounts to restore
+backup and signing. If another record is corrupt, recovery omits
+the accountless wallet because it has no stored account to verify.
 An external store notification withholds the approval catalog until a full read
 covers that notification. On macOS it also clears any displayed secret while
 the wallet checks its source and issuing epoch again.
+
+Disabling an account retains its saved name for when it is enabled again.
+Names for deleted wallets are cleaned up asynchronously after successful deletion,
+separately from ordinary label reads; name storage failures never block wallet
+edits or deletion. A failed cleanup may leave unused labels in preferences.
+Renaming validates current access and its target wallet immediately before the
+write, and updates only the selected label. Changes to other enabled accounts in
+the same wallet, unrelated catalog failures, and external wallet changes do not
+cancel a queued rename. A removed or changed selected account, a removed or
+unreadable wallet, a changed wallet type, revoked access, and cancelled tasks
+still prevent the write.
+The last saved name wins when multiple windows edit the same label. A pending
+rename does not disable unrelated wallet actions.
+The main app migrates names from older releases once; the macOS helper asks
+users to open and unlock the app before editing names until that migration finishes.
 
 The account editor merges external account changes into its open draft. Local additions and removals are reapplied to the latest wallet; untouched accounts follow that wallet's current state. An edit already satisfied externally becomes clean, so later external changes apply normally. Existing preview pages remain available, and only removal or replacement of the wallet closes the editor. Saving still merges against current storage and cannot remove the final account.
 

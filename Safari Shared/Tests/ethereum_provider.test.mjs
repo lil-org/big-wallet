@@ -54,7 +54,7 @@ const solanaSource = bundle("solana-harness.js", "cjs", `
 const base58Source = bundle("base58.js");
 const solanaSDKSource = bundle("solana-sdk-harness.js", "cjs", `
     export {
-        Keypair, PublicKey, Transaction, TransactionInstruction,
+        Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction,
         TransactionMessage, VersionedTransaction,
     } from "@solana/web3.js";
 `);
@@ -818,7 +818,8 @@ test("Ethereum bounds loading work without retiring the ready provider", async (
     const requests = Array.from({length: 65}, () => {
         return harness.provider.request({method: "eth_chainId"});
     });
-    const overflow = assert.rejects(requests[64], error => error.code === 4900);
+    const overflow = assert.rejects(requests[64], error =>
+        error.code === -32005 && error.data.reason === "busy" && error.data.dispatched === false);
 
     applyEthereumConfiguration(harness, "", "0x2");
     assert.deepEqual(
@@ -827,6 +828,19 @@ test("Ethereum bounds loading work without retiring the ready provider", async (
     );
     await overflow;
     assert.equal(await harness.provider.request({method: "eth_chainId"}), "0x2");
+});
+
+test("Ethereum batch reports startup queue overflow for the undispatched item", async () => {
+    const harness = ethereumHarness();
+    const inputs = Array.from({length: 65}, (_, id) => ({id, method: "eth_chainId"}));
+    const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, result) => error ? reject(error) : resolve(result)));
+    applyEthereumConfiguration(harness, "", "0x2");
+    const results = normalized(await pending);
+    assert.deepEqual(results.slice(0, 64), inputs.slice(0, 64).map(({id}) => ({id, jsonrpc: "2.0", result: "0x2"})));
+    assert.deepEqual(results[64], {id: 64, jsonrpc: "2.0", error: {
+        code: -32005, message: "Too many pending RPC requests", data: {reason: "busy", dispatched: false},
+    }});
 });
 
 test("Ethereum rejects oversized RPC before transport while local reads and approvals remain usable", async () => {
@@ -867,6 +881,7 @@ test("Ethereum legacy batches preserve opaque vendor parameters and caller IDs t
         {id: "vendor", method: "vendor_unknownMutation", params: {named: [1, "value"]}},
         {method: "eth_sendRawTransactionSync", params: ["0x01"]},
         {id: null, method: "eth_sendUserOperation", params: null},
+        {id: "scalar", method: "vendor_method", params: false},
         {id: "trace", method: "debug_traceTransaction"},
     ];
     const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
@@ -885,6 +900,100 @@ test("Ethereum legacy batches preserve opaque vendor parameters and caller IDs t
         id: Object.hasOwn(input, "id") ? input.id : harness.rpc[index].message.id,
         jsonrpc: "2.0", result: `result-${index}`,
     })));
+});
+
+test("Ethereum batch validates versioned JSON-RPC envelopes before dispatch", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const invalid = [
+        {jsonrpc: "2.0", id: 0, method: "eth_blockNumber", params: 1},
+        {jsonrpc: "2.0", id: "sign", method: "eth_sign", params: null},
+        {jsonrpc: "2.0", id: null, method: "eth_requestAccounts", params: false},
+        {jsonrpc: null, id: "invalid-version", method: "eth_blockNumber"},
+        {jsonrpc: undefined, id: "undefined-version", method: "eth_blockNumber"},
+        {jsonrpc: "3.0", method: "eth_requestAccounts"},
+        Object.assign([], {jsonrpc: "2.0", id: "array", method: "eth_chainId"}),
+    ];
+    const pending = new Promise((resolve, reject) => harness.provider.sendAsync([
+        ...invalid,
+        {jsonrpc: "2.0", id: "disabled", method: "eth_sign", params: []},
+        {jsonrpc: "2.0", id: "valid", method: "vendor_method", params: {named: true}},
+    ], (error, result) => error ? reject(error) : resolve(result)));
+    assert.equal(harness.requests.length, 0);
+    assert.equal(harness.rpc.length, 1);
+    const {message} = harness.rpc[0];
+    assert.deepEqual(JSON.parse(message.body).params, {named: true});
+    harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "ok"});
+    assert.deepEqual(normalized(await pending), [
+        ...invalid.map(({id}) => ({id: id ?? null, jsonrpc: "2.0", error: {code: -32600, message: "Invalid request"}})),
+        {id: "disabled", jsonrpc: "2.0", error: {code: 4200, message: "Big Wallet does not support eth_sign"}},
+        {id: "valid", jsonrpc: "2.0", result: "ok"},
+    ]);
+});
+
+test("Ethereum batch dispatches JSON-RPC notifications without exposing their wire IDs", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const inputs = [
+        {jsonrpc: "2.0", id: undefined, method: "eth_sendRawTransaction", params: ["0x01"]},
+        {jsonrpc: "2.0", id: 1, method: "eth_blockNumber"},
+        {jsonrpc: "2.0", method: "eth_blockNumber"},
+        {jsonrpc: "2.0", id: null, method: "eth_chainId"},
+        {jsonrpc: "2.0"},
+        {jsonrpc: "2.0", method: "eth_blockNumber", params: 1},
+        {jsonrpc: "2.0", method: "eth_sign", params: 1},
+    ];
+    const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, results) => error ? reject(error) : resolve(results)));
+    assert.equal(harness.rpc.length, 3);
+    const [rejected, identified, completed] = harness.rpc.map(entry => entry.message);
+    assert.equal(rejected.id, inputs[1].id);
+    harness.applyDecodedEnvelope({id: completed.id, kind: "result", result: "0x2"});
+    harness.applyDecodedEnvelope({id: identified.id, kind: "result", result: "0x3"});
+    harness.applyDecodedEnvelope({id: rejected.id, kind: "error", error: {code: -32000, message: "Rejected"}});
+    const invalid = {id: null, jsonrpc: "2.0", error: {code: -32600, message: "Invalid request"}};
+    assert.deepEqual(normalized(await pending), [
+        {id: 1, jsonrpc: "2.0", result: "0x3"},
+        {id: null, jsonrpc: "2.0", result: "0x1"},
+        invalid, invalid, invalid,
+    ]);
+});
+
+test("Ethereum returns one invalid-request error for an empty batch", async () => {
+    const harness = ethereumHarness();
+    const result = await new Promise((resolve, reject) => harness.provider.sendAsync([],
+        (error, result) => error ? reject(error) : resolve(result)));
+    assert.deepEqual(normalized(result), {jsonrpc: "2.0", id: null, error: {code: -32600, message: "Invalid request"}});
+});
+
+test("Ethereum completes a notification-only batch without a response payload", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const result = await new Promise((resolve, reject) => harness.provider.sendAsync([
+        {jsonrpc: "2.0", id: undefined, method: "eth_chainId"},
+        {jsonrpc: "2.0", method: "eth_sign"},
+    ], (error, results) => error ? reject(error) : resolve(results)));
+    assert.equal(result, undefined);
+});
+
+test("Ethereum batch reads inherited JSON-RPC versions once per item", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    class ChainRequest {
+        method = "eth_chainId";
+        versionReads = 0;
+        get jsonrpc() {
+            this.versionReads += 1;
+            return "2.0";
+        }
+    }
+    const notification = new ChainRequest();
+    const malformed = Object.assign(new ChainRequest(), {id: "bad-params", params: false});
+    const result = await new Promise((resolve, reject) => harness.provider.sendAsync([notification, malformed],
+        (error, replies) => error ? reject(error) : resolve(replies)));
+    assert.deepEqual(normalized(result), [{jsonrpc: "2.0", id: "bad-params", error: {code: -32600, message: "Invalid request"}}]);
+    assert.equal(notification.versionReads, 1);
+    assert.equal(malformed.versionReads, 1);
 });
 
 test("Ethereum ignores terminal envelopes until an operation is dispatched", async () => {
@@ -909,6 +1018,95 @@ test("Ethereum ignores terminal envelopes until an operation is dispatched", asy
         result: "0xhash",
     });
     assert.equal(await request, "0xhash");
+});
+
+test("Ethereum batch reports a busy item alongside completed submissions", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const inputs = Array.from({length: rpcPolicy.maximumOutstandingPerOrigin + 1}, (_, id) => ({
+        id, method: id === 0 ? "eth_sendRawTransaction" : "eth_blockNumber",
+    }));
+    const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, results) => error ? reject(error) : resolve(results)));
+    const busy = {code: -32005, message: "Too many pending RPC requests", data: {reason: "busy", dispatched: false}};
+    const last = inputs.length - 1;
+    harness.applyDecodedEnvelope({id: harness.rpc[last].message.id, kind: "error", error: busy});
+    for (let index = 0; index < last; index++) {
+        harness.applyDecodedEnvelope({id: harness.rpc[index].message.id, kind: "result",
+            result: index === 0 ? "0xhash" : "0x10"});
+    }
+    assert.deepEqual(normalized(await pending), inputs.map(({id}) => ({
+        id, jsonrpc: "2.0", ...(id === last ? {error: busy} : {result: id === 0 ? "0xhash" : "0x10"}),
+    })));
+});
+
+test("Ethereum batch normalizes caller input exceptions without inspecting their errors", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    let errorReads = 0;
+    const callerError = Object.fromEntries(["code", "message", "data"].map(key => [key, null]));
+    for (const key of Object.keys(callerError)) {
+        Object.defineProperty(callerError, key, {get() { errorReads += 1; throw new Error("unreadable error"); }});
+    }
+    const inputs = [
+        {id: 1, method: "eth_sendRawTransaction", params: ["0x01"]},
+        null,
+        {get id() { throw callerError; }, method: "eth_blockNumber"},
+        {id: 3, get jsonrpc() { throw callerError; }, method: "eth_blockNumber"},
+        {id: 4, get method() { throw callerError; }},
+        {id: 5, method: "eth_blockNumber", get params() { throw callerError; }},
+        {id: 6, method: "eth_blockNumber", params: {toJSON() { throw callerError; }}},
+        {id: 7, method: "eth_chainId"},
+    ];
+    Object.defineProperty(inputs, 1, {get() { throw callerError; }});
+    const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, results) => error ? reject(error) : resolve(results)));
+    assert.equal(harness.rpc.length, 1);
+    harness.applyDecodedEnvelope({id: harness.rpc[0].message.id, kind: "result", result: "0xhash"});
+    assert.deepEqual(normalized(await pending), [
+        {id: 1, jsonrpc: "2.0", result: "0xhash"},
+        {id: null, jsonrpc: "2.0", error: {code: -32600, message: "Invalid request"}},
+        {id: null, jsonrpc: "2.0", error: {code: -32600, message: "Invalid request"}},
+        {id: 3, jsonrpc: "2.0", error: {code: -32600, message: "Invalid request"}},
+        {id: 4, jsonrpc: "2.0", error: {code: -32600, message: "Invalid request"}},
+        {id: 5, jsonrpc: "2.0", error: {code: -32602, message: "Invalid parameters"}},
+        {id: 6, jsonrpc: "2.0", error: {code: -32602, message: "Invalid parameters"}},
+        {id: 7, jsonrpc: "2.0", result: "0x1"},
+    ]);
+    assert.equal(errorReads, 0);
+});
+
+test("Ethereum batch preserves decoded RPC errors including wide codes and nested data", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const codes = [2 ** 53, -(2 ** 53)];
+    const data = {reason: "Rejected", details: [{transaction: "0x01", retryable: false}, null]};
+    const inputs = codes.map((_, id) => ({id, method: "eth_blockNumber"}));
+    const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, results) => error ? reject(error) : resolve(results)));
+    for (const [index, {message}] of harness.rpc.entries()) {
+        harness.applyDecodedEnvelope({id: message.id, kind: "error", error: {code: codes[index], message: "Custom rejection", data}});
+    }
+    assert.deepEqual(normalized(await pending), codes.map((code, id) => ({
+        id, jsonrpc: "2.0", error: {code, message: "Custom rejection", data},
+    })));
+});
+
+test("Ethereum batch rejects invalid IDs before dispatch", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const invalidIDs = [true, {}, NaN, Infinity, 1n];
+    const inputs = [
+        ...invalidIDs.map(id => ({id, method: "eth_blockNumber"})),
+        {id: 1.5, method: "eth_chainId"},
+    ];
+    const results = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, batch) => error ? reject(error) : resolve(batch)));
+    assert.equal(harness.rpc.length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(await results)), [
+        ...invalidIDs.map(() => ({id: null, jsonrpc: "2.0", error: {code: -32600, message: "Invalid request"}})),
+        {id: 1.5, jsonrpc: "2.0", result: "0x1"},
+    ]);
 });
 
 test("Ethereum rejects wallet-named terminals for RPC operations", async () => {
@@ -1334,17 +1532,26 @@ for (const phase of ["loading", "connected", "disconnected"]) {
         await assert.rejects(harness.provider.send("eth_sign"), unsupported);
         await assert.rejects(callbackRequest(callback =>
             harness.provider.send("eth_sign", callback)), unsupported);
-        await assert.rejects(callbackRequest(callback => harness.provider.sendAsync([
+        const batch = new Promise((resolve, reject) => harness.provider.sendAsync([
             {id: 2, method: "eth_sign", params: ["0xaccount", messages[0]]},
             {id: 3, method: "eth_sign", params: ["0xaccount", messages[1]]},
             {id: 4, method: "eth_chainId"},
-        ], callback)), unsupported);
+        ], (error, result) => {
+            callbackCount += 1;
+            if (error) { reject(error); } else { resolve(result); }
+        }));
+        if (phase === "loading") { applyEthereumConfiguration(harness); }
+        const disabled = {code: 4200, message: "Big Wallet does not support eth_sign"};
+        assert.deepEqual(normalized(await batch), [
+            {id: 2, jsonrpc: "2.0", error: disabled},
+            {id: 3, jsonrpc: "2.0", error: disabled},
+            {id: 4, jsonrpc: "2.0", result: "0x1"},
+        ]);
         assert.equal(callbackCount, 8);
         assert.deepEqual(harness.requests, []);
         assert.deepEqual(harness.rpc, []);
         assert.deepEqual(harness.disconnects, []);
 
-        if (phase === "loading") { applyEthereumConfiguration(harness); }
         assert.equal(await harness.provider.request({method: "eth_chainId"}), "0x1");
         assert.deepEqual(harness.requests, []);
         assert.deepEqual(harness.rpc, []);
@@ -1881,6 +2088,19 @@ test("Ethereum retires queued work when normalization sees stale transport", asy
         assert.rejects(current, error => error.code === 4900),
     ]);
     assert.equal(harness.snapshot().phase, "retired");
+});
+
+test("Ethereum preserves batch IDs when the transport retires during normalization", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const inputs = [
+        {id: 0, method: "eth_custom", params: [{toJSON() { harness.setCurrent(false); return 1; }}]},
+        {id: "next", method: "eth_blockNumber"},
+    ];
+    const results = await new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, responses) => error ? reject(error) : resolve(responses)));
+    assert.deepEqual(normalized(results.map(({id, error}) => [id, error.code])), [[0, 4900], ["next", 4900]]);
+    assert.equal(harness.rpc.length, 0);
 });
 
 test("late Ethereum revocation preserves newer account authorization", async () => {
@@ -2982,6 +3202,7 @@ test("queued Solana generated payloads reuse normalized data without extra hooks
         {method: "signTransaction", params: {transaction: legacyTransaction(1).transaction}, expected: {message: "2"}},
         {method: "signTransaction", params: {message: "2"}, expected: {message: "2"}},
         {method: "signAllTransactions", params: {transactions: [legacyTransaction(1).transaction]}, expected: {messages: ["2"]}},
+        {method: "signAllTransactions", params: {transactions: [legacyTransaction(1).transaction], messages: ["2"]}, expected: {messages: ["2"]}},
         {method: "signAllTransactions", params: {messages: ["2"]}, expected: {messages: ["2"]}},
         {method: "signAndSendTransaction", params: {transaction: "2", options: {skipPreflight: false}}, expected: {transaction: "2", options: {skipPreflight: false}}},
     ];
@@ -3479,7 +3700,7 @@ test("Solana preserves SDK cosignatures added while approval is pending", async 
     }
 });
 
-test("Solana signAndSendTransaction snapshots SDK bytes and rejects mismatched supplied messages", async () => {
+test("Solana signAndSendTransaction serializes each SDK transaction once and checks supplied messages", async () => {
     const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
     const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
     const base58 = moduleHarness(base58Source).exports;
@@ -3487,12 +3708,24 @@ test("Solana signAndSendTransaction snapshots SDK bytes and rejects mismatched s
         const harness = connectedSolanaHarness(wallet.publicKey.toBase58(), {Uint8Array});
         const {transaction, legacy} = sdkTransactionFixture(kind, wallet, cosigner);
         const message = legacy ? transaction.serializeMessage() : transaction.message.serialize();
-        const serialized = transaction.serialize({requireAllSignatures: false, verifySignatures: false});
+        const serialized = legacy
+            ? transaction.serialize({requireAllSignatures: false, verifySignatures: false})
+            : transaction.serialize();
+        const serialize = transaction.serialize;
+        const calls = [];
+        transaction.serialize = function (...args) {
+            calls.push(args);
+            return serialize.apply(this, args);
+        };
         for (const supplied of [base58.encode(message), message]) {
+            const before = calls.length;
             const pending = harness.provider.request({
                 method: "signAndSendTransaction",
                 params: {transaction, message: supplied},
             });
+            assert.equal(calls.length, before + 1, kind);
+            assert.deepEqual(normalized(calls.at(-1)), legacy
+                ? [{requireAllSignatures: false, verifySignatures: false}] : [], kind);
             const request = harness.requests.at(-1);
             assert.equal(request.body.object.params.transaction, base58.encode(serialized), kind);
             harness.applyDecodedEnvelope(harness.provider, {
@@ -3509,17 +3742,202 @@ test("Solana signAndSendTransaction snapshots SDK bytes and rejects mismatched s
             transaction.message.recentBlockhash = secondSolanaKey;
         }
         for (const supplied of [base58.encode(message), message]) {
+            const before = calls.length;
             const pending = harness.provider.request({
                 method: "signAndSendTransaction",
                 params: {transaction, message: supplied},
             });
             pending.catch(() => {});
+            assert.equal(calls.length, before + 1, kind);
             assert.equal(harness.requests.length, 2, kind);
             await assert.rejects(pending, {
                 code: 4200,
                 message: "Big Wallet received mismatched Solana transaction params",
             });
         }
+    }
+});
+
+test("Solana checks the supplied message for raw transactions", async () => {
+    const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
+    const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
+    const {transaction} = sdkTransactionFixture("legacy", wallet, cosigner);
+    const wire = transaction.serialize({requireAllSignatures: false, verifySignatures: false});
+    const message = transaction.serializeMessage();
+    const base58 = moduleHarness(base58Source).exports;
+    const harness = connectedSolanaHarness(wallet.publicKey.toBase58(), {Uint8Array});
+    const encoded = base58.encode(wire);
+    for (const input of [wire, encoded]) {
+        const pending = harness.provider.request({method: "signAndSendTransaction", params: {transaction: input, message}});
+        const request = harness.requests.at(-1);
+        assert.deepEqual(normalized(request.body.object.params), {transaction: encoded});
+        harness.applyDecodedEnvelope(harness.provider, {id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature});
+        assert.equal((await pending).signature, validSignature);
+        await assert.rejects(harness.provider.request({
+            method: "signAndSendTransaction", params: {transaction: input, message: "2"},
+        }), {code: 4200, message: "Big Wallet received mismatched Solana transaction params"});
+    }
+    assert.equal(harness.requests.length, 2);
+});
+
+test("Solana rejects failed SDK serialization without retrying or falling back to a message", async () => {
+    const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
+    const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
+    const failure = new Error("Serialization failed");
+    for (const kind of ["legacy", "v0", "versionedLegacy"]) {
+        for (const result of [failure, null, undefined, "2", [1], new Uint8Array(0), new Uint8Array(1233)]) {
+            const {transaction, legacy} = sdkTransactionFixture(kind, wallet, cosigner);
+            const message = legacy ? transaction.serializeMessage() : transaction.message.serialize();
+            let serializations = 0;
+            let messageSerializations = 0;
+            transaction.serialize = () => {
+                serializations += 1;
+                if (result === failure) { throw failure; }
+                return result;
+            };
+            const owner = legacy ? transaction : transaction.message;
+            owner[legacy ? "serializeMessage" : "serialize"] = () => {
+                messageSerializations += 1;
+                return message;
+            };
+            const harness = connectedSolanaHarness(wallet.publicKey.toBase58(), {Uint8Array});
+            const pending = harness.provider.request({
+                method: "signAndSendTransaction", params: {transaction, message},
+            });
+            pending.catch(() => {});
+            assert.equal(serializations, 1, kind);
+            assert.equal(messageSerializations, 0, kind);
+            assert.equal(harness.requests.length, 0, kind);
+            await assert.rejects(pending, {code: 4200, message: "Big Wallet could not normalize this Solana transaction request"});
+        }
+    }
+});
+
+test("Solana requires an SDK object for object-form transaction broadcasts", async () => {
+    const harness = connectedSolanaHarness();
+    for (const transaction of [
+        {serialize: () => new Uint8Array([1])},
+        {serializeMessage: () => new Uint8Array([1])},
+        {message: {serialize: () => new Uint8Array([1])}},
+    ]) {
+        const pending = harness.provider.signAndSendTransaction(transaction);
+        pending.catch(() => {});
+        assert.equal(harness.requests.length, 0);
+        await assert.rejects(pending, {code: 4200});
+    }
+});
+
+test("Solana broadcasts explicit message bytes or Base58 without a transaction object", async () => {
+    const payerKey = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1)).publicKey;
+    const builder = new solanaSDK.TransactionMessage({
+        payerKey, recentBlockhash: secondSolanaKey,
+        instructions: [solanaSDK.SystemProgram.transfer({fromPubkey: payerKey,
+            toPubkey: new solanaSDK.PublicKey(secondSolanaKey), lamports: 1})],
+    });
+    const base58 = moduleHarness(base58Source).exports;
+    for (const compiled of [builder.compileToLegacyMessage(), builder.compileToV0Message()]) {
+        const bytes = compiled.serialize();
+        const encoded = base58.encode(bytes);
+        for (const message of [bytes, encoded]) {
+            const harness = connectedSolanaHarness(payerKey.toBase58(), {Uint8Array});
+            const pending = harness.provider.request({method: "signAndSendTransaction", params: {message}});
+            const [request] = harness.requests;
+            assert.deepEqual(normalized(request.body.object.params), {message: encoded});
+            harness.applyDecodedEnvelope(harness.provider, {
+                id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature,
+            });
+            assert.equal((await pending).signature, validSignature);
+        }
+    }
+});
+
+test("Solana rejects empty transaction bytes before checking authorization", async () => {
+    const harness = solanaHarness();
+    applySolanaConfiguration(harness);
+    const empty = new Uint8Array(0);
+    const error = {code: 4200, message: "Big Wallet could not normalize this Solana transaction request"};
+    for (const transaction of ["", empty, {serialize: () => empty}, {serializeMessage: () => empty}]) {
+        await assert.rejects(harness.provider.signAndSendTransaction(transaction), error);
+    }
+    await assert.rejects(harness.provider.request({method: "signAndSendTransaction", params: {message: empty}}), error);
+    assert.equal(harness.requests.length, 0);
+
+    applySolanaConfiguration(harness, {publicKey: firstSolanaKey});
+    const signing = harness.provider.signMessage(empty);
+    const [request] = harness.requests;
+    assert.equal(request.body.object.params.message, "0x");
+    harness.applyDecodedEnvelope(harness.provider, {id: request.id, kind: "result", name: "signMessage", result: validSignature});
+    assert.equal((await signing).signature.length, 64);
+});
+
+test("Solana enforces wire size limits for encoded, serialized and Wallet Standard transactions", async () => {
+    const harness = connectedSolanaHarness();
+    const oversized = new Uint8Array(1233);
+    const account = harness.standardProvider.standardAccounts()[0];
+    const input = {account, chain: "solana:mainnet", transaction: oversized};
+    const operations = [
+        harness.provider.signAndSendTransaction("2".repeat(1684)),
+        harness.provider.signAndSendTransaction("1".repeat(1233)),
+        harness.provider.signAndSendTransaction(oversized),
+        harness.provider.signTransaction({serializeMessage: () => oversized}),
+        harness.provider.request({method: "signAllTransactions", params: {messages: [oversized]}}),
+        harness.provider.standardSignTransaction(input),
+        harness.provider.standardSignAndSendTransaction(input),
+    ];
+    await Promise.all(operations.map(pending => assert.rejects(pending, {code: 4200})));
+    assert.equal(harness.requests.length, 0);
+    const boundary = "1".repeat(1232);
+    const pending = harness.provider.signAndSendTransaction(boundary);
+    const request = harness.requests[0];
+    assert.equal(request.body.object.params.transaction, boundary);
+    harness.applyDecodedEnvelope(harness.provider, {
+        id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature,
+    });
+    assert.equal((await pending).signature, validSignature);
+});
+
+test("Solana includes signatures in the packet limit for signing and broadcasting", async () => {
+    const payerKey = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1)).publicKey;
+    const harness = connectedSolanaHarness(payerKey.toBase58(), {Uint8Array});
+    const base58 = moduleHarness(base58Source).exports;
+    for (const legacy of [true, false]) {
+        const instruction = new solanaSDK.TransactionInstruction({
+            programId: new solanaSDK.PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"), keys: [], data: Buffer.alloc(256),
+        });
+        const builder = new solanaSDK.TransactionMessage({
+            payerKey, recentBlockhash: secondSolanaKey, instructions: [instruction],
+        });
+        const compile = () => legacy ? builder.compileToLegacyMessage() : builder.compileToV0Message();
+        const overhead = compile().serialize().length - instruction.data.length + 1 + 64;
+        instruction.data = Buffer.alloc(1232 - overhead);
+        const boundary = compile();
+        const boundaryMessage = base58.encode(boundary.serialize());
+        for (const method of ["signTransaction", "signAndSendTransaction"]) {
+            const params = {message: boundaryMessage};
+            const pending = harness.provider.request({method, params});
+            const request = harness.requests.at(-1);
+            assert.equal(request.body.object.params.message, boundaryMessage);
+            harness.applyDecodedEnvelope(harness.provider, {
+                id: request.id, kind: "result", name: method, result: validSignature,
+            });
+            assert.equal((await pending).signature, validSignature);
+        }
+
+        instruction.data = Buffer.alloc(1233 - overhead);
+        const oversized = compile();
+        const transaction = legacy ? solanaSDK.Transaction.populate(oversized) : new solanaSDK.VersionedTransaction(oversized);
+        const message = base58.encode(oversized.serialize());
+        const before = harness.requests.length;
+        const rejected = [
+            harness.provider.signTransaction(transaction),
+            harness.provider.request({method: "signTransaction", params: {message}}),
+            harness.provider.signAllTransactions([transaction]),
+            harness.provider.request({method: "signAllTransactions", params: {messages: [boundaryMessage, message]}}),
+            harness.provider.signAndSendTransaction(transaction),
+            harness.provider.request({method: "signAndSendTransaction", params: {message}}),
+        ].map(pending => assert.rejects(pending, {code: 4200}));
+        assert.equal(harness.requests.length, before);
+        await Promise.all(rejected);
     }
 });
 
@@ -3654,6 +4072,11 @@ test("Solana rejects malformed transactions and invalid transaction batches", as
     await assert.rejects(harness.provider.signAllTransactions([]), error => error.code === 4200);
     await assert.rejects(harness.provider.signAllTransactions([fixture.transaction, {}]), error => error.code === 4200);
     await assert.rejects(harness.provider.signAllTransactions(new Array(65).fill(fixture.transaction)), error => error.code === 4200);
+    for (const extra of [{messages: ["3"]}, {message: ["2", "2"]}]) {
+        await assert.rejects(harness.provider.request({
+            method: "signAllTransactions", params: {transactions: [fixture.transaction], ...extra},
+        }), {code: 4200, message: "Big Wallet received mismatched Solana transaction params"});
+    }
     await assert.rejects(harness.provider.request({
         method: "signAllTransactions",
         params: {messages: new Array(65).fill("2")},
@@ -5213,6 +5636,33 @@ test("decoded ingress gives callers independent mutable RPC results and Solana e
     }
 });
 
+test("Ethereum batch errors ignore inherited data and preserve successful siblings", async () => {
+    const harness = inpageHarness();
+    dispatchConfigurations(harness);
+    const pending = new Promise((resolve, reject) => harness.window.ethereum.sendAsync([
+        {id: "rejected", method: "eth_blockNumber"},
+        {id: "local", method: "eth_chainId"},
+    ], (error, results) => error ? reject(error) : resolve(results)));
+    const request = pageMessages(harness, "rpc").at(-1);
+    vm.runInContext(`Object.defineProperty(Object.prototype, "data", {
+        configurable: true,
+        get() { throw new Error("inherited error data invoked"); },
+    })`, harness.context);
+    try {
+        harness.dispatch({
+            id: request.message.id, kind: "rpc",
+            response: terminalResponse({id: request.message.id, provider: "ethereum", name: null,
+                error: {code: -32000, message: "Rejected"}}),
+        });
+        assert.deepEqual(normalized(await pending), [
+            {id: "rejected", jsonrpc: "2.0", error: {code: -32000, message: "Rejected"}},
+            {id: "local", jsonrpc: "2.0", result: "0x1"},
+        ]);
+    } finally {
+        vm.runInContext("delete Object.prototype.data", harness.context);
+    }
+});
+
 test("inpage first install routes configuration, wallet, RPC, and error replies", async () => {
     const harness = inpageHarness();
     const {window} = harness;
@@ -5379,6 +5829,24 @@ test("locked Ethereum aliases preserve provider activation and discovery on rein
             if (installation === 0) { harness.evaluate(); }
         }
         assert.deepEqual(harness.listenerErrors, []);
+    }
+});
+
+test("provider installation preserves an accessor-backed Phantom namespace", () => {
+    const phantom = {ethereum: {}, bitcoin: {}, solana: {}};
+    const get = () => phantom;
+    const harness = inpageHarness({
+        beforeEvaluate(window) {
+            Object.defineProperty(window, "phantom", {configurable: true, get});
+        },
+    });
+    for (let installation = 0; installation < 2; installation++) {
+        assert.equal(Object.getOwnPropertyDescriptor(harness.window, "phantom").get, get);
+        assert.equal(harness.window.phantom, phantom);
+        assert.notEqual(harness.window.phantom.solana, harness.window.solana);
+        assert.equal(harness.window.solana, harness.window.bigwallet.solana);
+        assert.equal(harness.registeredWallets.length, 1);
+        if (installation === 0) { harness.evaluate(); }
     }
 });
 

@@ -50,7 +50,13 @@ struct ShippedWalletProducer {
         let selected = try ["m/44'/60'/0'/0/1", "m/44'/501'/1'/0'"].map { path in
             try unwrap(preview.first { $0.derivationPath == path }, "advanced account")
         }
+        let disabled = try unwrap(mnemonicWallet.accounts.first { $0.coin == .ethereum }, "default Ethereum account")
+        WalletsMetadataService.saveAccountName("Previously enabled", wallet: mnemonicWallet, account: disabled)
         try manager.update(wallet: mnemonicWallet, enabledAccounts: selected)
+        let editedWallet = try unwrap(manager.currentWallet(id: mnemonicWallet.id), "edited wallet")
+        try require(!editedWallet.accounts.contains { $0.derivationPath == disabled.derivationPath } &&
+            WalletsMetadataService.getAccountName(walletId: editedWallet.id, account: disabled) == "Previously enabled",
+            "shipped editor retained the disabled account name")
         let specifications = [
             ("mnemonic", mnemonicWallet.id, "Recovery mnemonic café"),
             ("ethereum", ethereumWallet.id, "Recovery Ethereum key"),
@@ -103,12 +109,20 @@ struct ShippedWalletProducer {
         }
         try require(wallets.count == 3 && wallets.reduce(0, { $0 + (($1["accounts"] as? [[String: Any]])?.count ?? 0) }) == 4,
                     "complete wallet inventory")
+        for account in editedWallet.accounts {
+            editedWallet.key.removeAccountForCoinDerivationPath(coin: account.coin, derivationPath: account.derivationPath)
+        }
+        let accountlessRecord = try unwrap(editedWallet.key.exportJSON(), "mnemonic record with no enabled accounts")
+        let document = try JSONSerialization.jsonObject(with: accountlessRecord) as? [String: Any]
+        try require(document?["type"] as? String == "mnemonic" && (document?["activeAccounts"] as? [Any])?.isEmpty == true &&
+            document?["address"] == nil, "historical empty account list")
         let expectations: [String: Any] = [
             "version": 1, "fixtureID": "shipped-1.0.98-147",
             "baseline": ["commit": "03b1eb841180081063c6a64e5afe58c76d7f3732",
                          "marketingVersion": "1.0.98", "buildVersion": "147", "platform": "macos"],
             "fixturePassword": password, "ethereumDigestHex": WalletCrypto.hexString(ethereumDigest),
             "solanaMessageHex": WalletCrypto.hexString(solanaMessage), "wallets": wallets,
+            "accountlessMnemonicRecord": accountlessRecord.base64EncodedString(),
             "networks": [["chainID": 31337, "chainIDHex": network.chainId,
                 "name": network.chainName, "symbol": network.nativeCurrency.symbol,
                 "decimals": network.nativeCurrency.decimals, "currencyName": network.nativeCurrency.name,

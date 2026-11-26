@@ -269,7 +269,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                   case .switchAccount(let action) = intent.action else {
                 return XCTFail("Expected the persisted manual switch")
             }
-            let context = try XCTUnwrap(binding.request.manualSwitchContext)
+            let context = try XCTUnwrap(binding.request.accountSelectionContext)
             XCTAssertEqual(context, .init(authority: authority))
             XCTAssertEqual(context.connectedAccounts, granted)
             XCTAssertEqual(context.initiallyConnectedProviders, [.ethereum, .solana])
@@ -2516,7 +2516,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         )
         guard case .authorized(let authorized) = await bridge.authorize(claim: claim, approval: resolved),
               authorized.consumeExecution(),
-              let result = accountSelectionCompletionForTesting(permit: authorized) else { throw Failure.expectedValue }
+              let result = ApprovedCompletion.accountSelection(permit: authorized) else { throw Failure.expectedValue }
         let completion = await bridge.complete(permit: authorized, result: result)
         XCTAssertEqual(completion, .persisted)
         return (connection.request, handle)
@@ -4464,22 +4464,22 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(replay.handle, admitted.handle)
         XCTAssertEqual(replay.nativeDeliveryNonce, admitted.nativeDeliveryNonce)
         XCTAssertEqual(replay.revisions, admitted.revisions)
-        XCTAssertNil(original.request.manualSwitchContext)
+        XCTAssertNil(original.request.accountSelectionContext)
         guard case .found(let stored) = await bridge.load(
             handle: admitted.handle
         ), let request = stored.request, case .unknown = request.body else {
             return XCTFail("Expected original manual switch")
         }
-        XCTAssertEqual(request.manualSwitchContext, SafariRequest.ManualSwitchContext(authority: authority))
+        XCTAssertEqual(request.accountSelectionContext, SafariRequest.AccountSelectionContext(authority: authority))
         XCTAssertEqual(request.admissionDeadline, original.request.admissionDeadline)
         let profile = try PropertyListDecoder().decode(
             ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
         )
         let record = try XCTUnwrap(profile.records.first { $0.handle == admitted.handle })
         XCTAssertEqual(record.state.request?.bodyData, Data("{}".utf8))
-        XCTAssertNil(record.state.request?.request(for: record).manualSwitchContext)
+        XCTAssertNil(record.state.request?.request(for: record).accountSelectionContext)
         let claim = try approvalClaim(await bridge.claim(handle: admitted.handle))
-        XCTAssertEqual(claim.request.manualSwitchContext, request.manualSwitchContext)
+        XCTAssertEqual(claim.request.accountSelectionContext, request.accountSelectionContext)
         let abandoned = await bridge.abandon(claim: claim)
         XCTAssertEqual(abandoned, .persisted)
     }
@@ -4494,7 +4494,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
               let binding = snapshot.requestBinding else {
             return XCTFail("Expected admitted manual switch")
         }
-        let context = try XCTUnwrap(binding.request.manualSwitchContext)
+        let context = try XCTUnwrap(binding.request.accountSelectionContext)
         let version = try XCTUnwrap(binding.request.authority)
         guard case .revoked = await bridge.revoke(
             configurationKey: manual.request.configurationKey, provider: .ethereum,
@@ -4510,7 +4510,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return XCTFail("Changed authority must retire the original manual review")
         }
         XCTAssertNil(completed.requestBinding)
-        XCTAssertEqual(binding.request.manualSwitchContext, context)
+        XCTAssertEqual(binding.request.accountSelectionContext, context)
         XCTAssertEqual(context.ethereumAccount, account)
         let response = try await deliveredAuthority(admitted.handle)
         XCTAssertEqual((response.response["error"] as? [String: Any])?["code"] as? Int, 4100)
@@ -4524,7 +4524,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .found(let refreshed) = await bridge.load(handle: freshHandle) else {
             return XCTFail("Expected a new manual switch after revocation")
         }
-        let refreshedContext = try XCTUnwrap(refreshed.request?.manualSwitchContext)
+        let refreshedContext = try XCTUnwrap(refreshed.request?.accountSelectionContext)
         XCTAssertTrue(refreshedContext.connectedAccounts.isEmpty)
         XCTAssertNotEqual(refreshed.request?.authority, binding.request.authority)
     }
@@ -4595,7 +4595,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return XCTFail("Expected original switch request")
         }
         XCTAssertEqual(snapshot.enqueueAttempt, original.request.enqueueAttempt)
-        let context = try XCTUnwrap(request.manualSwitchContext)
+        let context = try XCTUnwrap(request.accountSelectionContext)
         XCTAssertTrue(context.connectedAccounts.isEmpty)
         XCTAssertEqual(context.ethereumChainId, "0x1")
         XCTAssertEqual(request.admissionDeadline, original.request.admissionDeadline)
@@ -10451,7 +10451,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         var broadcast: PreparedBroadcast?
         switch permit.approval.kind {
         case .accountSelection:
-            completion = try XCTUnwrap(accountSelectionCompletionForTesting(permit: permit))
+            completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
         case .addEthereumChain:
             completion = try XCTUnwrap(ApprovedCompletion.chainAdded(permit: permit))
         case .signing:

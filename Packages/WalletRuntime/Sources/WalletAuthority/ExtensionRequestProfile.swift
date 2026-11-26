@@ -11,10 +11,10 @@ struct ExtensionRequestProfile: Sendable {
     func request(for record: Record) -> SafariRequest? {
         guard let payload = record.state.request else { return nil }
         var request = payload.request(for: record)
-        if case .unknown = request.body {
+        if request.usesAccountSelectionContext {
             let authority = Self.authoritySnapshot(state, configurationKey: record.configurationKey)
-            if record.authority == authority.version {
-                request.manualSwitchContext = .init(authority: authority)
+            if Self.authorityMatches(record.authority, current: authority.version, provider: request.provider) {
+                request.accountSelectionContext = .init(authority: authority)
             }
         }
         return request

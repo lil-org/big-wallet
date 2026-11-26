@@ -348,15 +348,10 @@ public final class PopupApprovalAuthority {
             return .command(status: .ignored, state: nil)
         }
         switch command {
-        case .getApprovalState, .retryApproval:
-            let retry: Bool
-            if case .retryApproval = command { retry = true }
-            else { retry = false }
-            return await commandResponse(
-                for: .ok(),
-                handle: handle,
-                retry: retry
-            )
+        case .getApprovalState:
+            return await commandResponse(for: .ok(), handle: handle)
+        case .retryApproval:
+            return await commandResponse(for: .ok(), handle: handle, retry: true)
         case .getPendingRequests:
             preconditionFailure()
         case .rejectRequest:
@@ -818,7 +813,6 @@ public final class PopupApprovalAuthority {
             accounts: accounts,
             ethereumChainID: chainId
         )
-        let selectedChainID = selection.ethereumChainID ?? draft.network?.chainIdHexString
         guard let resolvedAccounts = DappApprovalValidator.resolveSelectionAccounts(
             action: action,
             selection: selection,
@@ -827,19 +821,18 @@ public final class PopupApprovalAuthority {
             session.setFeedback(.somethingWentWrong)
             return true
         }
-        if !resolvedAccounts.isEmpty {
-            let hasValidChainID = selectedChainID.flatMap { Int(hexString: $0) }.map { $0 > 0 } ?? false
-            let requiresEthereumNetwork = resolvedAccounts.contains { $0.account.coin == .ethereum }
-            guard selectedChainID == nil || hasValidChainID,
-                  !requiresEthereumNetwork || hasValidChainID else {
+        let network: EthereumNetwork?
+        if selection.requiresEthereumNetwork {
+            guard let chainID = selection.ethereumChainID ?? draft.network?.chainIdHexString,
+                  let value = Int(hexString: chainID), value > 0 else {
                 session.setFeedback(.somethingWentWrong)
                 return true
             }
+            network = selectionNetworkResolver(chainID)
+        } else {
+            network = nil
         }
-        session.setSelection(
-            accounts: Set(resolvedAccounts),
-            network: selectedChainID.flatMap(selectionNetworkResolver)
-        )
+        session.setSelection(accounts: Set(resolvedAccounts), network: network)
         return await runClaimedApproval(for: session) { _, _ in
             guard let consent = session.acceptAccounts(selection, approvedAt: self.clock()) else {
                 return .stopped(.notAccepted)

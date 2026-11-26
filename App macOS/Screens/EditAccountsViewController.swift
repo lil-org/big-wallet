@@ -100,6 +100,7 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
         reconcileStore()
         guard !isRetired else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(storeLoadStateChanged), name: .walletsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(storeLoadStateChanged), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(storeLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
         updatePreviewStatus()
     }

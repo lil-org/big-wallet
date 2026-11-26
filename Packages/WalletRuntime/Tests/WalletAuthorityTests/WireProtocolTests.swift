@@ -340,7 +340,7 @@ final class WireProtocolTests: XCTestCase {
             let request = try XCTUnwrap(SafariRequest(wire: wire), fixture.name)
             XCTAssertEqual(request.id, json["id"] as? Int, fixture.name)
             XCTAssertEqual(request.name, json["name"] as? String, fixture.name)
-            XCTAssertNil(request.manualSwitchContext, fixture.name)
+            XCTAssertNil(request.accountSelectionContext, fixture.name)
             XCTAssertEqual(wire.json as NSDictionary, json as NSDictionary, fixture.name)
             for raw in [
                 try XCTUnwrap(SafariRequest(json: json), fixture.name),
@@ -355,7 +355,7 @@ final class WireProtocolTests: XCTestCase {
                 XCTAssertEqual(request.admissionDeadlineMilliseconds, raw.admissionDeadlineMilliseconds, fixture.name)
                 XCTAssertEqual(request.workflowVersion, raw.workflowVersion, fixture.name)
                 XCTAssertEqual(request.authority, raw.authority, fixture.name)
-                XCTAssertNil(raw.manualSwitchContext, fixture.name)
+                XCTAssertNil(raw.accountSelectionContext, fixture.name)
                 switch (request.body, raw.body) {
                 case (.ethereum(let mapped), .ethereum(let original)):
                     XCTAssertEqual(mapped.method, original.method, fixture.name)

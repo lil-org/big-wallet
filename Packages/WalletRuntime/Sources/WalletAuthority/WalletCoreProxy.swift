@@ -125,14 +125,8 @@ struct WalletHDWallet: Sendable {
     }
 
     init?(storedMnemonic: SecretBytes) {
-        guard let range = try? storedMnemonic.withUnsafeBytes({ SecretUTF8.decodedRange(in: $0) }) else { return nil }
-        if range.lowerBound == 0 {
-            self.init(mnemonic: storedMnemonic, passphrase: "")
-        } else {
-            guard let decoded = try? storedMnemonic.copy(in: range) else { return nil }
-            defer { decoded.invalidate() }
-            self.init(mnemonic: decoded, passphrase: "")
-        }
+        guard let mnemonic = SecretUTF8.decodedBytes(storedMnemonic) else { return nil }
+        self.init(mnemonic: mnemonic, passphrase: "")
     }
 
     func invalidate() { seed.invalidate() }
@@ -315,7 +309,7 @@ struct WalletStoredKey {
         guard storage.type == .mnemonic,
               let mnemonic = decryptMnemonicSecret(password: password) else { return nil }
         defer { mnemonic.invalidate() }
-        return WalletHDWallet(storedMnemonic: mnemonic)
+        return WalletHDWallet(mnemonic: mnemonic, passphrase: "")
     }
 
     func account(index: Int) -> WalletAccount? {
@@ -355,7 +349,7 @@ struct WalletStoredKey {
 
     func decryptMnemonicSecret(password: SecretBytes) -> SecretBytes? {
         guard storage.type == .mnemonic else { return nil }
-        return storage.decrypt(password: password)
+        return storage.decrypt(password: password).flatMap(SecretUTF8.decodedBytes)
     }
 
     var encryptedMaterialDigest: Data? {

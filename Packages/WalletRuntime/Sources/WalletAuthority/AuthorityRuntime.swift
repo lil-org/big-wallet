@@ -18,7 +18,6 @@ struct WalletManagementServices {
     struct Dependencies {
         var makeKeychain: @MainActor () -> Keychain = { Keychain() }
         var makeMetadata: @MainActor () -> WalletsMetadataService = { .live() }
-        var metadataMutations: WalletRepository.MetadataMutations?
         var notifications: WalletStoreChangeNotifications = .live
         var credentialAuthentication: WalletCredentialAuthentication?
 #if os(iOS) || os(visionOS)
@@ -45,9 +44,9 @@ struct WalletManagementServices {
         let keychain = dependencies.makeKeychain()
         let metadata = dependencies.makeMetadata()
         self.metadata = metadata
-        let wallets = WalletsManager(keychain: keychain, reloadMetadata: { metadata.reload() },
+        let wallets = WalletsManager(keychain: keychain,
             walletSourceMutator: composition.store, notifications: dependencies.notifications,
-            metadataMutations: dependencies.metadataMutations ?? metadata.mutations,
+            metadata: metadata,
             authorityID: authorityID, clock: composition.dependencies.monotonicClock)
         self.wallets = wallets
 #if os(iOS) || os(visionOS)
@@ -130,7 +129,13 @@ public final class AuthorityRuntime {
 
     nonisolated public func invalidateNetworkCache() { invalidateCache() }
 
-    public func recordReviewRequest(at date: Date) { Defaults.latestReviewRequestDate = date }
+    public func rename(_ wallet: WalletSnapshot, account: WalletAccount? = nil, to name: String, access: WalletAccessSession) async throws {
+        try await wallets.rename(wallet, account: account, to: name, access: access)
+    }
+
+    @concurrent nonisolated public func recordReviewRequest(at date: Date) async {
+        Defaults.recordReviewRequest(at: date)
+    }
 
 #if os(iOS) || os(visionOS)
     public typealias BackgroundTask = @Sendable (@escaping @Sendable () -> Void) -> (@Sendable () -> Void)?

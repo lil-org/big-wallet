@@ -37,6 +37,7 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
     private var validationTask: Task<Void, Never>?
     private var importTask: Task<Void, Never>?
     private var inputValidationResult = WalletsManager.InputValidationResult.invalid
+    let validationLabel = NSTextField(wrappingLabelWithString: "")
     private var isImporting = false
     private var isRetired = false
     private var passwordPrompt: NSAlert?
@@ -93,11 +94,23 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         cancelButton.title = Strings.cancel
         okButton.title = Strings.ok
         titleTextField.stringValue = Strings.importWallet.replacingOccurrences(of: " ", with: "\n")
+        validationLabel.textColor = .systemRed
+        validationLabel.font = .preferredFont(forTextStyle: .caption1)
+        validationLabel.alignment = .center
+        validationLabel.translatesAutoresizingMaskIntoConstraints = false
+        validationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        view.addSubview(validationLabel)
+        NSLayoutConstraint.activate([
+            validationLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            validationLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            validationLabel.topAnchor.constraint(equalTo: textField.bottomAnchor, constant: 4),
+            validationLabel.bottomAnchor.constraint(lessThanOrEqualTo: cancelButton.topAnchor, constant: -4)
+        ])
     }
 
     @IBAction func actionButtonTapped(_ sender: Any) {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
-        guard !isImporting else { return }
+        guard !isImporting, inputValidationResult.canSubmit else { return }
         if inputValidationResult == .requiresPassword {
             showPasswordAlert()
         } else {
@@ -142,6 +155,9 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
     private func importWith(input: String, password: String?) {
         guard validateManagementActions(), !isImporting else { return }
         isImporting = true
+        Window.clearSecretInput(textField)
+        textField.isEnabled = false
+        textField.stringValue = input
         okButton.isEnabled = false
         let prepareStore = dependencies.prepareStore
         let operation = dependencies.importWallet
@@ -177,8 +193,9 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
 
     private func finishImporting() {
         isImporting = false
+        textField.isEnabled = true
         okButton.title = Strings.tryAgain
-        okButton.isEnabled = inputValidationResult != .invalid
+        okButton.isEnabled = inputValidationResult.canSubmit
         cancelButton.isEnabled = true
     }
     
@@ -201,8 +218,10 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
 extension ImportViewController: NSTextFieldDelegate {
     
     func controlTextDidChange(_ obj: Notification) {
-        guard hasCurrentPresentation, walletAccess.beginAction() else { return }
+        guard !isImporting, hasCurrentPresentation, walletAccess.beginAction() else { return }
         validationTask?.cancel()
+        inputValidationResult = .invalid
+        validationLabel.stringValue = ""
         let input = textField.stringValue
         okButton.title = Strings.ok
         okButton.isEnabled = false
@@ -213,7 +232,8 @@ extension ImportViewController: NSTextFieldDelegate {
             guard let self, !Task.isCancelled, validateManagementActions(), textField.stringValue == input else { return }
             validationTask = nil
             inputValidationResult = result
-            okButton.isEnabled = !isImporting && result != .invalid
+            validationLabel.stringValue = result == .inputTooLarge ? Strings.importInputTooLarge : ""
+            okButton.isEnabled = !isImporting && result.canSubmit
         }
     }
     

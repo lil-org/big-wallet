@@ -36,7 +36,8 @@ test("keystore corpus independently labels stored-reader acceptance beyond user 
     for (const candidate of boundaries) {
         validateCase(candidate);
         const document = JSON.parse(Buffer.from(candidate.inputBase64, "base64"));
-        assert.deepEqual(document.activeAccounts, []);
+        assert.match(document.address, /^0x[0-9a-f]{40}$/i);
+        assert.equal(document.crypto.kdf, "pbkdf2");
         assert.equal(candidate.expected.strictAccepted, true);
     }
     const differences = boundaries.filter(candidate => candidate.expected.accepted === false);

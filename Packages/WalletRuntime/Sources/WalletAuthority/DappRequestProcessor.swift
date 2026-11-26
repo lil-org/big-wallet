@@ -26,7 +26,7 @@ struct BoundApprovalIntent: Sendable {
 struct DappRequestProcessor: DappRequestProcessing {
 
     private let ethereumNetworkResolver: @MainActor @Sendable (Int) -> ApprovalNetworkResolution
-    private let selectionNetworkResolver: @MainActor @Sendable (String?) -> EthereumNetwork?
+    private let selectionNetworkResolver: @Sendable (String?) -> EthereumNetwork?
     private let customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     private let ethereumSigningContent: @Sendable (SafariRequest.Ethereum) -> SigningReviewContent?
     private let solana: SolanaSigner
@@ -35,7 +35,7 @@ struct DappRequestProcessor: DappRequestProcessing {
 
     nonisolated init(
         ethereumNetworkResolver: @escaping @MainActor @Sendable (Int) -> ApprovalNetworkResolution,
-        selectionNetworkResolver: @escaping @MainActor @Sendable (String?) -> EthereumNetwork?,
+        selectionNetworkResolver: @escaping @Sendable (String?) -> EthereumNetwork?,
         customDefinitionResult: @escaping @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult,
         solanaEndpoints: any SolanaEndpointResolving,
         solanaSummaryLabels: SolanaTransactionSummaryFormatter.Labels,
@@ -53,27 +53,32 @@ struct DappRequestProcessor: DappRequestProcessing {
         self.solanaSummaryLabels = solanaSummaryLabels
     }
 
-    func prepare(
+    @concurrent nonisolated func prepare(
         _ binding: ExtensionBridge.RequestBinding,
         catalog: WalletReviewCatalog?
     ) async -> DappRequestPreparation {
+        guard !Task.isCancelled else { return .unavailable }
         let signingContent: SigningReviewContent?
         if case .ethereum(let body) = binding.request.body,
            body.method == .signTypedMessage || body.method == .signPersonalMessage {
-            guard let prepared = await awaitBackgroundOperation({ [ethereumSigningContent] in
-                ethereumSigningContent(body)
-            }) else { return .unavailable }
-            signingContent = prepared
+            signingContent = ethereumSigningContent(body)
         } else {
             signingContent = nil
         }
-        return resolvePreparation(binding, catalog: catalog, ethereumSigningContent: signingContent)
+        let network = initialSelectionNetwork(for: binding.request)
+        return await resolvePreparation(binding, catalog: catalog, ethereumSigningContent: signingContent, selectionNetwork: network)
+    }
+
+    nonisolated func initialSelectionNetwork(for request: SafariRequest) -> EthereumNetwork? {
+        guard request.authorizedAccount == nil, let context = request.accountSelectionContext else { return nil }
+        return selectionNetworkResolver(context.ethereumChainId)
     }
 
     func resolvePreparation(
         _ binding: ExtensionBridge.RequestBinding,
         catalog: WalletReviewCatalog?,
-        ethereumSigningContent: SigningReviewContent?
+        ethereumSigningContent: SigningReviewContent?,
+        selectionNetwork: EthereumNetwork?
     ) -> DappRequestPreparation {
         guard !Task.isCancelled else { return .unavailable }
         let request = binding.request
@@ -85,6 +90,7 @@ struct DappRequestProcessor: DappRequestProcessing {
                 body: body,
                 signingContent: ethereumSigningContent,
                 catalog: catalog,
+                selectionNetwork: selectionNetwork,
                 networkResolver: ethereumNetworkResolver,
                 customDefinitionResult: customDefinitionResult
             )
@@ -97,29 +103,21 @@ struct DappRequestProcessor: DappRequestProcessing {
                 endpoints: solanaEndpoints, labels: solanaSummaryLabels
             )
         case .unknown:
-            guard let context = request.manualSwitchContext else { return .unavailable }
+            guard let context = request.accountSelectionContext else { return .unavailable }
             if let catalog {
                 preparation = Self.prepareSwitchAccount(
                     context: context,
                     catalog: catalog,
-                    networkResolver: selectionNetworkResolver
+                    network: selectionNetwork
                 )
             } else {
                 preparation = .needsCatalog
             }
         }
-        return bind(preparation, to: binding, ethereumSigningContent: ethereumSigningContent)
-    }
-
-    private func bind(
-        _ preparation: UnboundDappRequestPreparation,
-        to binding: ExtensionBridge.RequestBinding,
-        ethereumSigningContent: SigningReviewContent?
-    ) -> DappRequestPreparation {
         switch preparation {
         case .needsCatalog:
             return .needsCatalog { catalog in
-                resolvePreparation(binding, catalog: catalog, ethereumSigningContent: ethereumSigningContent)
+                resolvePreparation(binding, catalog: catalog, ethereumSigningContent: ethereumSigningContent, selectionNetwork: selectionNetwork)
             }
         case .unavailable:
             return .unavailable
@@ -137,9 +135,7 @@ struct DappRequestProcessor: DappRequestProcessing {
         guard permit.consumeExecution() else { return .rollback }
         switch permit.approval.kind {
         case .accountSelection:
-            return ApprovedCompletion.accountSelection(permit: permit, fallbackNetwork: {
-                selectionNetworkResolver("0x1")
-            }).map(ApprovedExecutionResult.completed) ?? .rollback
+            return ApprovedCompletion.accountSelection(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
         case .signing(_, let payload):
             guard permit.isExecuting,
                   payload.coin.correspondingInpageProvider == permit.request.provider,
@@ -185,15 +181,14 @@ struct DappRequestProcessor: DappRequestProcessing {
     }
 
     private static func prepareSwitchAccount(
-        context: SafariRequest.ManualSwitchContext,
+        context: SafariRequest.AccountSelectionContext,
         catalog: WalletReviewCatalog,
-        networkResolver: @MainActor (String?) -> EthereumNetwork?
+        network: EthereumNetwork?
     ) -> UnboundDappRequestPreparation {
         let initiallyConnectedProviders = context.initiallyConnectedProviders
         let preselectedAccounts = initiallyConnectedProviders.isEmpty
             ? catalog.suggestedAccounts()
             : context.connectedAccounts.compactMap { catalog.specificAccount(descriptor: $0) }
-        let network = networkResolver(context.ethereumChainId)
         let action = SelectAccountAction(
             coinType: nil,
             selectedAccounts: Set(preselectedAccounts),
@@ -206,8 +201,7 @@ struct DappRequestProcessor: DappRequestProcessing {
     nonisolated static func accountSelectionResponse(
         request: SafariRequest,
         action: SelectAccountAction,
-        selection: ResolvedDappApproval.Selection,
-        fallbackNetwork: () -> EthereumNetwork?
+        selection: ResolvedDappApproval.Selection
     ) -> ResponseToExtension {
         let accounts = selection.accounts
         let network = selection.network
@@ -215,9 +209,8 @@ struct DappRequestProcessor: DappRequestProcessing {
 
         switch request.body {
         case .unknown:
-            let resolvedChain = network ?? fallbackNetwork()
             var updates = accounts.compactMap {
-                selectedAccountUpdate(for: $0.account, chain: resolvedChain)
+                selectedAccountUpdate(for: $0.account, chain: network)
             }
             guard updates.count == accounts.count else {
                 return response(to: request, error: .internalError)

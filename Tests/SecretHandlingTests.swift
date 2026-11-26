@@ -13,7 +13,7 @@ import UIKit
 @MainActor
 final class SecretHandlingTests: XCTestCase {
     func testInvalidationRejectsLateSecretResultsAndCallbacks() async {
-        let session = SecretPresentationSession(validateExport: { _ in true })
+        let session = SecretPresentationSession(validateExport: { _, _ in true })
         let token = session.begin()
         XCTAssertTrue(session.store(WalletExportedSecret(text: "secret"), for: token))
         let copyValue = { await session.textForTesting(for: token) }
@@ -31,7 +31,7 @@ final class SecretHandlingTests: XCTestCase {
     }
 
     func testNewPresentationClearsOldSecretAndRejectsOldTokens() async {
-        let session = SecretPresentationSession(validateExport: { _ in true })
+        let session = SecretPresentationSession(validateExport: { _, _ in true })
         let first = session.begin()
         XCTAssertTrue(session.store(WalletExportedSecret(text: "first secret"), for: first))
 
@@ -45,6 +45,42 @@ final class SecretHandlingTests: XCTestCase {
         XCTAssertFalse(session.store(WalletExportedSecret(text: "late first secret"), for: first))
         XCTAssertTrue(session.store(WalletExportedSecret(text: "second secret"), for: second))
         await session.assertText("second secret", for: second)
+    }
+
+    func testSourceChangeRetriesAnUnreadableValidationBeforeDiscardingSecret() async {
+        var pending: CheckedContinuation<Void, Never>?
+        var attempts = 0
+        let session = SecretPresentationSession(validateExport: { _, _ in
+            attempts += 1
+            if attempts == 1 {
+                await withCheckedContinuation { pending = $0 }
+                throw WalletCredentialError.invalidPasswordData
+            }
+            return true
+        })
+        let token = session.begin()
+        let secret = WalletExportedSecret(text: "secret")
+        XCTAssertTrue(session.store(secret, for: token))
+        let validated = expectation(description: "Current source is validated")
+        session.validate(token) { outcome in
+            guard case .valid(let current) = outcome else {
+                XCTFail("Reported an obsolete read failure")
+                validated.fulfill()
+                return
+            }
+            XCTAssertTrue(current === secret)
+            validated.fulfill()
+        }
+        defer { pending?.resume(); session.invalidate() }
+        guard await expectEventually({ pending != nil }) else { return }
+
+        session.sourceDidChange { _, _ in XCTFail("Replaced the pending validation completion") }
+        pending?.resume()
+        pending = nil
+
+        await fulfillment(of: [validated], timeout: 2)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertTrue(secret.withText { XCTAssertEqual($0, "secret") })
     }
 
     func testClipboardUsesLocalOnlyOptionsAndExpiresAfterThirtySeconds() {
@@ -281,7 +317,7 @@ final class SecretHandlingTests: XCTestCase {
 
     func testPresentationInvalidationDoesNotCancelClipboardExpiration() async {
         let fixture = ClipboardFixture()
-        let session = SecretPresentationSession(validateExport: { _ in true })
+        let session = SecretPresentationSession(validateExport: { _, _ in true })
         let token = session.begin()
         session.store(WalletExportedSecret(text: "secret"), for: token)
         let value = await session.textForTesting(for: token)
@@ -600,9 +636,9 @@ private final class ClipboardPasteboard {
 extension SecretPresentationSession {
     func textForTesting(for token: Token) async -> String? {
         await withCheckedContinuation { continuation in
-            validate(token) { secret in
+            validate(token) { outcome in
                 var text: String?
-                secret?.withText { text = $0 }
+                if case .valid(let secret) = outcome { secret.withText { text = $0 } }
                 continuation.resume(returning: text)
             }
         }

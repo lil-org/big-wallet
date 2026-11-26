@@ -13,10 +13,11 @@ final class SecretAlertPresentation {
     private let pasteboardChangeCount: () -> Int
     private let copy: (String) -> Void
     private(set) var alert: UIAlertController?
+    private var onReadFailure: ((_ copying: Bool) -> Void)?
 
     init(
         validateSource: @escaping () -> Bool,
-        validateExport: @escaping @MainActor (WalletExportedSecret) async -> Bool,
+        validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool,
         beginCopy: @escaping () -> Bool = { true },
         pasteboardChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
         copy: @escaping (String) -> Void = { SecretClipboard.shared.copy($0) }
@@ -43,12 +44,16 @@ final class SecretAlertPresentation {
         return session.isCurrent(token)
     }
 
-    func show(_ secret: WalletExportedSecret, title: String, token: Token, from presenter: UIViewController, completion: (() -> Void)? = nil) {
+    func show(_ secret: WalletExportedSecret, title: String, token: Token, onReadFailure: ((_ copying: Bool) -> Void)? = nil,
+              from presenter: UIViewController, completion: (() -> Void)? = nil) {
         guard validate(token) else { secret.invalidate(); return }
         guard session.store(secret, for: token) else { return }
-        session.validate(token) { [weak self, weak presenter] export in
-            guard let self else { return }
-            guard let presenter, let export, validate(token) else { invalidate(ifCurrent: token); return }
+        self.onReadFailure = { [weak presenter] copying in
+            if presenter != nil { onReadFailure?(copying) }
+        }
+        session.validate(token) { [weak self, weak presenter] outcome in
+            guard let self, let export = handleValidation(outcome, for: token) else { return }
+            guard let presenter, validate(token) else { invalidate(ifCurrent: token); return }
             present(export, title: title, token: token, from: presenter, completion: completion)
         }
     }
@@ -78,18 +83,46 @@ final class SecretAlertPresentation {
         let changeCount = pasteboardChangeCount()
         guard beginCopy() else { invalidate(ifCurrent: token); return }
         alert?.message = nil
-        session.validate(token) { [weak self] export in
-            guard let self else { return }
+        session.validate(token, forCopy: true) { [weak self] outcome in
+            guard let self, let export = handleValidation(outcome, for: token, copying: true) else { return }
             defer { invalidate(ifCurrent: token) }
-            guard let export, validate(token) else { return }
+            guard validate(token) else { return }
             export.withText { text in
                 if pasteboardChangeCount() == changeCount { copy(text) }
             }
         }
     }
 
+    private func handleValidation(_ outcome: SecretPresentationSession.ValidationOutcome, for token: Token,
+                                  copying: Bool = false) -> WalletExportedSecret? {
+        switch outcome {
+        case .valid(let secret): return secret
+        case .stale: invalidate(ifCurrent: token)
+        case .unreadable: reportReadFailure(for: token, copying: copying)
+        }
+        return nil
+    }
+
+    private func reportReadFailure(for token: Token, copying: Bool) {
+        let report = { @MainActor [weak self] in
+            guard let self, session.isCurrent(token) else { return }
+            let notify = validate(token) ? onReadFailure : nil
+            invalidate(ifCurrent: token)
+            notify?(copying)
+        }
+        if let previous = alert {
+            alert = nil
+            previous.message = nil
+            previous.viewIfLoaded?.isHidden = true
+            previous.dismissAfterCurrentTransition(animated: false, completion: report)
+        } else {
+            report()
+        }
+    }
+
     func invalidate(ifCurrent token: Token? = nil) {
         if let token, !session.isCurrent(token) { return }
+        onReadFailure = nil
         session.invalidate()
         let previous = alert
         alert = nil
@@ -100,9 +133,9 @@ final class SecretAlertPresentation {
 
     func sourceDidChange() {
         alert?.message = nil
-        session.sourceDidChange { [weak self] token, export in
-            guard let self else { return }
-            guard let export, validate(token), let alert,
+        session.sourceDidChange { [weak self] token, outcome in
+            guard let self, let export = handleValidation(outcome, for: token) else { return }
+            guard validate(token), let alert,
                   export.withText({ alert.message = $0 }) else { invalidate(ifCurrent: token); return }
         }
     }

@@ -134,6 +134,12 @@ final class SecretBytes: Sendable {
 }
 
 enum SecretUTF8 {
+    static func decodedBytes(_ secret: SecretBytes) -> SecretBytes? {
+        guard let range = try? secret.withUnsafeBytes({ decodedRange(in: $0) }) else { return nil }
+        if range.lowerBound == 0 { return secret }
+        return try? secret.copy(in: range)
+    }
+
     static func decodedRange(in bytes: UnsafeRawBufferPointer) -> Range<Int>? {
         var decoder = UTF8()
         var iterator = bytes.makeIterator()

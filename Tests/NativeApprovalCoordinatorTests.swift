@@ -902,7 +902,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     }
 
 
-    func testTransactionApprovalDescriptionPreservesMainSummary() async throws {
+    func testTransactionApprovalDescriptionShowsFullRecipient() async throws {
         let destination = "0x1234567890abcdef1234567890abcdef12345678"
         let chain = try XCTUnwrap(AuthorityTestNetworks.ethereum)
         let transaction = WalletDomain.Transaction(
@@ -918,10 +918,9 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             price: nil
         )
 
-        XCTAssertTrue(description.hasPrefix("🌐 \(chain.name)\n\n1 ETH"))
+        XCTAssertTrue(description.hasPrefix("🌐 \(chain.name)\n\n\(Strings.to): \(destination)\n\n1 ETH"))
         XCTAssertTrue(description.contains("\(Strings.fee):"))
         XCTAssertTrue(description.contains("\(Strings.gasPrice):"))
-        XCTAssertFalse(description.contains(destination))
     }
 
 
@@ -941,7 +940,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         )
 
         XCTAssertTrue(description.contains("\(Strings.data): 0x6000"))
-        XCTAssertEqual(description.components(separatedBy: "\n\n").count, 5)
+        XCTAssertTrue(description.contains("\(Strings.to): \(Strings.contractCreation)"))
     }
 
 

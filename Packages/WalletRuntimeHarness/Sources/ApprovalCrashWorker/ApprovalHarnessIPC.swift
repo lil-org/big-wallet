@@ -35,8 +35,8 @@ indirect enum HarnessValue: Codable, Sendable {
         }
     }
 
-    static func convert(_ value: Any) throws -> Self {
-        try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed))
+    static func convert(_ value: [String: Any]) throws -> Self {
+        try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: value))
     }
 
     var foundation: Any {

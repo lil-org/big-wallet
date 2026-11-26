@@ -1375,6 +1375,34 @@ test("popup consent comes from the driver's click and the displayed account sele
     } finally { session.browser.close(); }
 });
 
+test("popup approval explicitly selects an account after the review is replaced", async () => {
+    let state;
+    const {session, request, popup} = await popupSession({transformState: initial => {
+        state = {...initial, review: {...initial.review, accountPageCount: 2}};
+        return state;
+    }});
+    try {
+        state.review.reviewToken = "00000000-0000-0000-0000-000000000102";
+        const account = {...state.review.accounts[0], address: "0x" + "2".repeat(40)};
+        state.review.accounts = [account];
+        state.review.selectedAccounts = [{walletId: account.walletId, coin: account.coin,
+            address: account.address, derivationPath: account.derivationPath}];
+        const page = popup.harness.get("accounts-next").click();
+        await session.pumpUntil(() => session.browser.popupPresentation().accounts === null);
+        await page;
+        assert.equal(popup.harness.get("button-approve").disabled, true);
+        assert.equal(session.oracle.approvals.size, 0);
+
+        assert.equal(await session.decide({}, "approve", request), true);
+        const approval = [...session.oracle.approvals.values()][0];
+        assert.deepEqual(approval.grantAccounts, {ethereum: account.address});
+        const submitted = popup.harness.nativeMessages.find(message => message.subject === "approveRequest");
+        assert.equal(submitted.reviewToken, state.review.reviewToken);
+        assert.deepEqual(submitted.payload.selectedAccounts, state.review.selectedAccounts);
+        session.browser.check();
+    } finally { session.browser.close(); }
+});
+
 test("a failed popup approval retries its visible action without granting consent or waiting for a dropped reply", async () => {
     const {session, request, popup} = await popupSession({approve: async () => { throw new Error("Native process restarted"); }});
     try {

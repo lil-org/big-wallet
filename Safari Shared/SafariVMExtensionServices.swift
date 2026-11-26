@@ -32,7 +32,7 @@ struct SafariVMExtensionServices {
             authorizeRequest: environment.routing.authorize)
         var dependencies = PopupAuthorityRuntime.Dependencies()
         dependencies.makeVault = { _, _ in environment.vault() }
-        dependencies.makeMetadata = environment.metadata
+        dependencies.makeMetadata = { environment.metadata() }
         let authority = PopupAuthorityRuntime(composition: environment.composition,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled,
             broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: rpc), solana: solana),

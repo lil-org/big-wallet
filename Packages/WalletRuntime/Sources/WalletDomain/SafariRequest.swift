@@ -15,7 +15,15 @@ public struct SafariRequest: Sendable {
     public let workflowVersion: Int
     public var authority: RequestAuthorityVersion?
     public var authorizedAccount: WalletAccountDescriptor?
-    public var manualSwitchContext: ManualSwitchContext?
+    public var accountSelectionContext: AccountSelectionContext?
+
+    package var usesAccountSelectionContext: Bool {
+        switch body {
+        case .unknown: true
+        case .ethereum(let body): body.method == .requestAccounts
+        case .solana: false
+        }
+    }
 
     public var admissionDeadline: Date {
         Date(timeIntervalSince1970: TimeInterval(admissionDeadlineMilliseconds) / 1_000)

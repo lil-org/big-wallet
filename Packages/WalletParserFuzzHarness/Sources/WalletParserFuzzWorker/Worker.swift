@@ -128,7 +128,7 @@ private enum Worker {
 
     static func checkKeystoreRoundTrip(_ key: WalletStoredKey, invariant: String) throws {
         guard let serialized = key.exportJSON(),
-              let restored = WalletStoredKey.importJSON(json: serialized, requireCompleteAccounts: true),
+              let restored = WalletStoredKey.importJSON(json: serialized, requireCompleteAccounts: key.isMnemonic || key.accountCount > 0),
               restored.accountCount == key.accountCount,
               restored.isMnemonic == key.isMnemonic,
               restored.exportJSON() == serialized else {
@@ -187,9 +187,7 @@ private enum Worker {
         let signer = SolanaSigner()
         let publicKey = WalletEncoding.base58Encode(data: signerKey)
         let message = WalletEncoding.base58Encode(data: data)
-        guard case .success = signer.preparedTransactionMessageForSigning(message: message, publicKey: publicKey) else {
-            throw InvariantFailure(code: "solanaSigningPreparation")
-        }
+        let signing = signer.preparedTransactionMessageForSigning(message: message, publicKey: publicKey)
         var transaction = Data.encodeLength(parsed.requiredSignaturesCount)
         transaction.append(Data(repeating: 1, count: parsed.requiredSignaturesCount * 64))
         transaction.append(data)
@@ -197,12 +195,16 @@ private enum Worker {
             serializedTransaction: WalletEncoding.base58Encode(data: transaction), publicKey: publicKey
         )
         if transaction.count <= Solana.maxWirePayloadLength {
+            guard case .success(let signedMessage) = signing, signedMessage.messageData == data else {
+                throw InvariantFailure(code: "solanaSigningPreparation")
+            }
             guard case .success(let result) = prepared,
                   result.preparedMessage.messageData == data else {
                 throw InvariantFailure(code: "solanaSerializedPreparation")
             }
-        } else if case .success = prepared {
-            throw InvariantFailure(code: "solanaSerializedSizeLimit")
+        } else {
+            guard case .failure(.invalidMessage) = signing else { throw InvariantFailure(code: "solanaSigningSizeLimit") }
+            guard case .failure(.invalidMessage) = prepared else { throw InvariantFailure(code: "solanaSerializedSizeLimit") }
         }
         return ["accepted": true, "summary": summary]
     }

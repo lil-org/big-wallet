@@ -56,6 +56,7 @@
     <div id="section-transaction" class="section hidden">
         <div id="tx-account" class="account-row"></div>
         <div class="info-row"><span id="tx-network-label" data-string="network" class="info-label">Network</span><span id="tx-network" class="info-value inspectable-value" role="region" tabindex="0" aria-labelledby="tx-network-label"></span></div>
+        <div class="info-row"><span id="tx-destination-label" data-string="to" class="info-label">To</span><span id="tx-destination" class="info-value inspectable-value" dir="auto" role="region" tabindex="0" aria-labelledby="tx-destination-label"></span></div>
         <div id="tx-balance-row" class="info-row hidden"><span data-string="balance" class="info-label">Balance</span><span id="tx-balance" class="info-value"></span></div>
         <div id="tx-value-row" class="info-row hidden"><span id="tx-value" class="info-value strong"></span></div>
         <div id="tx-fee-lines" class="fee-lines"></div>
@@ -69,10 +70,10 @@
             <input type="range" id="tx-slider" min="0" max="200" step="1">
             <span class="slider-emoji" aria-hidden="true">🐇</span>
         </div>
-        <details id="tx-data-details" class="details hidden">
-            <summary data-string="data">Data</summary>
-            <pre id="tx-data" class="message-meta"></pre>
-        </details>
+        <div id="tx-data-row" class="hidden">
+            <span id="tx-data-label" data-string="data" class="info-label">Data</span>
+            <pre id="tx-data" class="message-meta" role="region" tabindex="0" aria-labelledby="tx-data-label"></pre>
+        </div>
         <details id="tx-editor" class="details hidden">
             <summary id="tx-editor-summary" data-string="advanced">Advanced</summary>
             <div class="editor">

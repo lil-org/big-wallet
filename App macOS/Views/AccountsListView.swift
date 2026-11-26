@@ -9,6 +9,7 @@ final class AccountsListView: NSView {
     @IBOutlet weak var primaryButton: NSButton!
     @IBOutlet weak var bottomButtonsStackView: NSStackView!
     @IBOutlet weak var accountsListBottomConstraint: NSLayoutConstraint!
+    @IBOutlet private var accountsListTopConstraint: NSLayoutConstraint!
     @IBOutlet weak var titleLabelTopConstraint: NSLayoutConstraint!
     @IBOutlet weak var websiteNameStackView: NSStackView!
     @IBOutlet weak var websiteNameLabel: NSTextField!
@@ -21,12 +22,9 @@ final class AccountsListView: NSView {
     private var loadStatusLabel: NSTextField?
     private var loadSpinner: NSProgressIndicator?
     private var retryLoad: (() -> Void)?
-    private var loadStatusTopConstraint: NSLayoutConstraint?
-    private var loadStatusHeightConstraint: NSLayoutConstraint?
-    private var originalListTop: CGFloat = 0
-    private var originalListHeight: CGFloat = 0
+    private var loadStatusBottomConstraint: NSLayoutConstraint?
 
-    func updateLoadState(_ manager: WalletsManager, retry: @escaping () -> Void) {
+    func updateLoadState(_ manager: WalletsManager, isLoading: Bool, offersRecovery: Bool = false, retry: @escaping () -> Void) {
         if loadStatusView == nil {
             let spinner = NSProgressIndicator()
             spinner.style = .spinning
@@ -34,6 +32,8 @@ final class AccountsListView: NSView {
             let label = NSTextField(wrappingLabelWithString: "")
             label.alignment = .center
             label.textColor = .secondaryLabelColor
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
             let button = NSButton(title: Strings.tryAgain, target: self, action: #selector(retryWalletLoad))
             button.bezelStyle = .rounded
             button.setAccessibilityIdentifier("wallet-load-retry")
@@ -47,19 +47,11 @@ final class AccountsListView: NSView {
             status.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
             addSubview(status)
             if let scroll = tableView.enclosingScrollView {
-                loadStatusTopConstraint = constraints.first {
-                    ($0.firstItem as? NSView) === scroll && $0.firstAttribute == .top
-                }
-                loadStatusHeightConstraint = scroll.constraints.first {
-                    $0.firstAttribute == .height && $0.secondItem == nil
-                }
-                originalListTop = loadStatusTopConstraint?.constant ?? 0
-                originalListHeight = loadStatusHeightConstraint?.constant ?? 280
+                loadStatusBottomConstraint = status.bottomAnchor.constraint(equalTo: scroll.topAnchor)
                 NSLayoutConstraint.activate([
-                    status.bottomAnchor.constraint(equalTo: scroll.topAnchor),
+                    status.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: accountsListTopConstraint.constant),
                     status.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
                     status.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-                    status.heightAnchor.constraint(equalToConstant: 64),
                 ])
             }
             loadStatusView = status
@@ -74,15 +66,21 @@ final class AccountsListView: NSView {
         case .idle, .loading, .ready: failed = false
         }
         let hidden = manager.isStoreReady
+        let canRetry = failed && !isLoading
         loadStatusView?.isHidden = hidden
-        loadStatusLabel?.stringValue = failed ? Strings.failedToLoad : Strings.loading
+        loadStatusLabel?.stringValue = offersRecovery ? Strings.walletRecoveryAvailable : (canRetry ? Strings.failedToLoad : Strings.loading)
         loadRetryButton?.isHidden = !failed
-        loadRetryButton?.isEnabled = failed
-        loadSpinner?.isHidden = failed || hidden
-        if failed || hidden { loadSpinner?.stopAnimation(nil) }
+        loadRetryButton?.isEnabled = canRetry
+        loadSpinner?.isHidden = canRetry || hidden
+        if canRetry || hidden { loadSpinner?.stopAnimation(nil) }
         else { loadSpinner?.startAnimation(nil) }
-        loadStatusTopConstraint?.constant = originalListTop + (hidden ? 0 : 64)
-        loadStatusHeightConstraint?.constant = originalListHeight - (hidden ? 0 : 64)
+        if hidden {
+            loadStatusBottomConstraint?.isActive = false
+            accountsListTopConstraint.isActive = true
+        } else {
+            accountsListTopConstraint.isActive = false
+            loadStatusBottomConstraint?.isActive = true
+        }
     }
 
     @objc private func retryWalletLoad() { retryLoad?() }

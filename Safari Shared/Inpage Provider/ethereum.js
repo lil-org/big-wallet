@@ -26,6 +26,7 @@ import Utils from "./utils";
 import BigWalletBridgeWire from "../Resources/bridge_wire";
 
 const objectKeysNormally = Object.keys;
+const isFiniteNumber = Number.isFinite;
 const stringStartsWithNormally = String.prototype.startsWith;
 const stringToLowerCaseNormally = String.prototype.toLowerCase;
 const bigIntegerNormally = BigInt;
@@ -43,6 +44,10 @@ function stateFor(provider) {
 
 function invalidParameters() {
     return new ProviderRpcError(-32602, invalidParametersMessage);
+}
+
+function invalidRequest() {
+    return new ProviderRpcError(-32600, "Invalid request");
 }
 
 function providerStateError() {
@@ -171,31 +176,27 @@ function settleError(state, record, error) {
     return state.runtime.reject(record, normalized);
 }
 
-function normalizeRequestPayload(payload) {
+function normalizeRequestPayload(payload, versionedBatchRequest) {
     if (!payload || typeof payload !== "object") {
-        throw new ProviderRpcError(-32600, "Invalid request");
+        throw invalidRequest();
     }
-    const method = payload.method;
+    let method;
+    try { method = payload.method; } catch { throw invalidRequest(); }
     if (typeof method !== "string" || method.length === 0) {
-        throw new ProviderRpcError(-32600, "Invalid request");
-    }
-    if (method === "eth_sign") {
-        throw new ProviderRpcError(4200, "Big Wallet does not support eth_sign");
+        throw invalidRequest();
     }
     const normalized = createObjectNormally(null);
     normalized.method = method;
-    const params = payload.params;
-    if (typeof params !== "undefined") {
-        try {
+    if (method === "eth_sign" && !versionedBatchRequest) { return normalized; }
+    try {
+        const params = payload.params;
+        if (typeof params !== "undefined") {
             normalized.params = outboundDataSnapshot(params);
-        } catch {
-            throw invalidParameters();
         }
+    } catch {
+        throw invalidParameters();
     }
-    return {
-        originalId: payload.id,
-        payload: normalized,
-    };
+    return normalized;
 }
 
 function operationMetadata(wrapResult) {
@@ -208,47 +209,26 @@ function operationMetadata(wrapResult) {
     };
 }
 
-function providerForOperation(provider) {
-    const state = stateFor(provider);
-    if (!state || state.runtime.phase === "retired") {
+function requireCurrentProvider(provider, state) {
+    if (!state || state !== stateFor(provider) || state.runtime.phase === "retired") {
         throw providerReplacementError();
     }
     if (!transportIsCurrent(state)) {
         retire(provider, providerReplacementError());
         throw providerReplacementError();
     }
-    return state;
 }
 
-function registerOperation(provider, payload, wrapResult) {
-    let normalized;
-    let state;
-    let expectedAddress;
-    try {
-        state = providerForOperation(provider);
-        expectedAddress = state.address || null;
-        normalized = normalizeRequestPayload(payload);
-    } catch (error) {
-        return Promise.reject(error);
+function registerOperation(provider, state, payload, {originalId, expectedAddress, wrapResult}) {
+    requireCurrentProvider(provider, state);
+    if (payload.method === "eth_sign") {
+        throw new ProviderRpcError(4200, "Big Wallet does not support eth_sign");
     }
-    if (state !== stateFor(provider) || state.runtime.phase === "retired") {
-        return Promise.reject(providerReplacementError());
-    }
-    if (!transportIsCurrent(state)) {
-        const error = providerReplacementError();
-        retire(provider, error);
-        return Promise.reject(error);
-    }
-    let record;
-    try {
-        record = state.runtime.register({
-            metadata: operationMetadata(wrapResult),
-            originalId: normalized.originalId,
-            payload: normalized.payload,
-        });
-    } catch (error) {
-        return Promise.reject(error);
-    }
+    const record = state.runtime.register({
+        metadata: operationMetadata(wrapResult),
+        originalId,
+        payload,
+    });
     record.metadata.expectedAddress = expectedAddress;
     if (state.runtime.phase === "ready") {
         try {
@@ -257,9 +237,76 @@ function registerOperation(provider, payload, wrapResult) {
             state.runtime.reject(record, error);
         }
     } else if (!state.runtime.enqueue(record)) {
-        state.runtime.reject(record, providerReplacementError());
+        state.runtime.reject(record, normalizeEthereumProviderError(BigWalletBridgeWire.rpcAdmissionError("busy")));
     }
-    return record.promise;
+    return record;
+}
+
+function requestOperation(provider, payload, wrapResult = false) {
+    try {
+        const state = stateFor(provider);
+        const expectedAddress = state?.address || null;
+        const originalId = payload?.id;
+        requireCurrentProvider(provider, state);
+        const normalized = normalizeRequestPayload(payload, false);
+        return registerOperation(provider, state, normalized, {originalId, expectedAddress, wrapResult}).promise;
+    } catch (error) {
+        return Promise.reject(error);
+    }
+}
+
+function batchOperation(provider, payload, index) {
+    let id = null;
+    let pending;
+    let notification = false;
+    try {
+        const state = stateFor(provider);
+        const expectedAddress = state?.address || null;
+        let request;
+        let originalId;
+        let versionedBatchRequest;
+        try {
+            request = payload[index];
+            originalId = request?.id;
+            if (originalId !== undefined && originalId !== null &&
+                typeof originalId !== "string" && !isFiniteNumber(originalId)) {
+                throw invalidRequest();
+            }
+            id = originalId ?? null;
+            versionedBatchRequest = request !== null && typeof request === "object" && "jsonrpc" in request;
+            if (versionedBatchRequest && request.jsonrpc !== "2.0") { throw invalidRequest(); }
+        } catch {
+            throw invalidRequest();
+        }
+        if (!versionedBatchRequest || originalId !== undefined) { requireCurrentProvider(provider, state); }
+        const normalized = normalizeRequestPayload(request, versionedBatchRequest);
+        if (versionedBatchRequest) {
+            if (isArrayNormally(request) || normalized.params === null ||
+                (normalized.params !== undefined && typeof normalized.params !== "object")) {
+                throw invalidRequest();
+            }
+            notification = originalId === undefined;
+        }
+        const record = registerOperation(provider, state, normalized, {
+            originalId, expectedAddress, wrapResult: true,
+        });
+        if (originalId === undefined) { id = record.wireId; }
+        pending = record.promise;
+    } catch (error) {
+        pending = Promise.reject(error);
+    }
+    if (notification) { return pending.then(() => undefined, () => undefined); }
+    return pending.catch(error => {
+        const code = error != null && hasOwnProperty(error, "code") ? error.code : undefined;
+        const message = error != null && hasOwnProperty(error, "message") ? error.message : undefined;
+        const data = error != null && hasOwnProperty(error, "data") ? error.data : undefined;
+        const failure = {
+            code: BigWalletBridgeWire.isMessage("ErrorCode", code) ? code : -32603,
+            message: typeof message === "string" ? message : "Big Wallet request failed",
+        };
+        if (data !== undefined) { failure.data = data; }
+        return {jsonrpc: "2.0", id, error: failure};
+    });
 }
 
 function paramsFor(record) {
@@ -761,7 +808,7 @@ class BigWalletEthereum {
     get selectedAddress() { return stateFor(this)?.address || null; }
 
     request(payload) {
-        return registerOperation(this, payload, false);
+        return requestOperation(this, payload);
     }
 
     send(payload, callback) {
@@ -772,26 +819,32 @@ class BigWalletEthereum {
             this.sendAsync(requestPayload, callback);
             return;
         }
-        return registerOperation(this, requestPayload, false);
+        return requestOperation(this, requestPayload);
     }
 
     sendAsync(payload, callback) {
         const requests = [];
-        if (isArrayNormally(payload)) {
-            for (let index = 0; index < payload.length; index += 1) {
-                requests[requests.length] = registerOperation(
-                    this,
-                    payload[index],
-                    true
-                );
+        const isBatch = isArrayNormally(payload);
+        if (isBatch) {
+            const count = payload.length;
+            for (let index = 0; index < count; index += 1) {
+                requests[index] = batchOperation(this, payload, index);
             }
         } else {
-            requests[0] = registerOperation(this, payload, true);
+            requests[0] = requestOperation(this, payload, true);
         }
         Promise.all(requests).then(
-            results => callback(null, isArrayNormally(payload)
-                ? results
-                : results[0]),
+            results => {
+                if (!isBatch) { return callback(null, results[0]); }
+                if (results.length === 0) {
+                    return callback(null, {jsonrpc: "2.0", id: null, error: {code: -32600, message: "Invalid request"}});
+                }
+                const replies = [];
+                for (let index = 0; index < results.length; index += 1) {
+                    if (results[index] !== undefined) { replies[replies.length] = results[index]; }
+                }
+                callback(null, replies.length ? replies : undefined);
+            },
             error => callback(error, null)
         );
     }

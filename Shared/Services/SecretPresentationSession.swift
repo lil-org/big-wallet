@@ -3,19 +3,34 @@ import WalletAuthority
 import WalletNetworking
 import Foundation
 
+func isUnreadableWalletBackup(_ error: Error) -> Bool {
+    switch error {
+    case WalletCredentialError.failedToRead, WalletCredentialError.invalidPasswordData, WalletsManager.Error.unreadableBackup:
+        true
+    default:
+        false
+    }
+}
+
 @MainActor
 final class SecretPresentationSession {
     struct Token: Equatable, Sendable {
         fileprivate let identifier = UUID()
     }
 
+    enum ValidationOutcome {
+        case valid(WalletExportedSecret)
+        case stale
+        case unreadable
+    }
+
     private var token: Token?
     private var secret: WalletExportedSecret?
-    private let validateExport: @MainActor (WalletExportedSecret) async -> Bool
+    private let validateExport: @MainActor (WalletExportedSecret, Bool) async throws -> Bool
     private var validationTask: Task<Void, Never>?
     private var sourceRevision: UInt64 = 0
 
-    init(validateExport: @escaping @MainActor (WalletExportedSecret) async -> Bool) {
+    init(validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool) {
         self.validateExport = validateExport
     }
 
@@ -41,22 +56,33 @@ final class SecretPresentationSession {
         return true
     }
 
-    func validate(_ token: Token, then completion: @escaping @MainActor (WalletExportedSecret?) -> Void) {
-        guard isCurrent(token), let secret else { completion(nil); return }
+    func validate(_ token: Token, forCopy: Bool = false,
+                  then completion: @escaping @MainActor (ValidationOutcome) -> Void) {
+        guard isCurrent(token), let secret else { completion(.stale); return }
         validationTask?.cancel()
         validationTask = Task { [weak self, validateExport] in
             while !Task.isCancelled, let revision = self?.sourceRevision {
-                let valid = await validateExport(secret)
+                let outcome: ValidationOutcome
+                do {
+                    let valid = try await validateExport(secret, forCopy)
+                    outcome = valid ? .valid(secret) : .stale
+                } catch {
+                    outcome = isUnreadableWalletBackup(error) ? .unreadable : .stale
+                }
                 guard !Task.isCancelled, let self, isCurrent(token), self.secret === secret else { return }
                 guard revision == sourceRevision else { continue }
                 validationTask = nil
-                completion(valid ? secret : nil)
+                if case .unreadable = outcome {
+                    secret.invalidate()
+                    self.secret = nil
+                }
+                completion(outcome)
                 return
             }
         }
     }
 
-    func sourceDidChange(_ completion: @escaping @MainActor (Token, WalletExportedSecret?) -> Void) {
+    func sourceDidChange(_ completion: @escaping @MainActor (Token, ValidationOutcome) -> Void) {
         sourceRevision &+= 1
         guard validationTask == nil, let token, secret != nil else { return }
         validate(token) { completion(token, $0) }

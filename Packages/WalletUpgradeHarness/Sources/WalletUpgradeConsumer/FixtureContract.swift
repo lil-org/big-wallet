@@ -109,6 +109,7 @@ struct FixtureExpectations: Decodable, Sendable {
     let fixturePassword: String
     let ethereumDigestHex: String
     let solanaMessageHex: String
+    let accountlessMnemonicRecord: Data
     let wallets: [Wallet]
     let networks: [Network]
 

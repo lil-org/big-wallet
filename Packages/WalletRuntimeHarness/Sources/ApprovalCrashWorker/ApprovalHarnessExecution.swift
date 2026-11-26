@@ -326,7 +326,7 @@ final class HarnessObservedSigner: WalletSigning {
                 outcome["encoding"] = .string("base64")
             }
         case .response(let completion):
-            guard let response = completion.response(for: permit), let value = try? HarnessValue.convert(response.json) else {
+            guard let response = completion.response(for: permit), let value = try? HarnessValue.convert(response.json(messages: .testingEnglish)) else {
                 preconditionFailure("Signing observation could not read its execution-bound response")
             }
             outcome["response"] = value
@@ -397,21 +397,25 @@ struct HarnessWalletMutator: WalletSourceMutating {
             let prepared = try preparing()
             return PreparedWalletSourceMutation(payload: (prepared.payload, prepared.authorityRemovals),
                 authorityRemovals: prepared.authorityRemovals)
-        }, beforeCommit: beforeCommit) { payload, removals in
-            if !removals.isEmpty {
-                let values = removals.map { removal -> HarnessValue in
-                    switch removal {
-                    case .wallet(let id): return .object(["kind": .string("wallet"), "walletID": .string(id)])
-                    case .accounts(let accounts):
-                        return .object(["kind": .string("accounts"), "accounts": .array(accounts.map { account in
-                            .object(["walletID": .string(account.walletID), "coin": .string(account.coin.correspondingInpageProvider.rawValue),
-                                "address": .string(account.normalizedAddress), "path": .string(account.derivationPath)])
-                        })])
-                    }
-                }
-                try ipc.checkpointSync("revocation.after", details: .object(["allProfiles": .bool(true), "removals": .array(values)]))
-            }
+        }, beforeCommit: beforeCommit) { prepared in
+            let (payload, removals) = prepared
+            try checkpointRevocations(removals)
             return try commit(payload)
         }
+    }
+
+    private func checkpointRevocations(_ removals: [WalletAuthorityRemoval]) throws {
+        guard !removals.isEmpty else { return }
+        let values = removals.map { removal -> HarnessValue in
+            switch removal {
+            case .wallet(let id): return .object(["kind": .string("wallet"), "walletID": .string(id)])
+            case .accounts(let accounts):
+                return .object(["kind": .string("accounts"), "accounts": .array(accounts.map { account in
+                    .object(["walletID": .string(account.walletID), "coin": .string(account.coin.correspondingInpageProvider.rawValue),
+                        "address": .string(account.normalizedAddress), "path": .string(account.derivationPath)])
+                })])
+            }
+        }
+        try ipc.checkpointSync("revocation.after", details: .object(["allProfiles": .bool(true), "removals": .array(values)]))
     }
 }

@@ -32,6 +32,7 @@ struct Strings {
     static let enterKeystorePassword = loc("Enter Keystore Password")
     static let importWalletTextFieldPlaceholder = loc("Options:\n\n• Private key\n• Secret words\n• Keystore")
     static let failedToImportWallet = loc("Failed to import wallet")
+    static let importInputTooLarge = loc("This input is too large to import")
     static let walletImportLimitExceeded = loc("This keystore exceeds the supported import limits")
     static let welcomeScreenText = loc("Sign crypto\ntransactions\nin Safari")
     static let createPassword = loc("Create Password")
@@ -49,6 +50,7 @@ struct Strings {
     static let privateKey = loc("Private Key")
     static let secretWords = loc("Secret Words")
     static let copy = loc("Copy")
+    static let copyFailed = loc("Copy failed")
     static let canceled = loc("Canceled")
     static let failedToVerify = loc("Failed to verify")
     static let wallets = loc("Wallets")
@@ -68,6 +70,10 @@ struct Strings {
     static let toShowPrivateKey = loc("to show private key")
     static let loading = loc("Loading")
     static let failedToLoad = loc("Failed to load")
+    static let walletRecoveryAvailable = loc("Some wallets could not be loaded. Try backing up the wallets shown.")
+    static let walletBackupFailed = loc("Wallet backup failed")
+    static let createdWalletBackupHelp = loc("Your wallet was created. Choose “%@” from its menu to back it up.")
+    static let failedToRemoveWallet = loc("Failed to remove wallet")
     static let busy = loc("Big Wallet is busy. Try again shortly.")
     static let tryAgain = loc("Try Again")
     static let noData = loc("There is no data yet")
@@ -121,6 +127,7 @@ struct Strings {
     static let fee = loc("Fee")
     static let value = loc("Value")
     static let to = loc("To")
+    static let contractCreation = loc("Contract creation")
     static let connect = loc("Connect")
     static let paste = loc("Paste")
     static let getStarted = loc("Get Started")
@@ -129,6 +136,8 @@ struct Strings {
     static let customNetworks = loc("Custom Networks")
     static let setName = loc("Set Name")
     static let editName = loc("Edit Name")
+    static let failedToSaveName = loc("Failed to save name")
+    static let nameMigrationRequired = loc("Open Big Wallet from Applications and unlock it, then try saving the name again.")
     
     static let bigWallet = "Big Wallet"
     static let network = loc("Network")
@@ -154,7 +163,11 @@ struct Strings {
     static var popup: [String: String] {
         return [
             "switchAccount": switchAccount,
+            "disconnect": disconnect,
             "network": network,
+            "selectNetwork": selectNetwork,
+            "to": to,
+            "contractCreation": contractCreation,
             "balance": balance,
             "fee": fee,
             "data": data,

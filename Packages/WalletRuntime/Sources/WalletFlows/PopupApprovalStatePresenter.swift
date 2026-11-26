@@ -291,6 +291,7 @@ public final class PopupApprovalStatePresenter {
         return PopupTransactionReview(
             account: accountModel(walletId: action.walletId, account: action.account),
             networkName: chain.name,
+            destination: transaction.to,
             balance: transactionSession.balance,
             valueLine: environment.transactionValue(transaction, chain, price),
             feeLines: feeLines,

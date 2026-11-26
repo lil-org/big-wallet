@@ -676,6 +676,12 @@ export class LifecycleSession {
                 const index = state.review.clusters.findIndex(cluster => cluster.value === "devnet");
                 if (index >= 0) { await popup.harness.get("clusters").children[index].click(); state = this.browser.popupState(profileIdentifier); }
             }
+            if (decision === "approve" && state?.review?.kind === "accountSelection" && state.review.accounts.length &&
+                this.browser.popupPresentation(profileIdentifier).accounts === null) {
+                const popup = this.browser.profile(profileIdentifier).popup;
+                await popup.harness.get("accounts-list").children[0].click();
+                state = this.browser.popupState(profileIdentifier);
+            }
             const primaryAction = this.browser.popupPrimaryAction(profileIdentifier);
             const retrySubject = {retryApproval: "retryApproval", retryTransaction: "retryTransaction",
                 refresh: "getApprovalState", observe: "getApprovalState"}[primaryAction];
@@ -691,8 +697,8 @@ export class LifecycleSession {
                 const presentation = this.browser.popupPresentation(profileIdentifier);
                 const payload = {};
                 if (state.review.kind === "accountSelection") {
-                    payload.selectedAccounts = presentation.accounts;
-                    if (state.review.canSelectNetwork && presentation.chainId) { payload.chainId = presentation.chainId; }
+                    payload.selectedAccounts = presentation.accounts ?? [];
+                    if (payload.selectedAccounts.some(account => account.coin === "ethereum")) { payload.chainId = presentation.chainId; }
                 } else if (state.review.kind === "signMessage" && presentation.cluster) { payload.cluster = presentation.cluster; }
                 const label = `popup-approval-${++this.approvalSerial}`;
                 this.oracle.approvalIntent({handle: request.handle, label, selectedAccounts: payload.selectedAccounts});

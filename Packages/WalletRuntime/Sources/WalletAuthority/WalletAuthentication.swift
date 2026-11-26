@@ -12,6 +12,7 @@ struct WalletSecretExportBinding: Equatable, Sendable {
     let kind: WalletSecretExport
     let sourceDigest: Data
     let credentialDigest: Data
+    let storeEpoch: UInt64
 }
 
 struct TransactionAuthenticationBinding: Equatable, Sendable {
@@ -139,25 +140,34 @@ public final class WalletAuthenticationGrant: Sendable {
         authorityID: UUID,
         purpose: WalletAuthenticationChallenge.Purpose
     ) -> Bool {
-        guard challenge.authorityID == authorityID,
-              challenge.purpose == purpose,
-              credentialIdentity.status() == .current else {
+        consumeCredentialStatus(authorityID: authorityID, purpose: purpose) == .current
+    }
+
+    private func consumeCredentialStatus(authorityID: UUID, purpose: WalletAuthenticationChallenge.Purpose) -> WalletCredentialIdentity.Status? {
+        guard challenge.authorityID == authorityID, challenge.purpose == purpose else {
             invalidate()
-            return false
+            return nil
         }
-        return challenge.consume(self)
+        let status = credentialIdentity.status()
+        return challenge.consume(self) ? status : nil
     }
 
     func consumeExport(
         authorityID: UUID,
         walletID: String,
         account: WalletAccountDescriptor?,
-        kind: WalletSecretExport
-    ) -> WalletSecretExportBinding? {
+        kind: WalletSecretExport,
+        validating isCurrent: (WalletSecretExportBinding) -> Bool
+    ) throws -> WalletSecretExportBinding? {
         guard case .secretExport(let binding) = challenge.purpose,
               binding.walletID == walletID, binding.account == account, binding.kind == kind,
-              consume(authorityID: authorityID, purpose: .secretExport(binding)) else { return nil }
-        return binding
+              let status = consumeCredentialStatus(authorityID: authorityID, purpose: .secretExport(binding)),
+              isCurrent(binding) else { return nil }
+        switch status {
+        case .current: return binding
+        case .changed: return nil
+        case .unavailable: throw WalletsManager.Error.unreadableBackup
+        }
     }
 
     func accessSession(

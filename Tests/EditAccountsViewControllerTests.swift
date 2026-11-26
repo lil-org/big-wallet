@@ -632,7 +632,6 @@ private final class AccountEditorFixture {
                 postMutation: postMutation,
                 startObserving: { _, _ in }, stopObserving: { _ in }, isExternalChange: { _ in false }
             ),
-            metadataMutations: .init(removeWallet: { _ in }, removeAccounts: { _, _ in }),
             authorityID: accessFixture.authorityID
         )
 #if os(iOS) || os(visionOS)

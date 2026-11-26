@@ -324,22 +324,33 @@ final class WalletAuthenticationTests: XCTestCase {
         let signingChallenge = makeChallenge(authorityID: authorityID, purpose: signingPurpose)
         let signing = try XCTUnwrap(credentials.verify(password: "password", challenge: signingChallenge))
         let binding = WalletSecretExportBinding(walletID: "wallet", account: nil, kind: .mnemonic,
-            sourceDigest: Data(repeating: 1, count: 32), credentialDigest: Data(repeating: 2, count: 32))
+            sourceDigest: Data(repeating: 1, count: 32), credentialDigest: Data(repeating: 2, count: 32), storeEpoch: 1)
         let exportChallenge = makeChallenge(authorityID: authorityID, purpose: .secretExport(binding))
         let export = try XCTUnwrap(credentials.verify(password: "password", challenge: exportChallenge))
+
+        let staleChallenge = makeChallenge(authorityID: authorityID, purpose: .secretExport(binding))
+        let stale = try XCTUnwrap(credentials.verify(password: "password", challenge: staleChallenge))
+        func consume(_ grant: WalletAuthenticationGrant, currentStore: Bool = true) throws -> WalletSecretExportBinding? {
+            try grant.consumeExport(authorityID: authorityID, walletID: "wallet", account: nil, kind: .mnemonic) { _ in currentStore }
+        }
 
         fixture.readStatus = errSecIO
         XCTAssertFalse(credentials.validateAccess(access))
         XCTAssertTrue(access.permitsAuthenticatedPresentation(for: authorityID))
         XCTAssertFalse(signing.consume(authorityID: authorityID, purpose: signingPurpose))
-        XCTAssertNil(export.consumeExport(authorityID: authorityID, walletID: "wallet", account: nil, kind: .mnemonic))
+        XCTAssertNil(try consume(stale, currentStore: false))
+        do {
+            _ = try consume(export)
+            XCTFail("An unavailable export credential should report a backup failure")
+        } catch WalletsManager.Error.unreadableBackup {}
+        XCTAssertNil(try consume(export))
         XCTAssertThrowsError(try credentials.verify(password: "password", challenge: credentials.makeWalletAccessChallenge()))
 
         fixture.readStatus = nil
         XCTAssertTrue(credentials.validateAccess(access))
         XCTAssertTrue(access.permitsAuthenticatedPresentation(for: authorityID))
         XCTAssertFalse(signing.consume(authorityID: authorityID, purpose: signingPurpose))
-        XCTAssertNil(export.consumeExport(authorityID: authorityID, walletID: "wallet", account: nil, kind: .mnemonic))
+        XCTAssertNil(try consume(export))
 
         fixture.passwordData = Data("replacement".utf8)
         XCTAssertFalse(credentials.validateAccess(access))
@@ -372,19 +383,23 @@ final class WalletAuthenticationTests: XCTestCase {
         let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
             normalizedAddress: "0x1111111111111111111111111111111111111111", derivationPath: "m/44'/60'/0'/0/0")
         let binding = WalletSecretExportBinding(walletID: "wallet", account: account, kind: .privateKey,
-            sourceDigest: Data(repeating: 1, count: 32), credentialDigest: Data(repeating: 2, count: 32))
+            sourceDigest: Data(repeating: 1, count: 32), credentialDigest: Data(repeating: 2, count: 32), storeEpoch: 1)
         let challenge = makeChallenge(authorityID: authorityID, purpose: .secretExport(binding))
         let grant = try XCTUnwrap(challenge.issueGrant(for: authorityID, credentialIdentity: .init(status: { .current })))
-        XCTAssertNil(grant.consumeExport(authorityID: authorityID, walletID: "other", account: account, kind: .privateKey))
-        XCTAssertNil(grant.consumeExport(authorityID: authorityID, walletID: "wallet", account: nil, kind: .privateKey))
+        func consume(_ grant: WalletAuthenticationGrant, walletID: String = "wallet",
+                     account: WalletAccountDescriptor?, kind: WalletSecretExport = .privateKey) throws -> WalletSecretExportBinding? {
+            try grant.consumeExport(authorityID: authorityID, walletID: walletID, account: account, kind: kind) { $0 == binding }
+        }
+        XCTAssertNil(try consume(grant, walletID: "other", account: account))
+        XCTAssertNil(try consume(grant, account: nil))
         let kindChallenge = makeChallenge(authorityID: authorityID, purpose: .secretExport(binding))
         let kindGrant = try XCTUnwrap(kindChallenge.issueGrant(for: authorityID, credentialIdentity: .init(status: { .current })))
-        guard kindGrant.consumeExport(authorityID: authorityID, walletID: "wallet", account: account, kind: .mnemonic) == nil else {
+        guard try consume(kindGrant, account: account, kind: .mnemonic) == nil else {
             return XCTFail("SECURITY-MUTATION[export.kind]")
         }
-        XCTAssertEqual(kindGrant.consumeExport(authorityID: authorityID, walletID: "wallet", account: account, kind: .privateKey), binding)
-        XCTAssertEqual(grant.consumeExport(authorityID: authorityID, walletID: "wallet", account: account, kind: .privateKey), binding)
-        XCTAssertNil(grant.consumeExport(authorityID: authorityID, walletID: "wallet", account: account, kind: .privateKey))
+        XCTAssertEqual(try consume(kindGrant, account: account), binding)
+        XCTAssertEqual(try consume(grant, account: account), binding)
+        XCTAssertNil(try consume(grant, account: account))
     }
 
     func testExpiredChallengeNeverIssuesOrConsumesAuthorization() throws {

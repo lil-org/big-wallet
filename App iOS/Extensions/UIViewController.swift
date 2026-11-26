@@ -8,7 +8,7 @@ import UIKit
 
 @MainActor private var adaptiveLargeTitleAdditionalSafeAreaTopKey: UInt8 = 0
 
-fileprivate final class AdaptiveLargeTitleHeaderView: UIView {
+final class AdaptiveLargeTitleHeaderView: UIView {
 
     private enum Constants {
 #if os(visionOS)
@@ -204,6 +204,7 @@ fileprivate final class AdaptiveLargeTitleHeaderView: UIView {
 fileprivate final class AdaptiveLargeTitleTableHeaderView: UIView {
 
     private let titleHeaderView = AdaptiveLargeTitleHeaderView()
+    private var accessoryView: UIView?
     fileprivate var compensatedAutomaticTopInset: CGFloat = 0
 
     override init(frame: CGRect) {
@@ -216,10 +217,21 @@ fileprivate final class AdaptiveLargeTitleTableHeaderView: UIView {
         setup()
     }
 
-    func update(title: String, width: CGFloat, titleTopInset: CGFloat) -> CGFloat {
+    func update(title: String, width: CGFloat, titleTopInset: CGFloat, accessory: UIView?) -> CGFloat {
         let titleHeight = titleHeaderView.update(title: title, width: width)
-        let height = titleTopInset + titleHeight
+        var height = titleTopInset + titleHeight
         titleHeaderView.frame = CGRect(x: 0, y: titleTopInset, width: width, height: titleHeight)
+        if accessory !== accessoryView {
+            accessoryView?.removeFromSuperview()
+            if let accessory { addSubview(accessory) }
+            accessoryView = accessory
+        }
+        if let accessory {
+            let size = accessory.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+            accessory.frame = CGRect(x: 0, y: height, width: width, height: ceil(size.height))
+            height += accessory.frame.height
+        }
         frame = CGRect(x: 0, y: 0, width: width, height: height)
         return height
     }
@@ -291,7 +303,7 @@ extension UIViewController {
     }
 
     @discardableResult
-    func updateAdaptiveLargeTitleLayout(_ title: String, tableView: UITableView) -> CGFloat? {
+    func updateAdaptiveLargeTitleLayout(_ title: String, tableView: UITableView, accessory: UIView? = nil) -> CGFloat? {
         let width = tableView.bounds.width
         guard width > 0 else { return nil }
 
@@ -313,7 +325,7 @@ extension UIViewController {
             tableView.contentInset.top = desiredTopInset
         }
         headerView.compensatedAutomaticTopInset = automaticTopInset
-        let height = headerView.update(title: title, width: width, titleTopInset: topSafeAreaHeight)
+        let height = headerView.update(title: title, width: width, titleTopInset: topSafeAreaHeight, accessory: accessory)
         let needsUpdate = currentHeaderView !== headerView ||
             abs(currentFrame.width - width) > 0.5 ||
             abs(currentFrame.height - height) > 0.5
@@ -349,7 +361,7 @@ extension UIViewController {
         return headerView
     }
 
-    private func hideSystemTitleForAdaptiveLargeTitle() {
+    func hideSystemTitleForAdaptiveLargeTitle() {
         navigationItem.title = nil
         navigationController?.navigationBar.prefersLargeTitles = false
         navigationItem.largeTitleDisplayMode = .never
@@ -376,31 +388,13 @@ extension UIViewController {
         }
     }
     
-    func showMessageAlert(text: String, completion: (() -> Void)? = nil) {
-        let alert = UIAlertController(title: text, message: nil, preferredStyle: .alert)
+    func showMessageAlert(text: String, message: String? = nil, completion: (() -> Void)? = nil) {
+        let alert = UIAlertController(title: text, message: message, preferredStyle: .alert)
         let okAction = UIAlertAction(title: Strings.ok, style: .default) { _ in
             completion?()
         }
         alert.addAction(okAction)
         present(alert, animated: true)
-    }
-    
-    func showTextInputAlert(title: String, message: String?, initialText: String?, placeholder: String, completion: @escaping ((String?) -> Void)) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addTextField { textField in
-            textField.placeholder = placeholder
-            textField.text = initialText
-        }
-        let okAction = UIAlertAction(title: Strings.ok, style: .default) { [weak alert] _ in
-            completion(alert?.textFields?.first?.text ?? "")
-        }
-        let cancelAction = UIAlertAction(title: Strings.cancel, style: .cancel) { _ in
-            completion(nil)
-        }
-        alert.addAction(okAction)
-        alert.addAction(cancelAction)
-        present(alert, animated: true)
-        alert.textFields?.first?.becomeFirstResponder()
     }
     
     func showPasswordAlert(title: String, message: String?, completion: @escaping ((String?) -> Void)) {

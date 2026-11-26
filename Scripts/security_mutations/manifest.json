@@ -110,8 +110,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletAuthority/WalletAuthentication.swift",
       "edits": [
         {
-          "find": "guard challenge.authorityID == authorityID,\n              challenge.purpose == purpose,",
-          "replace": "guard challenge.purpose == purpose,"
+          "find": "guard challenge.authorityID == authorityID, challenge.purpose == purpose else {",
+          "replace": "guard challenge.purpose == purpose else {"
         }
       ],
       "witness": {
@@ -127,8 +127,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletAuthority/WalletAuthentication.swift",
       "edits": [
         {
-          "find": "              challenge.purpose == purpose,\n              credentialIdentity.status() == .current else {",
-          "replace": "              credentialIdentity.status() == .current else {"
+          "find": "guard challenge.authorityID == authorityID, challenge.purpose == purpose else {",
+          "replace": "guard challenge.authorityID == authorityID else {"
         }
       ],
       "witness": {
@@ -144,8 +144,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletAuthority/WalletAuthentication.swift",
       "edits": [
         {
-          "find": "              challenge.purpose == purpose,\n              credentialIdentity.status() == .current else {",
-          "replace": "              challenge.purpose == purpose else {"
+          "find": "        let status = credentialIdentity.status()\n        return challenge.consume(self) ? status : nil",
+          "replace": "        return challenge.consume(self) ? .current : nil"
         }
       ],
       "witness": {
@@ -195,8 +195,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletAuthority/WalletsManager.swift",
       "edits": [
         {
-          "find": "        guard let data = try keychain.readWalletData(id: identity.walletID),\n              Data(SHA256.hash(data: data)) == identity.sourceDigest else { return false }",
-          "replace": "        guard try keychain.readWalletData(id: identity.walletID) != nil else { return false }"
+          "find": "        guard let walletData, Data(SHA256.hash(data: walletData)) == identity.sourceDigest else { return false }",
+          "replace": "        guard walletData != nil else { return false }"
         }
       ],
       "witness": {
@@ -246,8 +246,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletNetworking/HTTPJSONBudget.swift",
       "edits": [
         {
-          "find": "            guard tokens <= limits.maximumJSONTokens else {",
-          "replace": "            guard true else {"
+          "find": "try JSONPreflight.validate(json, maximumDepth: limits.maximumJSONDepth, maximumTokens: limits.maximumJSONTokens)",
+          "replace": "try JSONPreflight.validate(json, maximumDepth: limits.maximumJSONDepth)"
         }
       ],
       "witness": {

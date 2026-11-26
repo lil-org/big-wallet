@@ -6,7 +6,7 @@ import Cocoa
 @MainActor
 final class NativeSecretAlertPresentation {
     typealias Token = SecretPresentationSession.Token
-    typealias Authentication = @MainActor () async -> WalletAuthenticationGrant?
+    typealias Authentication = @MainActor () async throws -> WalletAuthenticationGrant?
     typealias Export = @MainActor (WalletAuthenticationGrant) async throws -> WalletExportedSecret
 
     private enum Phase {
@@ -15,10 +15,10 @@ final class NativeSecretAlertPresentation {
 
     private enum Authorization {
         case authenticate(Authentication)
-        case grant(WalletAuthenticationGrant)
+        case grant(WalletAuthenticationGrant?)
 
         func invalidate() {
-            if case .grant(let grant) = self { grant.invalidate() }
+            if case .grant(let grant) = self { grant?.invalidate() }
         }
     }
 
@@ -28,6 +28,8 @@ final class NativeSecretAlertPresentation {
         weak var window: NSWindow?
         let title: String
         var phase = Phase.waitingForSecret
+        var canExport: () -> Bool = { true }
+        var initialBackup = false
         var task: Task<Void, Never>?
         var sheet: Sheet?
 
@@ -96,7 +98,7 @@ final class NativeSecretAlertPresentation {
 
     init(
         validateSource: @escaping (NSWindow) -> Bool,
-        validateExport: @escaping @MainActor (WalletExportedSecret) async -> Bool,
+        validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool,
         beginCopy: @escaping () -> Bool = { true },
         pasteboardChangeCount: @escaping () -> Int = { NSPasteboard.general.changeCount },
         copy: @escaping (String) -> Void = { SecretClipboard.shared.copy($0) },
@@ -144,43 +146,50 @@ final class NativeSecretAlertPresentation {
         return reveal.token
     }
 
-    func authenticateAndReveal(for token: Token, authenticate: @escaping Authentication, export: @escaping Export) {
-        start(for: token, authorization: .authenticate(authenticate), export: export)
+    func authenticateAndReveal(for token: Token, canExport: @escaping () -> Bool = { true },
+                               authenticate: @escaping Authentication, export: @escaping Export) {
+        start(for: token, authorization: .authenticate(authenticate), canExport: canExport, export: export)
     }
 
-    func reveal(for token: Token, authorization: WalletAuthenticationGrant, export: @escaping Export) {
-        start(for: token, authorization: .grant(authorization), export: export)
+    func reveal(for token: Token, authorization: WalletAuthenticationGrant?, canExport: @escaping () -> Bool = { true },
+                export: @escaping Export) {
+        start(for: token, authorization: .grant(authorization), canExport: canExport, export: export)
     }
 
-    private func start(for token: Token, authorization: Authorization, export: @escaping Export) {
+    private func start(for token: Token, authorization: Authorization, canExport: @escaping () -> Bool, export: @escaping Export) {
         guard let reveal = active, reveal.token == token, reveal.phase == .waitingForSecret,
               validatePresentation(reveal) else {
             authorization.invalidate()
             return
         }
+        reveal.canExport = canExport
         switch authorization {
         case .authenticate: reveal.phase = .authenticating
-        case .grant: reveal.phase = .exporting
+        case .grant(let grant):
+            reveal.initialBackup = true
+            guard grant != nil else { reportFailure(for: token); return }
+            reveal.phase = .exporting
         }
+        let initialBackup = reveal.initialBackup
         reveal.task = Task { [weak self] in
-            let grant: WalletAuthenticationGrant?
-            switch authorization {
-            case .authenticate(let authenticate):
-                guard !Task.isCancelled, self?.isCurrent(token) == true else { return }
-                grant = await authenticate()
-            case .grant(let authorization):
-                grant = authorization
-            }
-            guard let grant else {
-                self?.invalidate(ifCurrent: token)
-                return
-            }
-            defer { grant.invalidate() }
-            guard !Task.isCancelled, self?.beginExport(for: token) == true else {
-                self?.invalidate(ifCurrent: token)
-                return
-            }
             do {
+                let grant: WalletAuthenticationGrant?
+                switch authorization {
+                case .authenticate(let authenticate):
+                    guard !Task.isCancelled, self?.isCurrent(token) == true else { return }
+                    grant = try await authenticate()
+                case .grant(let authorization):
+                    grant = authorization
+                }
+                guard let grant else {
+                    self?.invalidate(ifCurrent: token)
+                    return
+                }
+                defer { grant.invalidate() }
+                guard !Task.isCancelled, self?.beginExport(for: token) == true else {
+                    self?.invalidate(ifCurrent: token)
+                    return
+                }
                 let secret = try await withTaskCancellationHandler {
                     try await export(grant)
                 } onCancel: {
@@ -191,10 +200,27 @@ final class NativeSecretAlertPresentation {
                     self?.invalidate(ifCurrent: token)
                     return
                 }
+            } catch WalletsManager.Error.keychainAccessFailure where initialBackup {
+                self?.reportFailure(for: token)
+            } catch where isUnreadableWalletBackup(error) {
+                self?.reportFailure(for: token)
             } catch {
                 self?.invalidate(ifCurrent: token)
             }
         }
+    }
+
+    private func reportFailure(for token: Token, copying: Bool = false) {
+        guard !Task.isCancelled, let reveal = active, reveal.token == token, reveal.canExport(),
+              let window = reveal.window, validatePresentation(reveal) else { invalidate(ifCurrent: token); return }
+        invalidate(ifCurrent: token)
+        let alert = NSAlert()
+        alert.messageText = copying ? Strings.copyFailed : Strings.walletBackupFailed
+        if reveal.initialBackup && !copying {
+            alert.informativeText = String(format: Strings.createdWalletBackupHelp, Strings.showSecretWords)
+        }
+        alert.addButton(withTitle: Strings.ok)
+        alert.beginSheetModal(for: window, completionHandler: nil)
     }
 
     private func isCurrent(_ token: Token) -> Bool {
@@ -218,9 +244,9 @@ final class NativeSecretAlertPresentation {
         guard let reveal = active, reveal.token == token, reveal.phase == .exporting,
               validatePresentation(reveal),
               session.store(secret, for: token) else { return false }
-        session.validate(token) { [weak self, weak reveal] export in
-            guard let self, let reveal else { return }
-            guard let export, validatePresentation(reveal), let window = reveal.window else {
+        session.validate(token) { [weak self, weak reveal] outcome in
+            guard let self, let export = handleValidation(outcome, for: token) else { return }
+            guard let reveal, validatePresentation(reveal), let window = reveal.window else {
                 invalidate(ifCurrent: token)
                 return
             }
@@ -247,13 +273,23 @@ final class NativeSecretAlertPresentation {
         let changeCount = pasteboardChangeCount()
         guard beginCopy() else { invalidate(ifCurrent: token); return }
         sheet.secretField.stringValue = ""
-        session.validate(token) { [weak self, weak reveal] export in
-            guard let self, let reveal else { return }
-            guard let export, let window = reveal.window, validatePresentation(reveal), export.withText({ text in
+        session.validate(token, forCopy: true) { [weak self, weak reveal] outcome in
+            guard let self, let export = handleValidation(outcome, for: token, copying: true) else { return }
+            guard let reveal, let window = reveal.window, validatePresentation(reveal), export.withText({ text in
                 invalidate(ifCurrent: token)
                 if validateSource(window), active == nil, pasteboardChangeCount() == changeCount { copy(text) }
             }) else { invalidate(ifCurrent: token); return }
         }
+    }
+
+    private func handleValidation(_ outcome: SecretPresentationSession.ValidationOutcome, for token: Token,
+                                  copying: Bool = false) -> WalletExportedSecret? {
+        switch outcome {
+        case .valid(let secret): return secret
+        case .stale: invalidate(ifCurrent: token)
+        case .unreadable: reportFailure(for: token, copying: copying)
+        }
+        return nil
     }
 
     func invalidate(ifCurrent token: Token? = nil) {
@@ -271,9 +307,10 @@ final class NativeSecretAlertPresentation {
 
     func sourceDidChange() {
         active?.sheet?.secretField.stringValue = ""
-        session.sourceDidChange { [weak self] token, export in
-            guard let self, let reveal = active, reveal.token == token else { return }
-            guard let export, validatePresentation(reveal), let sheet = reveal.sheet,
+        session.sourceDidChange { [weak self] token, outcome in
+            guard let self, let export = handleValidation(outcome, for: token) else { return }
+            guard let reveal = active, reveal.token == token else { return }
+            guard validatePresentation(reveal), let sheet = reveal.sheet,
                   export.withText({ sheet.secretField.stringValue = $0 }) else { invalidate(ifCurrent: token); return }
         }
     }

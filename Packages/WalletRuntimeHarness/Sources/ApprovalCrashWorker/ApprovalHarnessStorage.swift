@@ -401,7 +401,7 @@ final class HarnessPersistence: Sendable {
             "handle": harnessHandle(handle), "executionID": .string(executionID),
             "configurationKey": .string(record.configurationKey),
             "state": try HarnessValue.convert(ExtensionRequestProfile.authoritySnapshot(after, configurationKey: record.configurationKey).json),
-            "response": try HarnessValue.convert(response.json), "profileSHA256": .string(digest),
+            "response": try HarnessValue.convert(response.json(messages: .testingEnglish)), "profileSHA256": .string(digest),
             "creatorEpoch": .string(ipc.epoch), "creatorRole": .string(ipc.role),
         ])
         let candidate = candidateURL(digest, directoryBoundary: directoryBoundary)
@@ -475,7 +475,7 @@ final class HarnessPersistence: Sendable {
         encoder.outputFormatting = [.sortedKeys]
         guard try encoder.encode(proof["state"]) == encoder.encode(HarnessValue.convert(
             ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: record.configurationKey).json)),
-              try encoder.encode(proof["response"]) == encoder.encode(HarnessValue.convert(response.json)) else {
+              try encoder.encode(proof["response"]) == encoder.encode(HarnessValue.convert(response.json(messages: .testingEnglish))) else {
             throw HarnessError.invalid("Published grant snapshot changed")
         }
         try ipc.publishGrantSync(proof)

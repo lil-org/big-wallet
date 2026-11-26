@@ -55,7 +55,7 @@ final class ConsumerServices {
         let networks = NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { signingNetworks },
             freshCustomSnapshot: { .loaded(signingNetworks) })
         self.networks = networks
-        metadata = WalletsMetadataService(storage: preferences)
+        metadata = WalletsMetadataService(preferences: Defaults(storage: preferences))
         let metadata = metadata
         let fileStore = ExtensionRequestFileStore(containerURL: storage.root.appendingPathComponent("authority", isDirectory: true),
             dependencies: .init(messages: .testingEnglish, resolveImmediate: { resolution, request in
@@ -63,10 +63,10 @@ final class ConsumerServices {
             }))
         let bridge = ExtensionBridge(store: fileStore)
         self.bridge = bridge
-        wallets = WalletsManager(keychain: storage.keychain, reloadMetadata: { metadata.reload() },
+        wallets = WalletsManager(keychain: storage.keychain,
             walletSourceMutator: fileStore,
             notifications: .init(postLocalChange: {}, postMutation: {}, startObserving: { _, _ in }, stopObserving: { _ in },
-                isExternalChange: { _ in false }), metadataMutations: metadata.mutations, authorityID: authorityID)
+                isExternalChange: { _ in false }), metadata: metadata, authorityID: authorityID)
         credentials = WalletCredentials(keychain: storage.keychain, messages: .testingEnglish, authorityID: authorityID,
             authentication: .init(canUseBiometrics: { false }, attemptBiometrics: { _ in
                 attempts.record()

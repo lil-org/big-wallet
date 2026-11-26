@@ -1105,6 +1105,7 @@ function transactionState(request = pendingRequest(), overrides = {}, envelope =
             feeLines: ["Network fee: 0.001 ETH"],
             kind: "sendTransaction",
             networkName: "Ethereum",
+            destination: "0x1234567890abcdef1234567890abcdef12345678",
             canBackOffRefresh: true,
             reviewToken: requestToken(101),
             slider: {maximum: 200, position: 100, visible: true},
@@ -1205,6 +1206,324 @@ async function reviewedPopup(stateFor = messageState) {
     return harness;
 }
 
+test("refreshed account names preserve the current picker selection", async () => {
+    const harness = await reviewedPopup(selectionState);
+    const reply = deferred();
+    harness.handlers.native = () => reply.promise;
+    const pendingRead = harness.controller.readState({refresh: true});
+    await flushPopup();
+    await harness.get("accounts-list").children[0].click();
+    const request = harness.controller.request;
+    const account = {...selectionState(request).review.accounts[0], name: "Savings"};
+    reply.resolve(commandReply(selectionState(request, {accounts: [account]})));
+    await pendingRead;
+    await flushPopup();
+
+    const row = harness.get("accounts-list").children[0];
+    assert.equal(row["aria-label"], `Savings ${account.address}`);
+    assert.equal(row["aria-pressed"], "false");
+    assert.equal(harness.followUpTimerId(), null);
+});
+
+test("a replacement review clears the previous choice and never adopts the new suggestion", async () => {
+    const first = selectionState().review.accounts[0];
+    const second = {...first, walletId: "second-wallet", name: "Second", isSelected: false};
+    const reviewToken = requestToken(102);
+    for (const location of ["visible", "off-page", "removed"]) {
+        const harness = await reviewedPopup(request => selectionState(request, {
+            accounts: [first, second], allowsEmptySelection: true,
+        }));
+        const {request} = harness.controller;
+        const reply = deferred();
+        harness.handlers.native = () => reply.promise;
+        const pendingRead = harness.controller.readState({refresh: true});
+        await flushPopup();
+        await harness.get("accounts-list").children[1].click();
+        const state = selectionState(request, {
+            reviewToken, accounts: location === "visible" ? [first, second] : [first],
+            accountPageCount: location === "off-page" ? 2 : 1,
+        });
+        harness.setState(request, state);
+        reply.resolve(commandReply(state));
+        await pendingRead;
+        await flushPopup();
+        harness.handlers.native = null;
+
+        assert.equal(harness.controller.presentation.accounts, null);
+        assert.ok(harness.get("accounts-list").children.every(row => row["aria-pressed"] === "false"));
+        assert.equal(harness.get("button-approve").disabled, true);
+        await harness.get("button-approve").emit("click");
+        assert.equal(approvalMessages(harness).length, 0);
+        if (location === "off-page") {
+            harness.setState(request, selectionState(request, {
+                reviewToken, accounts: [second], selectedAccounts: [selectedIdentity(first)],
+                accountPage: 1, accountPageCount: 2,
+            }));
+            await harness.get("accounts-next").click();
+            assert.equal(harness.get("button-approve").disabled, true);
+        }
+        await harness.get("accounts-list").children[location === "visible" ? 1 : 0].click();
+        assert.equal(harness.get("button-approve").disabled, false);
+        await harness.get("button-approve").click();
+        const [approval] = approvalMessages(harness);
+        assert.equal(approval.reviewToken, reviewToken);
+        assert.deepEqual(approval.payload.selectedAccounts, [selectedIdentity(location === "removed" ? first : second)]);
+    }
+});
+
+test("a replacement review requires a choice even when the first review had no accounts", async () => {
+    const first = selectionState().review.accounts[0];
+    const second = {...first, walletId: "second-wallet", name: "Second"};
+    const harness = await reviewedPopup(request => selectionState(request, {accounts: [], selectedAccounts: []}));
+    const {request} = harness.controller;
+    const show = (accounts, token) => harness.setState(request, selectionState(request, {
+        accounts, reviewToken: requestToken(token),
+    }));
+    const selection = () => normalized(harness.controller.presentation.accounts);
+    const approve = harness.get("button-approve");
+    show([first], 102);
+    await approve.click();
+    assert.equal(selection(), null);
+    assert.equal(approve.disabled, true);
+    await harness.get("accounts-list").children[0].click();
+    assert.deepEqual(selection(), [selectedIdentity(first)]);
+
+    show([{...first, isSelected: false}, second], 102);
+    await harness.controller.readState({refresh: true});
+    assert.deepEqual(selection(), [selectedIdentity(first)]);
+    assert.equal(approve.disabled, false);
+
+    show([second], 103);
+    await harness.controller.readState({refresh: true});
+    assert.equal(selection(), null);
+    assert.equal(approve.disabled, true);
+    await approve.emit("click");
+    assert.equal(approvalMessages(harness).length, 0);
+    await harness.get("accounts-list").children[0].click();
+    await approve.click();
+    const [approval] = approvalMessages(harness);
+    assert.equal(approval.reviewToken, requestToken(103));
+    assert.deepEqual(approval.payload.selectedAccounts, [selectedIdentity(second)]);
+});
+
+test("a review refresh needs a fresh network choice when the selected chain disappears", async () => {
+    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
+        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
+    const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
+    const stateFor = (request, networks) => selectionState(request, {
+        accounts: [account], networks, canSelectNetwork: true,
+    });
+    const harness = await reviewedPopup(request => stateFor(request, [main, custom]));
+    const {request} = harness.controller;
+    const select = harness.get("network-select");
+    const approve = harness.get("button-approve");
+    assert.equal(select.value, main.chainId);
+
+    const reply = deferred();
+    harness.handlers.native = () => reply.promise;
+    const pendingRead = harness.controller.readState({refresh: true});
+    await flushPopup();
+    select.value = custom.chainId;
+    await select.emit("change");
+    reply.resolve(commandReply(stateFor(request, [main])));
+    await pendingRead;
+    await flushPopup();
+
+    assert.equal(select.value, "");
+    assert.equal(select.children[0].textContent, "Select Network");
+    assert.equal(approve.disabled, true);
+    await approve.emit("click");
+    assert.equal(approvalMessages(harness).length, 0);
+
+    harness.handlers.native = null;
+    harness.setState(request, stateFor(request, [main]));
+    select.value = main.chainId;
+    await select.emit("change");
+    assert.equal(approve.disabled, false);
+    harness.setState(request, stateFor(request, [{...custom, isSelected: true}, {...main, isSelected: false}]));
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, main.chainId);
+    await approve.click();
+    assert.deepEqual(approvalMessages(harness).map(message => message.payload.chainId), [main.chainId]);
+});
+
+test("an untouched Ethereum network stays selected until it disappears and requires a new choice", async () => {
+    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
+        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const main = {chainId: "0x1", name: "Ethereum", isSelected: false};
+    const custom = {chainId: "0xfaf0", name: "Custom", isSelected: true, isCustom: true};
+    const stateFor = (request, networks) => selectionState(request, {
+        accounts: [account], networks, canSelectNetwork: true,
+    });
+    const harness = await reviewedPopup(request => stateFor(request, []));
+    const setNetworks = networks => harness.setState(harness.controller.request, stateFor(harness.controller.request, networks));
+    const select = harness.get("network-select");
+    const approve = harness.get("button-approve");
+    assert.equal(approve.disabled, true);
+
+    setNetworks([main, custom]);
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, custom.chainId);
+    setNetworks([{...main, isSelected: true}, {...custom, isSelected: false}]);
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, custom.chainId);
+
+    setNetworks([main]);
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, "");
+    assert.equal(approve.disabled, true);
+    await approve.emit("click");
+    assert.equal(approvalMessages(harness).length, 0);
+
+    setNetworks([main, custom]);
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, "");
+    assert.equal(approve.disabled, true);
+    select.value = custom.chainId;
+    await select.emit("change");
+    await approve.click();
+    assert.deepEqual(approvalMessages(harness).map(message => message.payload.chainId), [custom.chainId]);
+});
+
+test("removing the edited Ethereum network leaves a Solana-only selection available", async () => {
+    const ethereum = {name: "Ethereum", walletId: "wallet-e", coin: "ethereum", croppedAddress: "0x1111",
+        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const solana = {...selectionState().review.accounts[0], isSelected: false};
+    const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
+    const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
+    const stateFor = (request, networks) => selectionState(request, {
+        accounts: [ethereum, solana], canSelectNetwork: true, networks,
+    });
+    const harness = await reviewedPopup(request => stateFor(request, [main, custom]));
+    const select = harness.get("network-select");
+    select.value = custom.chainId;
+    await select.emit("change");
+    await harness.get("accounts-list").children[0].click();
+    await harness.get("accounts-list").children[1].click();
+    harness.setState(harness.controller.request, stateFor(harness.controller.request, [main]));
+    await harness.controller.readState({refresh: true});
+
+    assert.equal(select.value, "");
+    assert.equal(harness.get("button-approve").disabled, false);
+    await harness.get("button-approve").click();
+    assert.deepEqual(approvalMessages(harness)[0].payload, {selectedAccounts: [selectedIdentity(solana)]});
+});
+
+test("a replacement review offers an explicit disconnect only when empty selection is allowed", async () => {
+    for (const [originallyAllowed, stillAllowed] of [[false, true], [true, false], [true, true]]) {
+        const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: originallyAllowed}));
+        await harness.get("accounts-list").children[0].click();
+        const {request} = harness.controller;
+        harness.setState(request, selectionState(request, {reviewToken: requestToken(102), allowsEmptySelection: stillAllowed}));
+        await harness.controller.readState({refresh: true});
+        assert.equal(harness.controller.presentation.accounts, null);
+        assert.equal(harness.get("button-approve").disabled, !stillAllowed);
+        if (stillAllowed) { assert.equal(harness.get("button-approve").textContent, "Disconnect"); }
+        await harness.get("button-approve").emit("click");
+        assert.deepEqual(approvalMessages(harness).map(message => message.payload.selectedAccounts), stillAllowed ? [[]] : []);
+    }
+});
+
+test("an empty replacement catalog can still disconnect without restoring an old selection", async () => {
+    const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: true}));
+    const {request} = harness.controller;
+    harness.setState(request, selectionState(request, {
+        reviewToken: requestToken(102), accounts: [], selectedAccounts: [], allowsEmptySelection: true,
+    }));
+    await harness.controller.readState({refresh: true});
+    assert.equal(harness.get("accounts-list").children.length, 0);
+    assert.equal(harness.get("button-approve").textContent, "Disconnect");
+    assert.equal(harness.get("button-approve").disabled, false);
+    await harness.get("button-approve").click();
+    const [approval] = approvalMessages(harness);
+    assert.equal(approval.reviewToken, requestToken(102));
+    assert.deepEqual(approval.payload.selectedAccounts, []);
+});
+
+test("account and message reviews do not schedule extra name reads", async () => {
+    for (const stateFor of [selectionState, messageState]) {
+        const harness = await reviewedPopup(stateFor);
+        assert.equal(harness.controller.interaction.kind, "viewing");
+        assert.equal(harness.get("button-approve").disabled, false);
+        assert.equal(harness.followUpTimerId(), null);
+        assert.deepEqual(harness.nativeMessages, []);
+    }
+});
+
+test("a late review refresh preserves the current page and selection", async () => {
+    const page = {accountPage: 1, accountPageCount: 2};
+    const harness = await reviewedPopup(request => selectionState(request, page));
+    const reply = deferred();
+    harness.handlers.native = () => reply.promise;
+    const pendingRead = harness.controller.readState({refresh: true});
+    await flushPopup();
+    const {request, state} = harness.controller;
+    assert.deepEqual(harness.nativeMessages.map(message => message.payload), [
+        {accountPage: 1},
+    ]);
+    assert.equal(harness.get("button-approve").disabled, false);
+    await harness.get("accounts-list").children[0].click();
+
+    const account = {...state.review.accounts[0], name: "Migrated"};
+    reply.resolve(commandReply(selectionState(request, {...page, accounts: [account]})));
+    await pendingRead;
+    await flushPopup();
+    const row = harness.get("accounts-list").children[0];
+    assert.equal(row["aria-label"], `Migrated ${account.address}`);
+    assert.equal(row["aria-pressed"], "false");
+    assert.equal(harness.followUpTimerId(), null);
+});
+
+test("paging during a late review read ignores its old page and displays recovered names", async () => {
+    const initial = selectionState().review.accounts[0];
+    const second = {...initial, walletId: "second-wallet", isSelected: false};
+    const pageState = (request, page, ready) => selectionState(request, {
+        accountPage: page,
+        accountPageCount: 2,
+        accounts: page === 0 ? [initial] : [{...second, name: ready ? "Savings" : second.croppedAddress}],
+        selectedAccounts: [selectedIdentity(initial)],
+    });
+    const harness = await reviewedPopup(request => pageState(request, 0, false));
+    const {request} = harness.controller;
+    const refresh = deferred();
+    const pageRead = deferred();
+    let labelsReady = false;
+    harness.handlers.native = async message => {
+        if ((message.payload?.accountPage ?? 0) === 0) { await refresh.promise; }
+        else { await pageRead.promise; }
+        return commandReply(pageState(request, message.payload?.accountPage ?? 0, labelsReady));
+    };
+    const pendingRead = harness.controller.readState({refresh: true});
+    await flushPopup();
+    const next = harness.get("accounts-next").click();
+    await flushPopup();
+    labelsReady = true;
+    pageRead.resolve();
+    await next;
+    refresh.resolve();
+    await pendingRead;
+    await flushPopup();
+
+    assert.equal(harness.controller.state.review.accountPage, 1);
+    assert.equal(harness.get("accounts-list").children.at(-1)["aria-label"], `Savings ${second.address}`);
+    assert.equal(harness.followUpTimerId(), null);
+});
+
+test("a message review refresh keeps the chosen Solana cluster", async () => {
+    const clusters = [{value: "mainnetBeta", label: "Mainnet", isSelected: true},
+        {value: "devnet", label: "Devnet", isSelected: false}];
+    const harness = await reviewedPopup(request => messageState(request, {clusters, requiresClusterSelection: false}));
+    await harness.get("clusters").children[1].click();
+    const request = harness.controller.request;
+    harness.setState(request, messageState(request, {account: {name: "Savings", croppedAddress: "0x1234"},
+        clusters, requiresClusterSelection: false}));
+    await harness.controller.readState({refresh: true});
+    assert.equal(harness.get("signing-account").children[0].children[0].textContent, "Savings");
+    assert.equal(harness.get("clusters").children[1]["aria-pressed"], "true");
+    assert.equal(harness.followUpTimerId(), null);
+});
+
 test("full popup boot renders FIFO requests through the production controller", async () => {
     const first = pendingRequest(9, 1);
     const second = {...pendingRequest(1, 2), sequence: 1};
@@ -1223,6 +1542,7 @@ test("full popup boot renders FIFO requests through the production controller", 
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), [
         "getPendingRequests", "getApprovalState",
     ]);
+    assert.equal(harness.nativeMessages[1].payload, undefined);
     assert.ok(harness.nativeMessages.every(message => message.__bwContext.source === "popup" && message.__bwContext.privateBrowsing === false));
 });
 
@@ -1250,6 +1570,28 @@ test("malformed queue metadata fails closed without draining completed responses
     assert.equal(harness.controller.request.requestToken, request.requestToken);
     await harness.get("button-approve").click();
     assert.equal(approvalMessages(harness).length, 1);
+});
+
+test("a busy opening read retries and polls until the review is shown", async () => {
+    const request = pendingRequest();
+    let reads = 0;
+    const harness = popupHarness({requests: [request], native: (message, fallback) => {
+        if (message.subject !== "getApprovalState") { return fallback(message); }
+        reads += 1;
+        if (reads === 1) { return nativeAdmissionRejection(message.id); }
+        if (reads === 2) { return commandReply({id: request.id, state: "working", actions: []}); }
+        return fallback(message);
+    }});
+
+    await harness.boot();
+    assert.equal(harness.controller.interaction.kind, "admissionRejected");
+    await harness.get("button-approve").click();
+    await harness.fire(harness.followUpTimerId());
+    assert.equal(harness.controller.state.state, "review");
+    assert.equal(harness.followUpTimerId(), null);
+
+    const payloads = harness.nativeMessages.filter(message => message.subject === "getApprovalState").map(message => message.payload);
+    assert.deepEqual(payloads, [undefined, undefined, undefined]);
 });
 
 test("popup admission overload requires observation and another click before approval", async () => {
@@ -2350,6 +2692,36 @@ test("fee updates require a separate approval with the renewed review token", as
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["approveRequest", "approveRequest"]);
 });
 
+test("transaction review shows the full destination or contract creation before approval", async () => {
+    const address = "0x1234567890abcdef1234567890abcdef12345678";
+    for (const [destination, expected] of [[address, address], ["", "Contract creation"]]) {
+        const harness = await reviewedPopup(request => transactionState(request, {
+            destination, dataInterpretation: "Transfer 3 tokens",
+        }));
+        assert.equal(harness.get("tx-destination").textContent, expected);
+        assert.equal(harness.get("tx-data").textContent, "Transfer 3 tokens");
+        assert.equal(harness.get("tx-data-row").classList.contains("hidden"), false);
+        assert.equal(harness.get("button-approve").disabled, false);
+    }
+});
+
+test("a fee refresh preserves the displayed destination and calldata text nodes", async t => {
+    const dataInterpretation = "Transfer 3 tokens";
+    const harness = await reviewedPopup(request => transactionState(request, {dataInterpretation}));
+    const {controller} = harness;
+    const writeCount = harness.textWrites.length;
+    const addClass = t.mock.method(harness.get("section-transaction").classList, "add");
+    harness.setState(controller.request, transactionState(controller.request, {
+        dataInterpretation, feeLines: ["Updated fee"],
+    }));
+
+    await controller.readState({refresh: true});
+
+    assert.equal(harness.get("tx-fee-lines").children[0].textContent, "Updated fee");
+    assert.ok(!addClass.mock.calls.some(call => call.arguments.includes("hidden")));
+    assert.deepEqual(harness.textWrites.slice(writeCount).filter(({id}) => id === "tx-destination" || id === "tx-data"), []);
+});
+
 test("each fee correction is revealed before reapproval without scrolling routine refreshes", async () => {
     for (const viaPolling of [false, true]) {
         const harness = await reviewedPopup(request => transactionState(request, {
@@ -2364,7 +2736,6 @@ test("each fee correction is revealed before reapproval without scrolling routin
             assert.equal(notice.classList.contains("hidden"), false);
             scrollIntoView(options);
         };
-        harness.get("tx-data-details").open = true;
         let updated;
         harness.handlers.native = (message, fallback) => {
             if (message.subject !== "approveRequest") { return fallback(message); }
@@ -2390,7 +2761,7 @@ test("each fee correction is revealed before reapproval without scrolling routin
             assert.equal(harness.scrollCalls.length, attempt + 1);
             assert.deepEqual(harness.scrollCalls.at(-1), {id: "tx-notice", options: {block: "nearest"}});
             assert.equal(primary.disabled, false);
-            assert.equal(harness.get("tx-data-details").open, true);
+            assert.equal(harness.get("tx-data-row").classList.contains("hidden"), false);
             assert.equal(harness.get("tx-fee-lines").children[0].textContent, updated.review.feeLines[0]);
 
             harness.setState(controller.request, {...updated, review: {...updated.review, balance: "2 ETH"}});
@@ -2471,7 +2842,6 @@ test("account selection belongs to one controller and old rows cannot change its
     await harness.get("button-approve").click();
     assert.equal(approvalMessages(harness)[0].requestToken, replacement.requestToken);
     assert.deepEqual(approvalMessages(harness)[0].payload, {
-        chainId: "0x1",
         selectedAccounts: [{
             address: accounts[1].address,
             coin: "solana",
@@ -2564,7 +2934,7 @@ test("account focus follows the chosen identity when a pinned row disappears", a
     }
 });
 
-test("account paging blocks duplicate actions and resets selection when the review changes", async () => {
+test("account paging blocks duplicate actions and clears selection on an empty replacement review", async () => {
     const harness = await reviewedPopup(request => selectionState(request, {accountPageCount: 2}));
     const controller = harness.controller;
     const gate = deferred();
@@ -2580,7 +2950,8 @@ test("account paging blocks duplicate actions and resets selection when the revi
         accounts: [], selectedAccounts: [], reviewToken: requestToken(102),
     })));
     await navigation;
-    assert.deepEqual(normalized(controller.presentation.accounts), []);
+    assert.equal(controller.presentation.accounts, null);
+    assert.equal(harness.get("accounts-list").children.length, 0);
     assert.equal(harness.get("accounts-pages").classList.contains("hidden"), true);
     assert.equal(harness.get("button-approve").textContent, "Refresh");
 });
@@ -2880,6 +3251,7 @@ test("reordered approval object keys preserve DOM nodes and transaction backoff"
 test("meaningful approval changes still redraw and reset transaction backoff", async () => {
     const changes = [
         state => { state.review.valueLine = "Changed value"; },
+        state => { state.review.destination = "0xabcdef1234567890abcdef1234567890abcdef12"; },
         state => { state.review.reviewToken = requestToken(102); },
         state => { state.actions = state.actions.filter(action => action !== "setTransactionSpeed"); },
         state => {

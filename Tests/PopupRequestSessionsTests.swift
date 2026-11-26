@@ -3618,7 +3618,7 @@ extension PopupRequestSessionsTests {
             }
             XCTAssertEqual(selection.accounts, catalog.orderedAccounts)
             XCTAssertEqual(selection.network, network)
-            return accountSelectionCompletionForTesting(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
+            return ApprovedCompletion.accountSelection(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
         }) { _, _ in
             .approval(.selectAccount(SelectAccountAction(
                 coinType: .ethereum,
@@ -3698,7 +3698,7 @@ extension PopupRequestSessionsTests {
                 return XCTFail("Selection draft changed the action kind")
             }
             XCTAssertTrue(prepared.selectedAccounts.isEmpty)
-            XCTAssertEqual(prepared.network, switchesAccount ? AuthorityTestNetworks.ethereum : nil)
+            XCTAssertEqual(prepared.network, AuthorityTestNetworks.ethereum)
             let reviewed = try XCTUnwrap(session.selectionDraft)
             XCTAssertEqual(reviewed.selectedAccounts, [account])
             XCTAssertEqual(reviewed.network, network)
@@ -3834,25 +3834,10 @@ extension PopupRequestSessionsTests {
         let account = popupTestAccount()
         var catalog = WalletReviewCatalog(account: account)
         var failNextCatalogRead = false
-        var preparations = 0
-        var executions = 0
         let network = popupTransactionNetwork()
-        let processor = CompactPopupAccessProcessor(execute: { request, approval, signer, permit in
-            executions += 1
-            guard case .accountSelection(_, let selection) = approval.kind else {
-                XCTFail("Expected account selection")
-                return .rollback
-            }
-            XCTAssertEqual(selection.accounts, catalog.orderedAccounts)
-            XCTAssertEqual(selection.network, network)
-            return accountSelectionCompletionForTesting(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
-        }) { _, _ in
-            preparations += 1
-            return .approval(.selectAccount(.init(
-                coinType: .ethereum, selectedAccounts: [],
-                initiallyConnectedProviders: [], network: nil
-            )))
-        }
+        let processor = PreparationRecordingDappRequestProcessor(requestProcessorForTesting(
+            selectionNetworkResolver: { $0 == network.chainIdHexString ? network : nil }
+        ))
         let controller = makePopupSessionsForTesting(
             store: store,
             walletEnvironment: popupWalletEnvironment(reviewCatalog: {
@@ -3893,8 +3878,6 @@ extension PopupRequestSessionsTests {
         XCTAssertEqual(retried["state"] as? String, "review")
         XCTAssertNotEqual(retryToken, token)
         XCTAssertEqual((retriedReview["accounts"] as? [[String: Any]])?.first?["isSelected"] as? Bool, true)
-        XCTAssertEqual(executions, 0)
-
         let invalid = try popupCommand(
             subject: "approveRequest", id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken, reviewToken: retryToken,
@@ -3911,7 +3894,6 @@ extension PopupRequestSessionsTests {
             payload: ["selectedAccounts": [selected]]
         ), profileIdentifier: nil)
         XCTAssertEqual(missingNetwork["state"] as? String, "review")
-        XCTAssertEqual(executions, 0)
         let eventsBeforeRetry = await store.events()
         XCTAssertEqual(eventsBeforeRetry, ["claim", "returnToReview"])
         let retry = try popupCommand(
@@ -3920,8 +3902,12 @@ extension PopupRequestSessionsTests {
             payload: ["selectedAccounts": [selected], "chainId": network.chainIdHexString]
         )
         _ = await controller.dispatchJSON(request: retry, profileIdentifier: nil)
-        XCTAssertEqual(executions, 1)
-        XCTAssertEqual(preparations, 2)
+        guard case .snapshot(let grant) = await store.bridge.configurationSnapshot(
+            configurationKey: snapshot.configurationKey, profileIdentifier: snapshot.handle.profileIdentifier
+        ) else { return XCTFail("Expected the approved account and network") }
+        XCTAssertEqual(grant.ethereumAccount, popupTestAccountDescriptor())
+        XCTAssertEqual(grant.ethereumChainId, network.chainIdHexString)
+        XCTAssertEqual(processor.preparations, 2)
         let events = await store.events()
         XCTAssertEqual(events, ["claim", "returnToReview", "claim", "complete"])
 
@@ -3951,7 +3937,7 @@ extension PopupRequestSessionsTests {
         let refreshedReview = try XCTUnwrap(refreshed["review"] as? [String: Any])
         XCTAssertNotEqual(refreshedReview["reviewToken"] as? String, nextToken)
         XCTAssertEqual((refreshedReview["accounts"] as? [[String: Any]])?.first?["isSelected"] as? Bool, false)
-        XCTAssertEqual(preparations, 4)
+        XCTAssertEqual(processor.preparations, 4)
     }
 
     func testSelectionPersistsFailureWhenNetworkDisappearsAfterClaim() async throws {
@@ -4018,7 +4004,7 @@ extension PopupRequestSessionsTests {
                 approvalNetworkResolver: { _ in resolution },
                 executionEnvironment: popupExecutionEnvironment(requestProcessor: CompactPopupAccessProcessor(execute: { _, _, _, permit in
                         executions += 1
-                        return accountSelectionCompletionForTesting(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
+                        return ApprovedCompletion.accountSelection(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
                     }) { _, _ in
                         .approval(.selectAccount(.init(
                             coinType: .ethereum, selectedAccounts: Set(catalog.orderedAccounts),
@@ -5125,6 +5111,9 @@ extension PopupRequestSessionsTests {
         let store = try makeStore()
         let snapshot = try await enqueue(popupSnapshot(id: 811, provider: .ethereum, method: "signPersonalMessage"), in: store)
         var executions = 0
+        var reviewCatalogReads = 0
+        var approvalCatalogReads = 0
+        var labelRefreshes = 0
         let processor = CompactPopupProcessor(execute: { request, _, signer, permit in
             executions += 1
             guard let signer,
@@ -5143,13 +5132,23 @@ extension PopupRequestSessionsTests {
         let controller = makePopupSessionsForTesting(
             store: store,
             walletEnvironment: PopupWalletEnvironment(
-                reviewCatalog: { catalog },
+                reviewCatalog: {
+                    reviewCatalogReads += 1
+                    return catalog
+                },
+                approvalCatalog: {
+                    approvalCatalogReads += 1
+                    return catalog
+                },
                 unlockWallets: { _, authorization in
                     .unlocked(catalog: catalog, preparation: makeWalletSigningPreparationForTesting(
                         scope: authorization,
                         sign: { operation, _ in await backingAccess.sign(operation) },
                         retireSigningMaterial: { backingAccess.retireSigningMaterial() }
                     ))
+                },
+                refreshAccountNames: {
+                    labelRefreshes += 1
                 }
             ),
             loadsTransactionContext: false,
@@ -5157,6 +5156,9 @@ extension PopupRequestSessionsTests {
             )
         )
         let token = try await materializeToken(controller: controller, snapshot: snapshot)
+        let refreshesBeforeSigning = labelRefreshes
+        XCTAssertGreaterThan(reviewCatalogReads, 0)
+        XCTAssertGreaterThan(refreshesBeforeSigning, 0)
         _ = await controller.dispatchJSON(request: try popupCommand(
             subject: "approveRequest", id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken, reviewToken: token,
@@ -5164,6 +5166,8 @@ extension PopupRequestSessionsTests {
         ), profileIdentifier: nil)
 
         XCTAssertEqual(executions, 1)
+        XCTAssertGreaterThanOrEqual(approvalCatalogReads, 2)
+        XCTAssertEqual(labelRefreshes, reviewCatalogReads)
         XCTAssertEqual(backingAccess.operations.count, 1)
         let operation = try XCTUnwrap(backingAccess.operations.first)
         XCTAssertEqual(operation.approvedAccount, WalletAccountDescriptor(walletID: "wallet", account: accounts[0]))
@@ -6837,20 +6841,27 @@ extension PopupRequestSessionsTests {
 
     func testCatalogReviewsReloadAccountNamesWithoutRestarting()
         async throws {
-        let suiteName = "PopupMetadataTests.\(UUID().uuidString)"
-        let preferences = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
-        defer { preferences.removePersistentDomain(forName: suiteName) }
-        let metadata = WalletsMetadataService(storage: preferences)
         let account = popupTestAccount()
         let accountKey = "wallet-\(account.coin.rawValue)-\(account.derivationPath)"
         for isSelection in [false, true] {
+            let suiteName = "PopupMetadataTests.\(UUID().uuidString)"
+            let preferences = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+            defer { preferences.removePersistentDomain(forName: suiteName) }
+            let readingNames = expectation(description: "The metadata service is reading account names")
+            let releaseNames = DispatchSemaphore(value: 0)
+            defer { releaseNames.signal() }
+            let metadata = WalletsMetadataService(preferences: Defaults(storage: preferences, migration: .owner {
+                readingNames.fulfill()
+                guard releaseNames.wait(timeout: .now() + 8) == .success else { return nil }
+                return ["walletsAndAccountsNames": [accountKey: "Migrated account"]]
+            }))
             let store = try makeStore()
-            let catalog = WalletReviewCatalog(account: account)
-            let processor = CompactPopupAccessProcessor { request, _ in
+            var catalog = WalletReviewCatalog(account: account)
+            let processor = CompactPopupAccessProcessor { _, reviewCatalog in
                 if isSelection {
                     return .approval(.selectAccount(SelectAccountAction(
                         coinType: .ethereum,
-                        selectedAccounts: Set(catalog.orderedAccounts),
+                        selectedAccounts: Set(reviewCatalog.orderedAccounts.prefix(1)),
                         initiallyConnectedProviders: [],
                         network: popupTransactionNetwork()
                     )))
@@ -6871,7 +6882,9 @@ extension PopupRequestSessionsTests {
                         XCTFail("Unexpected wallet unlock")
                         return .unavailable
                     },
-                    reloadMetadata: { metadata.reload() }
+                    refreshAccountNames: {
+                        await metadata.refreshIfNeeded().value
+                    }
                 ),
                 loadsTransactionContext: false,
                 executionEnvironment: popupExecutionEnvironment(requestProcessor: processor),
@@ -6879,35 +6892,62 @@ extension PopupRequestSessionsTests {
             )
             let first = try await enqueue(popupSnapshot(id: 418, provider: .ethereum, method: isSelection ? "requestAccounts" : "signPersonalMessage"), in: store)
             let next = try await enqueue(popupSnapshot(id: 419, provider: .ethereum, method: isSelection ? "requestAccounts" : "signPersonalMessage"), in: store)
-            var names = [String: String]()
-            names[accountKey] = "Cached name"
-            preferences.set(names, forKey: "walletsAndAccountsNames")
-            metadata.reload()
-
-            for (index, snapshot) in [first, first, next].enumerated() {
-                let expectedName = "Renamed account \(index)"
-                names[accountKey] = expectedName
-                preferences.set(names, forKey: "walletsAndAccountsNames")
-                XCTAssertNotEqual(
-                    metadata.getAccountName(
-                        walletId: "wallet", account: account
-                    ),
-                    expectedName
-                )
+            @MainActor @discardableResult
+            func checkReview(_ snapshot: ExtensionBridge.Snapshot, name: String? = nil) async throws -> String {
                 let request = try popupCommand(
                     subject: "getApprovalState",
                     id: snapshot.handle.id,
-                    requestToken: snapshot.handle.requestToken
+                    requestToken: snapshot.handle.requestToken,
+                    payload: ["accountPage": 0]
                 )
                 let state = await controller.dispatchJSON(
                     request: request,
                     profileIdentifier: nil
                 )
-                let renderedAccount = isSelection
-                    ? ((state["review"] as? [String: Any])?["accounts"] as? [[String: Any]])?.first
-                    : (state["review"] as? [String: Any])?["account"] as? [String: Any]
-                XCTAssertEqual(renderedAccount?["name"] as? String, expectedName)
+                let review = try XCTUnwrap(state["review"] as? [String: Any])
+                let renderedAccount = isSelection ? (review["accounts"] as? [[String: Any]])?.first : review["account"] as? [String: Any]
+                if let name { XCTAssertEqual(renderedAccount?["name"] as? String, name) }
+                return try XCTUnwrap(review["reviewToken"] as? String)
             }
+            var firstReadFinished = false
+            let firstRead = Task {
+                let token = try await checkReview(first, name: "Migrated account")
+                firstReadFinished = true
+                return token
+            }
+            await fulfillment(of: [readingNames], timeout: 3)
+            XCTAssertFalse(firstReadFinished)
+            releaseNames.signal()
+            let firstToken = try await firstRead.value
+            let returnedToken = try await checkReview(first, name: "Migrated account")
+            XCTAssertEqual(returnedToken, firstToken)
+
+            try Defaults.writeNames([accountKey: "Renamed account"], to: preferences)
+            let nextToken = try await checkReview(next, name: "Renamed account")
+            let refreshedFirstToken = try await checkReview(first, name: "Renamed account")
+            XCTAssertEqual(refreshedFirstToken, firstToken)
+            let refreshedToken = try await checkReview(next, name: "Renamed account")
+            XCTAssertEqual(refreshedToken, nextToken)
+            try Defaults.writeNames([accountKey: "Latest name"], to: preferences)
+            let latestToken = try await checkReview(next, name: "Latest name")
+            XCTAssertEqual(latestToken, nextToken)
+
+            try Defaults.writeNames([accountKey: "Renamed before retry"], to: preferences)
+            let retry = try popupCommand(subject: "retryApproval", id: next.handle.id, requestToken: next.handle.requestToken)
+            _ = await controller.dispatchJSON(request: retry, profileIdentifier: nil)
+            let oldToken = try await checkReview(next, name: "Renamed before retry")
+            XCTAssertEqual(oldToken, nextToken)
+
+            try Defaults.writeNames([accountKey: "Renamed before approval"], to: preferences)
+            catalog = WalletReviewCatalog(accounts: catalog.orderedAccounts + [.init(walletId: "sibling", account: account)])
+            let approve = try popupCommand(subject: "approveRequest", id: next.handle.id, requestToken: next.handle.requestToken,
+                                           reviewToken: oldToken, payload: [:])
+            let response = await controller.dispatchJSON(request: approve, profileIdentifier: nil)
+            let replacement = try XCTUnwrap(response["review"] as? [String: Any])
+            XCTAssertEqual(response["status"] as? String, "ignored")
+            XCTAssertNotEqual(replacement["reviewToken"] as? String, oldToken)
+            let replacementToken = try await checkReview(next, name: "Renamed before approval")
+            XCTAssertEqual(replacementToken, replacement["reviewToken"] as? String)
         }
     }
 
@@ -6926,6 +6966,9 @@ extension PopupRequestSessionsTests {
                 unlockWallets: { _, _ in
                     XCTFail("Unexpected wallet unlock")
                     return .unavailable
+                },
+                refreshAccountNames: {
+                    XCTFail("Wallet-independent approval must not refresh account names")
                 }
             ),
             loadsTransactionContext: false,
@@ -7330,6 +7373,7 @@ extension PopupRequestSessionsTests {
             subject: "getApprovalState", id: snapshot.handle.id, requestToken: snapshot.handle.requestToken
         ), profileIdentifier: nil)
         let displayedReview = try XCTUnwrap(beforeApproval["review"] as? [String: Any])
+        XCTAssertEqual(displayedReview["destination"] as? String, reviewedTransaction.to)
         let approve = try popupCommand(
             subject: "approveRequest",
             id: snapshot.handle.id,
@@ -7347,7 +7391,7 @@ extension PopupRequestSessionsTests {
         XCTAssertTrue(actions.contains("retryTransaction"))
         XCTAssertFalse(actions.contains("approve"))
         XCTAssertNotNil(review["notice"])
-        let displayedFields: Set<String> = ["account", "networkName", "valueLine", "feeLines", "dataInterpretation", "editor"]
+        let displayedFields: Set<String> = ["account", "networkName", "destination", "valueLine", "feeLines", "dataInterpretation", "editor"]
         XCTAssertEqual(review.filter { displayedFields.contains($0.key) } as NSDictionary,
             displayedReview.filter { displayedFields.contains($0.key) } as NSDictionary)
         XCTAssertEqual(preparations, 1)
@@ -8396,6 +8440,8 @@ extension PopupRequestSessionsTests {
         )
         let specific = SpecificWalletAccount(walletId: "wallet", account: account)
         let identity = WalletAccountDescriptor(walletID: "wallet", account: account)
+        let solana = SpecificWalletAccount(walletId: "wallet", account: popupSolanaTestAccount())
+        let solanaIdentity = WalletAccountDescriptor(walletID: solana.walletId, account: solana.account)
         let network = popupTransactionNetwork()
         let cases: [(name: String, accounts: [SpecificWalletAccount], selection: [WalletAccountDescriptor], selectedChainID: String?, network: EthereumNetwork?, allowed: Bool)] = [
             ("normalized identity", [specific], [identity], network.chainIdHexString, network, true),
@@ -8405,6 +8451,8 @@ extension PopupRequestSessionsTests {
             ("ambiguous identity", [specific, specific], [identity], network.chainIdHexString, network, false),
             ("disconnect after selected network removal", [], [], network.chainIdHexString, nil, true),
             ("disconnect after reviewed network removal", [], [], nil, nil, true),
+            ("Solana only after selected network removal", [solana], [solanaIdentity], network.chainIdHexString, nil, true),
+            ("Solana only after reviewed network removal", [solana], [solanaIdentity], nil, nil, true),
         ]
         for (index, scenario) in cases.enumerated() {
             let store = try makeStore()
@@ -8462,7 +8510,7 @@ extension PopupRequestSessionsTests {
             let errorCode = await store.completedErrorCode(handle: snapshot.handle)
 
             XCTAssertEqual(catalogRefreshes, 1, scenario.name)
-            XCTAssertEqual(networkLookups, scenario.selection.isEmpty ? 0 : 1, scenario.name)
+            XCTAssertEqual(networkLookups, scenario.selection.contains { $0.coin == .ethereum } ? 1 : 0, scenario.name)
             XCTAssertEqual(result, .responseReady, scenario.name)
             XCTAssertEqual(executionCount, scenario.allowed ? 1 : 0, scenario.name)
             XCTAssertEqual(committed, scenario.allowed, scenario.name)
@@ -8678,7 +8726,7 @@ extension PopupRequestSessionsTests {
             XCTAssertEqual(selection.accounts, access.orderedAccounts)
             XCTAssertEqual(selection.network, network)
             await store.record("resolve")
-            return accountSelectionCompletionForTesting(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
+            return ApprovedCompletion.accountSelection(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
         }) { request, walletAccess in
             preparations += 1
             XCTAssertEqual(walletAccess.identity, access.identity)
@@ -8951,7 +8999,7 @@ extension PopupRequestSessionsTests {
             }
             resolves += 1
             await store.record("resolve")
-            return accountSelectionCompletionForTesting(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
+            return ApprovedCompletion.accountSelection(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
         }) { request in
             preparations += 1
             return .approval(.selectAccount(SelectAccountAction(
@@ -10386,9 +10434,13 @@ private final class CompactPopupProcessor: DappRequestProcessing {
 
 @MainActor
 private final class PreparationRecordingDappRequestProcessor: DappRequestProcessing {
-    private let processor = requestProcessorForTesting(ethereumNetworkResolver: popupApprovalNetwork)
+    private let processor: DappRequestProcessor
     private(set) var preparations = 0
     var beforePreparation: (() async -> Void)?
+
+    init(_ processor: DappRequestProcessor = requestProcessorForTesting(ethereumNetworkResolver: popupApprovalNetwork)) {
+        self.processor = processor
+    }
 
     func prepare(_ binding: ExtensionBridge.RequestBinding, catalog: WalletReviewCatalog?) async -> DappRequestPreparation {
         await beforePreparation?()
@@ -10932,8 +10984,7 @@ private func popupWalletEnvironment(
     let catalog = WalletReviewCatalog(account: popupTestAccount())
     return PopupWalletEnvironment(
         reviewCatalog: reviewCatalog ?? { catalog },
-        unlockWallets: unlockWallets,
-        reloadMetadata: { ApplicationServices.shared.metadata.reload() }
+        unlockWallets: unlockWallets
     )
 }
 

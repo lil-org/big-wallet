@@ -19,6 +19,9 @@ class AccountsHeaderRowView: NSTableRowView {
     
     private weak var headerDelegate: AccountsHeaderDelegate?
     private var walletName: String?
+    private var canEditAccounts = false
+    private var canExport = false
+    private var canRename = false
     
     @IBOutlet weak var titleButton: NSButton! {
         didSet {
@@ -44,6 +47,10 @@ class AccountsHeaderRowView: NSTableRowView {
         editNameItem.target = self
         showSecretWordsItem.target = self
         removeWalletItem.target = self
+        editAccountsItem.isEnabled = canEditAccounts
+        editNameItem.isEnabled = canRename
+        showSecretWordsItem.isEnabled = canExport
+        removeWalletItem.isEnabled = canEditAccounts
         
         menu?.addItem(editAccountsItem)
         menu?.addItem(.separator())
@@ -58,8 +65,11 @@ class AccountsHeaderRowView: NSTableRowView {
         menu?.popUp(positioning: nil, at: origin, in: self)
     }
     
-    func setup(walletName: String?, multicoinWallet: Bool, delegate: AccountsHeaderDelegate?) {
+    func setup(walletName: String?, multicoinWallet: Bool, delegate: AccountsHeaderDelegate?, canEditAccounts: Bool = false, canExport: Bool = false, canRename: Bool = false) {
         self.walletName = walletName
+        self.canEditAccounts = canEditAccounts
+        self.canExport = canExport
+        self.canRename = canRename
         headerDelegate = delegate
         if multicoinWallet {
             if let name = walletName {

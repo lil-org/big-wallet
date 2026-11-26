@@ -26,8 +26,18 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
                     return .notSubmitted(.ethereum(failure))
                 case .rpc(.unknown), .transport:
                     return .submissionUnknown(.ethereum(failure))
-                case .rpc(.serverError(let code, let message, _))
-                    where code == -32_000 && message.range(of: "already known", options: .caseInsensitive) != nil:
+                case .rpc(.serverError(-32_000, let message, _))
+                    where message.range(of: "already known", options: .caseInsensitive) != nil
+                        || message.range(of: "AlreadyKnown", options: .caseInsensitive) != nil
+                        || message.caseInsensitiveCompare("Known transaction") == .orderedSame
+                        || message.caseInsensitiveCompare("known transaction: 0x\(expectedHash.cleanHex)") == .orderedSame
+                        || message.caseInsensitiveCompare("known transaction: \(expectedHash.cleanHex)") == .orderedSame:
+                    return .submissionUnknown(.ethereum(failure))
+                case .rpc(.serverError(1000, _, _)),
+                     .rpc(.serverError(-32_603, "already known", _)),
+                     .rpc(.serverError(-32_003, "transaction already imported", _)),
+                     .rpc(.serverError(-32_010, "AlreadyKnown", _)),
+                     .rpc(.serverError(-32_010, "Transaction with the same hash was already imported.", _)):
                     return .submissionUnknown(.ethereum(failure))
                 case .rpc(.serverError):
                     return .rejected(.ethereum(failure))

@@ -7,6 +7,7 @@ import {
     definePropertyNormally,
     freezeObjectNormally,
     getOwnPropertyDescriptorNormally,
+    hasOwnProperty,
     isSafeIntegerNormally,
 } from "./intrinsics";
 
@@ -178,7 +179,6 @@ const initialSnapshots = freezeObjectNormally({
     solana: facadeSnapshots.solana,
 });
 ensureStableFacadeAnchor(stableFacades);
-const previousPhantom = ownValue(window, "phantom");
 let committed = false;
 let ethereumProvider;
 let solanaProvider;
@@ -426,10 +426,15 @@ if (ownValue(window, announceSetupProperty) !== true) {
         announceTrampoline,
     ]);
 }
-const phantom = previousPhantom && typeof previousPhantom === "object"
-    ? previousPhantom
-    : {};
-defineProviderAlias(phantom, "solana", stableFacades.solana);
+const phantomProperty = descriptor(window, "phantom");
+if (!("phantom" in window) || (phantomProperty && hasOwnProperty(phantomProperty, "value"))) {
+    const namespace = phantomProperty?.value;
+    if (namespace && (typeof namespace === "object" || typeof namespace === "function")) {
+        defineProviderAlias(namespace, "solana", stableFacades.solana);
+    } else {
+        defineProviderAlias(window, "phantom", {solana: stableFacades.solana});
+    }
+}
 defineValue(window, "bigWalletInpageProviderGenerationSerial", generationSerial);
 defineValue(window, "bigWalletInpageProviderGenerationToken", generation);
 defineValue(window, stableFacadeProperty, stableFacades);
@@ -442,7 +447,6 @@ defineProviderAlias(window, "ethereum", stableFacades.ethereum);
 defineProviderAlias(window, "web3", stableFacades.web3);
 defineProviderAlias(window, "metamask", stableFacades.ethereum);
 defineProviderAlias(window, "solana", stableFacades.solana);
-defineProviderAlias(window, "phantom", phantom);
 committed = true;
 const facadePreviousTargets = facadeTransaction.commit();
 if (!facadePreviousTargets) { throw new Error("Facade commit failed"); }

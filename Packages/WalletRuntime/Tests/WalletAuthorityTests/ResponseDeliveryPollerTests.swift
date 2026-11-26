@@ -436,7 +436,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             accounts: [account.specificAccount]
         )
         XCTAssertTrue(permit.consumeExecution())
-        let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit, fallbackNetwork: { network }))
+        let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
         XCTAssertEqual(fixture.store.complete(permit: permit, result: completion), .persisted)
         let revokedRevision = LockedTestValue<Int?>(nil)
         let poller = ResponseDeliveryPoller(

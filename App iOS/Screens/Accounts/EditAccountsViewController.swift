@@ -63,6 +63,7 @@ class EditAccountsViewController: WalletAccessViewController {
         reconcileStore()
         guard !isRetired else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(storeLoadStateChanged), name: .walletsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(storeLoadStateChanged), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(storeLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
         updatePreviewStatus()
     }
@@ -103,6 +104,7 @@ class EditAccountsViewController: WalletAccessViewController {
         if isBeingDismissed || navigationController?.isBeingDismissed == true {
             isRetired = true
             NotificationCenter.default.removeObserver(self, name: .walletsChanged, object: nil)
+            NotificationCenter.default.removeObserver(self, name: .walletDisplayNamesChanged, object: nil)
             NotificationCenter.default.removeObserver(self, name: .walletsLoadStateChanged, object: walletsManager)
             invalidatePreviewAccounts()
         }
@@ -135,6 +137,7 @@ class EditAccountsViewController: WalletAccessViewController {
         guard validateCurrentAccess() else { return }
         isRetired = true
         NotificationCenter.default.removeObserver(self, name: .walletsChanged, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.removeObserver(self, name: .walletsLoadStateChanged, object: walletsManager)
         invalidatePreviewAccounts()
         let presenter = navigationController?.presentingViewController ?? presentingViewController

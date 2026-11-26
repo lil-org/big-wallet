@@ -7,6 +7,8 @@ connect like metamask in safari
 
 download on the [app store](https://lil.org/get)
 
+If your saved account names appear as shortened addresses in Safari after updating Big Wallet on macOS, open Big Wallet once to migrate the names. You can open it from **Manage Wallets** in Safari’s account picker.
+
 ## development
 
 Use Xcode 27 or newer with Swift 6.4. Native targets use Swift 6 language mode.

@@ -103,6 +103,44 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         XCTAssertFalse(controller.okButton.isEnabled)
     }
 
+    func testOpenSigningReviewsRefreshRecoveredAccountNames() async throws {
+        let suite = "SigningReviewLabels.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let metadata = WalletsMetadataService(storage: preferences)
+        let transaction = Self.makeReadyTransaction()
+        let walletID = "signing-review"
+        let account = WalletAccount(address: transaction.from, coin: .ethereum, derivation: .default,
+            derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
+        let access = NativeWalletAccess(try unlockedWalletAccessForTesting())
+        let review = try nativeReviewForTesting()
+        defer { review.invalidate() }
+        let message = "Message for review"
+        let signing = ApproveViewController.with(subject: .signMessage, meta: message, account: account,
+            walletId: walletID, review: review, access: access) { _, _ in XCTFail("Unexpected approval") }
+        let sending = ApproveTransactionViewController.with(transaction: transaction, chain: Self.makeNetwork(),
+            account: account, walletId: walletID, review: review, access: access,
+            operations: ApprovalOperationsStub().operations) { _ in XCTFail("Unexpected approval") }
+        signing.metadata = metadata
+        sending.metadata = metadata
+        let windows = [accountSelectionWindow(controller: signing), accountSelectionWindow(controller: sending)]
+        defer { signing.retire(); sending.retire(); windows.forEach { $0.close() } }
+        let details = [(try XCTUnwrap(signing.metaTextView), message), (try XCTUnwrap(sending.metaTextView), transaction.to)]
+        for (view, detail) in details {
+            XCTAssertTrue(view.string.contains(account.croppedAddress))
+            XCTAssertTrue(view.string.contains(detail))
+        }
+
+        let name = "Savings 🪙"
+        preferences.set(["\(walletID)-\(account.coin.rawValue)-\(account.derivationPath)": name], forKey: "walletsAndAccountsNames")
+        await metadata.reload()
+        NotificationCenter.default.post(name: .walletDisplayNamesChanged, object: nil)
+        for (view, detail) in details {
+            XCTAssertTrue(view.string.contains(name))
+            XCTAssertTrue(view.string.contains(detail))
+        }
+    }
+
     func testNewFeeNoticeIsVisibleAfterScrollingTransactionDetails() async throws {
         var transaction = Self.makeReadyTransaction()
         transaction.interpretation = (1...100).map { "Transaction detail line \($0)" }.joined(separator: "\n")

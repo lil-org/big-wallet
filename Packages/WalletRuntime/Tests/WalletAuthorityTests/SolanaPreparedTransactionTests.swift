@@ -99,6 +99,13 @@ final class SolanaPreparedTransactionTests: XCTestCase {
         XCTAssertNil(SolanaSigner().sign(message: "0X00", asHex: true, privateKey: privateKey))
     }
 
+    func testMessageOnlySignAndSendRejectsMultipleRequiredSignatures() {
+        let message = SolanaMessageFixture.wireMessage(requiredSignatures: 2, accountKeySeeds: [1, 2], bodyAfterBlockhash: [0])
+        let result = SolanaSigner().preparedLegacySignAndSendTransaction(message: WalletCrypto.base58Encode(data: message),
+                                                                         publicKey: serializedTransactionSignerPublicKey)
+        guard case .failure(.unsupportedMultiSignature) = result else { return XCTFail("Expected a multisignature rejection") }
+    }
+
     func testSerializedSolanaSignAndSendRejectsMissingCosignerSignature() {
         let publicKey = serializedTransactionSignerPublicKey
         let serializedTransaction = "6t24vfGqc3gdHL1msMPmHDkE7aRCWD9nwgMFGiSsLMEkN3z3fK6hCk41Y9kYxHKYM4SfgppbThLWmvfrjdSwfB2eRFgvxsb26BrJZFGYm8EHNbjnzRQ3m2pjkiXd5xTBdgFFNviEF8hrVsLS9cqtGd3ktVSthWL1wbj4nkCVPGjkkCcTay1bWoVCLEZvzcLFbn1BDCMYMAhThjbQKYGpDR1TVEB6x4VR8Ha6umVUxGDQXMRcVrHdGZKT8xtf7YWn5JNNZGE3aeTMGBE75PdC3BsX8TfJbgzomc1DZnceVKN2WtWgarT3uXCf47jRCYrHj5WVAMBRagqYMBYV5Aw74iTkmUbTA1vpU1BScs7ozyW7"
@@ -263,6 +270,16 @@ final class SolanaPreparedTransactionTests: XCTestCase {
         transactionData += message
         XCTAssertEqual(transactionData.count, Solana.maxWirePayloadLength + 1)
 
+        let encodedMessage = WalletCrypto.base58Encode(data: message)
+        let signingError = SolanaSigner().validationErrorForSigningTransaction(message: encodedMessage,
+                                                                                publicKey: serializedTransactionSignerPublicKey)
+        XCTAssertEqual(signingError, .invalidMessage)
+        let fallback = SolanaSigner().preparedLegacySignAndSendTransaction(message: encodedMessage,
+                                                                          publicKey: serializedTransactionSignerPublicKey)
+        guard case .failure(.invalidMessage) = fallback else {
+            return XCTFail("Message-only broadcast must reserve room for the signature")
+        }
+
         let serializedTransaction = WalletCrypto.base58Encode(data: transactionData)
         XCTAssertLessThanOrEqual(serializedTransaction.utf8.count, Solana.maxBase58EncodedWirePayloadLength)
 
@@ -274,6 +291,19 @@ final class SolanaPreparedTransactionTests: XCTestCase {
             XCTFail("Expected invalidMessage, got \(error)")
         case .success:
             XCTFail("Expected overlong decoded transaction to be rejected")
+        }
+    }
+
+    func testSigningWireLimitIncludesEveryRequiredSignature() {
+        for extraByte in 0...1 {
+            let instruction = SolanaMessageFixture.instruction(programIdIndex: 2, accountIndices: [0],
+                                                                data: Data(repeating: 7, count: 965 + extraByte))
+            let message = SolanaMessageFixture.wireMessage(requiredSignatures: 2, readOnlyUnsignedAccounts: 1,
+                                                          accountKeySeeds: [1, 2, 3], bodyAfterBlockhash: instruction)
+            XCTAssertEqual(message.count + 1 + 2 * 64, Solana.maxWirePayloadLength + extraByte)
+            let error = SolanaSigner().validationErrorForSigningTransaction(message: WalletCrypto.base58Encode(data: message),
+                                                                            publicKey: serializedTransactionSignerPublicKey)
+            XCTAssertEqual(error, extraByte == 0 ? nil : .invalidMessage)
         }
     }
 

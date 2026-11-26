@@ -170,6 +170,11 @@ current mutation, restore the old backups under a different password, and reopen
 that restoration. Wrong passwords, unavailable storage, failed writes, and invalid
 imports must preserve the original storage bytes.
 
+For the accountless mnemonic case, the producer removes the accounts directly
+from a stored key and serializes it with the archived 1.0.98 writer. This
+reconstructs the empty account list that the 1.0.87 editor could save. The
+consumer verifies authenticated repair and backup after reopening.
+
 Plaintext backups restore wallet identities and explicitly re-enabled HD paths;
 they do not contain wallet names or custom network settings. Existing-state
 upgrade checks cover those preferences separately. App Store entitlement

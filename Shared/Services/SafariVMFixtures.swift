@@ -874,8 +874,8 @@ struct SafariVMRuntimeEnvironment {
     }
 
     func metadata() -> WalletsMetadataService {
-        fixtures.isLocal ? WalletsMetadataService(storage: preferences, postChange: {
-            WalletStoreSync.postLocalAndExternalChange(defaultsAlreadySynchronized: true)
+        fixtures.isLocal ? WalletsMetadataService(preferences: Defaults(storage: preferences, fileLock: Defaults.namesLock(in: fixtures.root)), postChange: {
+            WalletStoreSync.postLocalAndExternalChange(.walletNamesChanged)
         }) : WalletsMetadataService.live()
     }
 

@@ -125,10 +125,10 @@ final class HarnessRuntime {
         self.authorityID = authorityID
         credentials = WalletCredentials(keychain: fixtures.keychain, messages: .testingEnglish, authorityID: authorityID,
             authentication: .init(canUseBiometrics: { false }, attemptBiometrics: { _ in .failed }), accessClock: fixtures.clock.instant)
-        wallets = WalletsManager(keychain: fixtures.keychain, reloadMetadata: {}, publishLocalChange: {},
+        wallets = WalletsManager(keychain: fixtures.keychain, publishLocalChange: {},
             walletSourceMutator: HarnessWalletMutator(store: fileStore, ipc: ipc),
             notifications: .init(postLocalChange: {}, postMutation: {}, startObserving: { _, _ in }, stopObserving: { _ in }, isExternalChange: { _ in false }),
-            metadataMutations: .init(removeWallet: { _ in }, removeAccounts: { _, _ in }), authorityID: authorityID, clock: fixtures.clock.instant)
+            authorityID: authorityID, clock: fixtures.clock.instant)
         processor = HarnessObservedProcessor(base: DappRequestProcessor(ethereumNetworkResolver: networks.approval,
             selectionNetworkResolver: networks.network, customDefinitionResult: networks.matches,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration(trustsAlchemyURLBuilderOutput: false,
@@ -307,7 +307,7 @@ final class HarnessRuntime {
             do { try await ipc.checkpoint("authentication.before", details: .object(["handle": harnessHandle(authorization.handle)])) }
             catch { return .canceled }
             return await vault.unlockResult(reason: reason, cancelTitle: AuthorityMessages.testingEnglish[.cancel], scope: authorization)
-        }, reloadMetadata: {}), loadsTransactionContext: false, transactionApprovalOperations: transactionOperations,
+        }), loadsTransactionContext: false, transactionApprovalOperations: transactionOperations,
         invalidateNetworkCache: {}, selectionNetworkResolver: { [networks] in networks.network($0) },
         approvalNetworkResolver: networks.approval, executionEnvironment: executionEnvironment,
         approvalSubjectTitle: presentation.approvalSubjectTitle, customDefinitionResult: networks.matches, messages: .testingEnglish,

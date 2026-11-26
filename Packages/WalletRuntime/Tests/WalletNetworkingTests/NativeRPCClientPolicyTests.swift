@@ -8,7 +8,23 @@ import XCTest
 final class NativeRPCClientPolicyTests: XCTestCase {
     func testBroadcastClassifiesAlreadyKnownAndProcessedResponses() async throws {
         let cases: [(NativeChain, Int, String, Bool)] = [
+            (.ethereum, 1000, "Already known transaction", true),
+            (.ethereum, 1001, "Invalid sender", false),
+            (.ethereum, -32_603, "already known", true),
+            (.ethereum, -32_603, "Internal error", false),
             (.ethereum, -32_000, "ALREADY Known", true),
+            (.ethereum, -32_000, "AlreadyKnown", true),
+            (.ethereum, -32_000, "Known transaction", true),
+            (.ethereum, -32_000, "Known transaction: \(NativeChain.ethereum.transactionID)", true),
+            (.ethereum, -32_000, "known transaction: \(NativeChain.ethereum.transactionID.cleanHex)", true),
+            (.ethereum, -32_000, "Known transaction: 0x\(String(repeating: "0", count: 64))", false),
+            (.ethereum, -32_000, "known transaction: \(String(repeating: "0", count: 64))", false),
+            (.ethereum, -32_010, "AlreadyKnown", true),
+            (.ethereum, -32_010, "Transaction with the same hash was already imported.", true),
+            (.ethereum, -32_010, "Transaction nonce is too low. Try incrementing the nonce.", false),
+            (.ethereum, -32_003, "transaction already imported", true),
+            (.ethereum, -32_003, "replacement transaction underpriced", false),
+            (.ethereum, -32_000, "Unknown transaction type", false),
             (.ethereum, -32_001, "already known", false),
             (.ethereum, -32_000, "transaction rejected", false),
             (.solana, -32_002, "Transaction ALREADY PROCESSED", true),
@@ -435,7 +451,7 @@ private enum NativeChain: CaseIterable, Sendable {
     case ethereum, solana
 
     var sendMethod: String { self == .ethereum ? "eth_sendRawTransaction" : "sendTransaction" }
-    var transactionID: String { self == .ethereum ? "0xknownhash" : "known-signature" }
+    var transactionID: String { self == .ethereum ? "0x" + String(repeating: "ab", count: 32) : "known-signature" }
 }
 
 private enum ResponsePolicyCase: CaseIterable, Sendable {

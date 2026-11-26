@@ -10,6 +10,7 @@ enum DappApprovalDecision: Equatable, Sendable {
     struct AccountSelection: Equatable, Sendable {
         let accounts: [WalletAccountDescriptor]
         let ethereumChainID: String?
+        var requiresEthereumNetwork: Bool { accounts.contains { $0.coin == .ethereum } }
 
         init(accounts: [WalletAccountDescriptor], ethereumChainID: String?) {
             self.accounts = accounts
@@ -424,7 +425,7 @@ enum DappApprovalResolver {
             if selection.accounts.contains(where: { catalog.availability(of: $0) == .unavailable }) {
                 return .reviewRequired
             }
-            if !selection.accounts.isEmpty,
+            if selection.requiresEthereumNetwork,
                let chainID = selection.ethereumChainID ?? action.network?.chainIdHexString {
                 guard let value = Int(hexString: chainID), value > 0 else {
                     return .immediate(.failure(.internalError))
@@ -583,13 +584,9 @@ enum DappApprovalValidator {
         guard let resolvedAccounts = resolveSelectionAccounts(
             action: action, selection: selection, accounts: accounts
         ) else { return nil }
-        let chainID = selection.ethereumChainID ?? action.network?.chainIdHexString
-        if !resolvedAccounts.isEmpty {
-            guard chainID == nil || network != nil,
-                  !resolvedAccounts.contains(where: { $0.account.coin == .ethereum }) ||
-                    network != nil else { return nil }
-        }
-        return ResolvedDappApproval.Selection(accounts: resolvedAccounts, network: network)
+        let needsNetwork = selection.requiresEthereumNetwork
+        guard !needsNetwork || network != nil else { return nil }
+        return ResolvedDappApproval.Selection(accounts: resolvedAccounts, network: needsNetwork ? network : nil)
     }
 
     static func resolveSelectionAccounts(

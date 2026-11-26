@@ -73,7 +73,11 @@ class ImportViewController: WalletAccessViewController {
     private var phase = Phase.editing
     var isRetired: Bool { phase == .retired }
     private var inputValidationResult = WalletsManager.InputValidationResult.invalid
+    let validationLabel = UILabel()
+    private let titleHeader = AdaptiveLargeTitleHeaderView()
 
+    @IBOutlet private weak var formScrollView: WalletActivityScrollView?
+    @IBOutlet private weak var inputTopConstraint: NSLayoutConstraint?
     @IBOutlet weak var placeholderLabel: UILabel! {
         didSet { placeholderLabel.text = Strings.importWalletTextFieldPlaceholder }
     }
@@ -120,7 +124,29 @@ class ImportViewController: WalletAccessViewController {
         super.viewDidLoad()
         okButton.setTitle(Strings.ok, for: .normal)
         pasteButton.setTitle(Strings.paste, for: .normal)
-        configureAdaptiveLargeTitle(Strings.importWallet)
+        hideSystemTitleForAdaptiveLargeTitle()
+        if let formScrollView {
+            formScrollView.accessibilityInteraction = { [weak self] in
+                guard let self, phase.acceptsInput else { return false }
+                return beginWalletAction()
+            }
+            formScrollView.contentInsetAdjustmentBehavior = .never
+            formScrollView.addSubview(titleHeader)
+            formScrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor).isActive = true
+        }
+        validationLabel.font = .preferredFont(forTextStyle: .footnote)
+        validationLabel.adjustsFontForContentSizeCategory = true
+        validationLabel.textColor = .systemRed
+        validationLabel.numberOfLines = 0
+        validationLabel.translatesAutoresizingMaskIntoConstraints = false
+        validationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        textView.superview?.addSubview(validationLabel)
+        NSLayoutConstraint.activate([
+            validationLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
+            validationLabel.trailingAnchor.constraint(equalTo: textView.trailingAnchor),
+            validationLabel.topAnchor.constraint(equalTo: textView.bottomAnchor, constant: 6),
+            validationLabel.bottomAnchor.constraint(lessThanOrEqualTo: okButton.topAnchor, constant: -6)
+        ])
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: Strings.cancel, style: .plain, target: self, action: #selector(cancelImport))
         okButton.configurationUpdateHandler = { [weak self] button in
             let isWaiting = self?.phase.isWaiting == true
@@ -133,7 +159,10 @@ class ImportViewController: WalletAccessViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        updateAdaptiveLargeTitleLayout(Strings.importWallet)
+        if let formScrollView, let inputTopConstraint, formScrollView.bounds.width > 0 {
+            let top = titleHeader.update(title: Strings.importWallet, width: formScrollView.bounds.width) + 18
+            if inputTopConstraint.constant != top { inputTopConstraint.constant = top }
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -162,7 +191,7 @@ class ImportViewController: WalletAccessViewController {
     }
 
     private func attemptImportWithCurrentInput() {
-        guard phase.acceptsInput, validateCurrentAccess() else { return }
+        guard phase.acceptsInput, inputValidationResult.canSubmit, validateCurrentAccess() else { return }
         validationGeneration &+= 1
         validationTask?.cancel()
         validationTask = nil
@@ -271,7 +300,8 @@ class ImportViewController: WalletAccessViewController {
         view.isUserInteractionEnabled = !phase.isWaiting && !isRetired
         isModalInPresentation = phase.isWaiting
         navigationItem.leftBarButtonItem?.isEnabled = phase.allowsCancellation
-        okButton?.isEnabled = phase.acceptsInput && inputValidationResult != .invalid
+        okButton?.isEnabled = phase.acceptsInput && inputValidationResult.canSubmit
+        validationLabel.text = inputValidationResult == .inputTooLarge ? Strings.importInputTooLarge : nil
         pasteButton?.isEnabled = phase.acceptsInput
         okButton?.setNeedsUpdateConfiguration()
     }
@@ -292,9 +322,8 @@ class ImportViewController: WalletAccessViewController {
                   validateCurrentAccess(), textView.text == input else { return }
             validationTask = nil
             inputValidationResult = result
-            let isValid = result != .invalid
             updatePhasePresentation()
-            if isValid && proceedIfValid { attemptImportWithCurrentInput() }
+            if result.canSubmit && proceedIfValid { attemptImportWithCurrentInput() }
         }
     }
 

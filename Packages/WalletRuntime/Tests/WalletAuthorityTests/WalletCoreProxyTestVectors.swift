@@ -282,31 +282,36 @@ enum WalletCoreProxyTestVectors {
     static let walletCoreJSONMnemonicStoredEthereumAddress = "32dd55E0BCF509a35A3F5eEb8593fbEb244796b1"
     static let walletCoreJSONMnemonicDerivedEthereumAddress = "0xA3Dcd899C0f3832DFDFed9479a9d828c6A4EB2A7"
     static let walletCoreJSONMnemonicDerivedEthereumPublicKey = "0448a9ffac8022f1c7eb5253746e24d11d9b6b2737c0aecd48335feabb95a179916b1f3a97bed6740a85a2d11c663d38566acfb08af48a47ce0c835c65c9b23d0d"
-    static let walletCoreJSONMnemonicFixture = data(utf8: """
-    {
-      "version": 3,
-      "id": "e0fe53d0-7a3d-4f65-88b1-9bb4e245a169",
-      "crypto": {
-        "ciphertext": "3f6401e478074fc9c50a69dd88ea21baca70dd8064d8590b64f64b64d493e6e50bb6ff5ffc6aabcaac18c4aad25f29c53fe1029f8d6fa4ed24fc99938f27e38bea0b0cd7f8215f38d2526c655bff0b8f1638e948d8c1b9bdaa95ab0b",
-        "cipherparams": {
-          "iv": "09246e7f7af92374eda0237da20c6696"
-        },
-        "kdf": "scrypt",
-        "kdfparams": {
-          "r": 8,
-          "p": 6,
-          "n": 4096,
-          "dklen": 32,
-          "salt": "9cf4521a3543f0e116a86f188572f295a99081fd2e4143129cb5ee8760bec367"
-        },
-        "mac": "67a8bf187bdeec076ac1e3647914e20b1dcbb15a5cb4643e6047fc2a07694055",
-        "cipher": "aes-128-ctr"
-      },
-      "type": "mnemonic",
-      "coin": 60,
-      "address": "32dd55E0BCF509a35A3F5eEb8593fbEb244796b1"
+    static let walletCoreJSONMnemonicFixture = mnemonicWalletJSON(address: walletCoreJSONMnemonicStoredEthereumAddress)
+    static let ownedMnemonicWalletJSON = mnemonicWalletJSON(address: walletCoreJSONMnemonicDerivedEthereumAddress)
+
+    private static func mnemonicWalletJSON(address: String) -> Data {
+        data(utf8: """
+        {
+          "version": 3,
+          "id": "e0fe53d0-7a3d-4f65-88b1-9bb4e245a169",
+          "crypto": {
+            "ciphertext": "3f6401e478074fc9c50a69dd88ea21baca70dd8064d8590b64f64b64d493e6e50bb6ff5ffc6aabcaac18c4aad25f29c53fe1029f8d6fa4ed24fc99938f27e38bea0b0cd7f8215f38d2526c655bff0b8f1638e948d8c1b9bdaa95ab0b",
+            "cipherparams": {
+              "iv": "09246e7f7af92374eda0237da20c6696"
+            },
+            "kdf": "scrypt",
+            "kdfparams": {
+              "r": 8,
+              "p": 6,
+              "n": 4096,
+              "dklen": 32,
+              "salt": "9cf4521a3543f0e116a86f188572f295a99081fd2e4143129cb5ee8760bec367"
+            },
+            "mac": "67a8bf187bdeec076ac1e3647914e20b1dcbb15a5cb4643e6047fc2a07694055",
+            "cipher": "aes-128-ctr"
+          },
+          "type": "mnemonic",
+          "coin": 60,
+          "address": "\(address)"
+        }
+        """)
     }
-    """)
 
     static let typedDataDigest = "a85c2e2b118698e88db68a8105b794a8cc7cec074e89ef991cb4f5f533819cc2"
     static let permitTypedDataDigest = "8e234d3348fdfb087478de9d65c030e111fafc3abc824ee2ee1a2fe9e938b592"

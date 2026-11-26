@@ -197,6 +197,7 @@ final class PopupStringsTests: XCTestCase {
         XCTAssertFalse(supportedLocales.isEmpty)
 
         for key in [
+            "Contract creation",
             "Next",
             "Previous",
             "Manage Wallets",
@@ -637,6 +638,7 @@ final class PopupStringsTests: XCTestCase {
         .init(
             account: .init(name: "Primary", croppedAddress: "0x1111…1111", icon: nil),
             networkName: "Ethereum",
+            destination: type2 ? "" : "0x" + String(repeating: "2", count: 40),
             balance: type2 ? nil : "1 ETH",
             valueLine: type2 ? nil : "0.1 ETH",
             feeLines: ["Fee: 0.001 ETH"],

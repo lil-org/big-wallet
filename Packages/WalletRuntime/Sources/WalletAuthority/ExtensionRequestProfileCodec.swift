@@ -29,14 +29,14 @@ struct ExtensionRequestProfileCodec: Sendable {
         var bound = request
         bound.authority = authority.version
         bound.authorizedAccount = nil
-        bound.manualSwitchContext = nil
+        bound.accountSelectionContext = request.usesAccountSelectionContext ? .init(authority: authority) : nil
         switch request.body {
         case .ethereum:
             bound.authorizedAccount = authority.ethereumAccount
         case .solana:
             bound.authorizedAccount = authority.solanaAccount
         case .unknown:
-            bound.manualSwitchContext = .init(authority: authority)
+            break
         }
         guard let payload = ExtensionRequestProfile.ActiveRequestPayload(request: bound, body: body) else { return nil }
         return (bound, payload)

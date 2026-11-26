@@ -1874,6 +1874,10 @@
             "networkName": {
               "type": "string"
             },
+            "destination": {
+              "type": "string",
+              "maxLength": 42
+            },
             "feeLines": {
               "type": "array",
               "items": {

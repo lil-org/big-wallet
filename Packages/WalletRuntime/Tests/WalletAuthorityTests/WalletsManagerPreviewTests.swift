@@ -596,7 +596,7 @@ final class WalletsManagerPreviewTests: XCTestCase {
     func testPresentedExportsMatchTheirWalletBytesAndCredential() async throws {
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "wallet")]
-        reader.walletData = ["wallet": Vectors.walletCoreJSONMnemonicFixture]
+        reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
         reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
         let readsOnMainThread = Mutex([Bool]())
         let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
@@ -622,7 +622,7 @@ final class WalletsManagerPreviewTests: XCTestCase {
         await assertWalletReload(manager)
         readsOnMainThread.withLock { $0.removeAll() }
         for secret in exports {
-            let current = await manager.isCurrentExport(secret)
+            let current = try await manager.validateCurrentExport(secret)
             XCTAssertTrue(current)
         }
         let checks = readsOnMainThread.withLock { $0 }
@@ -630,15 +630,15 @@ final class WalletsManagerPreviewTests: XCTestCase {
         XCTAssertFalse(checks.contains(true))
         reader.passwordData = Data("replacement".utf8)
         for secret in exports {
-            let current = await manager.isCurrentExport(secret)
+            let current = try await manager.validateCurrentExport(secret)
             XCTAssertFalse(current)
         }
         reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
-        reader.walletData["wallet"] = Vectors.walletCoreJSONMnemonicFixture + Data([32])
+        reader.walletData["wallet"] = Vectors.ownedMnemonicWalletJSON + Data([32])
         await assertWalletReload(manager)
         XCTAssertEqual(manager.currentWallet(id: "wallet")?.accounts, wallet.accounts)
         for secret in exports {
-            let current = await manager.isCurrentExport(secret)
+            let current = try await manager.validateCurrentExport(secret)
             XCTAssertFalse(current)
         }
     }
@@ -646,7 +646,7 @@ final class WalletsManagerPreviewTests: XCTestCase {
     func testRecoveredStoreCannotRepublishAnExportIssuedBeforeAnUnpublishedFailure() async throws {
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "wallet")]
-        reader.walletData = ["wallet": Vectors.walletCoreJSONMnemonicFixture]
+        reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
         reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
@@ -659,7 +659,7 @@ final class WalletsManagerPreviewTests: XCTestCase {
         guard case .failed = await manager.repository.load() else { return XCTFail("Expected a repository failure") }
         reader.attributesStatus = errSecSuccess
         await assertWalletReload(manager)
-        let accepted = await manager.isCurrentExport(secret)
+        let accepted = try await manager.validateCurrentExport(secret)
         XCTAssertFalse(accepted)
         XCTAssertFalse(secret.withText { _ in XCTFail("Recovered storage exposed an old export") })
     }
@@ -671,9 +671,9 @@ final class WalletsManagerPreviewTests: XCTestCase {
     func testExportValidationRechecksTheSourceWhenARepositoryReadOvertakesIt() async throws {
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "wallet")]
-        reader.walletData = ["wallet": Vectors.walletCoreJSONMnemonicFixture]
+        reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
         reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
-        let afterWalletRead = Mutex<(@Sendable () -> Void)?>(nil)
+        let afterWalletRead = Mutex<(@Sendable () -> OSStatus)?>(nil)
         let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
             let status = reader.copyMatching(query, result)
             if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet" {
@@ -681,7 +681,7 @@ final class WalletsManagerPreviewTests: XCTestCase {
                     defer { callback = nil }
                     return callback
                 }
-                wait?()
+                if let wait { return wait() }
             }
             return status
         }))
@@ -692,23 +692,27 @@ final class WalletsManagerPreviewTests: XCTestCase {
         let secret = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
         defer { secret.invalidate() }
 
-        for replace in [false, true] {
+        for (replace, initialReadStatus) in [(false, errSecSuccess), (false, errSecInteractionNotAllowed), (true, errSecSuccess)] {
             let entered = expectation(description: "Validation captured the old wallet bytes")
             let release = DispatchSemaphore(value: 0)
             defer { release.signal() }
             afterWalletRead.withLock { callback in
-                callback = { entered.fulfill(); release.wait() }
+                callback = {
+                    entered.fulfill()
+                    release.wait()
+                    return initialReadStatus
+                }
             }
-            let validation = Task { await manager.isCurrentExport(secret) }
+            let validation = Task { try await manager.validateCurrentExport(secret) }
             defer { validation.cancel() }
             guard await XCTWaiter.fulfillment(of: [entered], timeout: 3) == .completed else {
                 return XCTFail("Export validation did not read the wallet")
             }
-            if replace { reader.walletData["wallet"] = Vectors.walletCoreJSONMnemonicFixture + Data([32]) }
+            if replace { reader.walletData["wallet"] = Vectors.ownedMnemonicWalletJSON + Data([32]) }
             guard case .loaded = await manager.repository.load() else { return XCTFail("Expected a healthy catalog read") }
             let reads = reader.walletReadCount
             release.signal()
-            let valid = await validation.value
+            let valid = try await validation.value
 
             XCTAssertEqual(valid, !replace)
             XCTAssertEqual(reader.walletReadCount, reads + 1)
@@ -795,34 +799,38 @@ final class WalletsManagerPreviewTests: XCTestCase {
             "wallet-a": Vectors.walletCoreJSONPrivateKeyFixture,
             "wallet-b": Vectors.walletCoreJSONPrivateKeyFixture,
         ]
-        var metadataReloadCount = 0
+        let nameStorage = MetadataPreferenceStorage()
+        let metadata = WalletsMetadataService(storage: nameStorage)
         var publishedWalletIDs = [[String]]()
         weak var observedManager: WalletsManager?
         let manager = WalletsManager(
             keychain: Keychain(copyMatching: reader.copyMatching),
-            reloadMetadata: { metadataReloadCount += 1 },
             publishLocalChange: {
                 publishedWalletIDs.append(observedManager?.wallets.map(\.id) ?? [])
-            }
+            },
+            metadata: metadata
         )
         observedManager = manager
 
         await assertWalletReload(manager)
         XCTAssertEqual(manager.wallets.map(\.id), ["wallet-a", "wallet-b"])
-        XCTAssertEqual(metadataReloadCount, 1)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 1)
         XCTAssertEqual(publishedWalletIDs, [["wallet-a", "wallet-b"]])
 
         reader.walletReadStatuses["wallet-b"] = errSecInteractionNotAllowed
         await assertWalletReload(manager, succeeds: false)
         XCTAssertEqual(manager.wallets.map(\.id), ["wallet-a", "wallet-b"])
-        XCTAssertEqual(metadataReloadCount, 1)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 2)
         XCTAssertEqual(publishedWalletIDs, [["wallet-a", "wallet-b"]])
 
         reader.walletReadStatuses["wallet-b"] = errSecItemNotFound
         await assertWalletReload(manager, succeeds: false)
         XCTAssertEqual(manager.wallets.map(\.id), ["wallet-a", "wallet-b"])
         XCTAssertEqual(manager.loadState, .failed(.unavailable))
-        XCTAssertEqual(metadataReloadCount, 1)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 3)
         XCTAssertEqual(publishedWalletIDs, [["wallet-a", "wallet-b"]])
     }
 
@@ -836,24 +844,27 @@ final class WalletsManagerPreviewTests: XCTestCase {
             "valid": Vectors.walletCoreJSONPrivateKeyFixture,
             "invalid": Data("not-json".utf8),
         ]
-        var metadataReloadCount = 0
+        let nameStorage = MetadataPreferenceStorage()
+        let metadata = WalletsMetadataService(storage: nameStorage)
         let manager = WalletsManager(
             keychain: Keychain(copyMatching: reader.copyMatching),
-            reloadMetadata: { metadataReloadCount += 1 }
+            metadata: metadata
         )
 
         await assertWalletReload(manager, succeeds: false)
         XCTAssertTrue(manager.wallets.isEmpty)
         XCTAssertEqual(manager.loadState, .failed(.corrupt))
         XCTAssertFalse(manager.hasLoadedSnapshot)
-        XCTAssertEqual(metadataReloadCount, 0)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 1)
 
         reader.attributesStatus = errSecItemNotFound
         await assertWalletReload(manager)
         XCTAssertTrue(manager.wallets.isEmpty)
         XCTAssertEqual(manager.loadState, .ready)
         XCTAssertTrue(manager.hasLoadedSnapshot)
-        XCTAssertEqual(metadataReloadCount, 1)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 2)
     }
 
     func testWalletReloadPreservesLastGoodStateWhenEnumerationIsUnavailable() async throws {
@@ -877,24 +888,27 @@ final class WalletsManagerPreviewTests: XCTestCase {
         reader.attributes = [reader.walletAttributes(id: "wallet")]
         reader.walletData = ["wallet": Vectors.walletCoreJSONPrivateKeyFixture]
         reader.attributesStatus = errSecInteractionNotAllowed
-        var metadataReloadCount = 0
+        let nameStorage = MetadataPreferenceStorage()
+        let metadata = WalletsMetadataService(storage: nameStorage)
         var localPublicationCount = 0
         let manager = WalletsManager(
             keychain: Keychain(copyMatching: reader.copyMatching),
-            reloadMetadata: { metadataReloadCount += 1 },
-            publishLocalChange: { localPublicationCount += 1 }
+            publishLocalChange: { localPublicationCount += 1 },
+            metadata: metadata
         )
 
         let started = await manager.start()
         XCTAssertFalse(started)
-        XCTAssertEqual(metadataReloadCount, 0)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 1)
         XCTAssertEqual(localPublicationCount, 0)
 
         reader.attributesStatus = errSecSuccess
         await assertWalletReload(manager)
 
         XCTAssertEqual(manager.wallets.map(\.id), ["wallet"])
-        XCTAssertEqual(metadataReloadCount, 1)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 2)
         XCTAssertEqual(localPublicationCount, 1)
     }
 
@@ -902,15 +916,17 @@ final class WalletsManagerPreviewTests: XCTestCase {
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "wallet-a")]
         reader.walletData = ["wallet-a": Vectors.walletCoreJSONPrivateKeyFixture]
-        var metadataReloadCount = 0
+        let nameStorage = MetadataPreferenceStorage()
+        let metadata = WalletsMetadataService(storage: nameStorage)
         var localPublicationCount = 0
         let manager = WalletsManager(
             keychain: Keychain(copyMatching: reader.copyMatching),
-            reloadMetadata: { metadataReloadCount += 1 },
-            publishLocalChange: { localPublicationCount += 1 }
+            publishLocalChange: { localPublicationCount += 1 },
+            metadata: metadata
         )
 
         await assertWalletReload(manager)
+        await manager.waitForNamesReload()
         XCTAssertEqual(manager.wallets.map(\.id), ["wallet-a"])
 
         reader.attributes = [reader.walletAttributes(id: "wallet-b")]
@@ -919,14 +935,16 @@ final class WalletsManagerPreviewTests: XCTestCase {
         await manager.handleExternalWalletStoreChange().value
 
         XCTAssertEqual(manager.wallets.map(\.id), ["wallet-a"])
-        XCTAssertEqual(metadataReloadCount, 1)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 2)
         XCTAssertEqual(localPublicationCount, 1)
 
         reader.attributesStatus = errSecSuccess
         await manager.handleExternalWalletStoreChange().value
 
         XCTAssertEqual(manager.wallets.map(\.id), ["wallet-b"])
-        XCTAssertEqual(metadataReloadCount, 2)
+        await manager.waitForNamesReload()
+        XCTAssertEqual(nameStorage.synchronizations, 3)
         XCTAssertEqual(localPublicationCount, 2)
     }
 
@@ -934,28 +952,34 @@ final class WalletsManagerPreviewTests: XCTestCase {
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "wallet")]
         reader.walletData = ["wallet": Vectors.walletCoreJSONPrivateKeyFixture]
-        var metadataReloadCount = 0
+        let entered = expectation(description: "External reload read the changed inventory")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let hold = Mutex(false)
         var localPublicationCount = 0
-        var cancelledOwner = false
         let manager = WalletsManager(
-            keychain: Keychain(copyMatching: reader.copyMatching),
-            reloadMetadata: {
-                metadataReloadCount += 1
-                if metadataReloadCount == 2 {
-                    withUnsafeCurrentTask { $0?.cancel() }
-                    cancelledOwner = Task.isCancelled
+            keychain: Keychain(copyMatching: { query, result in
+                let status = reader.copyMatching(query, result)
+                if (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true,
+                   hold.withLock({ value in defer { value = false }; return value }) {
+                    entered.fulfill()
+                    release.wait()
                 }
-            },
+                return status
+            }),
             publishLocalChange: { localPublicationCount += 1 }
         )
         await assertWalletReload(manager)
         XCTAssertEqual(manager.wallets.count, 1)
         reader.attributes = []
+        hold.withLock { $0 = true }
 
-        let reload = Task { await manager.handleExternalWalletStoreChange().value }
+        let reload = manager.handleExternalWalletStoreChange()
+        await fulfillment(of: [entered], timeout: 3)
+        reload.cancel()
+        release.signal()
         await reload.value
 
-        XCTAssertTrue(cancelledOwner)
         XCTAssertTrue(manager.wallets.isEmpty)
         XCTAssertEqual(localPublicationCount, 2)
     }

@@ -109,6 +109,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         updateCellModels()
         tableView.reloadData()
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
         updateLoadPresentation()
         startLoadingIfNeeded()
@@ -119,6 +120,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         super.viewDidAppear()
         guard !isRetired else { return }
         reloadHeader()
+        updateLoadStatus()
         startLoadingIfNeeded()
     }
 
@@ -347,7 +349,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         updateBottomButtons()
         updateCellModels()
         tableView.reloadData()
-        content.updateLoadState(walletsManager) { [weak self] in self?.retryWalletLoad() }
+        updateLoadStatus()
         if let scroll, let origin {
             scroll.contentView.scroll(to: origin)
             scroll.reflectScrolledClipView(scroll.contentView)
@@ -359,6 +361,10 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         case .idle, .loading: loadWallets(retry: false)
         case .ready, .failed: break
         }
+    }
+
+    private func updateLoadStatus() {
+        content.updateLoadState(walletsManager, isLoading: loadTask != nil) { [weak self] in self?.retryWalletLoad() }
     }
 
     @objc private func retryWalletLoad() {
@@ -375,6 +381,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
             loadTask = nil
             updateLoadPresentation()
         }
+        if retry { updateLoadStatus() }
     }
 
     private func validateSelectedAccounts() {

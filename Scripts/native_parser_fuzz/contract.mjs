@@ -62,8 +62,9 @@ export function validateCase(candidate) {
     if (candidate.expected !== undefined) {
         const expected = candidate.expected;
         if (!expected || typeof expected !== "object" || Array.isArray(expected) ||
-            Object.keys(expected).some(key => !["accepted", "strictAccepted", "digest", "rejection"].includes(key)) ||
+            Object.keys(expected).some(key => !["accepted", "strictAccepted", "accountCount", "digest", "rejection"].includes(key)) ||
             ["accepted", "strictAccepted"].some(key => expected[key] !== undefined && typeof expected[key] !== "boolean") ||
+            expected.accountCount !== undefined && (candidate.mode !== "keystore" || !finiteCount(expected.accountCount)) ||
             expected.digest !== undefined && !digest(expected.digest) ||
             expected.rejection !== undefined && typeof expected.rejection !== "string") { throw new Error("Invalid expected result"); }
     }

@@ -134,7 +134,6 @@ struct SolanaSigner: Sendable {
             guard parsedMessage.requiredSignaturesCount == 1 else {
                 return .failure(.unsupportedMultiSignature)
             }
-
             return .success(prepared)
         }
     }
@@ -301,7 +300,9 @@ struct SolanaSigner: Sendable {
             return .failure(.invalidMessage)
         }
 
-        guard parsedMessage.requiredSignaturesCount > 0,
+        let signatureCount = parsedMessage.requiredSignaturesCount
+        let signatureBytes = Data.encodeLength(signatureCount).count + signatureCount * Self.signatureLength
+        guard signatureCount > 0, signatureBytes + messageData.count <= Solana.maxWirePayloadLength,
               signerIndex(in: parsedMessage, for: publicKey) != nil
         else {
             return .failure(.invalidMessage)

@@ -1,12 +1,50 @@
 import WalletDomain
 @testable import WalletAuthority
 import AppKit
+import Security
 import Synchronization
 import XCTest
 @testable import Big_Wallet
 
 @MainActor
 final class NativeSecretAlertPresentationTests: XCTestCase {
+    func testUnreadableBackupShowsAnErrorForTheActiveReveal() async throws {
+        let fixture = PresentationFixture()
+        defer { fixture.close() }
+        let token = try fixture.begin()
+        fixture.presentation?.reveal(for: token, authorization: SuspendedReveal().grant) { _ in
+            throw WalletsManager.Error.unreadableBackup
+        }
+        await expectEventually { fixture.window.attachedSheet != nil }
+        XCTAssertNil(fixture.presentation?.alert)
+        try assertBackupFailure(in: fixture.window)
+    }
+
+    func testReadFailureWhileRecheckingOpenBackupShowsAnError() async throws {
+        let fixture = PresentationFixture()
+        defer { fixture.close() }
+        let secret = WalletExportedSecret(text: "seed words")
+        let alert = try await fixture.show(secret)
+        let field = try XCTUnwrap(alert.accessoryView as? NSTextField)
+        fixture.checkExport = { throw WalletCredentialError.failedToRead(errSecIO) }
+
+        fixture.presentation?.sourceDidChange()
+
+        XCTAssertEqual(field.stringValue, "")
+        await expectEventually { fixture.window.attachedSheet != nil && fixture.window.attachedSheet !== alert.window }
+        XCTAssertFalse(secret.withText { _ in XCTFail("Read failure retained the secret") })
+        try assertBackupFailure(in: fixture.window)
+    }
+
+    private func assertBackupFailure(in window: NSWindow) throws {
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        func containsMessage(_ view: NSView) -> Bool {
+            (view as? NSTextField)?.stringValue == Strings.walletBackupFailed || view.subviews.contains(where: containsMessage)
+        }
+        XCTAssertTrue(sheet.contentView.map(containsMessage) == true)
+        window.endSheet(sheet)
+    }
+
     func testCopyRevalidatesTheExportBeforeCatalogNotification() async throws {
         let fixture = PresentationFixture()
         defer { fixture.close() }
@@ -401,7 +439,7 @@ private final class PresentationFixture {
     var currentKeyWindow: NSWindow?
     var applicationIsActive = true
     var exportIsCurrent = true
-    var checkExport: (() async -> Bool)?
+    var checkExport: (() async throws -> Bool)?
     var sourceIsCurrent = true
     var checkSource: (() -> Bool)?
     var beforeCopy: (() -> Void)?
@@ -417,8 +455,8 @@ private final class PresentationFixture {
                 guard let self, sourceIsCurrent else { return false }
                 return checkSource?() ?? true
             },
-            validateExport: { [weak self] _ in
-                if let check = self?.checkExport { return await check() }
+            validateExport: { [weak self] _, _ in
+                if let check = self?.checkExport { return try await check() }
                 return self?.exportIsCurrent == true
             },
             beginCopy: beginCopy,

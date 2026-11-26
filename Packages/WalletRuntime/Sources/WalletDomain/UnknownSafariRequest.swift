@@ -4,7 +4,7 @@ import Foundation
 
 extension SafariRequest {
 
-    public struct ManualSwitchContext: Equatable, Sendable {
+    public struct AccountSelectionContext: Equatable, Sendable {
         public let ethereumAccount: WalletAccountDescriptor?
         public let ethereumChainId: String
         public let solanaAccount: WalletAccountDescriptor?

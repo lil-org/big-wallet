@@ -266,6 +266,7 @@
           "croppedAddress": "0x1111…1111"
         },
         "networkName": "Ethereum",
+        "destination": "0x2222222222222222222222222222222222222222",
         "feeLines": [
           "Fee: 0.001 ETH"
         ],
@@ -308,6 +309,7 @@
           "croppedAddress": "0x1111…1111"
         },
         "networkName": "Ethereum",
+        "destination": "",
         "feeLines": [
           "Fee: 0.001 ETH"
         ],
@@ -353,6 +355,7 @@
           "croppedAddress": "0x1111…1111"
         },
         "networkName": "Ethereum",
+        "destination": "0x2222222222222222222222222222222222222222",
         "feeLines": [
           "Fee: 0.001 ETH"
         ],

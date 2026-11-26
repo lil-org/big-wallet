@@ -160,13 +160,13 @@ func requestBindingForTesting(_ request: SafariRequest) throws -> ExtensionBridg
         ? request.configurationKey : "https://" + request.configurationKey
     let chainID: Int
     if case .ethereum(let body) = request.body { chainID = body.currentChainId ?? 1 }
-    else { chainID = request.manualSwitchContext.flatMap { Int(hexString: $0.ethereumChainId) } ?? 1 }
+    else { chainID = request.accountSelectionContext.flatMap { Int(hexString: $0.ethereumChainId) } ?? 1 }
     let network = AuthorityTestNetworks.withChainIdHex(String.hex(chainID, withPrefix: true)) ?? EthereumNetwork(
         chainId: chainID, name: "Fixture", symbol: "ETH",
         rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
         isTestnet: true, mightShowPrice: false, explorer: nil
     )
-    let accounts = Set((request.manualSwitchContext?.connectedAccounts ?? []) + [request.authorizedAccount].compactMap { $0 })
+    let accounts = Set((request.accountSelectionContext?.connectedAccounts ?? []) + [request.authorizedAccount].compactMap { $0 })
     for account in accounts {
         try fixture.establishGrant(account, configurationKey: origin, network: network)
     }
@@ -286,7 +286,7 @@ func reviewActionForTesting(
     let request = binding.request
     switch decision {
     case .accountSelection(let selection):
-        let initiallyConnected = request.manualSwitchContext?.initiallyConnectedProviders ?? []
+        let initiallyConnected = request.accountSelectionContext?.initiallyConnectedProviders ?? []
         let action = SelectAccountAction(
             coinType: WalletCoin.correspondingToInpageProvider(request.provider),
             selectedAccounts: [],
@@ -482,7 +482,7 @@ final class ApprovedExecutionTestFixture {
             networkResolver: { $0 == network.chainIdHexString ? network : nil }
         )
         XCTAssertTrue(permit.consumeExecution())
-        let completion = try XCTUnwrap(accountSelectionCompletionForTesting(permit: permit))
+        let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
         guard store.complete(permit: permit, result: completion) == .persisted else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -1189,7 +1189,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
               claim.adoptForExecution(),
               case .authorized(let permit) = await bridge.authorize(claim: claim, approval: approval),
               permit.consumeExecution(),
-              let completion = accountSelectionCompletionForTesting(permit: permit),
+              let completion = ApprovedCompletion.accountSelection(permit: permit),
               await bridge.complete(permit: permit, result: completion) == .persisted else {
             throw CocoaError(.fileWriteUnknown)
         }

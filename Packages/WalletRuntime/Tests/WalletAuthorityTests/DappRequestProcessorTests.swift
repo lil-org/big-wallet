@@ -1243,7 +1243,7 @@ final class DappRequestProcessorTests: XCTestCase {
         }
     }
 
-    func testApprovalSelectionRequiresResolvedNetworksOnlyForNonemptySelection() throws {
+    func testApprovalSelectionRequiresAResolvedNetworkOnlyForEthereumAccounts() throws {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         for coin in [WalletCoin.ethereum, .solana] {
             let account = processorAccount(privateKey: key, coin: coin)
@@ -1261,7 +1261,7 @@ final class DappRequestProcessorTests: XCTestCase {
                         accounts: catalog,
                         network: nil
                     )
-                    XCTAssertEqual(result != nil, coin == .solana && fallback == nil && explicit == nil)
+                    XCTAssertEqual(result != nil, coin == .solana)
                     XCTAssertNotNil(DappApprovalValidator.resolveSelection(
                         action: action,
                         selection: .init(accounts: [], ethereumChainID: explicit),
@@ -2390,7 +2390,7 @@ final class DappRequestProcessorTests: XCTestCase {
 
         XCTAssertFalse(action.initiallyConnectedProviders.contains(.ethereum))
         XCTAssertEqual(action.network?.chainId, 10)
-        XCTAssertEqual(binding.request.manualSwitchContext?.ethereumChainId, "0xa")
+        XCTAssertEqual(binding.request.accountSelectionContext?.ethereumChainId, "0xa")
     }
 
     func testPrepareReturnsUnauthorizedForUnownedKnownChainSwitch() async throws {
@@ -2487,14 +2487,42 @@ final class DappRequestProcessorTests: XCTestCase {
     }
 
     func testPrepareEthereumAccountRequestReturnsApproval() async throws {
-        let request = try ethereumRequest(method: "requestAccounts")
+        let fixture = try ApprovedExecutionTestFixture()
+        let chainSwitch = try fixture.enqueue(id: 1, name: "switchEthereumChain", provider: .ethereum,
+            body: ["address": "", "chainId": "0x1", "object": ["chainId": "0xa"]])
+        XCTAssertEqual(fixture.store.completeImmediate(handle: chainSwitch.handle, resolution: .ethereumChain("0xa")), .persisted)
+        let connection = try fixture.enqueue(id: 2, name: "requestAccounts", provider: .ethereum,
+            body: ["address": "", "chainId": "0x1", "object": [:]])
+        let binding = try XCTUnwrap(connection.requestBinding)
 
-        guard case .approval(let actionIntent) = await requestProcessorForTesting().prepare(try requestBindingForTesting(request), catalog: processorCatalog(accounts: [])),
+        guard case .approval(let actionIntent) = await requestProcessorForTesting().prepare(binding, catalog: processorCatalog(accounts: [])),
               case .selectAccount(let action) = actionIntent.action else {
             return XCTFail("Expected Ethereum account selection")
         }
 
         XCTAssertEqual(action.coinType, .ethereum)
+        XCTAssertEqual(action.network?.chainId, 10)
+
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        let account = processorAccount(privateKey: key, coin: .ethereum)
+        let catalog = processorCatalog(accounts: [account])
+        let processor = requestProcessorForTesting(selectionNetworkResolver: { chainID in
+            XCTAssertFalse(Thread.isMainThread)
+            XCTAssertEqual(chainID, "0xa")
+            return nil
+        })
+        guard case .approval(let intent) = await processor.prepare(binding, catalog: catalog),
+              case .selectAccount(let picker) = intent.action else { return XCTFail("Expected network picker") }
+        XCTAssertNil(picker.network)
+        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
+            selection: .init(accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumChainID: "0x1"),
+            approvedAt: fixture.now
+        ))
+        let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: { catalog })
+        guard case .approved(let approved) = result, case .accountSelection(_, let selection) = approved.kind else {
+            return XCTFail("Expected the selected network to be approved")
+        }
+        XCTAssertEqual(selection.network?.chainId, 1)
     }
 
     func testEthereumInvalidPreparationMatchesWithoutCatalog() async throws {

@@ -132,17 +132,13 @@ struct ApprovedCompletion: Sendable {
         )
     }
 
-    static func accountSelection(
-        permit: ExtensionBridge.ApprovedExecutionPermit,
-        fallbackNetwork: () -> EthereumNetwork?
-    ) -> ApprovedCompletion? {
+    static func accountSelection(permit: ExtensionBridge.ApprovedExecutionPermit) -> ApprovedCompletion? {
         guard permit.isExecuting,
               case .accountSelection(let action, let selection) = permit.approval.kind else { return nil }
         return ApprovedCompletion(
             permit: permit,
             response: DappRequestProcessor.accountSelectionResponse(
-                request: permit.request, action: action, selection: selection,
-                fallbackNetwork: fallbackNetwork
+                request: permit.request, action: action, selection: selection
             )
         )
     }
@@ -488,7 +484,7 @@ enum WalletSnapshotValidation {
         guard Set(walletRecords.map(\.id)).count == walletRecords.count
         else { return nil }
         for record in walletRecords {
-            guard let key = WalletStoredKey.importJSON(json: record.data, requireCompleteAccounts: true)
+            guard let key = WalletStoredKey.importJSON(json: record.data, requireCompleteAccounts: true), key.accountCount > 0
             else { return nil }
             let wallet = WalletContainer(id: record.id, key: key)
             guard wallet.accounts.count == wallet.key.accountCount else {
@@ -518,9 +514,11 @@ enum WalletSnapshotValidation {
         try checkCancellation()
 
         if wallet.isMnemonic {
+            guard let hdWallet = WalletHDWallet(storedMnemonic: secret) else { return false }
+            defer { hdWallet.invalidate() }
             return try visitMnemonicAccountKeys(
                 accounts,
-                secret: secret,
+                wallet: hdWallet,
                 checkCancellation: checkCancellation,
                 visit: visit
             )
@@ -533,14 +531,13 @@ enum WalletSnapshotValidation {
         )
     }
 
-    private static func visitMnemonicAccountKeys(
+    static func visitMnemonicAccountKeys(
         _ accounts: [WalletAccount],
-        secret: SecretBytes,
+        wallet: WalletHDWallet,
         checkCancellation: () throws -> Void,
         visit: (WalletAccount, WalletPrivateKey) throws -> Void
     ) throws -> Bool {
-        guard let wallet = WalletHDWallet(storedMnemonic: secret) else { return false }
-        defer { wallet.invalidate() }
+        guard !accounts.isEmpty else { return false }
         return try accounts.allSatisfy { account in
             try checkCancellation()
             guard let privateKey = wallet.privateKey(
@@ -584,9 +581,14 @@ enum WalletSnapshotValidation {
             publicKey,
             coin: account.coin
         )
-        return !derivedAddress.isEmpty &&
-            account.coin.normalizedAddress(derivedAddress) ==
-            account.coin.normalizedAddress(account.address)
+        switch account.coin {
+        case .ethereum:
+            guard let derived = EthereumCodec.parseAddress(derivedAddress),
+                  let stored = EthereumCodec.parseAddress(account.coin.normalizedAddress(account.address)) else { return false }
+            return derived == stored
+        case .solana:
+            return !derivedAddress.isEmpty && derivedAddress == account.address
+        }
     }
 }
 
