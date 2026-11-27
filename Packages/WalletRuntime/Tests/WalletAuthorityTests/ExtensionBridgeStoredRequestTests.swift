@@ -7793,6 +7793,47 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     @MainActor
+    func testAmbiguousRPCBroadcastFailurePersistsTransactionHashWithoutReapproval() async throws {
+        let fixture = try makeTransactionFixture(id: 85)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim)
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        guard case .ethereum(let signed, _, _) = broadcast.transaction else {
+            return XCTFail("Expected Ethereum broadcast")
+        }
+        let hash = try XCTUnwrap(EthereumSigner.transactionHash(signedTransaction: signed))
+        let sender = StorageBroadcastSender()
+        sender.ethereumOutcome = .submissionUnknown(.ethereum(.rpc(.serverError(
+            -32_603, "all upstream attempts failed", dataJSON: #"{"reason":"timeout"}"#
+        ))))
+        let dispatched = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let completion = await completeReviewedExecution(execution, result: try XCTUnwrap(dispatched))
+        XCTAssertEqual(completion, .persisted)
+        XCTAssertEqual(sender.calls, 1)
+
+        let observer = makeBridge(clock: { [clock = clock!] in clock.date })
+        let delivered = try responseJSON(await observer.prepareResponseDelivery(
+            id: handle.id, configurationKey: fixture.request.configurationKey,
+            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+        ))
+        let error = try XCTUnwrap(delivered["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
+        XCTAssertEqual(error["message"] as? String,
+            AuthorityMessages.testingEnglish[.transactionSubmissionStatusUnknown] + "\n\nall upstream attempts failed")
+        let data = try XCTUnwrap(error["data"] as? [String: Any])
+        XCTAssertEqual(data["transactionHash"] as? String, hash)
+        XCTAssertEqual(data["rpcError"] as? NSDictionary,
+            ["code": -32_603, "message": "all upstream attempts failed", "data": ["reason": "timeout"]] as NSDictionary)
+        XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
+        let repeated = try accepted(await observer.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(repeated.handle, handle)
+        XCTAssertFalse(repeated.approvalRequired)
+    }
+
+    @MainActor
     func testBroadcastRejectionPreservesFullRangeRPCErrorCodes() async throws {
         for (index, code) in [9_007_199_254_740_992, -9_007_199_254_740_992, Int.min, Int.max].enumerated() {
             let fixture = try makeTransactionFixture(id: 80 + index)
@@ -7863,24 +7904,30 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     @MainActor
     func testOversizedBroadcastCompletionPreservesRecoveryResponse() async throws {
-        let fixture = try makeTransactionFixture(id: 51)
-        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
-        let claim = try approvalClaim(await bridge.claim(handle: handle))
-        let execution = try await reviewedExecution(claim)
-        let oversized = try XCTUnwrap(ApprovedCompletion.failure(.init(
-            message: String(repeating: "x", count: ExtensionBridge.maximumPayloadBytes),
-            code: ProviderResponseError.internalErrorCode
-        ), permit: execution.permit))
-        let prepared = await prepareReviewedBroadcast(execution)
-        XCTAssertEqual(prepared, .persisted)
-        let completed = await completeReviewedExecution(execution, result: oversized)
-        XCTAssertEqual(completed, .persisted)
-        let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
-        ))
-        XCTAssertEqual(delivered as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
-        XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
+        let errors: [EthereumRPCError] = [
+            .serverError(-32_603, String(repeating: "x", count: ExtensionBridge.maximumPayloadBytes)),
+            .serverError(-32_603, "upstream failure", dataJSON: String(repeating: "[", count: 63) + "null" + String(repeating: "]", count: 63)),
+        ]
+        for (index, error) in errors.enumerated() {
+            let fixture = try makeTransactionFixture(id: 51_000 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim)
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let sender = StorageBroadcastSender()
+            sender.ethereumOutcome = .submissionUnknown(.ethereum(.rpc(error)))
+            let dispatched = await execution.broadcast?.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let oversized = try XCTUnwrap(dispatched)
+            let completed = await completeReviewedExecution(execution, result: oversized)
+            XCTAssertEqual(completed, .persisted)
+            let delivered = try responseJSON(await bridge.prepareResponseDelivery(
+                id: handle.id, configurationKey: fixture.request.configurationKey,
+                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            ))
+            XCTAssertEqual(delivered as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+            XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
+        }
     }
 
     @MainActor

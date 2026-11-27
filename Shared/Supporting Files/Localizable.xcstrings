@@ -1,6 +1,26 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost."
+          }
+        }
+      }
+    },
+    "Reload website" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reload website"
+          }
+        }
+      }
+    },
     "Big Wallet is busy. Try again shortly." : {
       "localizations" : {
         "ar" : {

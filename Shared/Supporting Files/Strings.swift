@@ -78,6 +78,8 @@ struct Strings {
     static let tryAgain = loc("Try Again")
     static let noData = loc("There is no data yet")
     static let refresh = loc("Refresh")
+    static let reloadWebsite = loc("Reload website")
+    static let walletUpdatedReloadWebsite = loc("Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost.")
     static let nothingHere = loc("Nothing here")
     static let typeAtLeast = loc("Type at least 4 characters")
     static let unknownWebsite = loc("Unknown Website")
@@ -191,6 +193,8 @@ struct Strings {
             "failedToLoad": failedToLoad,
             "busy": busy,
             "refresh": refresh,
+            "reloadWebsite": reloadWebsite,
+            "walletUpdatedReloadWebsite": walletUpdatedReloadWebsite,
             "calculating": calculating.withEllipsis,
             "queuePosition": queuePosition,
             "previous": previous,

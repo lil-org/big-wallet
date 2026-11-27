@@ -262,8 +262,11 @@ async function idleRecoveryRefreshHarness(reload = async () => {}) {
     return Object.assign(harness, {reloaded, lookups: () => lookups});
 }
 
-test("update recovery reloads only the active tab on explicit Refresh", async () => {
+test("update recovery explains and labels the website reload before the explicit action", async () => {
     const success = await idleRecoveryRefreshHarness();
+    assert.equal(success.get("idle-check-status").textContent, "Reload website");
+    assert.equal(success.get("idle-connection").textContent,
+        "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost.");
     assert.deepEqual(success.reloaded, []);
     await success.get("idle-check-status").click();
     assert.deepEqual(success.reloaded, [success.tab.id]);
@@ -983,7 +986,7 @@ test("manual Switch Account repeats the same intent after transport failure", as
 });
 
 for (const recovery of ["queue failure", "extension update"]) {
-    test(`queue refresh preserves Refresh after ${recovery}`, async () => {
+    test(`queue refresh labels its action after ${recovery}`, async () => {
         let queueFails = recovery === "queue failure";
         const harness = popupHarness({
             updateRecovery: recovery === "extension update",
@@ -1000,7 +1003,10 @@ for (const recovery of ["queue failure", "extension update"]) {
         });
         await harness.boot();
         const refresh = harness.get("idle-check-status");
-        assert.equal(harness.get("idle-connection").textContent, "Failed to load");
+        assert.equal(harness.get("idle-connection").textContent, recovery === "extension update"
+            ? "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost."
+            : "Failed to load");
+        assert.equal(refresh.textContent, recovery === "extension update" ? "Reload website" : "Refresh");
         assert.equal(refresh.classList.contains("hidden"), false);
         assert.equal(refresh.disabled, false);
         assert.equal(harness.get("idle-switch-account").disabled, true);
@@ -1009,6 +1015,7 @@ for (const recovery of ["queue failure", "extension update"]) {
         harness.handlers.tab = undefined;
         await refresh.click();
         assert.equal(refresh.classList.contains("hidden"), true);
+        assert.equal(refresh.textContent, "Refresh");
         assert.equal(harness.get("idle-switch-account").disabled, false);
     });
 }
@@ -2290,7 +2297,9 @@ test("update recovery renders pending approvals first and keeps a drained popup 
     await harness.controller.reconcile();
 
     assert.equal(harness.model.closed, 0);
-    assert.equal(harness.get("idle-connection").textContent, "Failed to load");
+    assert.equal(harness.get("idle-connection").textContent,
+        "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost.");
+    assert.equal(harness.get("idle-check-status").textContent, "Reload website");
     assert.equal(harness.get("idle-check-status").classList.contains("hidden"), false);
     assert.equal(harness.get("idle-switch-account").disabled, true);
     assert.equal(harness.workerMessages.filter(message => message.subject === "getLatestConfiguration").length, 0);

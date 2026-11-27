@@ -300,6 +300,13 @@ struct EthereumDappRequestProcessor {
             return response(to: request, error: providerError(for: failure))
         case .notSubmitted(.ethereum(.rpc(.notSubmitted))):
             return response(to: request, error: providerError(for: .rpc(.notSubmitted)))
+        case .submissionUnknown(.ethereum(.rpc(.serverError(let code, let message, let dataJSON)))):
+            return response(to: request, error: .init(
+                messageKey: .transactionSubmissionStatusUnknown,
+                code: ProviderResponseError.transactionSubmissionUnknownCode,
+                context: .transactionRPCError(hash: expectedHash, code: code, message: message, dataJSON: dataJSON),
+                detail: message
+            ))
         default:
             return recoveryResponse
         }

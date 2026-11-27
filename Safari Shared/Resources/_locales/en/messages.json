@@ -14,5 +14,9 @@
     "toolbar_switch_failed": {
         "message": "Unable to switch accounts. Click to try again.",
         "description": "toolbar tooltip when opening account selection fails"
+    },
+    "toolbar_reload_required": {
+        "message": "Big Wallet was updated. Reload this website to switch accounts.",
+        "description": "toolbar tooltip when an open website still runs the previous extension version"
     }
 }

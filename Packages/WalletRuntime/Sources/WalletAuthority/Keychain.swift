@@ -91,7 +91,12 @@ struct Keychain: Sendable {
         try Task.checkCancellation()
         try beforeInsert()
         try Task.checkCancellation()
-        let secret = SecretBytes(utf8: password)
+        // The reader consumes one UTF-8 BOM, so keep a leading U+FEFF in the password payload.
+        let marker: [UInt8] = password.hasPrefix("\u{feff}") ? [0xef, 0xbb, 0xbf] : []
+        let secret = SecretBytes(count: marker.count + password.utf8.count) { bytes in
+            for (index, byte) in marker.enumerated() { bytes[index] = byte }
+            for (index, byte) in password.utf8.enumerated() { bytes[marker.count + index] = byte }
+        }
         defer { secret.invalidate() }
         let status = try secret.withTemporaryData { add(saveQuery(data: $0, key: .password) as CFDictionary, nil) }
         switch status {

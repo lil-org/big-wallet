@@ -227,6 +227,8 @@ class PopupQueueController {
         const canSwitch = this.canSwitchAccount;
         setHidden("idle-switch-account", !canSwitch);
         document.getElementById("idle-switch-account").disabled = !canSwitch;
+        setText("idle-check-status", this.showsUpdateRecovery
+            ? localized("reloadWebsite", "Reload website") : localized("refresh", "Refresh"));
         setHidden("idle-check-status", this.snapshot.kind !== "failed" && !this.showsUpdateRecovery);
         document.getElementById("idle-check-status").disabled = this.presentation.operation !== null;
         hide("idle-pending-spinner");
@@ -240,7 +242,12 @@ class PopupQueueController {
         show("screen-idle");
         this.renderIdleControls();
         setText("idle-host", tab ? (tab.host || tab.configurationKey) : "");
-        if (this.snapshot.kind === "failed" || this.showsUpdateRecovery) {
+        if (this.showsUpdateRecovery) {
+            setText("idle-connection", localized("walletUpdatedReloadWebsite",
+                "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost."));
+            return;
+        }
+        if (this.snapshot.kind === "failed") {
             setText("idle-connection", this.snapshot.rejection
                 ? admissionRejectionMessage(this.snapshot.rejection) : localized("failedToLoad", "Failed to load"));
             return;

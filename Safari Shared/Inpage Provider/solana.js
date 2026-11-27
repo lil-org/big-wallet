@@ -21,6 +21,7 @@ import {
 } from "./outbound_snapshot";
 import Base58 from "./base58";
 import Utils from "./utils";
+import BigWalletProtocol from "../Resources/protocol.generated";
 import ProviderRpcError, {
     normalizeSolanaProviderError,
     providerReplacementError,
@@ -55,6 +56,7 @@ const malformedSolanaResponse = "Failed to process Solana response";
 const maximumTransactionBatchSize = 64;
 const maximumWireBytes = 1_232;
 const maximumWireBase58Length = 1_683;
+const maximumMessageArrayBytes = BigWalletProtocol.constants.MAX_PAYLOAD_BYTES / 2;
 const arrayBufferByteLengthNormally = getOwnPropertyDescriptorNormally(
     ArrayBuffer.prototype,
     "byteLength"
@@ -339,6 +341,22 @@ function transactionMessageLayout(bytes) {
 
 function normalizedHexMessage(value) {
     if (typeof value !== "string") {
+        if (isArrayNormally(value)) {
+            const length = ownDataDescriptor(value, "length")?.value;
+            if (!isSafeIntegerNormally(length) || length < 0 || length > maximumMessageArrayBytes) {
+                throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
+            }
+            const bytes = new Uint8Array(length);
+            for (let index = 0; index < bytes.length; index += 1) {
+                const descriptor = ownDataDescriptor(value, `${index}`);
+                const byte = descriptor?.value;
+                if (!isSafeIntegerNormally(byte) || byte < 0 || byte > 255) {
+                    throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
+                }
+                bytes[index] = byte;
+            }
+            return Utils.bufferToHex(bytes);
+        }
         return Utils.bufferToHex(bytesSnapshot(value, invalidSolanaMessageRequest));
     }
     const rawValue = value.startsWith("0x") ? value.slice(2) : value;

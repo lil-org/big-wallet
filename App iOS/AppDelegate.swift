@@ -12,13 +12,11 @@ let isXCTestHostedLaunch = ProcessInfo.processInfo.environment["XCTestConfigurat
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     private lazy var walletsManager = ApplicationServices.shared.wallets
-    private lazy var priceService = ApplicationServices.shared.prices
     private var startupTask: Task<Void, Never>?
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         guard !isXCTestHostedLaunch else { return true }
         ApplicationServices.shared.prewarm()
-        priceService.start()
         let backgroundTask = ApprovalBackgroundActivity.make(using: application)
         startupTask = Task { [walletsManager] in
             await walletsManager.start()

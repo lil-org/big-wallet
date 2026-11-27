@@ -438,15 +438,32 @@ async function openNativeWallet(nativeContext) {
     } catch {}
 }
 
-function setToolbarFailure(tabId, failed) {
-    let title = failed ? "Unable to switch accounts. Click to try again." : null;
+function setToolbarFailure(tabId, failed, reloadRequired = false) {
+    let title = failed ? reloadRequired
+        ? "Big Wallet was updated. Reload this website to switch accounts."
+        : "Unable to switch accounts. Click to try again." : null;
     try {
-        if (failed) { title = browser.i18n.getMessage("toolbar_switch_failed") || title; }
+        if (failed) {
+            title = browser.i18n.getMessage(reloadRequired ? "toolbar_reload_required" : "toolbar_switch_failed") || title;
+        }
     } catch {}
     try {
         Promise.resolve(browser.action?.setBadgeText?.({tabId, text: failed ? "!" : null})).catch(() => {});
     } catch {}
     try { Promise.resolve(browser.action?.setTitle?.({tabId, title})).catch(() => {}); } catch {}
+}
+
+async function toolbarContentState(tabId) {
+    const nonce = WIRE.genPrivateToken();
+    try {
+        const response = await WIRE.withTimeout(browser.tabs.sendMessage(tabId, {
+            subject: "workflowProbe", nonce, workflowVersion: WORKFLOW_VERSION,
+        }), TRANSPORT_TIMEOUT);
+        if (response === undefined) { return "reload"; }
+        const reply = WIRE.decodeMessage("WorkflowProbeReply", response);
+        if (reply?.nonce !== nonce) { return "unavailable"; }
+        return reply.buildVersion === WIRE.BUILD_VERSION ? "current" : "reload";
+    } catch { return "unavailable"; }
 }
 
 async function showManualSwitchApproval(response, configurationKey, nativeContext) {
@@ -492,11 +509,17 @@ async function handleToolbarClick(tab) {
     }
     const click = {url: tab.url || tab.pendingUrl};
     toolbarClicks.set(tab.id, click);
-    const updateFailure = failed => {
-        if (toolbarClicks.get(tab.id) === click) { setToolbarFailure(tab.id, failed); }
+    const updateFailure = (failed, reloadRequired = false) => {
+        if (toolbarClicks.get(tab.id) === click) { setToolbarFailure(tab.id, failed, reloadRequired); }
     };
     updateFailure(false);
     try {
+        const contentState = await toolbarContentState(tab.id);
+        if (toolbarClicks.get(tab.id) !== click) { return; }
+        if (contentState !== "current") {
+            updateFailure(true, contentState === "reload");
+            return;
+        }
         const response = await beginManualSwitch(identity, nativeContext);
         const acknowledged = WIRE.isManualSwitchAcknowledgement(response, response?.id, identity.configurationKey);
         const terminal = WIRE.isManualSwitchTerminalResponse(response, response?.id);
@@ -548,6 +571,9 @@ function clearUpdateRecovery() {
 }
 
 async function handleMessage(request, context) {
+    if (context.kind === "content" && request.subject === "getLatestConfiguration" && request.workflowVersion === undefined) {
+        return {latestConfigurations: []};
+    }
     if (request.subject === "getResponse" && request.workflowVersion === undefined) {
         if (!Number.isFinite(request.id)) { return undefined; }
         return {id: request.id, provider: "multiple", bodies: ["ethereum", "solana"].map(provider => ({

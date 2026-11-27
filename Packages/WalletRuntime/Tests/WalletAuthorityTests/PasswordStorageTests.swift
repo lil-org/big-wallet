@@ -94,6 +94,50 @@ final class PasswordStorageTests: XCTestCase {
         XCTAssertEqual(fixture.deleteCount, 0)
     }
 
+    func testNewPasswordsWithoutLeadingBOMKeepTheirOriginalUTF8Bytes() throws {
+        for password in ["password", "пароль🔐", "pass\u{feff}word", "password\u{feff}", "cafe\u{0301}"] {
+            let fixture = PasswordKeychainFixture()
+
+            XCTAssertEqual(try fixture.keychain.createPasswordIfMissing(password, beforeInsert: {}), .created)
+            XCTAssertEqual(fixture.passwordData, Data(password.utf8))
+            XCTAssertEqual(try fixture.keychain.readPassword(), password)
+            XCTAssertTrue(try fixture.verify(password: password))
+            XCTAssertFalse(try fixture.verify(password: "different"))
+        }
+    }
+
+    func testNewPasswordsWithLeadingBOMRoundTripAfterReopening() throws {
+        for count in 1...2 {
+            let password = String(repeating: "\u{feff}", count: count) + "password🔐"
+            let fixture = PasswordKeychainFixture()
+
+            XCTAssertEqual(try fixture.keychain.createPasswordIfMissing(password, beforeInsert: {}), .created)
+            XCTAssertTrue(try fixture.verify(password: password))
+            let stored = try XCTUnwrap(fixture.passwordData)
+            XCTAssertEqual(String(data: stored, encoding: .utf8), password)
+
+            let reopened = PasswordKeychainFixture()
+            reopened.passwordData = stored
+            XCTAssertEqual(try reopened.keychain.passwordState(), .present)
+            XCTAssertEqual(try reopened.keychain.readPasswordData(), Data(password.utf8))
+            XCTAssertTrue(try reopened.verify(password: password))
+            for incorrect in [String(password.dropFirst()), "\u{feff}" + password, "different"] {
+                XCTAssertFalse(try fixture.verify(password: incorrect))
+                XCTAssertFalse(try reopened.verify(password: incorrect))
+            }
+            XCTAssertEqual(try reopened.keychain.createPasswordIfMissing("replacement", beforeInsert: {
+                XCTFail("An existing password must not be replaced")
+            }), .alreadyExists)
+            XCTAssertEqual(reopened.passwordData, stored)
+            XCTAssertEqual(reopened.addCount, 0)
+            XCTAssertEqual(reopened.updateCount, 0)
+            XCTAssertEqual(reopened.deleteCount, 0)
+            XCTAssertEqual(fixture.addCount, 1)
+            XCTAssertEqual(fixture.updateCount, 0)
+            XCTAssertEqual(fixture.deleteCount, 0)
+        }
+    }
+
     func testCanonicalUnicodePasswordComparisonDoesNotRewriteKDFBytes() throws {
         let fixture = PasswordKeychainFixture()
         for (composed, decomposed) in [

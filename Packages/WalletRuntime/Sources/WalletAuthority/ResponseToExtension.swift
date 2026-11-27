@@ -7,11 +7,13 @@ public struct ProviderResponseError: Equatable, Sendable {
 
     public enum Message: Equatable, Sendable {
         case localized(AuthorityMessages.Key)
+        case localizedWithDetail(AuthorityMessages.Key, String)
         case literal(String)
 
         public func rendered(using messages: AuthorityMessages) -> String {
             switch self {
             case .localized(let key): messages[key]
+            case .localizedWithDetail(let key, let detail): messages[key] + "\n\n" + detail
             case .literal(let text): text
             }
         }
@@ -24,6 +26,7 @@ public struct ProviderResponseError: Equatable, Sendable {
     public enum Context: Equatable, Sendable {
         case dataJSON(String)
         case transactionHash(String)
+        case transactionRPCError(hash: String, code: Int, message: String, dataJSON: String?)
         case unauthorizedPublicKey(String)
         case transactionSignature(String)
     }
@@ -42,8 +45,8 @@ public struct ProviderResponseError: Equatable, Sendable {
         self.context = context
     }
 
-    init(messageKey: AuthorityMessages.Key, code: Int? = nil, context: Context? = nil) {
-        message = .localized(messageKey)
+    init(messageKey: AuthorityMessages.Key, code: Int? = nil, context: Context? = nil, detail: String? = nil) {
+        message = detail.map { .localizedWithDetail(messageKey, $0) } ?? .localized(messageKey)
         self.code = code
         self.context = context
     }
@@ -200,6 +203,12 @@ public struct ResponseToExtension: Sendable {
                     try? JSONSerialization.jsonObject(with: $0, options: [.fragmentsAllowed])
                 }
             case .transactionHash(let hash): value["data"] = ["transactionHash": hash]
+            case .transactionRPCError(let hash, let code, let message, let raw):
+                var rpcError: [String: Any] = ["code": code, "message": message]
+                rpcError["data"] = raw?.data(using: .utf8).flatMap {
+                    try? JSONSerialization.jsonObject(with: $0, options: [.fragmentsAllowed])
+                }
+                value["data"] = ["transactionHash": hash, "rpcError": rpcError]
             case .transactionSignature(let signature): value["data"] = ["signature": signature]
             case .unauthorizedPublicKey, nil: break
             }

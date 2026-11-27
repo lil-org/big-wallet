@@ -3069,6 +3069,36 @@ test("Solana accepts raw ArrayBuffer messages", async () => {
     assert.equal((await signing).signature.length, 64);
 });
 
+test("Solana snapshots dense byte arrays passed to public message signing", async () => {
+    for (const useRequest of [false, true]) {
+        const harness = solanaHarness();
+        const message = [65, 66, 0, 255];
+        const signing = useRequest
+            ? harness.provider.request({method: "signMessage", params: {message}})
+            : harness.provider.signMessage(message);
+        message.fill(9);
+        message.push(10);
+        applySolanaConfiguration(harness, {publicKey: firstSolanaKey, nativeRevision: 1});
+        const request = harness.requests.at(-1);
+        assert.equal(request.body.object.params.message, "0x414200ff");
+        assert.equal(request.body.object.params.messageEncoding, "hex");
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, kind: "result", name: "signMessage", result: validSignature,
+        });
+        assert.equal((await signing).signature.length, 64);
+    }
+});
+
+test("Solana rejects sparse and invalid message arrays without reading accessors", async () => {
+    const accessor = [65];
+    Object.defineProperty(accessor, "0", {get() { assert.fail("message accessor must not run"); }});
+    for (const message of [[-1], [256], [1.5], [NaN], [Infinity], ["65"], [null], [true], Array(1), Array(0xffffffff), accessor]) {
+        const harness = connectedSolanaHarness();
+        await assert.rejects(harness.provider.signMessage(message), error => error.code === 4200);
+        assert.deepEqual(harness.requests, []);
+    }
+});
+
 test("queued Solana connect and message requests retain admission snapshots", async () => {
     const cases = [
         {method: "connect", params: undefined, expected: undefined},

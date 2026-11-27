@@ -2062,10 +2062,45 @@ final class DappRequestProcessorTests: XCTestCase {
             ))))
         )
 
-        XCTAssertEqual(
-            try encodedResponse(response),
-            try encodedResponse(recovery)
-        )
+        let error = try XCTUnwrap(response.json(messages: .testingEnglish)["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
+        XCTAssertEqual(error["message"] as? String,
+            AuthorityMessages.testingEnglish[.transactionSubmissionStatusUnknown] + "\n\nalready known")
+        XCTAssertEqual((error["data"] as? [String: Any])?["transactionHash"] as? String, expectedHash)
+    }
+
+    func testEthereumUnknownBroadcastPreservesRPCDiagnostics() throws {
+        let request = try ethereumRequest(method: "signTransaction")
+        let hash = "0xabc123"
+        let recovery = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(to: request, transactionHash: hash)
+        let messages = AuthorityMessages(values: Dictionary(uniqueKeysWithValues:
+            AuthorityMessages.Key.allCases.map { ($0, "localized.\($0.rawValue)") }))
+        let diagnostics = [
+            "intrinsic gas too low: gas 1, minimum needed 21000",
+            "insufficient funds for gas * price + value: balance 0, tx cost 21000, overshot 21000",
+        ]
+        let payloads: [String?] = [nil, "null", "42", #"["detail",7]"#, #"{"transactionHash":"upstream","reason":"validation"}"#]
+        for message in diagnostics {
+            for rawData in payloads {
+                let response = EthereumDappRequestProcessor.transactionBroadcastResponse(
+                    to: request, expectedHash: hash, recoveryResponse: recovery,
+                    result: .submissionUnknown(.ethereum(.rpc(.serverError(-32_000, message, dataJSON: rawData))))
+                )
+                let json = response.json(messages: messages)
+                let error = try XCTUnwrap(json["error"] as? [String: Any])
+                XCTAssertEqual(error["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
+                XCTAssertEqual(error["message"] as? String, messages[.transactionSubmissionStatusUnknown] + "\n\n" + message)
+                let data = try XCTUnwrap(error["data"] as? [String: Any])
+                XCTAssertEqual(data["transactionHash"] as? String, hash)
+                let rpcError = try XCTUnwrap(data["rpcError"] as? [String: Any])
+                XCTAssertEqual(rpcError["code"] as? Int, -32_000)
+                XCTAssertEqual(rpcError["message"] as? String, message)
+                let expectedData = try rawData.map { try JSONSerialization.jsonObject(with: Data($0.utf8), options: [.fragmentsAllowed]) }
+                XCTAssertEqual(rpcError["data"] as? NSObject, expectedData as? NSObject)
+                let decoded = try XCTUnwrap(ResponseToExtension(json: json))
+                XCTAssertEqual(decoded.json(messages: .testingEnglish) as NSDictionary, json as NSDictionary)
+            }
+        }
     }
 
     func testSolanaBroadcastKeepsCheckpointForAmbiguousOutcomes() throws {

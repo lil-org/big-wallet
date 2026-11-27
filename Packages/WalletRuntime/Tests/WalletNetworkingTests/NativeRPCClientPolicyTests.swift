@@ -11,22 +11,31 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             (.ethereum, 1000, "Already known transaction", true),
             (.ethereum, 1001, "Invalid sender", false),
             (.ethereum, -32_603, "already known", true),
-            (.ethereum, -32_603, "Internal error", false),
+            (.ethereum, -32_603, "Internal error", true),
             (.ethereum, -32_000, "ALREADY Known", true),
             (.ethereum, -32_000, "AlreadyKnown", true),
             (.ethereum, -32_000, "Known transaction", true),
             (.ethereum, -32_000, "Known transaction: \(NativeChain.ethereum.transactionID)", true),
             (.ethereum, -32_000, "known transaction: \(NativeChain.ethereum.transactionID.cleanHex)", true),
-            (.ethereum, -32_000, "Known transaction: 0x\(String(repeating: "0", count: 64))", false),
-            (.ethereum, -32_000, "known transaction: \(String(repeating: "0", count: 64))", false),
+            (.ethereum, -32_000, "Known transaction: 0x\(String(repeating: "0", count: 64))", true),
+            (.ethereum, -32_000, "known transaction: \(String(repeating: "0", count: 64))", true),
             (.ethereum, -32_010, "AlreadyKnown", true),
             (.ethereum, -32_010, "Transaction with the same hash was already imported.", true),
-            (.ethereum, -32_010, "Transaction nonce is too low. Try incrementing the nonce.", false),
+            (.ethereum, -32_010, "Transaction nonce is too low. Try incrementing the nonce.", true),
             (.ethereum, -32_003, "transaction already imported", true),
             (.ethereum, -32_003, "replacement transaction underpriced", false),
             (.ethereum, -32_000, "Unknown transaction type", false),
-            (.ethereum, -32_001, "already known", false),
+            (.ethereum, -32_001, "already known", true),
             (.ethereum, -32_000, "transaction rejected", false),
+            (.ethereum, -32_000, "invalid signature", false),
+            (.ethereum, -32_000, "intrinsic gas too low", false),
+            (.ethereum, -32_000, "insufficient funds", false),
+            (.ethereum, -32_000, "insufficient funds for transfer", false),
+            (.ethereum, -32_000, "insufficient funds for gas * price + value", false),
+            (.ethereum, -32_700, "Parse error", false),
+            (.ethereum, -32_600, "Invalid request", false),
+            (.ethereum, -32_601, "Method not found", false),
+            (.ethereum, -32_602, "Invalid params", false),
             (.solana, -32_002, "Transaction ALREADY PROCESSED", true),
             (.solana, -32_003, "already processed", false),
             (.solana, -32_002, "transaction rejected", false),
@@ -46,6 +55,33 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             XCTAssertEqual(result, isUnknown ? .submissionUnknown(failure) : .rejected(failure))
             XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), [chain.sendMethod])
             XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
+    func testEthereumRPCInfrastructureErrorsKeepSubmissionUnknownWithoutReplay() async throws {
+        let errors = [
+            (-32_603, "all upstream attempts failed"),
+            (-32_000, "request timed out"),
+            (-32_003, "upstream request timeout"),
+            (-32_000, "nonce too low"),
+            (1002, "unrecognized vendor failure"),
+            (-32_000, "transaction rejected by gateway after upstream timeout"),
+            (-32_000, "intrinsic gas too low: gas 1, minimum needed 21000"),
+            (-32_000, "insufficient funds for gas * price + value: balance 0, tx cost 21000, overshot 21000"),
+        ]
+        for status in [200, 504] {
+            for (code, message) in errors {
+                let body = try JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0", "id": 1, "error": ["code": code, "message": message],
+                ])
+                let authorization = NativeClientAuthorization()
+                let session = makeSession { _, _ in .init(status: status, chunks: [body]) }
+                defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+                let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.ethereum))
+                XCTAssertEqual(result, .submissionUnknown(.ethereum(.rpc(.serverError(code, message)))))
+                XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["eth_sendRawTransaction"])
+                XCTAssertEqual(authorization.replacementCount, 0)
+            }
         }
     }
 
@@ -266,8 +302,8 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         let session = makeSession { _, _ in .init(status: 401, chunks: [Self.unauthorized]) }
         defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
         let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.ethereum))
-        guard case .rejected(.ethereum(.rpc(.serverError(let code, _, _)))) = result else {
-            XCTFail("Expected the original RPC rejection; got \(result)")
+        guard case .submissionUnknown(.ethereum(.rpc(.serverError(let code, _, _)))) = result else {
+            XCTFail("Expected unknown submission without an authorization replay; got \(result)")
             return
         }
         XCTAssertEqual(code, 401)

@@ -241,7 +241,10 @@ function makeHarness({
                 tabMessages.push({id, message: clone(message)});
                 return sendTabMessage
                     ? Promise.resolve(sendTabMessage(id, message))
-                    : Promise.resolve();
+                    : Promise.resolve(message.subject === "workflowProbe" ? {
+                        subject: "workflowProbe", nonce: message.nonce,
+                        buildVersion: packagedBuildVersion, workflowVersion: 4,
+                    } : undefined);
             },
         },
     };
@@ -1460,6 +1463,84 @@ test("released pages get a reload error without reading old grants", async () =>
     assert.deepEqual(harness.storageReads, []);
 });
 
+test("released page bootstrap completes without reading grants before the reload fallback", async () => {
+    const harness = makeHarness({native: () => assert.fail("released pages must not reach native authority")});
+    const bootstrap = await harness.dispatch({
+        subject: "getLatestConfiguration", host: "wallet.example", navigate: false, confirm: false,
+        documentSession: undefined,
+    });
+    assert.deepEqual(clone(bootstrap), {latestConfigurations: []});
+    const enqueue = await harness.dispatch({
+        subject: "message-to-wallet", host: "wallet.example", navigate: false, confirm: false,
+        message: {id: 7, provider: "ethereum", name: "requestAccounts", body: {}},
+        documentSession: undefined,
+    });
+    assert.equal(enqueue, undefined);
+    const response = await harness.dispatch({
+        subject: "getResponse", id: 7, host: "wallet.example", navigate: false, confirm: false,
+        documentSession: undefined,
+    });
+    assert.equal(response.id, 7);
+    assert.ok(response.bodies.every(value => /Reload this page/.test(value.error)));
+    assert.deepEqual(harness.nativeMessages, []);
+    assert.deepEqual(harness.storageReads, []);
+});
+
+test("toolbar requires released pages to reload before admitting a switch", async () => {
+    for (const reply of [() => undefined, message => ({
+        subject: "workflowProbe", nonce: message.nonce,
+        buildVersion: previousBuildVersion, workflowVersion: 4,
+    })]) {
+        const harness = makeHarness({configuredPopup: false,
+            sendTabMessage: (_id, message) => reply(message),
+            native: () => assert.fail("stale content must not admit a switch"),
+            localizedMessages: {toolbar_reload_required: "Reload this website to continue."},
+        });
+        harness.read("globalThis.reloads = 0; browser.tabs.reload = () => { reloads += 1; }");
+        await harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        assert.equal(harness.tabMessages.length, 1);
+        assert.equal(harness.tabMessages[0].message.subject, "workflowProbe");
+        assert.deepEqual(harness.nativeMessages, []);
+        assert.deepEqual(harness.badgeDetails.at(-1), {tabId: 3, text: "!"});
+        assert.deepEqual(harness.titles.at(-1), {tabId: 3, title: "Reload this website to continue."});
+        assert.equal(harness.read("reloads"), 0);
+    }
+});
+
+test("toolbar requires a correlated content probe before native admission", async () => {
+    for (const reply of [() => null, () => { throw new Error("no receiver"); }, message => ({
+        subject: "workflowProbe", nonce: "0".repeat(32),
+        buildVersion: packagedBuildVersion, workflowVersion: message.workflowVersion,
+    })]) {
+        const harness = makeHarness({configuredPopup: false,
+            sendTabMessage: (_id, message) => reply(message),
+            native: () => assert.fail("unverified content must not admit a switch"),
+        });
+        await harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        assert.deepEqual(harness.nativeMessages, []);
+        assert.deepEqual(harness.titles.at(-1), {tabId: 3, title: "Unable to switch accounts. Click to try again."});
+    }
+});
+
+test("toolbar discards a content probe after the tab navigates", async () => {
+    let finishProbe;
+    const harness = makeHarness({configuredPopup: false,
+        sendTabMessage: (_id, message) => new Promise(resolve => {
+            finishProbe = () => resolve({subject: "workflowProbe", nonce: message.nonce,
+                buildVersion: packagedBuildVersion, workflowVersion: 4});
+        }),
+        native: () => assert.fail("navigation must discard the toolbar intent"),
+    });
+    const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+    await settle();
+    harness.updateTab(3, {status: "loading"});
+    const badges = clone(harness.badgeDetails);
+    finishProbe();
+    await pending;
+    assert.deepEqual(harness.nativeMessages, []);
+    assert.deepEqual(harness.badgeDetails, badges);
+});
+
 test("toolbar does not dispatch when the platform uses its configured popup", async () => {
     const harness = makeHarness({native: () => assert.fail("popup owns the toolbar")});
     await harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
@@ -1549,24 +1630,36 @@ test("failed and malformed discovery retains recovery without executing or ackno
     }
 });
 
-test("toolbar opens account selection without depending on page content or its installed build", async () => {
-    for (const sendTabMessage of [() => undefined, () => {throw new Error("missing content");},
-        () => ({subject: "workflowProbe", workflowVersion: 3, buildVersion: previousBuildVersion})]) {
-        const harness = makeHarness({configuredPopup: false, sendTabMessage, native: message => {
-            if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-            if (message.subject === "showApproval") { return {id: message.id, opened: true}; }
-            assert.equal(message.name, "switchAccount");
-            assert.equal(message.host, "wallet.example");
-            assert.equal(message.configurationKey, "https://wallet.example");
-            return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
-        }});
-        await harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/path"})');
-        assert.deepEqual(harness.tabMessages, []);
-        assert.deepEqual(harness.nativeMessages.map(value => value.message.subject || value.message.name), [
-            "getLatestConfiguration", "switchAccount", "showApproval",
-        ]);
-        assert.deepEqual(harness.badgeDetails.at(-1), {tabId: 3, text: null});
-    }
+test("toolbar opens account selection after confirming the current content build", async () => {
+    const harness = makeHarness({configuredPopup: false, native: message => {
+        if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
+        if (message.subject === "showApproval") { return {id: message.id, opened: true}; }
+        assert.equal(message.name, "switchAccount");
+        assert.equal(message.host, "wallet.example");
+        assert.equal(message.configurationKey, "https://wallet.example");
+        return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
+    }});
+    await harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/path"})');
+    assert.equal(harness.tabMessages.length, 1);
+    assert.equal(harness.tabMessages[0].message.subject, "workflowProbe");
+    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject || value.message.name), [
+        "getLatestConfiguration", "switchAccount", "showApproval",
+    ]);
+    assert.deepEqual(harness.badgeDetails.at(-1), {tabId: 3, text: null});
+});
+
+test("toolbar times out an unavailable content probe without admitting a switch", async () => {
+    const harness = makeHarness({configuredPopup: false,
+        sendTabMessage: () => new Promise(() => {}),
+        native: () => assert.fail("unavailable content must not admit a switch"),
+    });
+    const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/path"})');
+    await settle();
+    assert.equal(await harness.runTimer(5000), true);
+    await pending;
+    assert.deepEqual(harness.nativeMessages, []);
+    assert.deepEqual(harness.badgeDetails.at(-1), {tabId: 3, text: "!"});
+    assert.deepEqual(harness.titles.at(-1), {tabId: 3, title: "Unable to switch accounts. Click to try again."});
 });
 
 test("toolbar private and unidentifiable tabs never ask content for an account", async () => {

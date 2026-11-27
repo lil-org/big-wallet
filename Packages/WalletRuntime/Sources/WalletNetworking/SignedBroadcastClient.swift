@@ -24,23 +24,11 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
                 switch failure {
                 case .rpc(.notSubmitted):
                     return .notSubmitted(.ethereum(failure))
-                case .rpc(.unknown), .transport:
-                    return .submissionUnknown(.ethereum(failure))
-                case .rpc(.serverError(-32_000, let message, _))
-                    where message.range(of: "already known", options: .caseInsensitive) != nil
-                        || message.range(of: "AlreadyKnown", options: .caseInsensitive) != nil
-                        || message.caseInsensitiveCompare("Known transaction") == .orderedSame
-                        || message.caseInsensitiveCompare("known transaction: 0x\(expectedHash.cleanHex)") == .orderedSame
-                        || message.caseInsensitiveCompare("known transaction: \(expectedHash.cleanHex)") == .orderedSame:
-                    return .submissionUnknown(.ethereum(failure))
-                case .rpc(.serverError(1000, _, _)),
-                     .rpc(.serverError(-32_603, "already known", _)),
-                     .rpc(.serverError(-32_003, "transaction already imported", _)),
-                     .rpc(.serverError(-32_010, "AlreadyKnown", _)),
-                     .rpc(.serverError(-32_010, "Transaction with the same hash was already imported.", _)):
-                    return .submissionUnknown(.ethereum(failure))
-                case .rpc(.serverError):
+                case .rpc(.serverError(let code, let message, _))
+                    where Self.isDefinitiveEthereumRejection(code: code, message: message):
                     return .rejected(.ethereum(failure))
+                case .rpc(.serverError), .rpc(.unknown), .transport:
+                    return .submissionUnknown(.ethereum(failure))
                 }
             }
         case .solana(let signedTransaction, let expectedSignature, _, let endpoint, let options):
@@ -66,6 +54,22 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
                      .unsupportedMultiSignature, .rpcError, .rpcUnavailable:
                     return .rejected(.solana(failure))
                 }
+            }
+        }
+    }
+
+    private static func isDefinitiveEthereumRejection(code: Int, message: String) -> Bool {
+        switch code {
+        case -32_700, -32_600, -32_601, -32_602:
+            return true
+        default:
+            switch message.lowercased() {
+            case "invalid sender", "invalid signature", "intrinsic gas too low",
+                 "insufficient funds", "insufficient funds for transfer", "insufficient funds for gas * price + value",
+                 "replacement transaction underpriced", "unknown transaction type", "transaction rejected":
+                return true
+            default:
+                return false
             }
         }
     }
