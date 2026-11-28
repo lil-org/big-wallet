@@ -11,7 +11,7 @@ const TAB_QUERY_TIMEOUT = 1000;
 const NATIVE_APPROVAL_TRANSPORT_TIMEOUT = 15 * 1000;
 const NATIVE_OPERATION_TIMEOUT = 180 * 1000;
 const MANUAL_SWITCH_RECOVERY_ALARM = "manualSwitchRecovery";
-const IDLE_RECOVERY_INTERVAL_MINUTES = 5;
+const RECOVERY_INTERVAL_MINUTES = 1;
 const REQUEST_MAINTENANCE_INTERVAL = 30 * 1000;
 const requestMaintenanceTimes = new Map;
 const toolbarClicks = new Map;
@@ -116,11 +116,11 @@ async function handleDappRequest(request, nativeContext) {
             return pageFailure(message.id, message.provider, message.name, "onlyIfTrusted must be a boolean", -32602);
         }
     }
-    const response = await WIRE.withTimeout(sendNativeAdmission({
+    const response = await sendNativeAdmission({
         ...message, ...identity, authority: request.authority,
         admissionDeadline: request.admissionDeadline, enqueueAttempt: request.enqueueAttempt,
         workflowVersion: WORKFLOW_VERSION,
-    }, nativeContext), TRANSPORT_TIMEOUT);
+    }, nativeContext);
     const rejection = WIRE.decodeNativeAdmissionRejection(response, message.id);
     if (rejection) { return rejection; }
     if (WIRE.isNativeEnqueueAcknowledgement(response, message.id)) {
@@ -253,26 +253,28 @@ async function handleRPC(request, nativeContext) {
     finally { release(); }
 }
 
-async function ensureRecoveryAlarm(interval) {
+async function ensureRecoveryAlarm() {
     const context = WIRE.workerNativeContext(browser.extension?.inIncognitoContext);
     if (!context || context.privateBrowsing) { return; }
     try {
         const alarm = await WIRE.withTimeout(
             browser.alarms.get(MANUAL_SWITCH_RECOVERY_ALARM), TRANSPORT_TIMEOUT
         );
-        const periodInMinutes = interval ?? ([1, IDLE_RECOVERY_INTERVAL_MINUTES].includes(alarm?.periodInMinutes)
-            ? alarm.periodInMinutes : IDLE_RECOVERY_INTERVAL_MINUTES);
-        if (alarm?.periodInMinutes === periodInMinutes && Number.isFinite(alarm.scheduledTime) &&
-            alarm.scheduledTime <= Date.now() + periodInMinutes * 60 * 1000) { return; }
+        if (alarm?.periodInMinutes === RECOVERY_INTERVAL_MINUTES && Number.isFinite(alarm.scheduledTime) &&
+            alarm.scheduledTime <= Date.now() + RECOVERY_INTERVAL_MINUTES * 60 * 1000) { return; }
         await WIRE.withTimeout(browser.alarms.create(MANUAL_SWITCH_RECOVERY_ALARM, {
-            delayInMinutes: periodInMinutes, periodInMinutes,
+            delayInMinutes: RECOVERY_INTERVAL_MINUTES, periodInMinutes: RECOVERY_INTERVAL_MINUTES,
         }), TRANSPORT_TIMEOUT);
     } catch {}
 }
 
-function sendNativeAdmission(message, nativeContext) {
-    void ensureRecoveryAlarm(1);
-    return sendNativeMessage(message, nativeContext);
+async function sendNativeAdmission(message, nativeContext, timeout = TRANSPORT_TIMEOUT) {
+    void ensureRecoveryAlarm();
+    try {
+        return await WIRE.withTimeout(sendNativeMessage(message, nativeContext), timeout);
+    } finally {
+        void recoverRequests().catch(() => {});
+    }
 }
 
 function validRecoveryRequest(request) {
@@ -291,13 +293,15 @@ function recoverRequests() {
         }, nativeContext), TRANSPORT_TIMEOUT);
         const response = WIRE.decodeMessage("NativeRecoveryReply", rawResponse);
         if (response?.id !== id || !response.requests?.every(validRecoveryRequest)) { return; }
-        void ensureRecoveryAlarm(response.requests.length ? 1 : IDLE_RECOVERY_INTERVAL_MINUTES);
-        if (response.requests.length === 0) { return; }
+        let activeCount = response.requests.filter(request => request.state !== "completed").length;
         const ready = [];
         for (const request of response.requests) {
             try {
                 if (request.state !== "completed" || request.manual) {
                     const polled = await pollStoredResponse(request, nativeContext, request.state === "completed" ? "none" : "quiet");
+                    if (request.state !== "completed" && (polled?.delivery || polled?.status?.missing === true)) {
+                        activeCount -= 1;
+                    }
                     if (!polled?.delivery) { continue; }
                     if (request.manual) {
                         await broadcastConfigurationInvalidated(request.configurationKey);
@@ -310,6 +314,9 @@ function recoverRequests() {
             } catch {}
         }
         if (ready.length) { await sendResponseReady({subject: "responseReady", ids: ready, workflowVersion: WORKFLOW_VERSION}); }
+        if (hasConfiguredPopup()) {
+            Promise.resolve(setPendingBadge(activeCount > 0)).catch(() => {});
+        }
     })();
     recoveryFlight = pending;
     const clear = () => {
@@ -332,11 +339,11 @@ function beginManualSwitch(identity, nativeContext) {
             if (Date.now() >= admissionDeadline) { return undefined; }
             const id = Math.max(WIRE.genId(), previousID + 1);
             previousID = id;
-            const response = await WIRE.withTimeout(sendNativeAdmission({
+            const response = await sendNativeAdmission({
                 ...identity, id, name: "switchAccount", provider: "unknown", body: {},
                 authority: {context: state.context, revisions: state.revisions},
                 admissionDeadline, enqueueAttempt: WIRE.genPrivateToken(), workflowVersion: WORKFLOW_VERSION,
-            }, nativeContext), NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
+            }, nativeContext, NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
             const rejection = WIRE.decodeNativeAdmissionRejection(response, id);
             if (rejection) { return rejection; }
             if (WIRE.isNativeEnqueueAcknowledgement(response, response?.id) && response.state.context === state.context &&
@@ -364,10 +371,6 @@ function beginManualSwitch(identity, nativeContext) {
             return delivery?.terminal;
         }
     })();
-    const clear = () => {
-        void recoverRequests().catch(() => {});
-    };
-    pending.then(clear, clear);
     return pending;
 }
 
@@ -381,9 +384,6 @@ function cuePopup() {
         clearBadgeWithoutPopup();
         return;
     }
-    try {
-        Promise.resolve(browser.action?.setBadgeText?.({text: "•"})).catch(() => {});
-    } catch {}
     try { Promise.resolve(browser.action?.openPopup?.()).catch(() => {}); } catch {}
 }
 
@@ -396,13 +396,15 @@ function notifyPendingRequestAvailable() {
     } catch {}
 }
 
-function updateBadge(request, context) {
+function updateBadge(context) {
     if (context.privacy === "private") { return undefined; }
     if (!hasConfiguredPopup()) { return clearBadgeWithoutPopup(); }
+    void recoverRequests().catch(() => {});
+}
+
+function setPendingBadge(hasPendingRequests) {
     try {
-        return browser.action?.setBadgeText?.({
-            text: request.hasPendingRequests ? "•" : "",
-        });
+        return browser.action?.setBadgeText?.({text: hasPendingRequests ? "•" : ""});
     } catch {
         return undefined;
     }
@@ -595,7 +597,7 @@ async function handleMessage(request, context) {
     case "getLatestConfiguration": return latestConfiguration(request, nativeContext);
     case "applyCompletedResponse": return applyCompletedResponse(request, nativeContext);
     case "disconnect": return disconnect(request, nativeContext);
-    case "updatePendingRequestBadge": await updateBadge(request, context); return undefined;
+    case "updatePendingRequestBadge": await updateBadge(context); return undefined;
     case "responseReady":
         if (context.privacy !== "private") {
             await sendResponseReady(request);

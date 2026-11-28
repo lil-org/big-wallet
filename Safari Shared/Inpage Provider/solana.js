@@ -56,7 +56,8 @@ const malformedSolanaResponse = "Failed to process Solana response";
 const maximumTransactionBatchSize = 64;
 const maximumWireBytes = 1_232;
 const maximumWireBase58Length = 1_683;
-const maximumMessageArrayBytes = BigWalletProtocol.constants.MAX_PAYLOAD_BYTES / 2;
+const maximumMessageSnapshotBytes = BigWalletProtocol.constants.MAX_PAYLOAD_BYTES / 2;
+const maximumMessageStringLength = BigWalletProtocol.constants.MAX_PAYLOAD_BYTES;
 const arrayBufferByteLengthNormally = getOwnPropertyDescriptorNormally(
     ArrayBuffer.prototype,
     "byteLength"
@@ -343,7 +344,7 @@ function normalizedHexMessage(value) {
     if (typeof value !== "string") {
         if (isArrayNormally(value)) {
             const length = ownDataDescriptor(value, "length")?.value;
-            if (!isSafeIntegerNormally(length) || length < 0 || length > maximumMessageArrayBytes) {
+            if (!isSafeIntegerNormally(length) || length < 0 || length > maximumMessageSnapshotBytes) {
                 throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
             }
             const bytes = new Uint8Array(length);
@@ -357,7 +358,7 @@ function normalizedHexMessage(value) {
             }
             return Utils.bufferToHex(bytes);
         }
-        return Utils.bufferToHex(bytesSnapshot(value, invalidSolanaMessageRequest));
+        return Utils.bufferToHex(bytesSnapshot(value, invalidSolanaMessageRequest, 0, maximumMessageSnapshotBytes));
     }
     const rawValue = value.startsWith("0x") ? value.slice(2) : value;
     if (rawValue.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(rawValue)) {
@@ -601,12 +602,16 @@ function normalizeRequest(method, params) {
             if (!("message" in raw)) {
                 throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
             }
-            const signsUTF8 = typeof raw.message === "string" &&
+            const rawMessage = raw.message;
+            if (typeof rawMessage === "string" && rawMessage.length > maximumMessageStringLength) {
+                throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
+            }
+            const signsUTF8 = typeof rawMessage === "string" &&
                 typeof raw.display === "string" &&
                 raw.display.toLowerCase() === "utf8";
             const message = signsUTF8
-                ? raw.message
-                : normalizedHexMessage(raw.message);
+                ? rawMessage
+                : normalizedHexMessage(rawMessage);
             const snapshot = outboundDataSnapshot(raw);
             snapshot.message = message;
             snapshot.messageEncoding = signsUTF8 ? "utf8" : "hex";
@@ -1509,7 +1514,9 @@ class BigWalletSolana {
             this.assertStandardAccount(input?.account);
             prepared[index] = bytesSnapshot(
                 input?.message,
-                invalidSolanaMessageRequest
+                invalidSolanaMessageRequest,
+                0,
+                maximumMessageSnapshotBytes
             );
         }
         if (prepared.length > 0 && authorization.revision === null) {

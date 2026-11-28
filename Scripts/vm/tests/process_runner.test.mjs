@@ -1,14 +1,49 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import {EventEmitter} from "node:events";
 import fs, {existsSync, readFileSync} from "node:fs";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {syncBuiltinESMExports} from "node:module";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {performance} from "node:perf_hooks";
-import {Writable} from "node:stream";
+import {PassThrough, Writable} from "node:stream";
 import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {runProcess, SAFARI_TERMINATION_GRACE_MILLISECONDS} from "../guest.mjs";
+
+test("capture decodes split UTF-8 separately for each stream and preserves raw logs", async context => {
+    const root = await mkdtemp(join(tmpdir(), "big-wallet-output-unit-"));
+    context.after(() => rm(root, {recursive: true, force: true}));
+    const stdout = Buffer.from('{"name":"Café 🦊"}\n');
+    const stderr = Buffer.concat([Buffer.from("Ошибка\n"), Buffer.from([0xe2, 0x82])]);
+    const accent = stdout.indexOf(0xc3) + 1;
+    const emoji = stdout.indexOf(0xf0) + 2;
+    const chunks = [["stdout", stdout.subarray(0, accent)], ["stderr", stderr.subarray(0, 1)],
+        ["stdout", stdout.subarray(accent, emoji)], ["stderr", stderr.subarray(1)], ["stdout", stdout.subarray(emoji)]];
+    const replacement = context.mock.method(childProcess, "spawn", () => {
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        queueMicrotask(() => {
+            for (const [stream, bytes] of chunks) { child[stream].write(bytes); }
+            child.stdout.end();
+            child.stderr.end();
+            child.emit("exit", 0, null);
+            setImmediate(() => child.emit("close", 0, null));
+        });
+        return child;
+    });
+    syncBuiltinESMExports();
+    try {
+        const result = await runProcess("utf8-fixture", [], {logPath: join(root, "command.log")});
+        assert.equal(result.code, 0);
+        assert.deepEqual(JSON.parse(result.stdout), {name: "Café 🦊"});
+        assert.equal(result.stderr, "Ошибка\n�");
+        assert.equal(result.output, '{"name":"Café Ошибка\n🦊"}\n�');
+        assert.deepEqual(await readFile(join(root, "command.log")), Buffer.concat(chunks.map(([, bytes]) => bytes)));
+    } finally { replacement.mock.restore(); syncBuiltinESMExports(); }
+});
 
 function alive(pid) {
     try { process.kill(pid, 0); return true; }

@@ -39,6 +39,12 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             (.solana, -32_002, "Transaction ALREADY PROCESSED", true),
             (.solana, -32_003, "already processed", false),
             (.solana, -32_002, "transaction rejected", false),
+            (.solana, -32_002, "Transaction simulation failed: insufficient funds", false),
+            (.solana, -32_003, "Transaction signature verification failure", false),
+            (.solana, -32_700, "Parse error", false),
+            (.solana, -32_600, "Invalid request", false),
+            (.solana, -32_601, "Method not found", false),
+            (.solana, -32_602, "Invalid params", false),
         ]
         for (chain, code, message, isUnknown) in cases {
             let body = try JSONSerialization.data(withJSONObject: [
@@ -83,6 +89,53 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                 XCTAssertEqual(authorization.replacementCount, 0)
             }
         }
+    }
+
+    func testSolanaRPCInfrastructureErrorsKeepSubmissionUnknownWithoutReplay() async throws {
+        let errors = [
+            (-32_603, "all upstream attempts failed"),
+            (-32_000, "request timed out"),
+            (1002, "unrecognized vendor failure"),
+        ]
+        for status in [200, 504] {
+            for (code, message) in errors {
+                let body = try JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0", "id": 1, "error": ["code": code, "message": message],
+                ])
+                let authorization = NativeClientAuthorization()
+                let session = makeSession { _, _ in .init(status: status, chunks: [body]) }
+                defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+                let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+                XCTAssertEqual(result, .submissionUnknown(.solana(.rpcError(message: message, code: code))))
+                XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+                XCTAssertEqual(authorization.replacementCount, 0)
+            }
+        }
+    }
+
+    func testSolanaMinimumContextSlotFailureIsRejectedWithoutReplay() async throws {
+        let minContextSlot = 123_456
+        let code = -32_016
+        let message = "Minimum context slot has not been reached"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "error": ["code": code, "message": message],
+        ])
+        let authorization = NativeClientAuthorization()
+        let session = makeSession { _, _ in .init(chunks: [body]) }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let result = await broadcaster(session, authorization: authorization).broadcast(.solana(
+            signedTransaction: "AQID", expectedSignature: NativeChain.solana.transactionID, cluster: .mainnetBeta,
+            endpoint: solanaEndpoint, options: .init(minContextSlot: minContextSlot)
+        ))
+        XCTAssertEqual(result, .rejected(.solana(.rpcError(message: message, code: code))))
+        let requests = NativeClientURLProtocol.requests
+        XCTAssertEqual(requests.map(\.rpcMethod), ["sendTransaction"])
+        XCTAssertEqual(authorization.replacementCount, 0)
+        let request = try XCTUnwrap(requests.first)
+        let payload = try JSONSerialization.jsonObject(with: request.body) as? [String: Any]
+        let params = try XCTUnwrap(payload?["params"] as? [Any])
+        let options = try XCTUnwrap(params.last as? [String: Any])
+        XCTAssertEqual(options["minContextSlot"] as? Int, minContextSlot)
     }
 
     func testBroadcastValidatesReturnedTransactionIdentity() async throws {

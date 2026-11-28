@@ -7,6 +7,7 @@ import {constants, createWriteStream} from "node:fs";
 import {lstat, mkdir, open, realpath, writeFile} from "node:fs/promises";
 import {availableParallelism, cpus, freemem, loadavg, totalmem, userInfo} from "node:os";
 import {dirname, isAbsolute, join, resolve, sep} from "node:path";
+import {StringDecoder} from "node:string_decoder";
 import {pathToFileURL} from "node:url";
 import {createManifest, validateJob, commandForStage, stagePlan} from "./test_manifest.mjs";
 import {auditASanLog, resultBundleInventory, auditApprovalResult, auditNativeResult, auditResults, auditSafariPreparation, auditSafariResult} from "./result_audit.mjs";
@@ -80,12 +81,19 @@ export async function runProcess(command, args, {cwd, env = cleanEnvironment(), 
         },
         onExit: () => { clearTimeout(deadline); clearInterval(interval); },
     });
-    const capture = data => {
-        log?.write(data);
-        if (output.length < MAX_JSON_BYTES) { output += data.toString("utf8").slice(0, MAX_JSON_BYTES - output.length); }
+    const capture = (stream, append) => {
+        const decoder = new StringDecoder("utf8");
+        const captureText = text => {
+            append(text);
+            if (output.length < MAX_JSON_BYTES) { output += text.slice(0, MAX_JSON_BYTES - output.length); }
+        };
+        stream.on("data", data => { log?.write(data); captureText(decoder.write(data)); });
+        const finish = () => captureText(decoder.end());
+        stream.once("end", finish);
+        return finish;
     };
-    child.stdout.on("data", data => { stdout += data.toString("utf8").slice(0, MAX_JSON_BYTES - stdout.length); capture(data); });
-    child.stderr.on("data", data => { stderr += data.toString("utf8").slice(0, MAX_JSON_BYTES - stderr.length); capture(data); });
+    const finishStdout = capture(child.stdout, text => { stdout += text.slice(0, MAX_JSON_BYTES - stdout.length); });
+    const finishStderr = capture(child.stderr, text => { stderr += text.slice(0, MAX_JSON_BYTES - stderr.length); });
     log?.on("error", error => { launchError = `Stage log failed: ${error.message}`; lifecycle.stop("failure"); });
     deadline = setTimeout(() => lifecycle.stop("timeout"), timeoutSeconds * 1000);
     interval = setInterval(async () => {
@@ -98,6 +106,8 @@ export async function runProcess(command, args, {cwd, env = cleanEnvironment(), 
     try {
         const outcome = await lifecycle.exit;
         const outputDrainTimedOut = await lifecycle.drainOutput(1000);
+        finishStdout();
+        finishStderr();
         await lifecycle.waitForEscalation();
         if (log) { await new Promise(resolveLog => log.end(resolveLog)); }
         return {...outcome, output, stdout, stderr, timedOut, cancelled, outputDrainTimedOut, ...(launchError ? {error: launchError} : {})};

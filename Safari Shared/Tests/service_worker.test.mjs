@@ -55,6 +55,7 @@ function makeHarness({
     cancelTimeout,
     alarms = new Map,
     configuredPopup = true,
+    badgeRejects = false,
     createAlarm,
     getAlarm,
     dateNow,
@@ -216,7 +217,7 @@ function makeHarness({
             setBadgeText(value) {
                 badgeTexts.push(value.text);
                 badgeDetails.push(clone(value));
-                return Promise.resolve();
+                return badgeRejects ? Promise.reject(new Error("badge unavailable")) : Promise.resolve();
             },
             setTitle(value) {
                 titles.push(clone(value));
@@ -998,6 +999,8 @@ test("startup and alarm recovery quietly maintain pending approved and manual re
         assert.deepEqual(harness.storageReads, []);
         assert.deepEqual(harness.storageWrites, []);
         assert.equal(await harness.runTimer(1000), false);
+        assert.equal(harness.badgeTexts.at(-1), "•");
+        assert.deepEqual(harness.popupCalls, []);
     }
 });
 
@@ -1006,6 +1009,7 @@ test("recovery polls once and acknowledges only manual completions", async () =>
         for (const state of ["pending", "approved", "completed"]) {
             const descriptor = recoveryDescriptor({manual, state});
             const harness = makeHarness({
+                badgeRejects: true,
                 tabs: [{id: 3, url: "https://wallet.example/dapp"}],
                 recoveryNative: message => ({id: message.id, requests: [descriptor]}),
                 pollNative: message => manual
@@ -1023,6 +1027,7 @@ test("recovery polls once and acknowledges only manual completions", async () =>
                 ? ["configurationInvalidated"] : ["configurationInvalidated", "responseReady"]);
             if (!manual) { assert.deepEqual(harness.tabMessages[1].message.ids, [descriptor.id]); }
             assert.deepEqual(harness.popupCalls, []);
+            assert.equal(harness.badgeTexts.at(-1), "");
         }
     }
 });
@@ -1076,6 +1081,7 @@ test("quiet recovery ignores nonterminal and malformed poll replies without deli
             assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse"]);
             assert.deepEqual(harness.tabMessages, []);
             assert.deepEqual(harness.popupCalls, []);
+            assert.equal(harness.badgeTexts.at(-1), response?.missing === true ? "" : "•");
         }
     }
 });
@@ -1124,32 +1130,75 @@ test("unauthorized and malformed status polls never enable native redelivery", a
     }
 });
 
-test("idle recovery keeps a five-minute baseline without browser storage or polling timers", async () => {
+test("popup badge hints cannot override the native queue", async () => {
+    const completed = recoveryDescriptor({manual: false, state: "completed"});
+    let requests = [completed, recoveryDescriptor({id: 32, manual: false})];
+    const harness = makeHarness({tabs: [], recoveryNative: message => ({id: message.id, requests})});
+    await settle();
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    await harness.dispatch({subject: "updatePendingRequestBadge", hasPendingRequests: false, workflowVersion: 4}, popupSender());
+    await settle();
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    for (const remaining of [[completed], []]) {
+        requests = remaining;
+        await harness.dispatch({subject: "updatePendingRequestBadge", hasPendingRequests: true, workflowVersion: 4}, popupSender());
+        await settle();
+        assert.equal(harness.badgeTexts.at(-1), "");
+    }
+    assert.deepEqual(harness.popupCalls, []);
+});
+
+test("failed discovery preserves the last authoritative badge", async () => {
+    let outcome = "active";
+    const harness = makeHarness({tabs: [], recoveryNative: message => {
+        if (outcome === "rejected") { return Promise.reject(new Error("native unavailable")); }
+        if (outcome === "unavailable") { return {id: message.id, unavailable: true}; }
+        if (outcome === "malformed") { return {id: message.id + 1, requests: []}; }
+        return {id: message.id, requests: outcome === "active" ? [recoveryDescriptor({manual: false})] : []};
+    }});
+    await settle();
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    for (outcome of ["rejected", "unavailable", "malformed"]) {
+        await harness.fireAlarm().catch(() => {});
+        assert.equal(harness.badgeTexts.at(-1), "•");
+    }
+    outcome = "empty";
+    await harness.fireAlarm();
+    assert.equal(harness.badgeTexts.at(-1), "");
+    assert.deepEqual(harness.popupCalls, []);
+});
+
+test("idle recovery keeps a one-minute baseline without browser storage or polling timers", async () => {
     const harness = makeHarness({
         storageGet: () => assert.fail("recovery must not read browser storage"),
         storageBeforeSet: () => assert.fail("recovery must not write browser storage"),
     });
     await settle();
-    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 5);
+    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
     await harness.fireAlarm();
     assert.equal(harness.recoveryMessages.length, 2);
-    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 5);
+    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
     assert.deepEqual(harness.alarmClears, []);
     assert.equal(await harness.runTimer(1000), false);
     assert.equal(await harness.runTimer(5000), false);
 });
 
-test("worker evaluation startup and installation repair missing recovery alarms", async () => {
+test("worker evaluation startup and installation repair missing or slow recovery alarms", async () => {
     const harness = makeHarness();
     await settle();
-    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 5);
+    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
     for (const wake of [() => harness.startup(), () => harness.install({reason: "install"})]) {
-        harness.alarms.delete(recoveryAlarmName);
-        wake();
-        await settle();
-        assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 5);
+        for (const slow of [false, true]) {
+            harness.alarms.delete(recoveryAlarmName);
+            if (slow) { harness.alarms.set(recoveryAlarmName, {
+                name: recoveryAlarmName, periodInMinutes: 5, scheduledTime: Date.now() + 300_000,
+            }); }
+            wake();
+            await settle();
+            assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
+        }
     }
-    assert.equal(harness.recoveryMessages.length, 3);
+    assert.equal(harness.recoveryMessages.length, 5);
     assert.deepEqual(harness.alarmClears, []);
 });
 
@@ -1163,7 +1212,7 @@ test("private workers do not establish recovery alarms or query native requests"
     assert.deepEqual(harness.recoveryMessages, []);
 });
 
-test("native discovery selects active or idle cadence without postponing an existing wakeup", async () => {
+test("queue changes retain the fixed cadence without postponing an existing wakeup", async () => {
     let now = admissionDeadline - 900_000;
     let requests = [recoveryDescriptor()];
     const harness = makeHarness({dateNow: () => now,
@@ -1179,7 +1228,7 @@ test("native discovery selects active or idle cadence without postponing an exis
     assert.equal(harness.alarms.get(recoveryAlarmName).scheduledTime, scheduledTime);
     requests = [];
     await harness.fireAlarm();
-    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 5);
+    assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
     const idleTime = harness.alarms.get(recoveryAlarmName).scheduledTime;
     now += 30_000;
     harness.startup();
@@ -1189,7 +1238,7 @@ test("native discovery selects active or idle cadence without postponing an exis
 });
 
 for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]]) {
-    test(`${kind} admission accelerates idle recovery without browser storage`, async () => {
+    test(`${kind} admission keeps one-minute recovery without browser storage`, async () => {
         let requests = [];
         const harness = makeHarness({
             storageGet: () => { throw new Error("browser storage unavailable"); },
@@ -1202,7 +1251,7 @@ for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]
             },
         });
         await settle();
-        assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 5);
+        assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
         assert.equal((await harness.dispatch(command())).requestToken, requestToken);
         await settle();
         assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
@@ -1236,13 +1285,13 @@ for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]
                 requests = [];
                 harness.startup();
                 await settle();
-                assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 5);
+                assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
                 assert.deepEqual(harness.alarmClears, []);
             });
         }
     }
 
-    test(`stale empty discovery preserves baseline recovery after a ${kind} admission`, async () => {
+    test(`overlapping ${kind} admission and popup hints converge through coalesced recovery`, async () => {
         let finishDiscovery;
         let requests = [];
         const harness = makeHarness({
@@ -1257,42 +1306,54 @@ for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]
         });
         await settle();
         await harness.dispatch(command());
+        for (const hasPendingRequests of [false, true]) {
+            await harness.dispatch({subject: "updatePendingRequestBadge", hasPendingRequests, workflowVersion: 4}, popupSender());
+        }
         finishDiscovery();
         await settle();
-        assert.ok([1, 5].includes(harness.alarms.get(recoveryAlarmName).periodInMinutes));
+        assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
+        assert.equal(harness.recoveryMessages.length, 2);
+        assert.equal(harness.badgeTexts.at(-1), "•");
         await harness.fireAlarm();
         assert.ok(harness.pollMessages.some(({message}) => message.id === requests[0].id));
         assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
         assert.deepEqual(harness.alarmClears, []);
     });
 
-    test(`${kind} late native admission is recovered after timeout and worker restart`, async () => {
-        const alarms = new Map;
-        let requests = [];
-        let commitAdmission;
-        const first = makeHarness({alarms, native: message => {
-            if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-            commitAdmission = () => { requests = [recoveryDescriptor({id: message.id, manual: kind === "manual"})]; };
-            return new Promise(() => {});
-        }});
-        await settle();
-        const admission = first.dispatch(command());
-        await settle();
-        assert.equal(await first.runTimer(kind === "manual" ? 15000 : 5000), true);
-        assert.equal(await admission, undefined);
-        const restarted = makeHarness({alarms,
-            recoveryNative: message => ({id: message.id, requests})});
-        await settle();
-        assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 5);
-        commitAdmission();
-        await restarted.fireAlarm();
-        assert.equal(restarted.pollMessages.length, 1);
-        assert.equal(restarted.pollMessages[0].message.id, requests[0].id);
-        assert.equal(restarted.pollMessages[0].message.maintenance, "quiet");
-        assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 1);
-        assert.deepEqual(restarted.storageReads, []);
-        assert.deepEqual(restarted.storageWrites, []);
-    });
+    for (const failure of ["timeout", "transport error", "lost reply"]) {
+        test(`${kind} late admission is recovered after ${failure} and worker restart`, async () => {
+            const alarms = new Map;
+            let requests = [];
+            let commitAdmission;
+            const dateNow = () => admissionDeadline - 900_000;
+            const recoveryNative = message => ({id: message.id, requests});
+            const first = makeHarness({alarms, dateNow, recoveryNative, native: message => {
+                if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
+                commitAdmission = () => { requests = [recoveryDescriptor({id: message.id, manual: kind === "manual"})]; };
+                return failure === "timeout" ? new Promise(() => {})
+                    : failure === "transport error" ? Promise.reject(new Error("native reply lost")) : undefined;
+            }});
+            await settle();
+            const admission = first.dispatch(command());
+            await settle();
+            if (failure === "timeout") { assert.equal(await first.runTimer(kind === "manual" ? 15000 : 5000), true); }
+            assert.equal(await admission, undefined);
+            const restarted = makeHarness({alarms, dateNow, recoveryNative});
+            await settle();
+            assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 1);
+            commitAdmission();
+            await restarted.fireAlarm();
+            assert.equal(restarted.pollMessages.length, 1);
+            assert.equal(restarted.pollMessages[0].message.id, requests[0].id);
+            assert.equal(restarted.pollMessages[0].message.maintenance, "quiet");
+            assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 1);
+            assert.equal(restarted.badgeTexts.at(-1), "•");
+            assert.deepEqual(first.popupCalls, []);
+            assert.deepEqual(restarted.popupCalls, []);
+            assert.deepEqual(restarted.storageReads, []);
+            assert.deepEqual(restarted.storageWrites, []);
+        });
+    }
 }
 
 test("unavailable recovery discovery completes an alarm without polling or acknowledging", async () => {

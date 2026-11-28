@@ -2117,6 +2117,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let ambiguousResults: [BroadcastResult] = [
             .accepted("different-signature"),
             .submissionUnknown(.solana(.unknown)),
+            .submissionUnknown(.solana(.rpcError(message: "upstream timed out", code: -32_603))),
             .rejected(.ethereum(.rpc(.serverError(-32_000, "rejected")))),
             .rejected(.solana(.unknown)),
             .rejected(.solana(.notSubmitted)),

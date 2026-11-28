@@ -50,11 +50,25 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
                     message.range(of: "already", options: .caseInsensitive) != nil &&
                     message.range(of: "processed", options: .caseInsensitive) != nil:
                     return .submissionUnknown(.solana(failure))
+                case .rpcError(_, let code) where Self.isDefinitiveSolanaRejection(code: code):
+                    return .rejected(.solana(failure))
+                case .rpcError:
+                    return .submissionUnknown(.solana(failure))
                 case .invalidMessage, .invalidSendOptions, .blockhashNotFound,
-                     .unsupportedMultiSignature, .rpcError, .rpcUnavailable:
+                     .unsupportedMultiSignature, .rpcUnavailable:
                     return .rejected(.solana(failure))
                 }
             }
+        }
+    }
+
+    private static func isDefinitiveSolanaRejection(code: Int?) -> Bool {
+        guard let code else { return false }
+        switch code {
+        case -32_700, -32_600, -32_601, -32_602, -32_002, -32_003, -32_016:
+            return true
+        default:
+            return false
         }
     }
 

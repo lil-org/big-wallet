@@ -3099,6 +3099,73 @@ test("Solana rejects sparse and invalid message arrays without reading accessors
     }
 });
 
+test("Solana rejects oversized hex and UTF-8 messages before cloning", async () => {
+    const maximum = providerRequire("../Resources/protocol.generated.js").constants.MAX_PAYLOAD_BYTES;
+    for (const params of [
+        {message: "00".repeat(maximum / 2 + 1)},
+        {message: `0x${"00".repeat(maximum / 2)}`},
+        {message: "a".repeat(maximum + 1), display: "utf8"},
+        {message: "🦊".repeat(maximum / 2 + 1), display: "utf8"},
+    ]) {
+        params.toJSON = () => assert.fail("oversized message must not be cloned");
+        const harness = connectedSolanaHarness();
+        await assert.rejects(harness.provider.request({method: "signMessage", params}), error => error.code === 4200);
+        assert.deepEqual(harness.requests, []);
+    }
+});
+
+test("Solana preserves valid hex and UTF-8 messages above the binary snapshot ceiling", async () => {
+    const maximum = providerRequire("../Resources/protocol.generated.js").constants.MAX_PAYLOAD_BYTES;
+    for (const [message, display, expected] of [
+        ["0x00ff", undefined, "0x00ff"],
+        ["00ff", undefined, "0x00ff"],
+        ["hello", "utf8", "hello"],
+        ["Café 🦊", "utf8", "Café 🦊"],
+        ["a".repeat(maximum / 2 + 1), "utf8", "a".repeat(maximum / 2 + 1)],
+    ]) {
+        const harness = connectedSolanaHarness();
+        const signing = harness.provider.signMessage(message, display);
+        const request = harness.requests.at(-1);
+        assert.equal(request.body.object.params.message, expected);
+        assert.equal(request.body.object.params.messageEncoding, display === "utf8" ? "utf8" : "hex");
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, kind: "result", name: "signMessage", result: validSignature,
+        });
+        assert.equal((await signing).signature.length, 64);
+    }
+});
+
+test("Solana bounds message snapshots and preserves downstream resource errors", async () => {
+    const maximum = providerRequire("../Resources/protocol.generated.js").constants.MAX_PAYLOAD_BYTES / 2;
+    const boundedUint8Array = new Proxy(Uint8Array, {
+        construct(target, args) {
+            if (typeof args[0] === "number") { assert.ok(args[0] <= maximum, "oversized message was copied"); }
+            return Reflect.construct(target, args);
+        },
+    });
+    for (const convert of [bytes => bytes, bytes => bytes.buffer, bytes => Array.from(bytes)]) {
+        const harness = connectedSolanaHarness(firstSolanaKey, {Uint8Array: boundedUint8Array});
+        const signing = harness.provider.signMessage(convert(new Uint8Array([0, 1, 255])));
+        let request = harness.requests.at(-1);
+        assert.equal(request.body.object.params.message, "0x0001ff");
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, kind: "result", name: "signMessage", result: validSignature,
+        });
+        assert.equal((await signing).signature.length, 64);
+        const boundary = harness.provider.signMessage(convert(new Uint8Array(maximum)));
+        const rejected = assert.rejects(boundary, error => error.code === -32005);
+        request = harness.requests.at(-1);
+        assert.equal(request.body.object.params.message, `0x${"00".repeat(maximum)}`);
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, kind: "error", name: "signMessage",
+            error: {code: -32005, message: "Request too large"},
+        });
+        await rejected;
+        await assert.rejects(harness.provider.signMessage(convert(new Uint8Array(maximum + 1))), error => error.code === 4200);
+        assert.equal(harness.requests.length, 2);
+    }
+});
+
 test("queued Solana connect and message requests retain admission snapshots", async () => {
     const cases = [
         {method: "connect", params: undefined, expected: undefined},
@@ -4350,6 +4417,35 @@ test("Wallet Standard signing ignores mutable provider public key identity and b
             assert.equal(reads(), 0);
         }
     }
+});
+
+test("Wallet Standard bounds every message before copying or signing a batch", async () => {
+    const maximum = providerRequire("../Resources/protocol.generated.js").constants.MAX_PAYLOAD_BYTES / 2;
+    const boundedUint8Array = new Proxy(Uint8Array, {
+        construct(target, args) {
+            if (typeof args[0] === "number") { assert.ok(args[0] <= maximum, "oversized message was copied"); }
+            return Reflect.construct(target, args);
+        },
+    });
+    const harness = connectedSolanaHarness(firstSolanaKey, {Uint8Array: boundedUint8Array});
+    const account = harness.standardProvider.standardAccounts()[0];
+    let calls = 0;
+    harness.provider.signMessage = async () => {
+        calls += 1;
+        return {signature: new Uint8Array(64)};
+    };
+    const message = new Uint8Array([0, 1, 255]);
+    const signing = harness.provider.standardSignMessage({account, message});
+    message.fill(1);
+    const [output] = await signing;
+    assert.deepEqual(Array.from(output.signedMessage), [0, 1, 255]);
+    assert.equal(calls, 1);
+    await assert.rejects(harness.provider.standardSignMessage(
+        {account, message: new Uint8Array([1])},
+        {account, message: new Uint8Array(maximum + 1)}
+    ), error => error.code === 4200);
+    assert.equal(calls, 1);
+    assert.deepEqual(harness.requests, []);
 });
 
 test("Wallet Standard signing preflights and caps every input", async () => {
