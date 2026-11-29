@@ -296,6 +296,9 @@ button.cluster-row:focus-visible {
     font-size: 20px;
     font-weight: 700;
     text-align: start;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
 }
 
 .fee-lines {
@@ -306,6 +309,7 @@ button.cluster-row:focus-visible {
 
 .fee-line {
     padding: 2px 0;
+    overflow-wrap: anywhere;
 }
 
 .slider-row {

@@ -26,7 +26,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         defer { review.invalidate() }
         let stub = ApprovalOperationsStub()
         var approvals = 0
-        let controller = ApproveTransactionViewController.with(transaction: transaction, chain: network,
+        let controller = ApproveTransactionViewController.with(transaction: transaction, network: .init(network: network, source: .custom),
             account: account.account, walletId: account.walletID, review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting()), operations: stub.operations) { result in
                 XCTAssertNotNil(result)
                 approvals += 1
@@ -88,7 +88,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         defer { review.invalidate() }
         let account = WalletAccount(address: transaction.from, coin: .ethereum, derivation: .default,
             derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
-        let controller = ApproveTransactionViewController.with(transaction: transaction, chain: Self.makeNetwork(),
+        let controller = ApproveTransactionViewController.with(transaction: transaction, network: .init(network: Self.makeNetwork(), source: .fallback),
             account: account, walletId: "expired-review", review: review, access: NativeWalletAccess(access.access)) { _ in XCTFail("Unexpected approval") }
         _ = controller.view
         controller.invalidateNativeApprovalReview()
@@ -118,7 +118,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         let message = "Message for review"
         let signing = ApproveViewController.with(subject: .signMessage, meta: message, account: account,
             walletId: walletID, review: review, access: access) { _, _ in XCTFail("Unexpected approval") }
-        let sending = ApproveTransactionViewController.with(transaction: transaction, chain: Self.makeNetwork(),
+        let sending = ApproveTransactionViewController.with(transaction: transaction, network: .init(network: Self.makeNetwork(), source: .fallback),
             account: account, walletId: walletID, review: review, access: access,
             operations: ApprovalOperationsStub().operations) { _ in XCTFail("Unexpected approval") }
         signing.metadata = metadata
@@ -153,7 +153,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: ""
         )
         let controller = ApproveTransactionViewController.with(
-            transaction: transaction, chain: Self.makeNetwork(), account: account,
+            transaction: transaction, network: .init(network: Self.makeNetwork(), source: .fallback), account: account,
             walletId: "notice-scroll-test", review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting())
         ) { _ in XCTFail("Displaying a notice must not approve") }
         _ = controller.view
@@ -232,7 +232,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             XCTAssertEqual(ApproveTransactionViewController.primaryAction(for: coordinator.snapshot), primaryAction)
             let description = ApproveTransactionViewController.approvalDescription(
                 transaction: coordinator.snapshot.transaction,
-                chain: Self.makeNetwork(),
+                network: .init(network: Self.makeNetwork(), source: .fallback),
                 price: nil,
                 notice: coordinator.snapshot.notice
             )

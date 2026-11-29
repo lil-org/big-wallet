@@ -12,6 +12,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     var authenticate: @MainActor (NSWindow?, AuthenticationReason, WalletAuthenticationChallenge) async -> WalletAuthenticationGrant? = {
         await Window.authenticate(in: $0, reason: $1, challenge: $2).grant
     }
+    var openExplorer: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     let walletAccess: NativeWalletAccess
     private var cellModels = [CellModel]()
     private var preferencesButton: NSButton?
@@ -43,6 +44,11 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     private enum CellModel: Equatable {
         case wallet(WalletAccountListRow)
         case addAccountOption(AddAccountOption)
+    }
+
+    private struct AccountExplorer {
+        let account: SpecificWalletAccount
+        let url: URL
     }
     
     enum AddAccountOption: Equatable {
@@ -382,7 +388,8 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
 
     private func menuAccount(_ item: NSMenuItem) -> (wallet: WalletSnapshot, account: WalletAccount)? {
-        guard let target = item.representedObject as? SpecificWalletAccount,
+        guard let target = item.representedObject as? SpecificWalletAccount ??
+                (item.representedObject as? AccountExplorer)?.account,
               let wallet = wallets.first(where: { $0.id == target.walletId }),
               wallet.hasAccountMatching(target.account) else { return nil }
         return (wallet, target.account)
@@ -390,9 +397,10 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     
     @objc private func didClickViewOnExplorer(_ sender: NSMenuItem) {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
-        if let url = sender.representedObject as? URL {
-            NSWorkspace.shared.open(url)
-        }
+        guard let explorer = sender.representedObject as? AccountExplorer,
+              let (wallet, account) = menuAccount(sender),
+              walletsManager.canUsePublicAccount(account, wallet: wallet) else { return }
+        openExplorer(explorer.url)
     }
 
     @objc private func didClickEnableSafariExtension() {
@@ -431,8 +439,9 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     
     @objc private func didClickCopyAddress(_ sender: NSMenuItem) {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
-        guard let address = menuAccount(sender)?.account.address else { return }
-        NSPasteboard.general.clearAndSetString(address)
+        guard let (wallet, account) = menuAccount(sender),
+              walletsManager.canUsePublicAccount(account, wallet: wallet) else { return }
+        NSPasteboard.general.clearAndSetString(account.address)
     }
 
     @objc private func didClickRemoveWallet(_ sender: NSMenuItem) {
@@ -782,12 +791,16 @@ extension AccountsListViewController: TableViewMenuSource {
         let nameItem = NSMenuItem(title: account.coin.name, action: nil, keyEquivalent: "")
         menu.addItem(nameItem)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: Strings.copyAddress, action: #selector(didClickCopyAddress(_:)), keyEquivalent: ""))
+        let permitsPublicActions = walletsManager.canUsePublicAccount(account, wallet: wallet)
+        let copy = NSMenuItem(title: Strings.copyAddress, action: #selector(didClickCopyAddress(_:)), keyEquivalent: "")
+        copy.isEnabled = permitsPublicActions
+        menu.addItem(copy)
         menu.addItem(.separator())
-        
+        let target = SpecificWalletAccount(walletId: wallet.id, account: account)
         for (name, url) in account.coin.explorersFor(address: account.address) {
             let menuItem = NSMenuItem(title: name, action: #selector(didClickViewOnExplorer(_:)), keyEquivalent: "")
-            menuItem.representedObject = url
+            menuItem.representedObject = AccountExplorer(account: target, url: url)
+            menuItem.isEnabled = permitsPublicActions
             menu.addItem(menuItem)
         }
         
@@ -810,7 +823,6 @@ extension AccountsListViewController: TableViewMenuSource {
         } else {
             menu.addItem(NSMenuItem(title: Strings.removeWallet, action: #selector(didClickRemoveWallet(_:)), keyEquivalent: ""))
         }
-        let target = SpecificWalletAccount(walletId: wallet.id, account: account)
         for item in menu.items where item.action != nil && item.representedObject == nil {
             item.representedObject = target
         }

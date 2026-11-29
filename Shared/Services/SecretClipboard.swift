@@ -38,14 +38,18 @@ final class SecretClipboard: NSObject {
         #if os(macOS)
         static func macOS(
             prepare: @escaping @MainActor (NSPasteboard.ContentsOptions) -> Int,
-            setString: @escaping @MainActor (String) -> Bool,
+            writeItem: @escaping @MainActor (NSPasteboardItem) -> Bool,
             changeCount: @escaping @MainActor () -> Int,
             clear: @escaping @MainActor () -> Void
         ) -> Self {
             .applicationManaged(
                 write: { secret in
+                    let item = NSPasteboardItem()
+                    guard item.setString(secret, forType: .string),
+                          item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType")),
+                          item.setData(Data(), forType: .init("org.nspasteboard.TransientType")) else { return nil }
                     let ownership = prepare(.currentHostOnly)
-                    guard setString(secret) else { return nil }
+                    guard writeItem(item) else { return nil }
                     return ownership
                 },
                 changeCount: changeCount,
@@ -57,7 +61,7 @@ final class SecretClipboard: NSObject {
             let pasteboard = NSPasteboard.general
             return macOS(
                 prepare: { pasteboard.prepareForNewContents(with: $0) },
-                setString: { pasteboard.setString($0, forType: .string) },
+                writeItem: { pasteboard.writeObjects([$0]) },
                 changeCount: { pasteboard.changeCount },
                 clear: { pasteboard.clearContents() }
             )

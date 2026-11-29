@@ -186,6 +186,45 @@ final class SecretHandlingTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testClipboardPublishesConfidentialAndTransientMarkersWithTheSecret() throws {
+        let fixture = ClipboardFixture()
+
+        fixture.clipboard.copy("disposable secret")
+
+        let item = try XCTUnwrap(fixture.pasteboard.item)
+        XCTAssertEqual(item.string(forType: .string), "disposable secret")
+        XCTAssertEqual(Set(item.types), [.string, .init("org.nspasteboard.ConcealedType"), .init("org.nspasteboard.TransientType")])
+        XCTAssertNotNil(item.data(forType: .init("org.nspasteboard.ConcealedType")))
+        XCTAssertNotNil(item.data(forType: .init("org.nspasteboard.TransientType")))
+    }
+
+    func testMarkedClipboardItemRetainsOwnershipThroughSystemPublication() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let clock = TestClock(date: Date(timeIntervalSince1970: 1_000))
+        let scheduler = ClipboardScheduler()
+        let clipboard = SecretClipboard(
+            pasteboard: .macOS(
+                prepare: { pasteboard.prepareForNewContents(with: $0) },
+                writeItem: { pasteboard.writeObjects([$0]) },
+                changeCount: { pasteboard.changeCount },
+                clear: { pasteboard.clearContents() }
+            ),
+            monotonicNow: { clock.instant },
+            schedule: { scheduler.schedule($0, callback: $1) }
+        )
+
+        clipboard.copy("disposable secret")
+
+        let item = try XCTUnwrap(pasteboard.pasteboardItems?.first)
+        XCTAssertEqual(item.string(forType: .string), "disposable secret")
+        XCTAssertNotNil(item.data(forType: .init("org.nspasteboard.ConcealedType")))
+        XCTAssertNotNil(item.data(forType: .init("org.nspasteboard.TransientType")))
+        clock.advance(by: 30_000_000_000)
+        scheduler.fire(0)
+        XCTAssertNil(pasteboard.string(forType: .string))
+    }
+
     func testManagedClipboardExpiresWhileTaskIsInsideAppKitModalLoop() async throws {
         let observation = await Task { @MainActor in
             ClipboardModalProbe(replacesClipboard: false).run()
@@ -582,6 +621,7 @@ private final class ClipboardPasteboard {
     private(set) var readCount = 0
     #if os(macOS)
     private(set) var options = [NSPasteboard.ContentsOptions]()
+    private(set) var item: NSPasteboardItem?
     #endif
 
     var adapter: SecretClipboard.Pasteboard {
@@ -593,8 +633,11 @@ private final class ClipboardPasteboard {
                 value = nil
                 return ownership
             },
-            setString: { [self] secret in
-                if writeSucceeds { value = secret }
+            writeItem: { [self] item in
+                if writeSucceeds {
+                    self.item = item
+                    value = item.string(forType: .string)
+                }
                 if let replacementDuringWrite { replace(with: replacementDuringWrite) }
                 return writeSucceeds
             },

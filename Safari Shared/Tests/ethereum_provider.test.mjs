@@ -1655,6 +1655,54 @@ test("Ethereum emits authoritative deltas from copied state", () => {
     ]);
 });
 
+for (const method of ["request", "sendAsync", "batch"]) {
+    test(`queued Ethereum transactions retain the copied chain through ${method}`, async () => {
+        const harness = inpageHarness();
+        const address = "0x" + "1".repeat(40);
+        dispatchConfigurations(harness, {address, chainId: "0x1", ethereumRevision: 7});
+        const provider = harness.window.ethereum;
+        harness.evaluate();
+        assert.equal(provider.chainId, "0x1");
+        const payload = {id: "transfer", jsonrpc: "2.0", method: "eth_sendTransaction",
+            params: [{from: address, to: "0x" + "2".repeat(40), value: "0x1"}]};
+        const pending = method === "request" ? provider.request(payload)
+            : new Promise((resolve, reject) => provider.sendAsync(method === "batch" ? [payload] : payload,
+                (error, response) => error ? reject(error) : resolve(response)));
+        const completion = method === "batch" ? pending : assert.rejects(pending, error => error.code === 4100);
+        assert.equal(pageMessages(harness, "request", "ethereum").length, 0);
+
+        dispatchConfigurations(harness, {address, chainId: "0xa", ethereumRevision: 1});
+
+        const result = await completion;
+        if (method === "batch") {
+            assert.equal(result[0].id, "transfer");
+            assert.equal(result[0].error.code, 4100);
+        }
+        assert.equal(provider.chainId, "0xa");
+        assert.equal(pageMessages(harness, "request", "ethereum").length, 0);
+    });
+}
+
+test("queued Ethereum transactions accept unchanged copied chains and fresh bootstrap chains", async () => {
+    for (const reinjected of [false, true]) {
+        const harness = inpageHarness();
+        const address = "0x" + "1".repeat(40);
+        if (reinjected) {
+            dispatchConfigurations(harness, {address, chainId: "0xa", ethereumRevision: 7});
+            harness.evaluate();
+        }
+        const pending = harness.window.ethereum.request({method: "eth_sendTransaction",
+            params: [{from: address, to: "0x" + "2".repeat(40), value: "0x1"}]});
+        dispatchConfigurations(harness, {address, chainId: "0xa", ethereumRevision: 1});
+        const [envelope] = pageMessages(harness, "request", "ethereum");
+        assert.equal(envelope.message.body.chainId, "0xa");
+        assert.equal(envelope.observedRevision, 1);
+        dispatchProviderResponse(harness, {id: envelope.message.id, provider: "ethereum",
+            name: "signTransaction", result: "0xhash"});
+        assert.equal(await pending, "0xhash");
+    }
+});
+
 test("Ethereum configuration events precede bootstrap FIFO dispatch", async () => {
     const first = "0x0000000000000000000000000000000000000001";
     const second = "0x0000000000000000000000000000000000000002";

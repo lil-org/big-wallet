@@ -1815,6 +1815,21 @@ test("malformed image metadata never makes invalid approval content actionable",
     }
 });
 
+test("add-chain approval displays exact chain identity and currency settings", async () => {
+    for (const currencyDecimals of [0, 24, 255]) {
+        const harness = await reviewedPopup(request => ({
+            id: request.id, host: request.host, state: "review", actions: ["approve", "reject"],
+            review: {kind: "addChain", reviewToken: requestToken(101), title: "Add network",
+                chainName: "Custom", rpcURL: "https://rpc.example", chainId: "0x1234",
+                currencySymbol: "<ETH>", currencyDecimals},
+        }));
+        assert.equal(harness.get("chain-id").textContent, "0x1234");
+        assert.equal(harness.get("chain-symbol").textContent, "<ETH>");
+        assert.equal(harness.get("chain-decimals").textContent, String(currencyDecimals));
+        assert.equal(harness.get("section-chain").classList.contains("hidden"), false);
+    }
+});
+
 test("controller approval strips caller revisions and passwords at the native boundary", async () => {
     for (const kind of ["signMessage", "addChain"]) {
         const harness = await reviewedPopup(request => kind === "addChain" ? {
@@ -1827,6 +1842,9 @@ test("controller approval strips caller revisions and passwords at the native bo
                 reviewToken: requestToken(101),
                 title: "Add network",
                 chainName: "Custom",
+                chainId: "0x1234",
+                currencySymbol: "TETH",
+                currencyDecimals: 18,
                 rpcURL: "https://rpc.example",
             },
         } : messageState(request));

@@ -12,8 +12,8 @@ public final class PopupApprovalStatePresenter {
         let price: @MainActor @Sendable (EthereumNetwork) -> Double?
         let accountName: @MainActor @Sendable (String, WalletAccount) -> String
         let icon: @MainActor @Sendable (WalletAccount) -> String?
-        let transactionValue: @MainActor @Sendable (Transaction, EthereumNetwork, Double?) -> String?
-        let transactionFeeLines: @MainActor @Sendable (Transaction, EthereumNetwork, Double?) -> [String]
+        let transactionValue: @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> String?
+        let transactionFeeLines: @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> [String]
         let transactionDataInterpretation: @MainActor @Sendable (Transaction) -> String?
         let solanaClusterDescription: @MainActor @Sendable (SolanaClusterOptions, Solana.Cluster) -> String
         let approvalSubjectTitle: @MainActor @Sendable (ApprovalSubject) -> String
@@ -27,8 +27,8 @@ public final class PopupApprovalStatePresenter {
             price: @escaping @MainActor @Sendable (EthereumNetwork) -> Double?,
             accountName: @escaping @MainActor @Sendable (String, WalletAccount) -> String,
             icon: @escaping @MainActor @Sendable (WalletAccount) -> String?,
-            transactionValue: @escaping @MainActor @Sendable (Transaction, EthereumNetwork, Double?) -> String?,
-            transactionFeeLines: @escaping @MainActor @Sendable (Transaction, EthereumNetwork, Double?) -> [String],
+            transactionValue: @escaping @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> String?,
+            transactionFeeLines: @escaping @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> [String],
             transactionDataInterpretation: @escaping @MainActor @Sendable (Transaction) -> String?,
             solanaClusterDescription: @escaping @MainActor @Sendable (SolanaClusterOptions, Solana.Cluster) -> String,
             approvalSubjectTitle: @escaping @MainActor @Sendable (ApprovalSubject) -> String,
@@ -179,7 +179,10 @@ public final class PopupApprovalStatePresenter {
         case .addEthereumChain(let action):
             content = .addChain(PopupChainReview(
                 chainName: action.chainToAdd.chainName,
-                rpcURL: action.chainToAdd.defaultRpcUrl
+                rpcURL: action.chainToAdd.defaultRpcUrl,
+                chainId: action.chainToAdd.chainId,
+                currencySymbol: action.chainToAdd.nativeCurrency.symbol,
+                currencyDecimals: action.chainToAdd.nativeCurrency.decimals
             ))
         }
         return PopupApprovalState(
@@ -277,7 +280,7 @@ public final class PopupApprovalStatePresenter {
         let snapshot = transactionSession.snapshot
         let transaction = snapshot.transaction
         let price = environment.price(chain)
-        var feeLines = environment.transactionFeeLines(transaction, chain, price)
+        var feeLines = environment.transactionFeeLines(transaction, action.resolvedNetwork, price)
         if snapshot.phase == .idle || snapshot.phase == .preparing {
             feeLines.append(messages[.calculating].withEllipsis)
         }
@@ -293,7 +296,7 @@ public final class PopupApprovalStatePresenter {
             networkName: chain.name,
             destination: transaction.to,
             balance: transactionSession.balance,
-            valueLine: environment.transactionValue(transaction, chain, price),
+            valueLine: environment.transactionValue(transaction, action.resolvedNetwork, price),
             feeLines: feeLines,
             dataInterpretation: environment.transactionDataInterpretation(transaction),
             canBackOffRefresh: canBackOffRefresh,

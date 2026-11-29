@@ -14,6 +14,7 @@ final class SecretAlertPresentation {
     private let copy: (String) -> Void
     private(set) var alert: UIAlertController?
     private var onReadFailure: ((_ copying: Bool) -> Void)?
+    private var onEnd: (() -> Void)?
 
     init(
         validateSource: @escaping () -> Bool,
@@ -33,9 +34,10 @@ final class SecretAlertPresentation {
         invalidate()
     }
 
-    func begin() -> Token? {
+    func begin(onEnd: (() -> Void)? = nil) -> Token? {
         invalidate()
         guard validateSource() else { return nil }
+        self.onEnd = onEnd
         return session.begin()
     }
 
@@ -122,6 +124,8 @@ final class SecretAlertPresentation {
 
     func invalidate(ifCurrent token: Token? = nil) {
         if let token, !session.isCurrent(token) { return }
+        let completion = onEnd
+        onEnd = nil
         onReadFailure = nil
         session.invalidate()
         let previous = alert
@@ -129,6 +133,7 @@ final class SecretAlertPresentation {
         previous?.message = nil
         previous?.viewIfLoaded?.isHidden = true
         previous?.dismissAfterCurrentTransition(animated: false)
+        completion?()
     }
 
     func sourceDidChange() {

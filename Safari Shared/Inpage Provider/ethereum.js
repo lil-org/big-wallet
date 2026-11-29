@@ -203,6 +203,7 @@ function operationMetadata(wrapResult) {
     return {
         authorization: null,
         expectedAddress: null,
+        expectedChainId: null,
         dispatched: false,
         responseName: null,
         wrapResult,
@@ -219,7 +220,7 @@ function requireCurrentProvider(provider, state) {
     }
 }
 
-function registerOperation(provider, state, payload, {originalId, expectedAddress, wrapResult}) {
+function registerOperation(provider, state, payload, {originalId, expectedAddress, expectedChainId, wrapResult}) {
     requireCurrentProvider(provider, state);
     if (payload.method === "eth_sign") {
         throw new ProviderRpcError(4200, "Big Wallet does not support eth_sign");
@@ -230,6 +231,7 @@ function registerOperation(provider, state, payload, {originalId, expectedAddres
         payload,
     });
     record.metadata.expectedAddress = expectedAddress;
+    record.metadata.expectedChainId = expectedChainId;
     if (state.runtime.phase === "ready") {
         try {
             dispatchOperation(provider, record);
@@ -246,10 +248,12 @@ function requestOperation(provider, payload, wrapResult = false) {
     try {
         const state = stateFor(provider);
         const expectedAddress = state?.address || null;
+        const expectedChainId = state && (state.hasCopiedStateBaseline || state.nativeRevision !== null)
+            ? state.chainId : null;
         const originalId = payload?.id;
         requireCurrentProvider(provider, state);
         const normalized = normalizeRequestPayload(payload, false);
-        return registerOperation(provider, state, normalized, {originalId, expectedAddress, wrapResult}).promise;
+        return registerOperation(provider, state, normalized, {originalId, expectedAddress, expectedChainId, wrapResult}).promise;
     } catch (error) {
         return Promise.reject(error);
     }
@@ -262,6 +266,8 @@ function batchOperation(provider, payload, index) {
     try {
         const state = stateFor(provider);
         const expectedAddress = state?.address || null;
+        const expectedChainId = state && (state.hasCopiedStateBaseline || state.nativeRevision !== null)
+            ? state.chainId : null;
         let request;
         let originalId;
         let versionedBatchRequest;
@@ -288,6 +294,7 @@ function batchOperation(provider, payload, index) {
             notification = originalId === undefined;
         }
         const record = registerOperation(provider, state, normalized, {
+            expectedChainId,
             originalId, expectedAddress, wrapResult: true,
         });
         if (originalId === undefined) { id = record.wireId; }
@@ -477,6 +484,10 @@ function dispatchOperation(provider, record) {
         record.metadata.expectedAddress !== state.address &&
         (method === "personal_sign" ||
             applyFunction(stringStartsWithNormally, method, ["eth_signTypedData"]) || method === "eth_sendTransaction")) {
+        throw authorizationChangedError();
+    }
+    if (method === "eth_sendTransaction" && record.metadata.expectedChainId &&
+        record.metadata.expectedChainId !== state.chainId) {
         throw authorizationChangedError();
     }
     switch (method) {

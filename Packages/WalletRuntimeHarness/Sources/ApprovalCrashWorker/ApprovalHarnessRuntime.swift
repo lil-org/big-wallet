@@ -319,7 +319,7 @@ final class HarnessRuntime {
     private var popupPresentation: PopupApprovalStatePresenter.Environment {
         .init(networks: networks.all, customNetworks: networks.all, price: { _ in nil },
             accountName: { _, account in account.address }, icon: { _ in nil },
-            transactionValue: { transaction, network, _ in transaction.value.map { $0 + " " + network.symbol } },
+            transactionValue: { transaction, network, _ in transaction.value.map { $0 + " " + network.network.symbol } },
             transactionFeeLines: { _, _, _ in [] }, transactionDataInterpretation: { $0.interpretation },
             solanaClusterDescription: { _, cluster in cluster.displayName },
             approvalSubjectTitle: { subject in

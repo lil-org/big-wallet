@@ -38,6 +38,8 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     private var authenticationTask: Task<Void, Never>?
     private var keyExportTask: Task<Void, Never>?
     private var walletMutationTask: Task<Void, Never>?
+    private var isMutatingWallet = false
+    private var initialBackupID: UUID?
     private var nameSaveTask: Task<Void, Never>?
     private var isVisible = false
     private var walletActions: (wallet: WalletSnapshot, account: WalletAccount?, store: [UIAlertAction], names: [UIAlertAction], exports: [UIAlertAction])?
@@ -362,7 +364,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     private func beginStoreAction() -> Bool {
-        walletsManager.isStoreReady && beginWalletAction()
+        !isMutatingWallet && initialBackupID == nil && walletsManager.isStoreReady && beginWalletAction()
     }
 
     private func trackWalletActions(for wallet: WalletSnapshot, account: WalletAccount? = nil, store: [UIAlertAction] = [], names: [UIAlertAction] = [], exports: [UIAlertAction]) {
@@ -395,7 +397,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
     
     @objc private func preferencesButtonTapped() {
-        guard beginWalletAction() else { return }
+        guard !isMutatingWallet, initialBackupID == nil, beginWalletAction() else { return }
         let actionSheet = UIAlertController(title: Strings.bigWallet, message: nil, preferredStyle: .actionSheet)
         actionSheet.popoverPresentationController?.barButtonItem = preferencesItem
         
@@ -460,8 +462,19 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         present(alert, animated: true)
     }
     
-    private func createNewWalletAndShowSecretWords() {
-        guard beginStoreAction(), let token = beginSecretPresentation() else { return }
+    func createNewWalletAndShowSecretWords() {
+        guard beginStoreAction() else { return }
+        let id = UUID()
+        initialBackupID = id
+        guard let token = beginSecretPresentation(onEnd: { [weak self] in
+            guard let self, initialBackupID == id else { return }
+            initialBackupID = nil
+            updateWalletMutationPresentation()
+        }) else {
+            initialBackupID = nil
+            updateWalletMutationPresentation()
+            return
+        }
         performWalletMutation(revealToken: token) { [walletsManager] session in
             try await walletsManager.createWallet(access: session)
         }
@@ -472,12 +485,18 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         guard validateCurrentAccess(), walletsManager.canExport(wallet),
               let token = initialBackupToken ?? beginSecretPresentation(), secretPresentation.validate(token) else {
             authorization.invalidate()
+            if let initialBackupToken { secretPresentation.invalidate(ifCurrent: initialBackupToken) }
             return
         }
         let showingMnemonic = wallet.isMnemonic && specificAccount == nil
         keyExportTask?.cancel()
         keyExportTask = Task { [weak self, walletsManager] in
-            guard let self, !Task.isCancelled, validateCurrentAccess() else { authorization.invalidate(); return }
+            guard let self else { authorization.invalidate(); return }
+            guard !Task.isCancelled, validateCurrentAccess() else {
+                authorization.invalidate()
+                secretPresentation.invalidate(ifCurrent: token)
+                return
+            }
             let secret: WalletExportedSecret
             do {
                 if showingMnemonic {
@@ -496,7 +515,11 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
                 }
                 return
             }
-            guard !Task.isCancelled, validateCurrentAccess(), secretPresentation.validate(token) else { secret.invalidate(); return }
+            guard !Task.isCancelled, validateCurrentAccess(), secretPresentation.validate(token) else {
+                secret.invalidate()
+                secretPresentation.invalidate(ifCurrent: token)
+                return
+            }
             secretPresentation.show(secret, title: showingMnemonic ? Strings.secretWords : Strings.privateKey, token: token,
                 onReadFailure: { [weak self] copying in
                     guard let self, walletsManager.canExport(wallet) else { return }
@@ -506,11 +529,11 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         }
     }
 
-    func beginSecretPresentation() -> SecretAlertPresentation.Token? {
+    func beginSecretPresentation(onEnd: (() -> Void)? = nil) -> SecretAlertPresentation.Token? {
         keyExportTask?.cancel()
         keyExportTask = nil
         secretScene = viewIfLoaded?.window?.windowScene
-        return secretPresentation.begin()
+        return secretPresentation.begin(onEnd: onEnd)
     }
 
     private func invalidateSecretPresentation() {
@@ -650,9 +673,8 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     private func beginPublicAccountAction(_ account: WalletAccount, wallet: WalletSnapshot) -> Bool {
-        guard walletsManager.walletsForDisplay.contains(where: {
-            $0.id == wallet.id && $0.isMnemonic == wallet.isMnemonic && $0.hasAccountMatching(account)
-        }) else { return false }
+        guard !isMutatingWallet, initialBackupID == nil,
+              walletsManager.canUsePublicAccount(account, wallet: wallet) else { return false }
         return beginWalletAction()
     }
 
@@ -781,17 +803,32 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         revealToken: SecretAlertPresentation.Token? = nil,
         _ operation: @escaping @MainActor (WalletAccessSession) async throws -> WalletSnapshot?
     ) {
-        guard validateCurrentAccess(), walletsManager.isStoreReady, view.isUserInteractionEnabled else { return }
+        guard validateCurrentAccess(), walletsManager.isStoreReady, view.isUserInteractionEnabled else {
+            if let revealToken { secretPresentation.invalidate(ifCurrent: revealToken) }
+            return
+        }
         setWalletMutationActive(true)
         walletMutationTask = Task { [weak self] in
-            guard let self, !Task.isCancelled, validateCurrentAccess() else { return }
+            guard let self else { return }
+            defer { setWalletMutationActive(false) }
+            guard !Task.isCancelled, validateCurrentAccess() else {
+                if let revealToken { secretPresentation.invalidate(ifCurrent: revealToken) }
+                return
+            }
             do {
                 let session = try requireCurrentAccess()
                 let created = try await operation(session)
-                guard !Task.isCancelled, validateCurrentAccess() else { return }
+                guard !Task.isCancelled, validateCurrentAccess() else {
+                    if let revealToken { secretPresentation.invalidate(ifCurrent: revealToken) }
+                    return
+                }
                 setWalletMutationActive(false)
                 reloadData()
-                if let created, let revealToken, secretPresentation.validate(revealToken) {
+                if let revealToken {
+                    guard let created, secretPresentation.validate(revealToken) else {
+                        secretPresentation.invalidate(ifCurrent: revealToken)
+                        return
+                    }
                     guard let authorization = walletsManager.takeInitialBackupAuthorization(wallet: created) else {
                         secretPresentation.finish(revealToken, copying: false)
                         if walletsManager.canExport(created) { showBackupFailure(initial: true) }
@@ -819,9 +856,16 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     private func setWalletMutationActive(_ active: Bool) {
-        view.isUserInteractionEnabled = !active
-        addWalletItem?.isEnabled = !active && walletsManager.isStoreReady
-        preferencesItem?.isEnabled = !active
+        isMutatingWallet = active
+        updateWalletMutationPresentation()
+    }
+
+    private func updateWalletMutationPresentation() {
+        guard isViewLoaded else { return }
+        let enabled = !isMutatingWallet && initialBackupID == nil && hasCurrentWalletPresentation
+        view.isUserInteractionEnabled = enabled
+        addWalletItem?.isEnabled = enabled && walletsManager.isStoreReady
+        preferencesItem?.isEnabled = enabled
     }
     
 

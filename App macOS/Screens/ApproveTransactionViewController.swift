@@ -70,7 +70,8 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     private var priceTask: Task<Void, Never>?
     private var coordinator: TransactionApprovalCoordinator!
     private var approvalSnapshot: TransactionApprovalSnapshot!
-    private var chain: EthereumNetwork!
+    private var resolvedNetwork: ResolvedEthereumNetwork!
+    private var chain: EthereumNetwork { resolvedNetwork.network }
     private var completion: ((ApprovedTransaction?) -> Void)?
     private var account: WalletAccount!
     private var walletId: String!
@@ -98,7 +99,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     }
     
     static func with(
-        transaction: Transaction, chain: EthereumNetwork, account: WalletAccount, walletId: String,
+        transaction: Transaction, network: ResolvedEthereumNetwork, account: WalletAccount, walletId: String,
         review: NativeApprovalReview,
         access: NativeWalletAccess,
         operations: TransactionApprovalOperations = ApplicationServices.shared.ethereum.makePreparationOperations(),
@@ -108,11 +109,11 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         new.walletId = walletId
         new.review = review
         new.account = account
-        new.chain = chain
+        new.resolvedNetwork = network
         new.completion = completion
         new.coordinator = TransactionApprovalCoordinator(
             transaction: transaction,
-            network: chain,
+            network: network.network,
             operations: operations
         )
         new.approvalSnapshot = new.coordinator.snapshot
@@ -175,7 +176,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         updateInterface()
         coordinator.startPreparation(forceGasCheck: false)
         
-        let network = chain!
+        let network = chain
         let address = account.address
         balanceTask = Task { [weak self, ethereum] in
             guard let balance = try? await ethereum.getBalance(network: network, address: address),
@@ -337,7 +338,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         guard !isRetiredForAccess else { return }
         let meta = Self.approvalDescription(
             transaction: transaction,
-            chain: chain,
+            network: resolvedNetwork,
             price: priceService.forNetwork(chain),
             notice: approvalSnapshot.notice
         )
@@ -367,10 +368,11 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
 
     static func approvalDescription(
         transaction: Transaction,
-        chain: EthereumNetwork,
+        network: ResolvedEthereumNetwork,
         price: Double?,
         notice: TransactionReviewNotice? = nil
     ) -> String {
+        let chain = network.network
         var result = [String]()
         if let notice {
             result.append([notice.title, notice.message].compactMap { $0 }.joined(separator: "\n"))
@@ -378,7 +380,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         result.append("🌐 " + chain.name)
         result.append("\(Strings.to): " + (transaction.to.isEmpty ? Strings.contractCreation : transaction.to))
         if let value = transaction.valueWithSymbol(
-            chain: chain,
+            network: network,
             price: price,
             withLabel: false
         ) {
@@ -387,7 +389,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
 
         result.append(
             contentsOf: transaction.feeSummaryLines(
-                chain: chain,
+                network: network,
                 price: price
             )
         )

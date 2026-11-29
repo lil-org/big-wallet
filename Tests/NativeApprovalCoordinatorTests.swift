@@ -914,7 +914,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
         let description = ApproveTransactionViewController.approvalDescription(
             transaction: transaction,
-            chain: chain,
+            network: .init(network: chain, source: .fallback),
             price: nil
         )
 
@@ -935,12 +935,22 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
         let description = ApproveTransactionViewController.approvalDescription(
             transaction: transaction,
-            chain: chain,
+            network: .init(network: chain, source: .fallback),
             price: nil
         )
 
         XCTAssertTrue(description.contains("\(Strings.data): 0x6000"))
         XCTAssertTrue(description.contains("\(Strings.to): \(Strings.contractCreation)"))
+    }
+
+    func testAddNetworkApprovalDisclosesCurrencyScaleAndChainIdentity() {
+        let network = EthereumNetworkFromDapp(chainId: "0x1234", rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 24, name: "Ether", symbol: "ETH"), chainName: "Custom")
+        let description = Agent.ActiveApproval.chainApprovalDescription(network)
+        XCTAssertTrue(description.contains("\(Strings.chainID): 0x1234"))
+        XCTAssertTrue(description.contains("\(Strings.currencySymbol): ETH"))
+        XCTAssertTrue(description.contains("\(Strings.currencyDecimals): 24"))
+        XCTAssertTrue(description.contains("https://rpc.example"))
     }
 
 

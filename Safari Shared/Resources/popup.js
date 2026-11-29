@@ -1496,6 +1496,9 @@ function fillAccountRow(container, account, alwaysShowAddress) {
 
 function renderAddChain(state) {
     setText("chain-name", state.review?.chainName || "");
+    setText("chain-id", state.review.chainId);
+    setText("chain-symbol", state.review.currencySymbol);
+    setText("chain-decimals", String(state.review.currencyDecimals));
     setText("chain-rpc", state.review?.rpcURL || "");
 }
 

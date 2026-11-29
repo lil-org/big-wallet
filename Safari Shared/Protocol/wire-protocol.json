@@ -1926,6 +1926,18 @@
             },
             "rpcURL": {
               "type": "string"
+            },
+            "chainId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "currencySymbol": {
+              "type": "string"
+            },
+            "currencyDecimals": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
             }
           },
           "optional": {}

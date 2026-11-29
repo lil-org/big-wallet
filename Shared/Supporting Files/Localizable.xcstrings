@@ -1,6 +1,46 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Chain ID" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chain ID"
+          }
+        }
+      }
+    },
+    "Currency symbol" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Currency symbol"
+          }
+        }
+      }
+    },
+    "Currency decimal places" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Currency decimal places"
+          }
+        }
+      }
+    },
+    "%@ base units" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ base units"
+          }
+        }
+      }
+    },
     "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost." : {
       "localizations" : {
         "en" : {

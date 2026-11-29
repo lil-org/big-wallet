@@ -28,6 +28,10 @@ public final class SolanaRPCClient: Sendable {
         let result: String?
         private let error: RPCResponseError?
 
+        var isStructuredAlreadyProcessed: Bool {
+            error?.isStructuredAlreadyProcessed == true
+        }
+
         func failure(fallbackMessage: String) -> Solana.SendTransactionError? {
             guard let error else { return nil }
             if error.isAlreadyProcessed {
@@ -149,21 +153,20 @@ public final class SolanaRPCClient: Sendable {
         }
 
         var isBlockhashNotFound: Bool {
-            return contains("BlockhashNotFound") ||
-                contains("blockhash not found")
+            guard code == -32_002, case .string("BlockhashNotFound") = data?.err else { return false }
+            return true
+        }
+
+        var isStructuredAlreadyProcessed: Bool {
+            guard code == -32_002, case .string("AlreadyProcessed") = data?.err else { return false }
+            return true
         }
 
         var isAlreadyProcessed: Bool {
             guard code == -32_002 else { return false }
-            if case .string("AlreadyProcessed") = data?.err { return true }
+            if isStructuredAlreadyProcessed { return true }
             return message?.rpcContainsIgnoringCase("already") == true &&
                 message?.rpcContainsIgnoringCase("processed") == true
-        }
-
-        func contains(_ string: String) -> Bool {
-            return message?.rpcContainsIgnoringCase(string) == true ||
-                data?.contains(string) == true ||
-                rawData?.contains(string) == true
         }
 
         struct ResponseData: Decodable, Sendable {
@@ -178,11 +181,6 @@ public final class SolanaRPCClient: Sendable {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 err = try? container.decodeIfPresent(RPCErrorValue.self, forKey: .err)
                 message = try? container.decodeIfPresent(String.self, forKey: .message)
-            }
-
-            func contains(_ string: String) -> Bool {
-                return message?.rpcContainsIgnoringCase(string) == true ||
-                    err?.contains(string) == true
             }
         }
     }
@@ -226,22 +224,6 @@ public final class SolanaRPCClient: Sendable {
                     values["err"]?.displayMessage
             case .number, .bool, .null:
                 return nil
-            }
-        }
-
-        func contains(_ string: String) -> Bool {
-            switch self {
-            case .string(let value):
-                return value.rpcContainsIgnoringCase(string)
-            case .array(let values):
-                return values.contains { $0.contains(string) }
-            case .object(let values):
-                return values.contains { key, value in
-                    key.rpcContainsIgnoringCase(string) ||
-                        value.contains(string)
-                }
-            case .number, .bool, .null:
-                return false
             }
         }
     }
@@ -390,7 +372,7 @@ public final class SolanaRPCClient: Sendable {
                 provider: authorizationProvider
             ),
             shouldRecoverUnauthorizedResponse: { response in
-                response.map { $0.result == nil } ?? false
+                response.map { $0.result == nil && !$0.isStructuredAlreadyProcessed } ?? false
             }
         )
         switch outcome {
@@ -402,10 +384,15 @@ public final class SolanaRPCClient: Sendable {
              .authorizationRejectedAfterRecovery(let statusCode, let response):
             throw response?.failure(fallbackMessage: messages.failedToSend) ?? .rpcError(message: messages.failedToSend, code: statusCode)
         case .response(let response):
-            guard let signature = response.result else {
+            let signature: String
+            if let returnedSignature = response.result {
+                guard returnedSignature == expectedSignature else { throw Solana.SendTransactionError.unknown }
+                signature = returnedSignature
+            } else if response.isStructuredAlreadyProcessed, sendOptions.confirmationCommitment != nil {
+                signature = expectedSignature
+            } else {
                 throw response.failure(fallbackMessage: messages.failedToSend) ?? .unknown
             }
-            guard signature == expectedSignature else { throw Solana.SendTransactionError.unknown }
             guard let commitment = sendOptions.confirmationCommitment else { return signature }
             return try await confirmTransaction(
                 signature: signature,

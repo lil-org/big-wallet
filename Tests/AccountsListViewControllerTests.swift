@@ -619,7 +619,18 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertFalse(controller.content.addButton.isEnabled)
         XCTAssertTrue(controller.content.loadRetryButton?.isEnabled == true)
         let menu = try XCTUnwrap(controller.menuForRow(1))
-        XCTAssertTrue(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickCopyAddress:") }).isEnabled)
+        let copy = NSSelectorFromString("didClickCopyAddress:")
+        let explore = NSSelectorFromString("didClickViewOnExplorer:")
+        let copyItem = try XCTUnwrap(menu.items.first { $0.action == copy })
+        let explorerItem = try XCTUnwrap(menu.items.first { $0.action == explore })
+        XCTAssertTrue(copyItem.isEnabled)
+        XCTAssertTrue(explorerItem.isEnabled)
+        var openedURLs = [URL]()
+        controller.openExplorer = { openedURLs.append($0) }
+        _ = controller.perform(copy, with: copyItem)
+        _ = controller.perform(explore, with: explorerItem)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), manager.wallets.first?.accounts.first?.address)
+        XCTAssertEqual(openedURLs.count, 1)
         XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickShowKey:") }).isEnabled)
         XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickEditAccountName:") }).isEnabled)
 
@@ -655,6 +666,49 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertEqual(host.controller.tableView.numberOfRows, 0)
         _ = host.controller.perform(copy, with: item)
         XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
+    }
+
+    func testExternalDeletionWithFailedRefreshRejectsRetainedPublicAccountActions() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let copy = NSSelectorFromString("didClickCopyAddress:")
+        let explore = NSSelectorFromString("didClickViewOnExplorer:")
+        let menu = try XCTUnwrap(host.controller.menuForRow(1))
+        let copyItem = try XCTUnwrap(menu.items.first { $0.action == copy })
+        let explorerItem = try XCTUnwrap(menu.items.first { $0.action == explore })
+        var openedURLs = [URL]()
+        host.controller.openExplorer = { openedURLs.append($0) }
+        let rows = host.controller.tableView.numberOfRows
+        host.reader.attributes = []
+        host.reader.walletData = [:]
+        host.reader.attributesStatus = errSecInteractionNotAllowed
+        let changeCount = NSPasteboard.general.changeCount
+
+        let refresh = host.manager.handleExternalWalletStoreChange()
+        _ = host.controller.perform(copy, with: copyItem)
+        _ = host.controller.perform(explore, with: explorerItem)
+        XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
+        XCTAssertTrue(openedURLs.isEmpty)
+        await refresh.value
+
+        XCTAssertEqual(host.manager.loadState, .failed(.unavailable))
+        XCTAssertEqual(host.controller.tableView.numberOfRows, rows)
+        _ = host.controller.perform(copy, with: copyItem)
+        _ = host.controller.perform(explore, with: explorerItem)
+        XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
+        XCTAssertTrue(openedURLs.isEmpty)
+        let refreshedMenu = try XCTUnwrap(host.controller.menuForRow(1))
+        for action in [copy, explore] {
+            XCTAssertFalse(try XCTUnwrap(refreshedMenu.items.first { $0.action == action }).isEnabled)
+        }
+
+        host.reader.attributesStatus = errSecSuccess
+        await assertWalletReload(host.manager)
+        XCTAssertTrue(host.manager.walletsForDisplay.isEmpty)
+        _ = host.controller.perform(copy, with: copyItem)
+        _ = host.controller.perform(explore, with: explorerItem)
+        XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
+        XCTAssertTrue(openedURLs.isEmpty)
     }
 
     func testColdCorruptStoreShowsHealthyWalletWithBackupAndPublicActions() async throws {

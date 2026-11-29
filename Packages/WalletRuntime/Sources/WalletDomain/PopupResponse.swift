@@ -481,10 +481,16 @@ public struct PopupTransactionNotice: Encodable, Sendable {
 public struct PopupChainReview: Encodable, Sendable {
     public let chainName: String
     public let rpcURL: String
+    public let chainId: String
+    public let currencySymbol: String
+    public let currencyDecimals: Int
 
-    public init(chainName: String, rpcURL: String) {
+    public init(chainName: String, rpcURL: String, chainId: String, currencySymbol: String, currencyDecimals: Int) {
         self.chainName = chainName
         self.rpcURL = rpcURL
+        self.chainId = chainId
+        self.currencySymbol = currencySymbol
+        self.currencyDecimals = currencyDecimals
     }
 }
 

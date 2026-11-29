@@ -143,6 +143,10 @@ struct Strings {
     
     static let bigWallet = "Big Wallet"
     static let network = loc("Network")
+    static let chainID = loc("Chain ID")
+    static let currencySymbol = loc("Currency symbol")
+    static let currencyDecimals = loc("Currency decimal places")
+    static let baseUnits = loc("%@ base units")
     static let balance = loc("Balance")
     static let advanced = loc("Advanced")
     static let invalidValues = loc("Invalid values")
@@ -167,6 +171,9 @@ struct Strings {
             "switchAccount": switchAccount,
             "disconnect": disconnect,
             "network": network,
+            "chainID": chainID,
+            "currencySymbol": currencySymbol,
+            "currencyDecimals": currencyDecimals,
             "selectNetwork": selectNetwork,
             "to": to,
             "contractCreation": contractCreation,

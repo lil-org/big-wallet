@@ -118,6 +118,148 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         }
     }
 
+    func testSolanaStructuredAlreadyProcessedConfirmsExpectedSignatureWithoutResubmission() async throws {
+        for commitment in [Solana.Commitment.confirmed, .finalized] {
+            for status in [200, 401] {
+                let authorization = NativeClientAuthorization()
+                let sleeps = NativeClientCounter()
+                let pendingCommitment = commitment == .finalized ? "confirmed" : "processed"
+                let pending = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"value\":[{\"err\":null,\"confirmations\":1,\"confirmationStatus\":\"\(pendingCommitment)\"}]}}".utf8)
+                let confirmed = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"value\":[{\"err\":null,\"confirmations\":null,\"confirmationStatus\":\"\(commitment.rawValue)\"}]}}".utf8)
+                let session = makeSession { request, index in
+                    if request.rpcMethod == "sendTransaction" {
+                        return .init(status: status, chunks: [Self.alreadyProcessedPreflightFailure])
+                    }
+                    return .init(chunks: [index == 1 ? pending : confirmed])
+                }
+                defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+                let client = broadcaster(session, authorization: authorization, timing: .init(
+                    now: { Date(timeIntervalSince1970: Double(sleeps.value)) },
+                    sleep: { _ in sleeps.increment() }
+                ))
+                let result = await client.broadcast(broadcastRequest(.solana, confirmation: commitment))
+                XCTAssertEqual(result, .accepted(NativeChain.solana.transactionID))
+                let requests = NativeClientURLProtocol.requests
+                XCTAssertEqual(requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses", "getSignatureStatuses"])
+                for request in requests.dropFirst() {
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+                    let parameters = try XCTUnwrap(body["params"] as? [Any])
+                    XCTAssertEqual(parameters.first as? [String], [NativeChain.solana.transactionID])
+                }
+                XCTAssertEqual(sleeps.value, 1)
+                XCTAssertEqual(authorization.replacementCount, 0)
+                XCTAssertEqual(authorization.invalidatedTokens, status == 401 ? ["initial-token"] : [])
+            }
+        }
+    }
+
+    func testSolanaStructuredAlreadyProcessedRetainsSignatureWhenConfirmationFails() async throws {
+        for commitment in [Solana.Commitment.confirmed, .finalized] {
+            let authorization = NativeClientAuthorization()
+            let session = makeSession { request, _ in
+                if request.rpcMethod == "sendTransaction" {
+                    return .init(chunks: [Self.alreadyProcessedPreflightFailure])
+                }
+                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[{"err":"AccountNotFound","confirmations":1,"confirmationStatus":"confirmed"}]}}"#.utf8)])
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana, confirmation: commitment))
+            XCTAssertEqual(result, .confirmationFailed(
+                transactionID: NativeChain.solana.transactionID,
+                failure: .solana(.confirmationFailed(signature: NativeChain.solana.transactionID, message: "AccountNotFound", code: nil))
+            ))
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
+            XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
+    func testSolanaStructuredAlreadyProcessedRetainsSignatureWhenConfirmationTimesOut() async throws {
+        for commitment in [Solana.Commitment.confirmed, .finalized] {
+            let authorization = NativeClientAuthorization()
+            let sleeps = NativeClientCounter()
+            let session = makeSession { request, _ in
+                if request.rpcMethod == "sendTransaction" {
+                    return .init(chunks: [Self.alreadyProcessedPreflightFailure])
+                }
+                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}"#.utf8)])
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let client = broadcaster(session, authorization: authorization, timing: .init(
+                now: { Date(timeIntervalSince1970: Double(sleeps.value) * 60) },
+                sleep: { _ in sleeps.increment() }
+            ))
+            let result = await client.broadcast(broadcastRequest(.solana, confirmation: commitment))
+            XCTAssertEqual(result, .confirmationFailed(
+                transactionID: NativeChain.solana.transactionID,
+                failure: .solana(.confirmationTimedOut(signature: NativeChain.solana.transactionID))
+            ))
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
+            XCTAssertEqual(sleeps.value, 1)
+            XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
+    func testSolanaTextOnlyAlreadyProcessedDoesNotStartConfirmation() async throws {
+        let message = "Transaction already processed"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "error": ["code": -32_002, "message": message],
+        ])
+        let authorization = NativeClientAuthorization()
+        let session = makeSession { _, _ in .init(chunks: [body]) }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana, confirmation: .finalized))
+        XCTAssertEqual(result, .submissionUnknown(.solana(.alreadyProcessed(message: message, code: -32_002))))
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+        XCTAssertEqual(authorization.replacementCount, 0)
+    }
+
+    func testSolanaGatewayBlockhashDiagnosticsKeepSubmissionUnknown() async throws {
+        let errors: [(Int, String, [String: Any])] = [
+            (-32_603, "upstream blockhash not found lookup failed", [:]),
+            (-32_000, "upstream BlockhashNotFound lookup failed", [:]),
+            (1002, "upstream timed out", ["BlockhashNotFound": false]),
+            (-32_603, "upstream timed out", ["err": "BlockhashNotFound"]),
+            (-32_603, "upstream timed out", ["logs": ["BlockhashNotFound"]]),
+            (-32_603, "upstream timed out", ["diagnostics": ["message": "blockhash not found"]]),
+        ]
+        for status in [200, 504] {
+            for (code, message, data) in errors {
+                let body = try JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0", "id": 1, "error": ["code": code, "message": message, "data": data],
+                ])
+                let authorization = NativeClientAuthorization()
+                let session = makeSession { _, _ in .init(status: status, chunks: [body]) }
+                defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+                let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+                XCTAssertEqual(result, .submissionUnknown(.solana(.rpcError(message: message, code: code))))
+                XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+                XCTAssertEqual(authorization.replacementCount, 0)
+            }
+        }
+    }
+
+    func testSolanaStructuredPreflightBlockhashFailureIsRejected() async throws {
+        let cases: [([String: Any], Bool)] = [
+            (["err": "BlockhashNotFound"], true),
+            (["err": "InsufficientFundsForFee", "logs": ["BlockhashNotFound"]], false),
+            (["BlockhashNotFound": true], false),
+        ]
+        let message = "Transaction simulation failed"
+        for (data, isBlockhashFailure) in cases {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 1, "error": ["code": -32_002, "message": message, "data": data],
+            ])
+            let authorization = NativeClientAuthorization()
+            let session = makeSession { _, _ in .init(chunks: [body]) }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+            let failure: Solana.SendTransactionError = isBlockhashFailure ? .blockhashNotFound : .rpcError(message: message, code: -32_002)
+            XCTAssertEqual(result, .rejected(.solana(failure)))
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+            XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
     func testSolanaMismatchedSignatureNeverStartsConfirmationOrSleeps() async throws {
         for commitment in [Solana.Commitment.confirmed, .finalized] {
             let authorization = NativeClientAuthorization()
@@ -494,6 +636,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
 
     private static let redirectStatuses = [301, 302, 303, 307, 308]
     private nonisolated static let unauthorized = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":401,"message":"unauthorized"}}"#.utf8)
+    private nonisolated static let alreadyProcessedPreflightFailure = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Transaction simulation failed","data":{"err":"AlreadyProcessed"}}}"#.utf8)
 
     private nonisolated static func success(_ result: String) -> Data {
         Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"\(result)\"}".utf8)

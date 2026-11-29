@@ -683,7 +683,7 @@ extension Agent.ActiveApproval {
         case .approveTransaction(let action):
             let controller = ApproveTransactionViewController.with(
                 transaction: action.transaction,
-                chain: action.chain,
+                network: action.resolvedNetwork,
                 account: action.account,
                 walletId: action.walletId,
                 review: review,
@@ -754,7 +754,7 @@ extension Agent.ActiveApproval {
             }
             let alert = NSAlert()
             alert.messageText = Strings.addNetwork
-            alert.informativeText = action.chainToAdd.chainName + "\n\n" + action.chainToAdd.defaultRpcUrl
+            alert.informativeText = Self.chainApprovalDescription(action.chainToAdd)
             alert.alertStyle = .informational
             alert.addButton(withTitle: Strings.ok).setAccessibilityIdentifier("safari.approval.approve")
             alert.addButton(withTitle: Strings.cancel).setAccessibilityIdentifier("safari.approval.reject")
@@ -768,6 +768,14 @@ extension Agent.ActiveApproval {
                 }
             }
         }
+    }
+
+    static func chainApprovalDescription(_ network: EthereumNetworkFromDapp) -> String {
+        [network.chainName,
+         "\(Strings.chainID): \(network.chainId)",
+         "\(Strings.currencySymbol): \(network.nativeCurrency.symbol)",
+         "\(Strings.currencyDecimals): \(network.nativeCurrency.decimals)",
+         "\(Strings.rpc): \(network.defaultRpcUrl)"].joined(separator: "\n\n")
     }
 
     private func presentAccountSelection(

@@ -29,6 +29,8 @@ final class WalletLoadRecoveryTests: XCTestCase {
 
         XCTAssertEqual(manager.wallets, original)
         XCTAssertEqual(manager.walletsForDisplay, original)
+        let wallet = try XCTUnwrap(original.first)
+        XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet))
         XCTAssertTrue(manager.hasLoadedSnapshot)
         XCTAssertFalse(manager.isStoreReady)
         XCTAssertNil(manager.reviewCatalog())
@@ -41,6 +43,35 @@ final class WalletLoadRecoveryTests: XCTestCase {
             .loading, .ready, .failed(.unavailable),
             .loading, .failed(.unavailable), .loading, .ready,
         ])
+    }
+
+    func testExternalChangeFencesCachedPublicAccountsUntilASuccessfulReload() async throws {
+        for deleted in [false, true] {
+            let reader = makeReader()
+            let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.wallets.first)
+            let account = try XCTUnwrap(wallet.accounts.first)
+            XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+            if deleted {
+                reader.attributes = []
+                reader.walletData = [:]
+            }
+            reader.attributesStatus = errSecInteractionNotAllowed
+
+            let refresh = manager.handleExternalWalletStoreChange()
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            await refresh.value
+
+            XCTAssertEqual(manager.loadState, .failed(.unavailable))
+            XCTAssertEqual(manager.walletsForDisplay, [wallet])
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            XCTAssertNil(manager.reviewCatalog())
+
+            reader.attributesStatus = errSecSuccess
+            await assertWalletReload(manager)
+            XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), !deleted)
+        }
     }
 
     func testConfirmedCorruptionHidesCachedAddressesThroughoutRetryAndUnavailability() async throws {
@@ -857,9 +888,11 @@ final class WalletLoadRecoveryTests: XCTestCase {
         }))
         await assertWalletReload(manager, succeeds: false)
         let wallet = try XCTUnwrap(manager.walletsForDisplay.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
         let token = try manager.repository.validity.token(forExporting: wallet)
         await assertWalletReload(manager, succeeds: false)
         XCTAssertTrue(token.isCurrent)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
         hold.withLock { $0 = true }
         let refresh = Task { await manager.reloadFromStore() }
         await fulfillment(of: [entered], timeout: 3)
@@ -870,10 +903,12 @@ final class WalletLoadRecoveryTests: XCTestCase {
         XCTAssertFalse(token.isCurrent)
         XCTAssertFalse(manager.canExportWallets)
         XCTAssertFalse(manager.canEdit(wallet))
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
         release.signal()
         _ = await refresh.value
         await changed.value
         XCTAssertTrue(manager.offersWalletRecovery)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
         XCTAssertFalse(token.isCurrent)
         XCTAssertNoThrow(try manager.repository.validity.token(forExporting: wallet))
     }

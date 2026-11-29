@@ -605,6 +605,100 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertNil(host.controller.secretPresentation.alert)
     }
 
+    func testInitialBackupKeepsWalletActionsBusyUntilDismissed() async throws {
+        let export = HeldMobileWalletInventory()
+        export.holdNextRead()
+        defer { export.release() }
+        let host = try await MobileWalletOperationHost(newWalletReadStatus: {
+            if !Thread.isMainThread { export.waitIfHeld() }
+            return errSecSuccess
+        })
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let before = host.manager.wallets.count
+
+        host.controller.createNewWalletAndShowSecretWords()
+        await fulfillment(of: [export.entered], timeout: 5)
+
+        XCTAssertEqual(host.manager.wallets.count, before + 1)
+        XCTAssertFalse(host.controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(host.controller.navigationItem.rightBarButtonItems?.allSatisfy { !$0.isEnabled } == true)
+        host.controller.createNewWalletAndShowSecretWords()
+        _ = host.controller.perform(NSSelectorFromString("preferencesButtonTapped"))
+        XCTAssertNil(host.controller.presentedViewController)
+
+        export.release()
+        await expectEventually(timeout: 5) {
+            host.controller.secretPresentation.alert?.viewIfLoaded?.window != nil &&
+                host.controller.secretPresentation.alert?.isBeingPresented == false
+        }
+        XCTAssertFalse(host.controller.view.isUserInteractionEnabled)
+        XCTAssertEqual(host.manager.wallets.count, before + 1)
+
+        host.controller.secretPresentation.invalidate()
+        await expectEventually { host.controller.presentedViewController == nil }
+        XCTAssertTrue(host.controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(host.controller.navigationItem.rightBarButtonItems?.allSatisfy(\.isEnabled) == true)
+    }
+
+    func testInitialBackupFailureRestoresWalletActions() async throws {
+        let host = try await MobileWalletOperationHost(newWalletReadStatus: {
+            Thread.isMainThread ? errSecSuccess : errSecInteractionNotAllowed
+        })
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let before = host.manager.wallets.count
+
+        host.controller.createNewWalletAndShowSecretWords()
+
+        await expectEventually(timeout: 5) {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.walletBackupFailed
+        }
+        XCTAssertEqual(host.manager.wallets.count, before + 1)
+        XCTAssertTrue(host.controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(host.controller.navigationItem.rightBarButtonItems?.allSatisfy(\.isEnabled) == true)
+        XCTAssertNil(host.controller.secretPresentation.alert)
+    }
+
+    func testCancellingInitialBackupDoesNotEnableActionsBeforeCreationCompletes() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.inventory.release(); host.close() }
+        let before = host.manager.wallets.count
+        host.inventory.holdNextRead()
+
+        host.controller.createNewWalletAndShowSecretWords()
+        await fulfillment(of: [host.inventory.entered], timeout: 5)
+        host.controller.secretPresentation.invalidate()
+
+        XCTAssertFalse(host.controller.view.isUserInteractionEnabled)
+        host.controller.createNewWalletAndShowSecretWords()
+        host.inventory.release()
+        await expectEventually(timeout: 5) { host.controller.view.isUserInteractionEnabled }
+        XCTAssertEqual(host.manager.wallets.count, before + 1)
+        XCTAssertNil(host.controller.presentedViewController)
+    }
+
+    func testExternalDeletionWithFailedRefreshRejectsRetainedCopyAddress() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let before = UIPasteboard.general.changeCount
+        host.reader.attributes = []
+        host.reader.walletData = [:]
+        host.reader.attributesStatus = errSecInteractionNotAllowed
+
+        await host.manager.handleExternalWalletStoreChange().value
+        host.controller.copyAddress(account, wallet: wallet)
+
+        XCTAssertEqual(host.manager.loadState, .failed(.unavailable))
+        XCTAssertEqual(host.manager.walletsForDisplay, [wallet])
+        XCTAssertNil(host.manager.reviewCatalog())
+        XCTAssertEqual(UIPasteboard.general.changeCount, before)
+    }
+
     func testInitialBackupReadFailureExplainsHowToRetry() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }
@@ -1345,7 +1439,8 @@ private final class MobileWalletOperationHost {
     private let directory: URL
     private let defaultsSuite = "MobileWalletOperationTests.\(UUID().uuidString)"
 
-    init(prepareWalletRead: @escaping @Sendable (KeychainCopyMatchingStub) -> Void = { _ in }) async throws {
+    init(prepareWalletRead: @escaping @Sendable (KeychainCopyMatchingStub) -> Void = { _ in },
+         newWalletReadStatus: @escaping @Sendable () -> OSStatus = { errSecSuccess }) async throws {
         let access = WalletAccessTestFixture(
             password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
         self.access = access
@@ -1374,8 +1469,22 @@ private final class MobileWalletOperationHost {
             if (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true { inventory.waitIfHeld() }
             else if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.\(walletID)" {
                 prepareWalletRead(reader)
+            } else if let account = (query as NSDictionary)[kSecAttrAccount as String] as? String,
+                      account.hasPrefix("org.lil.wallet.wallet."),
+                      reader.walletData[String(account.dropFirst("org.lil.wallet.wallet.".count))] != nil {
+                let status = newWalletReadStatus()
+                if status != errSecSuccess { return status }
             }
             return reader.copyMatching(query, result)
+        }, add: { query, _ in
+            let query = query as NSDictionary
+            guard let account = query[kSecAttrAccount as String] as? String,
+                  account.hasPrefix("org.lil.wallet.wallet."),
+                  let data = query[kSecValueData as String] as? Data else { return errSecParam }
+            let id = String(account.dropFirst("org.lil.wallet.wallet.".count))
+            reader.walletData[id] = data
+            reader.attributes.append(reader.walletAttributes(id: id))
+            return errSecSuccess
         }, delete: { query in
             guard (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.\(walletID)" else {
                 return errSecParam

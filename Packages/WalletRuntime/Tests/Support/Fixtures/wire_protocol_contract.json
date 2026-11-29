@@ -4623,7 +4623,10 @@
           "reviewToken": "00000000-0000-4000-8000-000000000092",
           "title": "Add Network",
           "chainName": "Custom",
-          "rpcURL": "https://rpc.example"
+          "rpcURL": "https://rpc.example",
+          "chainId": "0x1234",
+          "currencySymbol": "TETH",
+          "currencyDecimals": 18
         }
       }
     }
@@ -4647,7 +4650,10 @@
           "reviewToken": "00000000-0000-4000-8000-000000000092",
           "title": "Add Network",
           "chainName": "Custom",
-          "rpcURL": "https://rpc.example"
+          "rpcURL": "https://rpc.example",
+          "chainId": "0x1234",
+          "currencySymbol": "TETH",
+          "currencyDecimals": 18
         }
       }
     }
@@ -4669,7 +4675,10 @@
         "reviewToken": "00000000-0000-4000-8000-000000000092",
         "title": "Add Network",
         "chainName": "Custom",
-        "rpcURL": "https://rpc.example"
+        "rpcURL": "https://rpc.example",
+        "chainId": "0x1234",
+        "currencySymbol": "TETH",
+        "currencyDecimals": 18
       }
     }
   },
@@ -4682,7 +4691,10 @@
       "reviewToken": "00000000-0000-4000-8000-000000000092",
       "title": "Add Network",
       "chainName": "Custom",
-      "rpcURL": "https://rpc.example"
+      "rpcURL": "https://rpc.example",
+      "chainId": "0x1234",
+      "currencySymbol": "TETH",
+      "currencyDecimals": 18
     }
   },
   {

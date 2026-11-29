@@ -274,10 +274,18 @@ public final class WalletsManager: NSObject {
         return presentation.isAvailable && !wallet.accounts.isEmpty && presentation.contains(wallet)
     }
 
+    public func canUsePublicAccount(_ account: WalletAccount, wallet: WalletSnapshot) -> Bool {
+        let presentation = walletPresentation
+        return presentation.permitsPublicActions && presentation.wallets.contains {
+            $0.id == wallet.id && $0.isMnemonic == wallet.isMnemonic && $0.hasAccountMatching(account)
+        }
+    }
+
     private struct WalletPresentation {
         let wallets: [WalletSnapshot]
         let isStoreReady: Bool
         let offersRecovery: Bool
+        let permitsPublicActions: Bool
         var isAvailable: Bool { isStoreReady || offersRecovery }
 
         func contains(_ wallet: WalletSnapshot) -> Bool {
@@ -301,7 +309,9 @@ public final class WalletsManager: NSObject {
         }
         return WalletPresentation(wallets: displayedWallets,
                                   isStoreReady: loadState == .ready && current.isValid,
-                                  offersRecovery: loadState == .failed(.corrupt) && !recovery.isEmpty)
+                                  offersRecovery: loadState == .failed(.corrupt) && !recovery.isEmpty,
+                                  permitsPublicActions: !recovery.isEmpty ||
+                                    published.store?.externalChangeRevision == current.externalChangeRevision)
     }
 
     private var validity: WalletStoreValidity { repository.validity }

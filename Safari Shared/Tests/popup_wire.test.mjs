@@ -54,6 +54,19 @@ test("popup decoding requires matching identity and complete transaction fields"
     assert.equal(wire.decodeApprovalState({...fixtures.working, review: fixtures.signMessage.review}, 91), null);
 });
 
+test("add-chain reviews require chain identity and a bounded currency scale", () => {
+    for (const field of ["chainId", "currencySymbol", "currencyDecimals"]) {
+        const source = structuredClone(fixtures.addChain);
+        delete source.review[field];
+        assert.equal(wire.decodeApprovalState(source, source.id), null);
+    }
+    for (const currencyDecimals of [-1, 256, 18.5, "24", null]) {
+        const source = structuredClone(fixtures.addChain);
+        source.review.currencyDecimals = currencyDecimals;
+        assert.equal(wire.decodeApprovalState(source, source.id), null);
+    }
+});
+
 test("popup transaction backoff accepts only a boolean when present", () => {
     for (const canBackOffRefresh of [undefined, null, "true", 1, [], {}, false, true]) {
         const source = structuredClone(fixtures.legacyTransaction);

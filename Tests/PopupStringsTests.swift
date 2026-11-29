@@ -131,8 +131,8 @@ final class PopupStringsTests: XCTestCase {
     ) -> PopupApprovalStatePresenter.Environment {
         .init(networks: { [] }, customNetworks: { [] }, price: { _ in nil },
             accountName: accountName, icon: { _ in nil },
-            transactionValue: { $0.valueWithSymbol(chain: $1, price: $2, withLabel: true) },
-            transactionFeeLines: { $0.feeSummaryLines(chain: $1, price: $2) },
+            transactionValue: { $0.valueWithSymbol(network: $1, price: $2, withLabel: true) },
+            transactionFeeLines: { $0.feeSummaryLines(network: $1, price: $2) },
             transactionDataInterpretation: { $0.diplayDataInterpretation },
             solanaClusterDescription: { $0.description(for: $1) }, approvalSubjectTitle: { $0.title },
             transactionNotice: { PopupTransactionNotice(title: $0.title, message: $0.message) },
@@ -494,12 +494,30 @@ final class PopupStringsTests: XCTestCase {
     func testLongAddChainNameRemainsExactWhenResponseFits() throws {
         let name = String(repeating: "Network ", count: 100) + "exact suffix"
         let bounded = try boundedResponse(
-            reviewResponse(.addChain(.init(chainName: name, rpcURL: "https://rpc.example"))),
+            reviewResponse(.addChain(.init(chainName: name, rpcURL: "https://rpc.example", chainId: "0x1234", currencySymbol: "TETH", currencyDecimals: 18))),
             for: approvalStateRequest()
         )
         let review = try XCTUnwrap(bounded["review"] as? [String: Any])
         XCTAssertEqual(review["chainName"] as? String, name)
         XCTAssertEqual(review["kind"] as? String, "addChain")
+        XCTAssertEqual(review["chainId"] as? String, "0x1234")
+        XCTAssertEqual(review["currencySymbol"] as? String, "TETH")
+        XCTAssertEqual(review["currencyDecimals"] as? Int, 18)
+    }
+
+    @MainActor
+    func testAddNetworkPresenterPreservesTheRequestedCurrencyMetadata() throws {
+        let network = EthereumNetworkFromDapp(chainId: "0x1234", rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 24, name: "Ether", symbol: "ETH"), chainName: "Custom")
+        let review = PopupReviewSnapshot(reviewToken: UUID(), content: .addEthereumChain(.init(chainToAdd: network)),
+            reviewCatalog: nil, feedback: nil)
+        let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
+        let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+        let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
+        let rendered = try XCTUnwrap(response["review"] as? [String: Any])
+        XCTAssertEqual(rendered["chainId"] as? String, network.chainId)
+        XCTAssertEqual(rendered["currencySymbol"] as? String, network.nativeCurrency.symbol)
+        XCTAssertEqual(rendered["currencyDecimals"] as? Int, network.nativeCurrency.decimals)
     }
 
     func testPopupResponseDropsDecorativeImagesBeforeFailingClosed() throws {
@@ -624,7 +642,7 @@ final class PopupStringsTests: XCTestCase {
             content: .review(.init(
                 reviewToken: token,
                 title: "Add Network",
-                content: .addChain(.init(chainName: "Custom", rpcURL: "https://rpc.example"))
+                content: .addChain(.init(chainName: "Custom", rpcURL: "https://rpc.example", chainId: "0x1234", currencySymbol: "TETH", currencyDecimals: 18))
             ), actions: [.approve, .reject], feedback: nil)
         )))
         let json = popupApprovalJSON(response)
@@ -702,7 +720,7 @@ final class PopupStringsTests: XCTestCase {
                     .init(value: .testnet, label: "Testnet", isSelected: false),
                 ], requiresSelection: true)
             )), title: "Sign Message"),
-            "addChain": reviewResponse(.addChain(.init(chainName: "Custom", rpcURL: "https://rpc.example")), title: "Add Network"),
+            "addChain": reviewResponse(.addChain(.init(chainName: "Custom", rpcURL: "https://rpc.example", chainId: "0x1234", currencySymbol: "TETH", currencyDecimals: 18)), title: "Add Network"),
             "legacyTransaction": reviewResponse(.sendTransaction(transactionReview()), title: "Send Transaction",
                                                 actions: [.approve, .reject, .editTransaction, .setTransactionSpeed]),
             "type2Transaction": reviewResponse(.sendTransaction(transactionReview(type2: true)), title: "Send Transaction",

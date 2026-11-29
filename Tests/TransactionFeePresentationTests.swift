@@ -11,18 +11,19 @@ final class TransactionFeePresentationTests: XCTestCase {
     private func endpoint(_ value: String) -> EthereumRPCEndpoint {
         .unauthenticated(URL(string: value)!)
     }
-    private func makeNetwork(chainID: Int, rpcURL: String? = nil, mightShowPrice: Bool = false, decimals: Int = 18) -> EthereumNetwork {
-        EthereumNetwork(chainId: chainID, name: "Test", symbol: "ETH", nativeCurrencyDecimals: decimals, rpcEndpoint: endpoint(rpcURL ?? self.rpcURL), isTestnet: false, mightShowPrice: mightShowPrice, explorer: nil)
+    private func makeNetwork(chainID: Int, rpcURL: String? = nil, mightShowPrice: Bool = false, decimals: Int = 18, source: RPCSource = .fallback, symbol: String = "ETH") -> ResolvedEthereumNetwork {
+        let network = EthereumNetwork(chainId: chainID, name: "Test", symbol: symbol, nativeCurrencyDecimals: decimals, rpcEndpoint: endpoint(rpcURL ?? self.rpcURL), isTestnet: false, mightShowPrice: mightShowPrice, explorer: nil)
+        return .init(network: network, source: source)
     }
 
     func testSixDecimalAmountsAndFeesUseNativeUnitsInBothPresentations() throws {
         let chain = makeNetwork(chainID: 64_240, decimals: 6)
         let transaction = Transaction(from: "0x0", to: "0x1", nonce: "0x0", gas: "0x3e8", value: "0xf4240", data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 500, maxFeePerGas: 2000), currentBaseFeePerGas: 1000)
-        XCTAssertEqual(transaction.valueWithSymbol(chain: chain, price: nil, withLabel: false), "1 ETH")
-        XCTAssertEqual(transaction.feeSummaryLines(chain: chain, price: nil), ["\(Strings.fee): 2 ETH"])
+        XCTAssertEqual(transaction.valueWithSymbol(network: chain, price: nil, withLabel: false), "1 ETH")
+        XCTAssertEqual(transaction.feeSummaryLines(network: chain, price: nil), ["\(Strings.fee): 2 ETH"])
         let decimalSeparator = Locale.current.decimalSeparator ?? "."
-        XCTAssertEqual(transaction.feeWithSymbol(chain: chain, price: nil), "\(Strings.fee): 1\(decimalSeparator)5 ETH")
+        XCTAssertEqual(transaction.feeWithSymbol(network: chain, price: nil), "\(Strings.fee): 1\(decimalSeparator)5 ETH")
         let presentation = PopupPresentation.make(
             networks: NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { .empty }),
             prices: PriceService(fetchPrices: { nil }), accountName: { _, _ in nil }
@@ -41,8 +42,47 @@ final class TransactionFeePresentationTests: XCTestCase {
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
         let dollars = try XCTUnwrap(formatter.string(from: 2))
-        XCTAssertEqual(transaction.valueWithSymbol(chain: chain, price: 2, withLabel: false), "1 ETH ≈ $\(dollars)")
+        XCTAssertEqual(transaction.valueWithSymbol(network: chain, price: 2, withLabel: false), "1 ETH ≈ $\(dollars)")
     }
+
+    func testCustomCurrencyScaleCannotHideExactTransferAndFeeAmounts() throws {
+        let valueUnits = String(format: Strings.baseUnits, "1000000000000000001")
+        let feeUnits = String(format: Strings.baseUnits, "210000000000000")
+        let presentation = PopupPresentation.make(
+            networks: NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { .empty }),
+            prices: PriceService(fetchPrices: { nil }), accountName: { _, _ in nil }
+        )
+        for decimals in [6, 18, 24, 255] {
+            let network = makeNetwork(chainID: 64_240, decimals: decimals, source: .custom)
+            for fee in [PreparedTransactionFee.legacy(gasPrice: 10_000_000_000),
+                        .eip1559(maxPriorityFeePerGas: 1_000_000_000, maxFeePerGas: 10_000_000_000)] {
+                let transaction = Transaction(from: "0x0", to: "0x1", gas: "0x5208", value: "0xde0b6b3a7640001", data: "0x",
+                    preparedFee: fee, currentBaseFeePerGas: 1_000_000_000)
+                let value = try XCTUnwrap(presentation.transactionValue(transaction, network, nil))
+                XCTAssertTrue(value.hasSuffix("(\(valueUnits))"), value)
+                let fees = presentation.transactionFeeLines(transaction, network, nil)
+                XCTAssertTrue(fees[0].hasSuffix("(\(feeUnits))"), fees[0])
+                XCTAssertEqual(EthereumRPC.estimateGasTransactionObject(for: transaction)["value"] as? String, "0xde0b6b3a7640001")
+#if os(macOS)
+                let description = ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
+                XCTAssertTrue(description.contains(valueUnits))
+                XCTAssertTrue(description.contains(feeUnits))
+#endif
+            }
+        }
+    }
+    func testCustomCurrencySymbolCannotReorderExactAmounts() throws {
+        let network = makeNetwork(chainID: 64_240, decimals: 24, source: .custom, symbol: "ETH\u{202e}\u{2069}\n")
+        let clean = makeNetwork(chainID: 64_240, decimals: 24, source: .custom)
+        let transaction = Transaction(from: "0x0", to: "0x1", gas: "0x5208", value: "0xde0b6b3a7640001", data: "0x",
+            preparedFee: .eip1559(maxPriorityFeePerGas: 1_000_000_000, maxFeePerGas: 2_000_000_000))
+
+        XCTAssertEqual(transaction.valueWithSymbol(network: network, price: nil, withLabel: true),
+                       transaction.valueWithSymbol(network: clean, price: nil, withLabel: true))
+        XCTAssertEqual(transaction.feeSummaryLines(network: network, price: nil),
+                       transaction.feeSummaryLines(network: clean, price: nil))
+    }
+
     func testEIP1559FeeSummaryDisplaysOnlyMaximumFee() async throws {
         let chain = makeNetwork(
             chainID: EthereumNetwork.ethMainnetChainId,
@@ -66,9 +106,9 @@ final class TransactionFeePresentationTests: XCTestCase {
             transaction.maximumFeeValue
         )
         let maximumFee = try XCTUnwrap(transaction.maximumFeeValue)
-        let lines = transaction.feeSummaryLines(chain: chain, price: 200)
+        let lines = transaction.feeSummaryLines(network: chain, price: 200)
         let expectedPrefix =
-            "\(Strings.fee): \(maximumFee.eth(shortest: true)) \(chain.symbol)"
+            "\(Strings.fee): \(maximumFee.eth(shortest: true)) \(chain.network.symbol)"
 
         XCTAssertEqual(lines.count, 1)
         XCTAssertTrue(lines[0].hasPrefix(expectedPrefix))
@@ -90,7 +130,7 @@ final class TransactionFeePresentationTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            transaction.feeSummaryLines(chain: chain, price: nil),
+            transaction.feeSummaryLines(network: chain, price: nil),
             ["\(Strings.fee): \(Strings.calculating.withEllipsis)"]
         )
     }
@@ -107,10 +147,10 @@ final class TransactionFeePresentationTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            transaction.feeSummaryLines(chain: chain, price: nil),
+            transaction.feeSummaryLines(network: chain, price: nil),
             [
-                transaction.feeWithSymbol(chain: chain, price: nil),
-                transaction.gasPriceWithLabel(chain: chain),
+                transaction.feeWithSymbol(network: chain, price: nil),
+                transaction.gasPriceWithLabel(chain: chain.network),
             ]
         )
     }
