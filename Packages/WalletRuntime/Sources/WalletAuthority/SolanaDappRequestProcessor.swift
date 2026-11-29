@@ -453,7 +453,7 @@ struct SolanaDappRequestProcessor {
             )
         case .unsupportedMultiSignature:
             return .init(messageKey: .failedToSend, code: 4200)
-        case .rpcError(let message, let code):
+        case .rpcError(let message, let code), .alreadyProcessed(let message, let code):
             return .init(message: message, code: code ?? -32003)
         case .rpcUnavailable:
             return .internalError

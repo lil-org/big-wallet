@@ -1602,6 +1602,108 @@ test("toolbar discards a content probe after the tab navigates", async () => {
     assert.deepEqual(harness.badgeDetails, badges);
 });
 
+for (const [name, invalidate] of [
+    ["navigation", harness => harness.updateTab(3, {url: "https://new.example"})],
+    ["reload", harness => harness.updateTab(3, {status: "loading"})],
+    ["tab removal", harness => harness.removeTab(3)],
+    ["a newer click", harness => harness.read('toolbarClicks.set(3, {url: "https://wallet.example/dapp"})')],
+]) {
+    test(`toolbar discards a configuration read after ${name}`, async () => {
+        let finishConfiguration;
+        const harness = makeHarness({configuredPopup: false, native: message => {
+            assert.equal(message.subject, "getLatestConfiguration");
+            return new Promise(resolve => {
+                finishConfiguration = () => resolve({id: message.id, state: snapshot()});
+            });
+        }});
+        const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        await settle();
+        invalidate(harness);
+        const badges = clone(harness.badgeDetails);
+        finishConfiguration();
+        await pending;
+        assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["getLatestConfiguration"]);
+        assert.deepEqual(harness.badgeDetails, badges);
+    });
+
+    test(`toolbar leaves an admitted request recoverable without focusing after ${name}`, async () => {
+        let finishAdmission;
+        let admitted;
+        let committed = false;
+        const harness = makeHarness({configuredPopup: false, native: message => {
+            if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
+            assert.equal(message.name, "switchAccount");
+            admitted = clone(message);
+            return new Promise(resolve => {
+                finishAdmission = () => {
+                    committed = true;
+                    resolve({id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()});
+                };
+            });
+        }, recoveryNative: message => ({id: message.id,
+            requests: committed ? [recoveryDescriptor({id: admitted.id})] : []})});
+        const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        await settle();
+        assert.equal(admitted.name, "switchAccount");
+        invalidate(harness);
+        const badges = clone(harness.badgeDetails);
+        finishAdmission();
+        await pending;
+        await harness.read("recoverRequests()");
+        assert.deepEqual(harness.nativeMessages.filter(value => value.message.subject !== "pollResponse")
+            .map(value => value.message.subject ?? value.message.name),
+            ["getLatestConfiguration", "switchAccount"]);
+        assert.deepEqual(harness.badgeDetails, badges);
+        assert.ok(harness.pollMessages.some(({message}) => message.id === admitted.id &&
+            message.requestToken === requestToken && message.maintenance === "quiet"));
+    });
+
+    test(`toolbar does not retry focusing an admitted request after ${name}`, async () => {
+        let finishPresentation;
+        const harness = makeHarness({configuredPopup: false, native: message => {
+            if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
+            if (message.subject === "showApproval") {
+                return new Promise(resolve => { finishPresentation = () => resolve({id: message.id, opened: false}); });
+            }
+            assert.equal(message.name, "switchAccount");
+            return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
+        }});
+        const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        await settle();
+        invalidate(harness);
+        const badges = clone(harness.badgeDetails);
+        finishPresentation();
+        await pending;
+        assert.equal(harness.nativeMessages.filter(value => value.message.subject === "showApproval").length, 1);
+        assert.deepEqual(harness.badgeDetails, badges);
+    });
+}
+
+test("toolbar does not readmit after its coalesced completion refresh becomes stale", async () => {
+    let finishRefresh;
+    let configurationReads = 0;
+    const harness = makeHarness({configuredPopup: false, native: message => {
+        if (message.subject === "getLatestConfiguration") {
+            if (++configurationReads === 1) { return {id: message.id, state: snapshot()}; }
+            return new Promise(resolve => { finishRefresh = () => resolve({id: message.id, state: snapshot()}); });
+        }
+        if (message.subject === "pollResponse") {
+            return {id: message.id, state: snapshot(), response: nativeError({
+                id: message.id, provider: "multiple", name: "switchAccount", error: {code: 4001, message: "Canceled"},
+            })};
+        }
+        assert.equal(message.name, "switchAccount");
+        return {id: message.id, admissionKind: "coalesced", approvalRequired: false, requestToken, state: snapshot()};
+    }});
+    const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+    await settle();
+    harness.removeTab(3);
+    finishRefresh();
+    await pending;
+    assert.equal(harness.nativeMessages.filter(value => value.message.name === "switchAccount").length, 1);
+    assert.equal(harness.nativeMessages.filter(value => value.message.subject === "showApproval").length, 0);
+});
+
 test("toolbar does not dispatch when the platform uses its configured popup", async () => {
     const harness = makeHarness({native: () => assert.fail("popup owns the toolbar")});
     await harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');

@@ -26,7 +26,7 @@ class SetupValidationInventoryTests(unittest.TestCase):
         self.bootstrap_tools = {name: 'a' * 64 for name in
                              ('VMGuestAgent', 'guest_runner', 'guest_bootstrap.mjs')}
 
-    def snapshot(self, repository, exchange):
+    def snapshot(self, repository, exchange, state_directory):
         manifest = exchange / 'source/Scripts/vm/test_manifest.mjs'
         manifest.parent.mkdir(parents=True)
         shutil.copyfile(host.TOOLS / 'test_manifest.mjs', manifest)

@@ -19,6 +19,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let approvedAccount = WalletAccountDescriptor(walletID: "reviewed-wallet", account: account)
         let network = ResolvedEthereumNetwork(network: EthereumNetwork(
             chainId: 1, name: "Ethereum", symbol: "ETH",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
             isTestnet: false, mightShowPrice: true, explorer: nil
         ), source: .custom)
@@ -2981,6 +2982,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         )
         let network = ResolvedEthereumNetwork(network: EthereumNetwork(
             chainId: 1, name: "Ethereum", symbol: "ETH",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
             isTestnet: false, mightShowPrice: true, explorer: nil
         ), source: .custom)

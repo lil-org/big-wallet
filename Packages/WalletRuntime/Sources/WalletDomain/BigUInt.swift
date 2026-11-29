@@ -125,26 +125,67 @@ public struct BigUInt: Equatable, Hashable, Comparable, Sendable, ExpressibleByI
     }
 
     public func eth(shortest: Bool = false) -> String {
-        let ethDecimal = decimal.multiplying(byPowerOf10: -18)
-        let formatter = NumberFormatter()
+        formattedUnits(decimals: 18, shortest: shortest)
+    }
 
-        if shortest {
-            formatter.minimumFractionDigits = 3
-            formatter.maximumFractionDigits = 6
-            formatter.minimumSignificantDigits = 1
-            formatter.maximumSignificantDigits = 2
-        } else {
-            formatter.minimumFractionDigits = 6
-            formatter.maximumFractionDigits = 9
-            formatter.minimumSignificantDigits = 1
-            formatter.maximumSignificantDigits = 10
+    public func formattedUnits(decimals: Int, shortest: Bool = false, locale: Locale = .current) -> String {
+        precondition((0...255).contains(decimals))
+        guard !isZero else { return Self.localizedUnitDigits(.zero, locale: locale) }
+        var digits = Array(description.utf8)
+        let significantDigits = shortest ? 2 : 10
+        if digits.count > significantDigits {
+            let discarded = digits.dropFirst(significantDigits)
+            let roundUp = discarded.first! > 53 ||
+                (discarded.first! == 53 &&
+                    (discarded.dropFirst().contains(where: { $0 != 48 }) ||
+                        (digits[significantDigits - 1] - 48) % 2 == 1))
+            let zeroCount = digits.count - significantDigits
+            digits.removeLast(zeroCount)
+            if roundUp {
+                var index = digits.count
+                while index > 0, digits[index - 1] == 57 {
+                    digits[index - 1] = 48
+                    index -= 1
+                }
+                if index == 0 { digits.insert(49, at: 0) }
+                else { digits[index - 1] += 1 }
+            }
+            digits.append(contentsOf: repeatElement(48, count: zeroCount))
         }
+        guard decimals > 0 else { return Self.localizedUnitDigits(String(decoding: digits, as: UTF8.self), locale: locale) }
+        if digits.count <= decimals {
+            digits.insert(contentsOf: repeatElement(48, count: decimals - digits.count + 1), at: 0)
+        }
+        let split = digits.count - decimals
+        let whole = String(decoding: digits[..<split], as: UTF8.self)
+        var fraction = digits[split...]
+        while fraction.last == 48 { fraction.removeLast() }
+        guard !fraction.isEmpty else { return Self.localizedUnitDigits(whole, locale: locale) }
+        let result = whole + (locale.decimalSeparator ?? ".") + String(decoding: fraction, as: UTF8.self)
+        return Self.localizedUnitDigits(result, locale: locale)
+    }
 
-        return formatter.string(from: ethDecimal) ?? .zero
+    private static func localizedUnitDigits(_ value: String, locale: Locale) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .none
+        formatter.usesGroupingSeparator = false
+        formatter.positivePrefix = ""
+        guard formatter.string(from: 0) != "0" else { return value }
+        let digits = (0...9).map { formatter.string(from: NSNumber(value: $0)) ?? String($0) }
+        return value.map { character in
+            guard let digit = character.asciiValue, (48...57).contains(digit) else { return String(character) }
+            return digits[Int(digit - 48)]
+        }.joined()
+    }
+
+    public func unitsDouble(decimals: Int) -> Double {
+        precondition((0...255).contains(decimals))
+        return (Double(description) ?? .infinity) / pow(10, Double(decimals))
     }
 
     public var ethDouble: Double {
-        decimal.multiplying(byPowerOf10: -18).doubleValue
+        unitsDouble(decimals: 18)
     }
 
     public var gwei: String {

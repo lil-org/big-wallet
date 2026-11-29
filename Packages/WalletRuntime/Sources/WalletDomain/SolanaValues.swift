@@ -55,6 +55,7 @@ public enum Solana {
         case confirmationFailed(signature: String, message: String, code: Int?)
         case confirmationTimedOut(signature: String)
         case rpcError(message: String, code: Int?)
+        case alreadyProcessed(message: String, code: Int?)
         case rpcUnavailable
         case notSubmitted
         case unknown

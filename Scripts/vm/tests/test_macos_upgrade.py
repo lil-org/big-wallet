@@ -163,6 +163,7 @@ class MacOSUpgradeTests(unittest.TestCase):
 
     def setup(self, args, state, environment, *, result_callback, force_verification=False):
         self.assertEqual(state, self.staged)
+        self.assertEqual(args.snapshot_state_root, self.state)
         self.assertTrue(force_verification)
         self.assert_parent_unchanged()
         self.calls.append(('setup', state))
@@ -175,6 +176,7 @@ class MacOSUpgradeTests(unittest.TestCase):
         return 0
 
     def run_tests(self, args, state, environment, *, result_callback):
+        self.assertEqual(args.snapshot_state_root, self.state)
         self.calls.append(('run', state, args.stage))
         if state == self.staged:
             self.assert_parent_unchanged()
@@ -744,17 +746,18 @@ class MacOSUpgradeTests(unittest.TestCase):
     def test_source_check_cleans_up_after_success_mismatch_and_snapshot_failure(self):
         self.directory.mkdir(parents=True)
         for outcome in (self.source, {'sha256': '0' * 64}, OSError('fixture snapshot interrupted')):
-            def snapshot(repo, exchange):
+            def snapshot(repo, exchange, state_directory):
+                self.assertEqual(state_directory, self.state)
                 (exchange / 'partial-source').write_bytes(b'partial fixture')
                 if isinstance(outcome, Exception):
                     raise outcome
                 return outcome
             with self.subTest(outcome=outcome), patch.object(host, 'snapshot_source', side_effect=snapshot):
                 if outcome == self.source:
-                    self.assertEqual(upgrade.require_source(host, self.directory, self.source), self.source)
+                    self.assertEqual(upgrade.require_source(host, self.directory, self.source, self.state), self.source)
                 else:
                     with self.assertRaises((host.RunnerError, OSError)):
-                        upgrade.require_source(host, self.directory, self.source)
+                        upgrade.require_source(host, self.directory, self.source, self.state)
                 self.assertEqual(list(self.directory.glob('source-check-*')), [])
 
     def test_interrupted_parent_promotion_resumes_only_the_recorded_candidate(self):
@@ -1452,7 +1455,8 @@ class MacOSUpgradeTests(unittest.TestCase):
 
     def test_stop_during_final_source_check_does_not_commit_promotion(self):
         checks = []
-        def check(selected_host, directory, source):
+        def check(selected_host, directory, source, state_directory):
+            self.assertEqual(state_directory, self.state)
             checks.append(source)
             if len(checks) == 2:
                 host.atomic_json(directory / 'stop.json', {'version': 1, 'upgradeID': self.identifier})

@@ -327,16 +327,18 @@ function recoverRequests() {
     return pending;
 }
 
-function beginManualSwitch(identity, nativeContext) {
+function beginManualSwitch(identity, nativeContext, isCurrent = () => true) {
     const pending = (async () => {
+        if (!isCurrent()) { return undefined; }
         let state = await readNativeConfiguration(identity.configurationKey, nativeContext);
+        if (!isCurrent()) { return undefined; }
         if (!state) { return undefined; }
         if (state.nativeAdmissionRejected) { return state; }
         const admissionDeadline = Date.now() + WIRE.WORKFLOW_POLICY.requestTTLMilliseconds;
         let completionDrainUsed = false;
         let previousID = 0;
         for (let attempt = 0; attempt < 2; attempt += 1) {
-            if (Date.now() >= admissionDeadline) { return undefined; }
+            if (!isCurrent() || Date.now() >= admissionDeadline) { return undefined; }
             const id = Math.max(WIRE.genId(), previousID + 1);
             previousID = id;
             const response = await sendNativeAdmission({
@@ -344,6 +346,7 @@ function beginManualSwitch(identity, nativeContext) {
                 authority: {context: state.context, revisions: state.revisions},
                 admissionDeadline, enqueueAttempt: WIRE.genPrivateToken(), workflowVersion: WORKFLOW_VERSION,
             }, nativeContext, NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
+            if (!isCurrent()) { return undefined; }
             const rejection = WIRE.decodeNativeAdmissionRejection(response, id);
             if (rejection) { return rejection; }
             if (WIRE.isNativeEnqueueAcknowledgement(response, response?.id) && response.state.context === state.context &&
@@ -352,9 +355,11 @@ function beginManualSwitch(identity, nativeContext) {
                     if (completionDrainUsed) { return undefined; }
                     completionDrainUsed = true;
                     const completed = await consumeStoredResponse({...response, configurationKey: identity.configurationKey}, nativeContext);
+                    if (!isCurrent()) { return undefined; }
                     if (completed?.rejection) { return completed.rejection; }
                     if (!completed?.delivery && !completed?.status?.missing) { return undefined; }
                     const refreshed = await readNativeConfiguration(identity.configurationKey, nativeContext);
+                    if (!isCurrent()) { return undefined; }
                     if (refreshed?.nativeAdmissionRejected) { return refreshed; }
                     if (!refreshed || refreshed.context !== state.context) { return undefined; }
                     state = refreshed;
@@ -468,14 +473,16 @@ async function toolbarContentState(tabId) {
     } catch { return "unavailable"; }
 }
 
-async function showManualSwitchApproval(response, configurationKey, nativeContext) {
+async function showManualSwitchApproval(response, configurationKey, nativeContext, isCurrent = () => true) {
     const request = {
         subject: "showApproval", id: response.id, configurationKey,
         requestToken: response.requestToken, workflowVersion: WORKFLOW_VERSION,
     };
     for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (!isCurrent()) { return false; }
         try {
             const opened = await WIRE.withTimeout(sendNativeMessage(request, nativeContext), NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
+            if (!isCurrent()) { return false; }
             if (WIRE.decodeNativeAdmissionRejection(opened, response.id)) { return false; }
             const status = WIRE.decodeMessage("NativeOpenReply", opened);
             if (status?.id !== response.id) { continue; }
@@ -511,22 +518,24 @@ async function handleToolbarClick(tab) {
     }
     const click = {url: tab.url || tab.pendingUrl};
     toolbarClicks.set(tab.id, click);
+    const isCurrent = () => toolbarClicks.get(tab.id) === click;
     const updateFailure = (failed, reloadRequired = false) => {
-        if (toolbarClicks.get(tab.id) === click) { setToolbarFailure(tab.id, failed, reloadRequired); }
+        if (isCurrent()) { setToolbarFailure(tab.id, failed, reloadRequired); }
     };
     updateFailure(false);
     try {
         const contentState = await toolbarContentState(tab.id);
-        if (toolbarClicks.get(tab.id) !== click) { return; }
+        if (!isCurrent()) { return; }
         if (contentState !== "current") {
             updateFailure(true, contentState === "reload");
             return;
         }
-        const response = await beginManualSwitch(identity, nativeContext);
+        const response = await beginManualSwitch(identity, nativeContext, isCurrent);
+        if (!isCurrent()) { return; }
         const acknowledged = WIRE.isManualSwitchAcknowledgement(response, response?.id, identity.configurationKey);
         const terminal = WIRE.isManualSwitchTerminalResponse(response, response?.id);
         const succeeded = acknowledged ? !response.approvalRequired ||
-            await showManualSwitchApproval(response, identity.configurationKey, nativeContext)
+            await showManualSwitchApproval(response, identity.configurationKey, nativeContext, isCurrent)
             : terminal && response.kind !== "error";
         updateFailure(!succeeded);
     } catch {

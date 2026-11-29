@@ -2884,6 +2884,7 @@ final class WalletSigningScopeTests: XCTestCase {
             let (account, access) = try unlockedSigningAccess(coin: .ethereum, key: Vectors.ethereumSignerPrivateKey)
             let network = ResolvedEthereumNetwork(network: EthereumNetwork(
                 chainId: 10, name: "Approved network", symbol: "ETH",
+                nativeCurrencyDecimals: 18,
                 rpcEndpoint: .unauthenticated(URL(string: "https://approved.example/rpc")!),
                 isTestnet: true, mightShowPrice: false, explorer: nil
             ), source: .custom)

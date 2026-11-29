@@ -180,7 +180,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         balanceTask = Task { [weak self, ethereum] in
             guard let balance = try? await ethereum.getBalance(network: network, address: address),
                   let self, !Task.isCancelled, validateReview() else { return }
-            self.balance = balance.eth(shortest: true) + " " + network.symbol
+            self.balance = balance.formattedUnits(decimals: network.nativeCurrencyDecimals, shortest: true) + " " + network.symbol
             updateTextView()
         }
         

@@ -115,4 +115,46 @@ final class BigUIntTests: XCTestCase {
         XCTAssertEqual(largeBalance.eth(shortest: true), "430000000000000000000000000000000")
     }
 
+    func testNativeUnitsRespectCurrencyDecimalsWithoutUnderflow() throws {
+        let locale = Locale(identifier: "en_US")
+        for decimals in [0, 6, 8, 18, 255] {
+            let unit = try XCTUnwrap(BigUInt(decimalString: "1" + String(repeating: "0", count: decimals)))
+            XCTAssertEqual(unit.formattedUnits(decimals: decimals, locale: locale), "1")
+            XCTAssertEqual(BigUInt().formattedUnits(decimals: decimals, locale: locale), "0")
+            let smallest = decimals == 0 ? "1" : "0." + String(repeating: "0", count: decimals - 1) + "1"
+            XCTAssertEqual(BigUInt(1).formattedUnits(decimals: decimals, locale: locale), smallest)
+        }
+        XCTAssertEqual(BigUInt(1_234_567).formattedUnits(decimals: 6, locale: locale), "1.234567")
+        XCTAssertEqual(Transaction.maximumUInt256.formattedUnits(decimals: 0, locale: locale),
+                       "1157920892" + String(repeating: "0", count: 68))
+        XCTAssertEqual(Transaction.maximumUInt256.formattedUnits(decimals: 255, shortest: true, locale: locale),
+                       "0." + String(repeating: "0", count: 177) + "12")
+        XCTAssertEqual(BigUInt(1_000_000).unitsDouble(decimals: 6), 1)
+        XCTAssertGreaterThan(BigUInt(1).unitsDouble(decimals: 255), 0)
+    }
+
+    func testNativeUnitsRoundHalfEvenAndCarryAcrossTheDecimalPoint() {
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(BigUInt(125).formattedUnits(decimals: 2, shortest: true, locale: locale), "1.2")
+        XCTAssertEqual(BigUInt(135).formattedUnits(decimals: 2, shortest: true, locale: locale), "1.4")
+        XCTAssertEqual(BigUInt(1251).formattedUnits(decimals: 3, shortest: true, locale: locale), "1.3")
+        XCTAssertEqual(BigUInt(995).formattedUnits(decimals: 3, shortest: true, locale: locale), "1")
+        XCTAssertEqual(BigUInt(9_999_999_999_500).formattedUnits(decimals: 6, locale: locale), "10000000")
+        XCTAssertEqual(BigUInt(1_234_567).formattedUnits(decimals: 6, locale: Locale(identifier: "ru_RU")), "1,234567")
+    }
+
+    func testNativeUnitsRetainLocalizedDigits() {
+        for identifier in ["ar_EG", "bn_BD"] {
+            let locale = Locale(identifier: identifier)
+            let formatter = NumberFormatter()
+            formatter.locale = locale
+            formatter.minimumSignificantDigits = 1
+            formatter.maximumSignificantDigits = 10
+            for value in [0, 1_000_000, 1_234_567] {
+                let expected = formatter.string(from: NSDecimalNumber(value: value).multiplying(byPowerOf10: -6))
+                XCTAssertEqual(BigUInt(UInt64(value)).formattedUnits(decimals: 6, locale: locale), expected, identifier)
+            }
+        }
+    }
+
 }

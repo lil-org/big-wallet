@@ -79,6 +79,7 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
         let coordinator = TransactionApprovalCoordinator(
             transaction: Self.transaction,
             network: EthereumNetwork(chainId: 1, name: "Ethereum", symbol: "ETH",
+                nativeCurrencyDecimals: 18,
                 rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
                 isTestnet: false, mightShowPrice: false, explorer: nil),
             operations: operations,

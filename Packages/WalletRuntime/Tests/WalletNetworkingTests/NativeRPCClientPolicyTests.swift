@@ -56,7 +56,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(chain))
             let failure: BroadcastFailure = switch chain {
             case .ethereum: .ethereum(.rpc(.serverError(code, message)))
-            case .solana: .solana(.rpcError(message: message, code: code))
+            case .solana: .solana(isUnknown ? .alreadyProcessed(message: message, code: code) : .rpcError(message: message, code: code))
             }
             XCTAssertEqual(result, isUnknown ? .submissionUnknown(failure) : .rejected(failure))
             XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), [chain.sendMethod])
@@ -88,6 +88,50 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                 XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["eth_sendRawTransaction"])
                 XCTAssertEqual(authorization.replacementCount, 0)
             }
+        }
+    }
+
+    func testSolanaStructuredAlreadyProcessedPreservesSubmissionUncertainty() async throws {
+        let cases: [(Int, [String: Any], Bool)] = [
+            (-32_002, ["err": "AlreadyProcessed"], true),
+            (-32_002, ["err": "InsufficientFundsForFee"], false),
+            (-32_002, ["err": "InsufficientFundsForFee", "logs": ["AlreadyProcessed"]], false),
+            (-32_003, ["err": "AlreadyProcessed"], false),
+        ]
+        let message = "Transaction simulation failed"
+        for (code, data, alreadyProcessed) in cases {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 1,
+                "error": ["code": code, "message": message, "data": data],
+            ])
+            let authorization = NativeClientAuthorization()
+            let session = makeSession { _, _ in .init(chunks: [body]) }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+            if alreadyProcessed {
+                XCTAssertEqual(result, .submissionUnknown(.solana(.alreadyProcessed(message: message, code: code))))
+            } else {
+                XCTAssertEqual(result, .rejected(.solana(.rpcError(message: message, code: code))))
+            }
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+            XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
+    func testSolanaMismatchedSignatureNeverStartsConfirmationOrSleeps() async throws {
+        for commitment in [Solana.Commitment.confirmed, .finalized] {
+            let authorization = NativeClientAuthorization()
+            let sleeps = NativeClientCounter()
+            let session = makeSession { _, _ in .init(chunks: [Self.success("different-signature")]) }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let client = broadcaster(session, authorization: authorization, timing: .init(
+                now: { Date(timeIntervalSince1970: Double(sleeps.value) * 60) },
+                sleep: { _ in sleeps.increment() }
+            ))
+            let result = await client.broadcast(broadcastRequest(.solana, confirmation: commitment))
+            XCTAssertEqual(result, .submissionUnknown(.solana(.unknown)))
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+            XCTAssertEqual(sleeps.value, 0)
         }
     }
 
@@ -189,7 +233,8 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                     XCTAssertEqual(transactionID, returnedSignature)
                     XCTAssertEqual(signature, returnedSignature)
                 }
-                XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
+                XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), returnedSignature == NativeChain.solana.transactionID
+                    ? ["sendTransaction", "getSignatureStatuses"] : ["sendTransaction"])
                 XCTAssertEqual(authorization.replacementCount, 0)
             }
         }
@@ -474,7 +519,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         switch chain {
         case .ethereum:
             .ethereum(signedTransaction: "0x0102", expectedHash: chain.transactionID,
-                      network: .init(network: .init(chainId: 1, name: "Ethereum", symbol: "ETH", rpcEndpoint: ethereumEndpoint,
+                      network: .init(network: .init(chainId: 1, name: "Ethereum", symbol: "ETH", nativeCurrencyDecimals: 18, rpcEndpoint: ethereumEndpoint,
                                                    isTestnet: false, mightShowPrice: true, explorer: nil), source: .alchemy))
         case .solana:
             .solana(signedTransaction: "AQID", expectedSignature: chain.transactionID, cluster: .mainnetBeta,

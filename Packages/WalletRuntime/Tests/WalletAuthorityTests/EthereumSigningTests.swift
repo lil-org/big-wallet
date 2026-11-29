@@ -9,8 +9,25 @@ final class EthereumSigningTests: XCTestCase {
     private func endpoint(_ value: String) -> EthereumRPCEndpoint {
         .unauthenticated(URL(string: value)!)
     }
-    private func makeNetwork(chainID: Int, rpcURL: String? = nil, mightShowPrice: Bool = false) -> EthereumNetwork {
-        EthereumNetwork(chainId: chainID, name: "Test", symbol: "ETH", rpcEndpoint: endpoint(rpcURL ?? self.rpcURL), isTestnet: false, mightShowPrice: mightShowPrice, explorer: nil)
+    private func makeNetwork(chainID: Int, rpcURL: String? = nil, mightShowPrice: Bool = false, decimals: Int = 18) -> EthereumNetwork {
+        EthereumNetwork(chainId: chainID, name: "Test", symbol: "ETH", nativeCurrencyDecimals: decimals, rpcEndpoint: endpoint(rpcURL ?? self.rpcURL), isTestnet: false, mightShowPrice: mightShowPrice, explorer: nil)
+    }
+
+    func testCurrencyDecimalsDoNotRescaleSignedAmountsOrGasPrices() throws {
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        let transaction = Transaction(
+            from: "0x0000000000000000000000000000000000000001",
+            to: "0x3535353535353535353535353535353535353535",
+            nonce: "0x0", gasPrice: "0x3b9aca00", gas: "0x5208", value: "0xf4240", data: "0x"
+        )
+        let original = try EthereumSigner.signedTransaction(
+            transaction: transaction, privateKey: key, network: makeNetwork(chainID: 64_240)
+        ).get()
+        let sixDecimals = try EthereumSigner.signedTransaction(
+            transaction: transaction, privateKey: key, network: makeNetwork(chainID: 64_240, decimals: 6)
+        ).get()
+        XCTAssertEqual(sixDecimals, original)
+        XCTAssertEqual(transaction.editableFields.gasPriceGwei, "1")
     }
     func testEthereumSignsCanonicalNonemptyAccessListFixedVector()
         async throws
@@ -213,6 +230,7 @@ final class EthereumSigningTests: XCTestCase {
                 chainId: 100,
                 name: "Hinted",
                 symbol: "XDAI",
+                nativeCurrencyDecimals: 18,
                 rpcEndpoint: .catalog(
                     url,
                     alchemyNetwork: nil,

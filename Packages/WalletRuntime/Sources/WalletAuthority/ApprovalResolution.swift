@@ -46,7 +46,10 @@ public actor ApprovalResolution<Value: Sendable> {
         }
         let hooks = AuthorityExecutionHooks.current
         let context = AuthorityExecutionContext.current
+        let operationStart = ApprovalResolution<Void>()
         let operationTask = Task.detached {
+            await operationStart.value()
+            guard !Task.isCancelled else { return }
             await AuthorityExecutionHooks.$current.withValue(hooks) {
                 await AuthorityExecutionContext.$current.withValue(context) {
                     let result = await operation()
@@ -74,7 +77,8 @@ public actor ApprovalResolution<Value: Sendable> {
             operationTask.cancel()
         }
         return await withTaskCancellationHandler {
-            await value()
+            await operationStart.resolve(())
+            return await value()
         } onCancel: {
             guard case .resolveTimeout = callerCancellation else { return }
             operationTask.cancel()

@@ -8,6 +8,50 @@ import XCTest
 
 @MainActor
 final class NativeSecretAlertPresentationTests: XCTestCase {
+    func testRevealCompletionWaitsForDismissalAndRunsOnce() async throws {
+        let fixture = PresentationFixture()
+        defer { fixture.close() }
+        var completions = 0
+        let token = try XCTUnwrap(fixture.presentation?.begin(in: fixture.window, title: "Secret") { completions += 1 })
+        let work = SuspendedReveal()
+        defer { work.release() }
+        fixture.presentation?.reveal(for: token, authorization: work.grant, export: { _ in await work.export() })
+        await fulfillment(of: [work.entered], timeout: 2)
+        XCTAssertEqual(completions, 0)
+        work.release()
+        await expectEventually { fixture.presentation?.alert != nil }
+        XCTAssertEqual(completions, 0)
+
+        fixture.presentation?.invalidate(ifCurrent: token)
+        fixture.presentation?.invalidate(ifCurrent: token)
+        fixture.close()
+
+        XCTAssertEqual(completions, 1)
+    }
+
+    func testReplacementAndLateExportCompleteOnlyTheirOwnReveal() async throws {
+        let fixture = PresentationFixture()
+        defer { fixture.close() }
+        var firstCompletions = 0
+        var secondCompletions = 0
+        let first = try XCTUnwrap(fixture.presentation?.begin(in: fixture.window, title: "First") { firstCompletions += 1 })
+        let work = SuspendedReveal()
+        defer { work.release() }
+        fixture.presentation?.reveal(for: first, authorization: work.grant, export: { _ in await work.export() })
+        await fulfillment(of: [work.entered], timeout: 2)
+        let second = try XCTUnwrap(fixture.presentation?.begin(in: fixture.window, title: "Second") { secondCompletions += 1 })
+        XCTAssertEqual(firstCompletions, 1)
+        XCTAssertEqual(secondCompletions, 0)
+        work.release()
+        await fulfillment(of: [work.returned], timeout: 2)
+        await Task.yield()
+        fixture.presentation?.invalidate(ifCurrent: first)
+        XCTAssertEqual(firstCompletions, 1)
+        XCTAssertEqual(secondCompletions, 0)
+        fixture.presentation?.invalidate(ifCurrent: second)
+        XCTAssertEqual(secondCompletions, 1)
+    }
+
     func testUnreadableBackupShowsAnErrorForTheActiveReveal() async throws {
         let fixture = PresentationFixture()
         defer { fixture.close() }

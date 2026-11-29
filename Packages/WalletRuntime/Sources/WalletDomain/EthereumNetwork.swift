@@ -132,6 +132,7 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
     public let chainId: Int
     public let name: String
     public let symbol: String
+    public let nativeCurrencyDecimals: Int
     public let rpcEndpoint: EthereumRPCEndpoint
     public let isTestnet: Bool
     public let mightShowPrice: Bool
@@ -141,6 +142,7 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
         case chainId
         case name
         case symbol
+        case nativeCurrencyDecimals
         case nodeURLString
         case isTestnet
         case mightShowPrice
@@ -150,13 +152,16 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
     public init(chainId: Int,
          name: String,
          symbol: String,
+         nativeCurrencyDecimals: Int,
          rpcEndpoint: EthereumRPCEndpoint,
          isTestnet: Bool,
          mightShowPrice: Bool,
          explorer: String?) {
+        precondition((0...255).contains(nativeCurrencyDecimals))
         self.chainId = chainId
         self.name = name
         self.symbol = symbol
+        self.nativeCurrencyDecimals = nativeCurrencyDecimals
         self.rpcEndpoint = rpcEndpoint
         self.isTestnet = isTestnet
         self.mightShowPrice = mightShowPrice
@@ -168,6 +173,14 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
         chainId = try container.decode(Int.self, forKey: .chainId)
         name = try container.decode(String.self, forKey: .name)
         symbol = try container.decode(String.self, forKey: .symbol)
+        nativeCurrencyDecimals = try container.decode(Int.self, forKey: .nativeCurrencyDecimals)
+        guard (0...255).contains(nativeCurrencyDecimals) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .nativeCurrencyDecimals,
+                in: container,
+                debugDescription: "Invalid native currency decimals"
+            )
+        }
         let nodeURLString = try container.decode(String.self, forKey: .nodeURLString)
         guard let rpcURL = URL(string: nodeURLString) else {
             throw DecodingError.dataCorruptedError(
@@ -194,6 +207,7 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
         try container.encode(chainId, forKey: .chainId)
         try container.encode(name, forKey: .name)
         try container.encode(symbol, forKey: .symbol)
+        try container.encode(nativeCurrencyDecimals, forKey: .nativeCurrencyDecimals)
         try container.encode(nodeURLString, forKey: .nodeURLString)
         try container.encode(isTestnet, forKey: .isTestnet)
         try container.encode(mightShowPrice, forKey: .mightShowPrice)
@@ -227,6 +241,8 @@ public struct EthereumNetworkFromDapp: Codable, Sendable {
         public var name: String
         public var symbol: String
 
+        public var hasValidDecimals: Bool { (0...255).contains(decimals) }
+
         public init(decimals: Int, name: String, symbol: String) {
             self.decimals = decimals
             self.name = name
@@ -237,7 +253,8 @@ public struct EthereumNetworkFromDapp: Codable, Sendable {
     public static func from(_ dict: [String: Any]?) -> EthereumNetworkFromDapp? {
         if let dict = dict,
            let data = try? JSONSerialization.data(withJSONObject: dict),
-           let network = try? JSONDecoder().decode(EthereumNetworkFromDapp.self, from: data) {
+           let network = try? JSONDecoder().decode(EthereumNetworkFromDapp.self, from: data),
+           network.nativeCurrency.hasValidDecimals {
             return network
         } else {
             return nil

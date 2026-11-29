@@ -407,6 +407,7 @@ final class NetworkCatalogTests: XCTestCase {
             chainId: 999_999,
             name: "Unrelated USD Network",
             symbol: "USD",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .unauthenticated(rpcURL),
             isTestnet: false,
             mightShowPrice: false,
@@ -586,7 +587,8 @@ final class NetworkCatalogTests: XCTestCase {
     }
 
     func testDecodedEthereumNetworkAlwaysLosesRuntimeEndpointTrust() async throws {
-        let catalogRecord = RuntimeTestCatalog.record(chainId: 1, alchemyNetwork: "eth-mainnet")
+        let catalogRecord = RuntimeTestCatalog.record(chainId: 1,
+            nativeCurrency: .init(name: "Test Coin", symbol: "TEST", decimals: 6), alchemyNetwork: "eth-mainnet")
         let rpcURL = try XCTUnwrap(catalogRecord.rpcURL())
         let network = catalogRecord.ethereumNetwork(rpcURL: rpcURL)
         XCTAssertTrue(network.allowsAlchemyAuthorization)
@@ -596,6 +598,7 @@ final class NetworkCatalogTests: XCTestCase {
             JSONSerialization.jsonObject(with: encoded) as? [String: Any]
         )
         XCTAssertEqual(object["nodeURLString"] as? String, rpcURL.absoluteString)
+        XCTAssertEqual(object["nativeCurrencyDecimals"] as? Int, 6)
         XCTAssertNil(object["rpcEndpoint"])
         XCTAssertNil(object["allowsAlchemyAuthorization"])
         XCTAssertNil(object["feeMarketHint"])
@@ -605,9 +608,17 @@ final class NetworkCatalogTests: XCTestCase {
             from: encoded
         )
         XCTAssertEqual(decoded.nodeURLString, rpcURL.absoluteString)
+        XCTAssertEqual(decoded.nativeCurrencyDecimals, 6)
         XCTAssertFalse(decoded.allowsAlchemyAuthorization)
         XCTAssertNil(decoded.rpcEndpoint.feeMarketHint)
         XCTAssertTrue(decoded.rpcEndpoint.requiresFeeMarketDetection())
+
+        for invalid in [nil, -1, 256] as [Int?] {
+            var malformed = object
+            malformed["nativeCurrencyDecimals"] = invalid
+            let data = try JSONSerialization.data(withJSONObject: malformed)
+            XCTAssertThrowsError(try JSONDecoder().decode(EthereumNetwork.self, from: data))
+        }
     }
 
     func testFallbackOverlapRemainsDormantAndCatalogOwned() async throws {

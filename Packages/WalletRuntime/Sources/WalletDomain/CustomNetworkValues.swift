@@ -119,6 +119,7 @@ public struct CustomNetworkSnapshot: Sendable {
         for (index, record) in records.enumerated() {
             guard let chainId = Int(hexString: record.chainId),
                   chainId > 0,
+                  record.nativeCurrency.hasValidDecimals,
                   let rpcURL = CustomNetworkDefinition.storedRPCURL(
                       for: record,
                       legacyOverride: nodeURLForChainId(chainId)
@@ -145,6 +146,7 @@ public struct CustomNetworkSnapshot: Sendable {
             let network = EthereumNetwork(chainId: chainId,
                                           name: record.chainName,
                                           symbol: record.nativeCurrency.symbol,
+                                          nativeCurrencyDecimals: record.nativeCurrency.decimals,
                                           rpcEndpoint: .unauthenticated(rpcURL),
                                           isTestnet: false,
                                           mightShowPrice: false,

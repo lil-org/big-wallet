@@ -49,6 +49,7 @@ public struct NetworkCatalogRecord: Codable, Equatable, Sendable {
         return EthereumNetwork(chainId: chainId,
                                name: name,
                                symbol: nativeCurrency.symbol,
+                               nativeCurrencyDecimals: nativeCurrency.decimals,
                                rpcEndpoint: .catalog(
                                    rpcURL,
                                    alchemyNetwork: alchemyNetwork,

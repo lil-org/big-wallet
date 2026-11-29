@@ -753,6 +753,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
                     rpcNetworkCalls.withValue { $0 += 1 }
                     guard rpcNetworkAvailable else { return nil }
                     return .init(network: EthereumNetwork(chainId: chain, name: "Fixture", symbol: "ETH",
+                        nativeCurrencyDecimals: 18,
                         rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
                         isTestnet: true, mightShowPrice: false, explorer: nil), source: .custom)
                 },

@@ -30,6 +30,9 @@ public final class SolanaRPCClient: Sendable {
 
         func failure(fallbackMessage: String) -> Solana.SendTransactionError? {
             guard let error else { return nil }
+            if error.isAlreadyProcessed {
+                return .alreadyProcessed(message: error.displayMessage ?? fallbackMessage, code: error.code)
+            }
             if error.isBlockhashNotFound {
                 return .blockhashNotFound
             }
@@ -148,6 +151,13 @@ public final class SolanaRPCClient: Sendable {
         var isBlockhashNotFound: Bool {
             return contains("BlockhashNotFound") ||
                 contains("blockhash not found")
+        }
+
+        var isAlreadyProcessed: Bool {
+            guard code == -32_002 else { return false }
+            if case .string("AlreadyProcessed") = data?.err { return true }
+            return message?.rpcContainsIgnoringCase("already") == true &&
+                message?.rpcContainsIgnoringCase("processed") == true
         }
 
         func contains(_ string: String) -> Bool {
@@ -328,12 +338,14 @@ public final class SolanaRPCClient: Sendable {
     @concurrent
     public func sendSignedTransaction(
         _ signedTransaction: String,
+        expectedSignature: String,
         endpoint: SolanaRPCEndpoint,
         sendOptions: Solana.PreparedSendOptions
     ) async throws -> String {
         try Task.checkCancellation()
         return try await sendTransaction(
             signed: signedTransaction,
+            expectedSignature: expectedSignature,
             endpoint: endpoint,
             sendOptions: sendOptions
         )
@@ -361,6 +373,7 @@ public final class SolanaRPCClient: Sendable {
 
     private func sendTransaction(
         signed: String,
+        expectedSignature: String,
         endpoint: SolanaRPCEndpoint,
         sendOptions: Solana.PreparedSendOptions
     ) async throws -> String {
@@ -392,6 +405,7 @@ public final class SolanaRPCClient: Sendable {
             guard let signature = response.result else {
                 throw response.failure(fallbackMessage: messages.failedToSend) ?? .unknown
             }
+            guard signature == expectedSignature else { throw Solana.SendTransactionError.unknown }
             guard let commitment = sendOptions.confirmationCommitment else { return signature }
             return try await confirmTransaction(
                 signature: signature,
@@ -470,7 +484,7 @@ public final class SolanaRPCClient: Sendable {
 
     private func confirmationFailure(signature: String, failure: Solana.SendTransactionError) -> Solana.SendTransactionError {
         switch failure {
-        case .rpcError(let message, let code):
+        case .rpcError(let message, let code), .alreadyProcessed(let message, let code):
             return .confirmationFailed(signature: signature,
                                        message: message,
                                        code: code)

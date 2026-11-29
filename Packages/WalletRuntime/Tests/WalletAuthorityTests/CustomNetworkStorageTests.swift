@@ -9,6 +9,40 @@ import WalletRuntimeTestSupport
 
 final class CustomNetworkStorageTests: XCTestCase {
 
+    func testNativeCurrencyDecimalsSurvivePersistenceAndResolution() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        var network = customNetwork(chainId: 64_240, rpcURLs: ["https://rpc.example"])
+        network.nativeCurrency.decimals = 6
+        XCTAssertEqual(SharedDefaults.insertNetwork(network, to: defaults), .inserted)
+        XCTAssertEqual(try storedNetworks(in: defaults).first?.nativeCurrency.decimals, 6)
+        let snapshot = try loadedSnapshot(from: defaults)
+        let resolver = NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { snapshot })
+        XCTAssertEqual(resolver.network(chainId: 64_240)?.nativeCurrencyDecimals, 6)
+    }
+
+    func testInvalidCurrencyDecimalsCannotBeAdmittedOrStored() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let valid = customNetwork(chainId: 64_240, rpcURLs: ["https://rpc.example"])
+        XCTAssertEqual(SharedDefaults.insertNetwork(valid, to: defaults), .inserted)
+        let original = defaults.data(forKey: SharedDefaults.customEthereumNetworksKey)
+        for decimals in [-1, 256, Int.max] {
+            var invalid = customNetwork(chainId: 64_241, rpcURLs: ["https://invalid.example"])
+            invalid.nativeCurrency.decimals = decimals
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(invalid)) as? [String: Any])
+            XCTAssertNil(EthereumNetworkFromDapp.from(object))
+            XCTAssertEqual(SharedDefaults.insertNetwork(invalid, to: defaults), .unavailable)
+            XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
+            XCTAssertEqual(CustomNetworkSnapshot(records: [valid, invalid]).orderedEntries.map(\.chainId), [64_240])
+            let archive = try JSONEncoder().encode([valid, invalid])
+            defaults.set(archive, forKey: SharedDefaults.customEthereumNetworksKey)
+            XCTAssertEqual(try loadedSnapshot(from: defaults).orderedEntries.map(\.chainId), [64_240])
+            XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
+            defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        }
+    }
+
 
 
     func testUnreadableArchiveFailsClosedWithoutRepair() {

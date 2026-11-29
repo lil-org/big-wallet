@@ -649,16 +649,27 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         UIAccessibility.post(notification: .announcement, argument: Strings.failedToSaveName)
     }
 
+    private func beginPublicAccountAction(_ account: WalletAccount, wallet: WalletSnapshot) -> Bool {
+        guard walletsManager.walletsForDisplay.contains(where: {
+            $0.id == wallet.id && $0.isMnemonic == wallet.isMnemonic && $0.hasAccountMatching(account)
+        }) else { return false }
+        return beginWalletAction()
+    }
+
+    func copyAddress(_ account: WalletAccount, wallet: WalletSnapshot) {
+        guard beginPublicAccountAction(account, wallet: wallet) else { return }
+        UIPasteboard.general.string = account.address
+    }
+
     private func showActionsForAccount(_ account: WalletAccount, wallet: WalletSnapshot, cell: AccountTableViewCell?) {
-        guard beginWalletAction() else { return }
+        guard beginPublicAccountAction(account, wallet: wallet) else { return }
         let actionSheet = UIAlertController(title: account.coin.name, message: account.address, preferredStyle: .actionSheet)
         let sourceView = cell?.moreButton ?? cell
         actionSheet.popoverPresentationController?.sourceView = sourceView
         actionSheet.popoverPresentationController?.sourceRect = sourceView?.bounds ?? .zero
         
         let copyAddressAction = UIAlertAction(title: Strings.copyAddress, style: .default) { [weak self] _ in
-            guard self?.beginWalletAction() == true else { return }
-            UIPasteboard.general.string = account.address
+            self?.copyAddress(account, wallet: wallet)
         }
         
         let showKeyTitle = wallet.isMnemonic ? Strings.showSecretWords : Strings.showPrivateKey
@@ -679,7 +690,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         
         for (name, url) in account.coin.explorersFor(address: account.address) {
             let explorerAction = UIAlertAction(title: name, style: .default) { [weak self] _ in
-                guard self?.beginWalletAction() == true else { return }
+                guard self?.beginPublicAccountAction(account, wallet: wallet) == true else { return }
                 UIApplication.shared.open(url)
             }
             actionSheet.addAction(explorerAction)

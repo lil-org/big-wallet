@@ -5438,6 +5438,7 @@ final class GasServiceTests: XCTestCase {
             chainId: chainID,
             name: "Hinted",
             symbol: "ETH",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .catalog(
                 url,
                 alchemyNetwork: nil,
@@ -8422,6 +8423,7 @@ final class GasServiceTests: XCTestCase {
             chainId: chainID,
             name: "Test",
             symbol: "ETH",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: endpoint(rpcURL ?? self.rpcURL),
             isTestnet: false,
             mightShowPrice: mightShowPrice,

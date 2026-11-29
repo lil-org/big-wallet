@@ -83,6 +83,7 @@ extension TransactionApprovalCoordinatorTests {
             chainId: 10,
             name: "Test",
             symbol: "ETH",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .unauthenticated(
                 URL(string: "https://rpc.example")!
             ),
@@ -141,6 +142,7 @@ extension TransactionApprovalCoordinatorTests {
             chainId: 10,
             name: "Test",
             symbol: "ETH",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .catalog(
                 url,
                 alchemyNetwork: nil,

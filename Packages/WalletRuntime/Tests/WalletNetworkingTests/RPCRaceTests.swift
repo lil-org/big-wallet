@@ -179,7 +179,7 @@ final class RPCRaceTests: XCTestCase {
     }
 
     private func network() -> EthereumNetwork {
-        EthereumNetwork(chainId: 1, name: "Fixture", symbol: "ETH", rpcEndpoint: .unauthenticated(URL(string: "https://rpc.fixture.invalid")!),
+        EthereumNetwork(chainId: 1, name: "Fixture", symbol: "ETH", nativeCurrencyDecimals: 18, rpcEndpoint: .unauthenticated(URL(string: "https://rpc.fixture.invalid")!),
             isTestnet: true, mightShowPrice: false, explorer: nil)
     }
 }

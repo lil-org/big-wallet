@@ -23,8 +23,9 @@ final class HarnessNetworks: Sendable {
     }
 
     func resolved(_ id: Int) -> ResolvedEthereumNetwork? {
-        guard let definition = try? load()[String(id)], let url = definition.defaultRpcURL else { return nil }
+        guard let definition = try? load()[String(id)], definition.nativeCurrency.hasValidDecimals, let url = definition.defaultRpcURL else { return nil }
         return .init(network: EthereumNetwork(chainId: id, name: definition.chainName, symbol: definition.nativeCurrency.symbol,
+            nativeCurrencyDecimals: definition.nativeCurrency.decimals,
             rpcEndpoint: .unauthenticated(url), isTestnet: true, mightShowPrice: false, explorer: nil), source: .custom)
     }
 

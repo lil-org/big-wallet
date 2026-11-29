@@ -388,6 +388,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             chainId: template.chainId,
             name: "Public Goods Network Sepolia With A Very Long Custom Name",
             symbol: template.symbol,
+            nativeCurrencyDecimals: template.nativeCurrencyDecimals,
             rpcEndpoint: template.rpcEndpoint,
             isTestnet: template.isTestnet,
             mightShowPrice: template.mightShowPrice,

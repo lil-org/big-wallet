@@ -29,7 +29,7 @@ final class SolanaOptionsTests: XCTestCase {
         let solana = SolanaRPCClient(urlSession: session, authorizationProvider: provider, messages: NetworkTestVectors.solanaMessages)
         let signed = try signedTransactionFixture()
         let operation = Task {
-            try await solana.sendSignedTransaction(signed, endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)), sendOptions: .init(confirmationCommitment: .finalized))
+            try await solana.sendSignedTransaction(signed, expectedSignature: "test-signature", endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)), sendOptions: .init(confirmationCommitment: .finalized))
         }
         await entered.wait()
         operation.cancel()
@@ -58,7 +58,7 @@ final class SolanaOptionsTests: XCTestCase {
         let signed = try signedTransactionFixture()
         let operation = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await solana.sendSignedTransaction(signed, endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)), sendOptions: .init())
+            return try await solana.sendSignedTransaction(signed, expectedSignature: "test-signature", endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)), sendOptions: .init())
         }
         do {
             _ = try await operation.value
@@ -96,7 +96,7 @@ final class SolanaOptionsTests: XCTestCase {
         )
         let signed = try signedTransactionFixture()
         let operation = Task {
-            try await solana.sendSignedTransaction(signed, endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .testnet)), sendOptions: .init(confirmationCommitment: .finalized))
+            try await solana.sendSignedTransaction(signed, expectedSignature: "test-signature", endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .testnet)), sendOptions: .init(confirmationCommitment: .finalized))
         }
         await sleeping.wait()
         operation.cancel()
@@ -244,6 +244,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: approvedEndpoint,
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .devnet,
@@ -297,6 +298,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .devnet)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .devnet,
@@ -348,6 +350,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -398,6 +401,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -460,7 +464,7 @@ final class SolanaOptionsTests: XCTestCase {
 
                 do {
                     let signature = try await solana.sendSignedTransaction(
-                        signedTransaction, endpoint: endpoint, sendOptions: .init()
+                        signedTransaction, expectedSignature: "test-signature", endpoint: endpoint, sendOptions: .init()
                     )
                     XCTFail("Accepted invalid HTTP \(statusCode) reply: \(body), signature: \(signature)")
                 } catch {
@@ -509,6 +513,7 @@ final class SolanaOptionsTests: XCTestCase {
 
         let signature = try await solana.sendSignedTransaction(
             signedTransactionFixture(),
+            expectedSignature: "test-signature",
             endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .testnet)),
             sendOptions: .init(confirmationCommitment: .finalized)
         )
@@ -549,6 +554,7 @@ final class SolanaOptionsTests: XCTestCase {
 
         let signature = try await solana.sendSignedTransaction(
             signedTransactionFixture(),
+            expectedSignature: "test-signature",
             endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)),
             sendOptions: .init(confirmationCommitment: .finalized)
         )
@@ -605,6 +611,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -676,6 +683,7 @@ final class SolanaOptionsTests: XCTestCase {
 
         let signature = try await solana.sendSignedTransaction(
             signedTransaction,
+            expectedSignature: "test-signature",
             endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)),
             sendOptions: .init(confirmationCommitment: .finalized)
         )
@@ -733,6 +741,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -797,6 +806,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -875,6 +885,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -969,6 +980,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -1044,6 +1056,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -1132,6 +1145,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -1228,6 +1242,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -1293,6 +1308,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,
@@ -1323,7 +1339,7 @@ final class SolanaOptionsTests: XCTestCase {
         async throws {
         try await assertSolanaSubmissionDoesNotRecoverAuthorization(
             expectedResult: .failure(
-                .rpcError(message: "already processed", code: -32_002)
+                .alreadyProcessed(message: "already processed", code: -32_002)
             )
         ) { request in
             return (
@@ -1361,6 +1377,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .testnet)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .testnet,
@@ -1431,6 +1448,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(configuration.endpoint(for: .testnet)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .testnet,
@@ -1486,6 +1504,7 @@ final class SolanaOptionsTests: XCTestCase {
         do {
             result = .success(try await solana.sendSignedTransaction(
                 signedTransaction,
+                expectedSignature: "test-signature",
                 endpoint: try XCTUnwrap(SolanaRPCClient.RPCConfiguration.bundled.endpoint(for: .mainnetBeta)),
                 sendOptions: Solana.PreparedSendOptions(
                     clusterHint: .mainnetBeta,

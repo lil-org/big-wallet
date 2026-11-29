@@ -57,7 +57,7 @@ class SnapshotTests(unittest.TestCase):
         (self.repository / 'node_modules/dependency.js').write_text('dependency')
         (self.repository / '.env.local').write_text('secret')
         (self.repository / 'signing.p12').write_text('secret')
-        result = host.snapshot_source(self.repository, self.exchange)
+        result = host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         manifest = host.read_json(self.exchange / 'snapshot-manifest.json')
         names = {entry['path'] for entry in manifest['files']}
         self.assertEqual(names, {'tracked.txt', '.gitignore', 'new.txt'})
@@ -69,24 +69,150 @@ class SnapshotTests(unittest.TestCase):
 
     def test_safe_relative_symlink_preserves_target_without_following_it(self):
         (self.repository / 'alias.txt').symlink_to('tracked.txt')
-        host.snapshot_source(self.repository, self.exchange)
+        host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         self.assertTrue((self.exchange / 'source/alias.txt').is_symlink())
         self.assertEqual(os.readlink(self.exchange / 'source/alias.txt'), 'tracked.txt')
+
+    def test_nested_state_is_excluded_from_enumeration_and_repeated_snapshot_hashes(self):
+        state = self.repository / 'support/vm-state [local]*'
+        image = state / 'candidate.vbvm/BuildData.img'
+        image.parent.mkdir(parents=True)
+        with image.open('wb') as file:
+            file.truncate(host.MAX_SNAPSHOT_BYTES + 1)
+        marker = state / 'tracked-state.txt'
+        marker.write_text('not source')
+        self.git('add', str(marker.relative_to(self.repository)))
+        sibling = self.repository / 'support/vm-state [local]*-source.txt'
+        sibling.write_text('source')
+        original_checked = host.checked
+        enumerations = []
+
+        def checked(command, **kwargs):
+            output = original_checked(command, **kwargs)
+            if 'ls-files' in command:
+                names = set(output.split(b'\0'))
+                self.assertNotIn(os.fsencode(image.relative_to(self.repository)), names)
+                self.assertNotIn(os.fsencode(marker.relative_to(self.repository)), names)
+                enumerations.append(names)
+            return output
+
+        snapshots = []
+        for relative in ('results/first', 'upgrades/upgrade/state/results/second'):
+            exchange = state / relative
+            exchange.mkdir(parents=True)
+            with patch.object(host, 'checked', side_effect=checked):
+                snapshots.append(host.snapshot_source(self.repository, exchange, state))
+            manifest = host.read_json(exchange / 'snapshot-manifest.json')
+            self.assertEqual({entry['path'] for entry in manifest['files']},
+                             {'tracked.txt', str(sibling.relative_to(self.repository))})
+            marker.write_text('changed runner state')
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertEqual(len(enumerations), 2)
+
+    def test_source_symlink_into_state_is_rejected(self):
+        state = self.repository / 'vm-state'
+        state.mkdir()
+        (state / 'private-data').write_text('not source')
+        (self.repository / 'alias').symlink_to('vm-state/private-data')
+        with self.assertRaisesRegex(host.RunnerError, 'excluded content'):
+            host.snapshot_source(self.repository, self.exchange, state)
+
+    def test_state_containing_repository_is_rejected_before_creating_snapshot(self):
+        for state in (self.repository, self.root):
+            with self.subTest(state=state), self.assertRaisesRegex(host.RunnerError, 'must not contain the repository'):
+                host.snapshot_source(self.repository, self.exchange, state)
+            self.assertFalse((self.exchange / 'source').exists())
+
+    def test_state_containing_repository_is_rejected_before_setup_mutates_it(self):
+        with patch.object(host, 'ROOT', self.repository), patch.object(host.sys, 'platform', 'darwin'), \
+                patch.object(host.os, 'uname', return_value=SimpleNamespace(machine='arm64')), \
+                patch.object(host, 'normalize_source_vm', return_value=self.root / 'original.vbvm'), \
+                patch.object(host, 'private_directory') as prepare, patch.object(host, 'clone_vm') as clone:
+            for state in (self.repository, self.root):
+                with self.subTest(state=state), patch('sys.stderr', new_callable=io.StringIO) as error:
+                    self.assertEqual(host.main(['--state-dir', str(state), 'setup']), 2)
+                    self.assertIn('must not contain the repository', error.getvalue())
+            prepare.assert_not_called()
+            clone.assert_not_called()
+
+    def test_case_variant_state_is_excluded_on_case_insensitive_filesystems(self):
+        state = self.repository / 'vm-state'
+        state.mkdir()
+        alias = self.repository / 'VM-STATE'
+        if not alias.exists():
+            self.skipTest('Case-sensitive filesystem')
+        (state / 'marker.txt').write_text('not source')
+        result = host.snapshot_source(self.repository, self.exchange, alias)
+        self.assertEqual(result['fileCount'], 1)
+        self.assertFalse((self.exchange / 'source/vm-state').exists())
+
+    def test_case_variant_repository_and_ancestor_are_rejected_before_setup_mutates_them(self):
+        alias = self.repository.with_name(self.repository.name.upper())
+        if not alias.exists():
+            self.skipTest('Case-sensitive filesystem')
+        with patch.object(host, 'ROOT', self.repository), patch.object(host.sys, 'platform', 'darwin'), \
+                patch.object(host.os, 'uname', return_value=SimpleNamespace(machine='arm64')), \
+                patch.object(host, 'normalize_source_vm', return_value=self.root / 'original.vbvm'), \
+                patch.object(host, 'private_directory') as prepare:
+            for state in (alias, self.root.with_name(self.root.name.upper())):
+                with self.subTest(state=state), patch('sys.stderr', new_callable=io.StringIO) as error:
+                    self.assertEqual(host.main(['--state-dir', str(state), 'setup']), 2)
+                    self.assertIn('must not contain the repository', error.getvalue())
+            prepare.assert_not_called()
+
+    def test_case_renamed_tracked_state_does_not_change_snapshot_contents_or_hash(self):
+        indexed_state = self.repository / 'VM-STATE'
+        indexed_state.mkdir()
+        state = self.repository / 'vm-state'
+        if not state.exists():
+            self.skipTest('Case-sensitive filesystem')
+        marker = indexed_state / 'marker.txt'
+        marker.write_text('first run')
+        for name, target in [('source-link', '../tracked.txt'), ('state-link', 'marker.txt'), ('broken-link', 'missing')]:
+            (indexed_state / name).symlink_to(target)
+        self.git('add', 'VM-STATE')
+        indexed_state.rename(self.repository / 'state-renaming')
+        (self.repository / 'state-renaming').rename(state)
+
+        snapshots = []
+        for index, contents in enumerate(('first run', 'second run')):
+            (state / 'marker.txt').write_text(contents)
+            if index:
+                (state / 'state-link').unlink()
+                (state / 'state-link').symlink_to('../tracked.txt')
+            exchange = self.root / f'exchange-{index}'
+            exchange.mkdir()
+            with patch.object(host, 'MAX_SNAPSHOT_FILES', 1):
+                snapshots.append(host.snapshot_source(self.repository, exchange, state))
+            manifest = host.read_json(exchange / 'snapshot-manifest.json')
+            self.assertEqual([entry['path'] for entry in manifest['files']], ['tracked.txt'])
+            self.assertFalse((exchange / 'source/VM-STATE').exists())
+        self.assertEqual(snapshots[0], snapshots[1])
+
+    def test_case_variant_symlink_target_into_state_is_rejected(self):
+        state = self.repository / 'vm-state'
+        state.mkdir()
+        if not (self.repository / 'VM-STATE').exists():
+            self.skipTest('Case-sensitive filesystem')
+        (state / 'private-data').write_text('not source')
+        (self.repository / 'alias').symlink_to('VM-STATE/private-data')
+        with self.assertRaisesRegex(host.RunnerError, 'excluded content'):
+            host.snapshot_source(self.repository, self.exchange, state)
 
     def test_symlink_outside_repository_is_rejected(self):
         (self.repository / 'escape').symlink_to('../outside')
         with self.assertRaisesRegex(host.RunnerError, 'symlink leaves'):
-            host.snapshot_source(self.repository, self.exchange)
+            host.snapshot_source(self.repository, self.exchange, self.root / 'state')
 
     def test_symlink_to_excluded_credential_is_rejected(self):
         (self.repository / '.env').write_text('secret')
         (self.repository / 'alias').symlink_to('.env')
         with self.assertRaisesRegex(host.RunnerError, 'excluded content'):
-            host.snapshot_source(self.repository, self.exchange)
+            host.snapshot_source(self.repository, self.exchange, self.root / 'state')
 
     def test_deleted_tracked_file_is_absent(self):
         (self.repository / 'tracked.txt').unlink()
-        host.snapshot_source(self.repository, self.exchange)
+        host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         self.assertEqual(host.read_json(self.exchange / 'snapshot-manifest.json')['files'], [])
 
     def test_oversized_sparse_file_is_rejected_before_reading_or_allocating_contents(self):
@@ -103,7 +229,7 @@ class SnapshotTests(unittest.TestCase):
                 yield Reader() if path == large.resolve() else file
         with patch.object(host, 'open_regular', side_effect=guarded_open):
             with self.assertRaisesRegex(host.RunnerError, 'snapshot exceeds'):
-                host.snapshot_source(self.repository, self.exchange)
+                host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         self.assertFalse((self.exchange / 'source/large.dat').exists())
         self.assertFalse((self.exchange / 'snapshot-manifest.json').exists())
 
@@ -111,7 +237,7 @@ class SnapshotTests(unittest.TestCase):
         (self.repository / 'a.dat').write_bytes(b'abcd')
         with patch.object(host, 'MAX_SNAPSHOT_BYTES', 10):
             with self.assertRaisesRegex(host.RunnerError, 'snapshot exceeds'):
-                host.snapshot_source(self.repository, self.exchange)
+                host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         self.assertEqual((self.exchange / 'source/a.dat').read_bytes(), b'abcd')
         self.assertFalse((self.exchange / 'source/tracked.txt').exists())
         host.shutil.rmtree(self.exchange / 'source')
@@ -119,7 +245,7 @@ class SnapshotTests(unittest.TestCase):
         (self.repository / 'a.link').symlink_to('tracked.txt')
         with patch.object(host, 'MAX_SNAPSHOT_FILES', 1):
             with self.assertRaisesRegex(host.RunnerError, 'snapshot exceeds'):
-                host.snapshot_source(self.repository, self.exchange)
+                host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         self.assertTrue((self.exchange / 'source/a.link').is_symlink())
         self.assertFalse((self.exchange / 'source/tracked.txt').exists())
 
@@ -141,7 +267,7 @@ class SnapshotTests(unittest.TestCase):
                 yield Reader() if path == source.resolve() else file
         with patch.object(host, 'open_regular', side_effect=growing_open):
             with self.assertRaisesRegex(host.RunnerError, 'Source changed'):
-                host.snapshot_source(self.repository, self.exchange)
+                host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         self.assertEqual(requests, [2])
         self.assertFalse((self.exchange / 'snapshot-manifest.json').exists())
 
@@ -163,7 +289,7 @@ class SnapshotTests(unittest.TestCase):
                         return file.read(count)
                 yield Reader()
         with patch.object(host, 'open_regular', side_effect=bounded_open):
-            result = host.snapshot_source(self.repository, self.exchange)
+            result = host.snapshot_source(self.repository, self.exchange, self.root / 'state')
         entry = next(value for value in host.read_json(self.exchange / 'snapshot-manifest.json')['files'] if value['path'] == 'payload.dat')
         self.assertEqual(entry['sha256'], host.hashlib.sha256(contents).hexdigest())
         self.assertEqual(entry['mode'], 0o755)

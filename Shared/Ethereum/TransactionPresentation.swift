@@ -52,9 +52,9 @@ extension Transaction {
         let feeString: String
         if let fee {
             let costString = chain.mightShowPrice
-                ? cost(value: fee, price: price)
+                ? cost(value: fee, price: price, decimals: chain.nativeCurrencyDecimals)
                 : ""
-            feeString = fee.eth(shortest: true) +
+            feeString = fee.formattedUnits(decimals: chain.nativeCurrencyDecimals, shortest: true) +
                 " \(chain.symbol)" +
                 costString
         } else {
@@ -94,16 +94,16 @@ extension Transaction {
               ) else {
             return nil
         }
-        let costString = chain.mightShowPrice ? cost(value: value, price: price) : ""
-        let valueString = "\(value.eth()) \(chain.symbol)" + costString
+        let costString = chain.mightShowPrice ? cost(value: value, price: price, decimals: chain.nativeCurrencyDecimals) : ""
+        let valueString = "\(value.formattedUnits(decimals: chain.nativeCurrencyDecimals)) \(chain.symbol)" + costString
         return withLabel ? "\(Strings.value): " + valueString : valueString
     }
     
 
-    private func cost(value: BigUInt, price: Double?) -> String {
+    private func cost(value: BigUInt, price: Double?, decimals: Int) -> String {
         guard let price = price else { return "" }
-        let ethValue = value.ethDouble
-        let cost = NSNumber(floatLiteral: price * ethValue)
+        let nativeValue = value.unitsDouble(decimals: decimals)
+        let cost = NSNumber(floatLiteral: price * nativeValue)
         let formatter = NumberFormatter()
         if cost.uintValue > 0 {
             formatter.maximumFractionDigits = 2

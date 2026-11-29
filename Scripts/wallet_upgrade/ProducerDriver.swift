@@ -74,7 +74,7 @@ struct ShippedWalletProducer {
         }
         let network = EthereumNetworkFromDapp(chainId: "0x7a69", rpcUrls: ["https://fixture.invalid/rpc"],
             blockExplorerUrls: ["https://fixture.invalid/explorer"],
-            nativeCurrency: .init(decimals: 18, name: "Upgrade Coin", symbol: "UPG"), chainName: "Upgrade Fixture")
+            nativeCurrency: .init(decimals: 6, name: "Upgrade Coin", symbol: "UPG"), chainName: "Upgrade Fixture")
         let preferences = try unwrap(SharedDefaults.defaults, "shared preference namespace")
         try require(SharedDefaults.addNetwork(network, to: preferences), "custom network insertion")
         let resolved = try unwrap(SharedDefaults.loadCustomNetworkSnapshot(from: preferences).entriesByChainId[31337], "custom network roundtrip")

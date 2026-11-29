@@ -8516,6 +8516,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 chainId: 1,
                 name: "Ethereum",
                 symbol: "ETH",
+                nativeCurrencyDecimals: 18,
                 rpcEndpoint: .unauthenticated(
                     URL(string: "https://rpc.example")!
                 ),
@@ -8562,6 +8563,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 chainId: 1,
                 name: "Ethereum",
                 symbol: "ETH",
+                nativeCurrencyDecimals: 18,
                 rpcEndpoint: .unauthenticated(
                     URL(string: "https://other-rpc.example")!
                 ),
@@ -8587,6 +8589,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 chainId: 1,
                 name: "Ethereum",
                 symbol: "ETH",
+                nativeCurrencyDecimals: 18,
                 rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
                 isTestnet: false,
                 mightShowPrice: true,

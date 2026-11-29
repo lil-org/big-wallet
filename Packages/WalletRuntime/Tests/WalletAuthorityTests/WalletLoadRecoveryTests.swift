@@ -28,6 +28,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
         await assertWalletReload(manager, succeeds: false)
 
         XCTAssertEqual(manager.wallets, original)
+        XCTAssertEqual(manager.walletsForDisplay, original)
         XCTAssertTrue(manager.hasLoadedSnapshot)
         XCTAssertFalse(manager.isStoreReady)
         XCTAssertNil(manager.reviewCatalog())
@@ -40,6 +41,78 @@ final class WalletLoadRecoveryTests: XCTestCase {
             .loading, .ready, .failed(.unavailable),
             .loading, .failed(.unavailable), .loading, .ready,
         ])
+    }
+
+    func testConfirmedCorruptionHidesCachedAddressesThroughoutRetryAndUnavailability() async throws {
+        let reader = makeReader()
+        let entered = expectation(description: "Corrupt store retry started")
+        let hold = Mutex(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+            if (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true,
+               hold.withLock({ value in defer { value = false }; return value }) {
+                entered.fulfill()
+                release.wait()
+            }
+            return reader.copyMatching(query, result)
+        }))
+        await assertWalletReload(manager)
+        let original = manager.wallets
+        let data = try XCTUnwrap(reader.walletData["wallet"])
+        reader.walletData["wallet"] = Data("invalid".utf8)
+
+        await assertWalletReload(manager, succeeds: false)
+
+        XCTAssertEqual(manager.loadState, .failed(.corrupt))
+        XCTAssertEqual(manager.wallets, original)
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+        XCTAssertFalse(manager.offersWalletRecovery)
+        XCTAssertFalse(manager.canExportWallets)
+        hold.withLock { $0 = true }
+        reader.attributesStatus = errSecInteractionNotAllowed
+        let retry = Task { await manager.reloadFromStore() }
+        await fulfillment(of: [entered], timeout: 3)
+        XCTAssertEqual(manager.loadState, .loading)
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+        release.signal()
+        let loaded = await retry.value
+        XCTAssertFalse(loaded)
+        XCTAssertEqual(manager.loadState, .failed(.unavailable))
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+
+        reader.attributesStatus = errSecSuccess
+        reader.walletData["wallet"] = data
+        await assertWalletReload(manager)
+        XCTAssertEqual(manager.walletsForDisplay, original)
+        XCTAssertTrue(manager.isStoreReady)
+    }
+
+    func testCorruptionBeforePublicationWithholdsCachedAddressesUntilAFreshSnapshotIsApplied() async throws {
+        let reader = makeReader()
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager)
+        let original = manager.wallets
+        let data = try XCTUnwrap(reader.walletData["wallet"])
+        reader.walletData["wallet"] = Data("invalid".utf8)
+        guard case .failed = await manager.repository.load() else { return XCTFail("Corruption was not observed") }
+        XCTAssertEqual(manager.loadState, .ready)
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+
+        reader.attributesStatus = errSecInteractionNotAllowed
+        guard case .failed = await manager.repository.load() else { return XCTFail("Unavailability was not observed") }
+        XCTAssertEqual(manager.loadState, .ready)
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+
+        reader.attributesStatus = errSecSuccess
+        reader.walletData["wallet"] = data
+        guard case .loaded = await manager.repository.load() else { return XCTFail("The repaired store was not read") }
+        XCTAssertEqual(manager.wallets, original)
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+        XCTAssertNil(manager.reviewCatalog())
+
+        await assertWalletReload(manager)
+        XCTAssertEqual(manager.walletsForDisplay, original)
     }
 
     func testConcurrentReloadsShareAReadAndOneCancelledWaiterDoesNotCancelOthers() async throws {

@@ -1103,6 +1103,7 @@ final class PopupRequestSessionsTests: XCTestCase {
                     case .endpoint:
                         currentNetwork = .resolved(.init(network: EthereumNetwork(
                             chainId: network.chainId, name: network.name, symbol: network.symbol,
+                            nativeCurrencyDecimals: 18,
                             rpcEndpoint: .unauthenticated(URL(string: "https://changed.example")!),
                             isTestnet: true, mightShowPrice: false, explorer: nil
                         ), source: .custom))
@@ -1942,6 +1943,7 @@ final class PopupRequestSessionsTests: XCTestCase {
             chainId: EthereumNetwork.ethMainnetChainId,
             name: "Ethereum",
             symbol: "ETH",
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
             isTestnet: false,
             mightShowPrice: true,
@@ -5926,6 +5928,7 @@ extension PopupRequestSessionsTests {
         let originalNetwork = popupTransactionNetwork()
         let replacementNetwork = EthereumNetwork(
             chainId: originalNetwork.chainId, name: "Replacement RPC", symbol: originalNetwork.symbol,
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .unauthenticated(URL(string: "https://replacement-rpc.example")!),
             isTestnet: true, mightShowPrice: false, explorer: nil
         )
@@ -7435,6 +7438,7 @@ extension PopupRequestSessionsTests {
             chainId: reviewedNetwork.chainId,
             name: reviewedNetwork.name,
             symbol: reviewedNetwork.symbol,
+            nativeCurrencyDecimals: 18,
             rpcEndpoint: .unauthenticated(
                 URL(string: "https://other-rpc.example")!
             ),
@@ -8829,6 +8833,7 @@ extension PopupRequestSessionsTests {
             let changedNetwork = EthereumNetwork(
                 chainId: reviewedNetwork.network.chainId, name: reviewedNetwork.network.name,
                 symbol: reviewedNetwork.network.symbol,
+                nativeCurrencyDecimals: 18,
                 rpcEndpoint: .unauthenticated(URL(string: "https://other-rpc.example")!),
                 isTestnet: reviewedNetwork.network.isTestnet,
                 mightShowPrice: reviewedNetwork.network.mightShowPrice,
@@ -10718,6 +10723,7 @@ private func popupTransactionNetwork() -> EthereumNetwork {
         chainId: 10,
         name: "Test",
         symbol: "ETH",
+        nativeCurrencyDecimals: 18,
         rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
         isTestnet: true,
         mightShowPrice: false,

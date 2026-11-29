@@ -106,7 +106,8 @@ struct SharedDefaults {
         synchronizeDefaults: (any SharedPreferenceStorage) -> Bool = { $0.synchronize() }
     ) -> CustomNetworkInsertionResult {
         guard let chainId = Int(hexString: network.chainId),
-              chainId > 0 else {
+              chainId > 0,
+              network.nativeCurrency.hasValidDecimals else {
             return .unavailable
         }
 
@@ -256,6 +257,7 @@ struct SharedDefaults {
                   ),
                   let chainId = Int(hexString: record.chainId),
                   chainId > 0,
+                  record.nativeCurrency.hasValidDecimals,
                   CustomNetworkDefinition.storedRPCURL(
                       for: record,
                       legacyOverride: defaults.string(

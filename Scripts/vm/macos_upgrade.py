@@ -573,6 +573,7 @@ def command_args(host, result, command, *, staging=True):
     args.vm = Path(result['sourceVM'])
     args.xcode = Path(result['xcodePath'])
     args.state_dir = Path(result['stagingDirectory'] if staging else result['stateDirectory'])
+    args.snapshot_state_root = Path(result['stateDirectory'])
     args.timeout = result.get('timeout')
     return args
 
@@ -742,11 +743,11 @@ def validation_step(host, result, directory, name, command, save, *, setup=False
     return report
 
 
-def require_source(host, directory, expected):
+def require_source(host, directory, expected, state_directory):
     if not isinstance(expected, dict) or not re.fullmatch(r'[a-f0-9]{64}', str(expected.get('sha256', ''))):
         raise host.RunnerError('Full-suite verification has no valid source snapshot')
     with tempfile.TemporaryDirectory(dir=directory, prefix='source-check-') as exchange:
-        observed = host.snapshot_source(host.ROOT, Path(exchange))
+        observed = host.snapshot_source(host.ROOT, Path(exchange), state_directory)
     if observed['sha256'] != expected['sha256']:
         raise host.RunnerError('Repository sources changed after the full suite; resume to validate the current source before promotion')
     return observed
@@ -760,7 +761,7 @@ def promotion_evidence(host, directory, result, *, check_source=True):
         raise host.RunnerError('The full-suite report has no recorded digest')
     checked_result(host, result, full, full=True)
     if check_source:
-        require_source(host, directory, full['source'])
+        require_source(host, directory, full['source'], Path(result['stateDirectory']))
     if host.read_json(host.TOOLS / 'environment.json') != result['environment']:
         raise host.RunnerError('Toolchain pins changed during the macOS upgrade')
     return full

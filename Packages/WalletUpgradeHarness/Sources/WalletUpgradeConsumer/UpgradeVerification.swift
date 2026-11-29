@@ -341,7 +341,8 @@ final class UpgradeVerification {
             try require(entry.chainId == expected.chainID && entry.rpcURL.absoluteString == expected.rpcURL &&
                 definition.chainId == expected.chainIDHex && definition.chainName == expected.name &&
                 definition.nativeCurrency.name == expected.currencyName && definition.nativeCurrency.symbol == expected.symbol &&
-                definition.nativeCurrency.decimals == expected.decimals && definition.rpcUrls == expected.rpcURLs &&
+                definition.nativeCurrency.decimals == expected.decimals &&
+                entry.resolvedNetwork.network.nativeCurrencyDecimals == expected.decimals && definition.rpcUrls == expected.rpcURLs &&
                 definition.blockExplorerUrls == expected.blockExplorerURLs, "Historical network settings changed")
         }
     }

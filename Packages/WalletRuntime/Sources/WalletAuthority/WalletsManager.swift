@@ -102,6 +102,7 @@ final class WalletStoreValidity: Sendable {
 
     struct Snapshot: Sendable {
         var revision: UInt64 = 0
+        var lastCorruptionRevision: UInt64?
         var epoch: UInt64 = 0
         var externalChangeRevision: UInt64 = 0
         var status = Status.uninitialized
@@ -144,6 +145,7 @@ final class WalletStoreValidity: Sendable {
             }
             let status = Status.loaded(current)
             if $0.status != status { $0.epoch &+= 1 }
+            if case .corrupt = current { $0.lastCorruptionRevision = revision }
             $0.revision = revision
             $0.status = status
         }
@@ -287,10 +289,19 @@ public final class WalletsManager: NSObject {
 
     private var walletPresentation: WalletPresentation {
         let current = validity.snapshot
-        let recovery = loadState == .failed(.corrupt) ? current.recoveryWallets.map(\.wallet) : []
-        return WalletPresentation(wallets: recovery.isEmpty ? wallets : recovery,
+        let recovery = current.recoveryWallets.map(\.wallet)
+        let displayedWallets: [WalletSnapshot]
+        if case .loaded(.corrupt) = current.status {
+            displayedWallets = recovery
+        } else if let corruptionRevision = current.lastCorruptionRevision,
+                  (published.store?.revision ?? 0) <= corruptionRevision {
+            displayedWallets = []
+        } else {
+            displayedWallets = wallets
+        }
+        return WalletPresentation(wallets: displayedWallets,
                                   isStoreReady: loadState == .ready && current.isValid,
-                                  offersRecovery: !recovery.isEmpty)
+                                  offersRecovery: loadState == .failed(.corrupt) && !recovery.isEmpty)
     }
 
     private var validity: WalletStoreValidity { repository.validity }

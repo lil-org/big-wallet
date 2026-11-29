@@ -154,10 +154,10 @@ class RunSnapshotBindingTests(unittest.TestCase):
                 path = self.tools / name
                 original = path.read_bytes()
                 exchanges = []
-                def snapshot_after_edit(repository, exchange):
+                def snapshot_after_edit(repository, exchange, state_directory):
                     exchanges.append(exchange)
                     path.write_bytes(original + b'\nfixture source edit\n')
-                    return snapshot(repository, exchange)
+                    return snapshot(repository, exchange, state_directory)
                 try:
                     with patch.object(host, 'snapshot_source', side_effect=snapshot_after_edit):
                         self.assertEqual(host.run_tests(self.args, self.state, self.environment), 1)
@@ -190,9 +190,9 @@ class RunSnapshotBindingTests(unittest.TestCase):
                 original = path.read_bytes()
                 changed = original + (b'\n ' if name.endswith('.json') else b'\nexport const fixtureHarnessRevision = "current snapshot";\n')
                 exchanges = []
-                def capture(repository, exchange):
+                def capture(repository, exchange, state_directory):
                     exchanges.append(exchange)
-                    return snapshot(repository, exchange)
+                    return snapshot(repository, exchange, state_directory)
                 try:
                     path.write_bytes(changed)
                     self.assertEqual(host.bootstrap_source_digest(), baseline['bootstrapSourceDigest'])
@@ -214,9 +214,9 @@ class RunSnapshotBindingTests(unittest.TestCase):
         self.assertNotEqual(path.read_text(), original)
         exchanges = []
         snapshot = host.snapshot_source
-        def capture(repository, exchange):
+        def capture(repository, exchange, state_directory):
             exchanges.append(exchange)
-            return snapshot(repository, exchange)
+            return snapshot(repository, exchange, state_directory)
         with patch.object(host, 'snapshot_source', side_effect=capture), \
                 patch.object(host, 'stage_provisioning') as provisioning:
             self.assertEqual(host.run_tests(self.args, self.state, self.environment), 0)
@@ -327,8 +327,8 @@ class RunSnapshotBindingTests(unittest.TestCase):
         snapshot = host.snapshot_source
         originals = {name: (self.tools / name).read_bytes() for name in (*self.sources, *self.harness)}
         exchanges = []
-        def snapshot_before_edits(repository, exchange):
-            source = snapshot(repository, exchange)
+        def snapshot_before_edits(repository, exchange, state_directory):
+            source = snapshot(repository, exchange, state_directory)
             exchanges.append(exchange)
             for name, contents in originals.items():
                 (self.tools / name).write_bytes(contents + b'\nfixture later edit\n')

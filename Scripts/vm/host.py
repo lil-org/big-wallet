@@ -179,11 +179,46 @@ def source_is_allowed(name):
             not name.startswith(('.asc/artifacts/', '.asc/runs/', '.asc/tmp/', '.asc/reports/')))
 
 
-def snapshot_source(repository, exchange):
-    repository = Path(repository).resolve()
+def physical_path(path):
+    # Python's resolver preserves case aliases on macOS; libc resolves their filesystem spelling.
+    path = Path(path).resolve()
+    missing = []
+    while not path.exists():
+        missing.append(path.name)
+        path = path.parent
+    library = ctypes.CDLL(None, use_errno=True)
+    realpath = library.realpath
+    realpath.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    realpath.restype = ctypes.c_void_p
+    free = library.free
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = None
+    resolved = realpath(os.fsencode(path), None)
+    if not resolved:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(path))
+    try:
+        return Path(os.fsdecode(ctypes.string_at(resolved))).joinpath(*reversed(missing))
+    finally:
+        free(resolved)
+
+
+def validate_state_location(repository, state_directory):
+    state_directory = physical_path(state_directory)
+    if physical_path(repository).is_relative_to(state_directory):
+        raise RunnerError('VM state directory must not contain the repository')
+    return state_directory
+
+
+def snapshot_source(repository, exchange, state_directory):
+    repository = physical_path(repository)
+    state_directory = validate_state_location(repository, state_directory)
     destination = Path(exchange) / 'source'
     destination.mkdir()
-    names = checked(['git', '-C', repository, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+    command = ['git', '-C', repository, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.']
+    if state_directory.is_relative_to(repository):
+        command.append(':(top,exclude,literal)' + state_directory.relative_to(repository).as_posix())
+    names = checked(command)
     entries = []
     size = 0
     for raw in sorted(set(names.split(b'\0')) - {b''}):
@@ -193,20 +228,22 @@ def snapshot_source(repository, exchange):
         source = repository / name
         if not source.exists() and not source.is_symlink():
             continue
-        if len(entries) >= MAX_SNAPSHOT_FILES:
-            raise RunnerError('Source snapshot exceeds the 1 GiB / 100,000 file limit')
-        target = destination / name
         for parent in PurePosixPath(name).parents:
             if parent != PurePosixPath('.') and (repository / str(parent)).is_symlink():
                 raise RunnerError(f'Source traverses a symlink: {name}')
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if physical_path(source.parent).is_relative_to(state_directory):
+            continue
         metadata = source.lstat()
+        if len(entries) >= MAX_SNAPSHOT_FILES:
+            raise RunnerError('Source snapshot exceeds the 1 GiB / 100,000 file limit')
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
         if stat.S_ISLNK(metadata.st_mode):
             link = os.readlink(source)
-            resolved = (source.parent / link).resolve()
+            resolved = physical_path(source.parent / link)
             if os.path.isabs(link) or not resolved.is_relative_to(repository):
                 raise RunnerError(f'Source symlink leaves the snapshot: {name}')
-            if not source_is_allowed(str(resolved.relative_to(repository))):
+            if resolved.is_relative_to(state_directory) or not source_is_allowed(str(resolved.relative_to(repository))):
                 raise RunnerError(f'Source symlink targets excluded content: {name}')
             os.symlink(link, target)
             entries.append({'path': name, 'type': 'symlink', 'target': link,
@@ -2216,7 +2253,7 @@ def prepare_safari_activation(args, state, environment, operation):
     ):
         run_id, exchange = new_exchange(state, prefix)
         handoff_setup_operation(state, candidate, operation, run_id, exchange)
-        source = snapshot_source(ROOT, exchange)
+        source = snapshot_source(ROOT, exchange, getattr(args, 'snapshot_state_root', state))
         verify_setup_sources(exchange, source_digest, environment)
         job = {'version': 1, 'runId': run_id, 'vmId': record['vmId'], 'kind': 'run', 'profile': 'all',
                'payload': payload, 'source': source, 'bootstrapTools': bootstrap_tools}
@@ -2449,7 +2486,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     console_user = configuration['consoleUser']
     ensure_disk_idle(candidate)
     configure_guest_hardware(candidate, record.get('macosUpgradeID') or record['vmId'])
-    source = snapshot_source(ROOT, exchange)
+    source = snapshot_source(ROOT, exchange, getattr(args, 'snapshot_state_root', state))
     verify_setup_sources(exchange, source_digest, environment, configuration, bootstrap_tools)
     check_setup_stop(operation)
     password = None
@@ -2499,7 +2536,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             raise RunnerError('Guest did not attest the current installed bootstrap tools; rerun the guest installer')
         verification_id, verification_exchange = new_exchange(state, 'setup-validation')
         handoff_setup_operation(state, candidate, operation, verification_id, verification_exchange)
-        source = snapshot_source(ROOT, verification_exchange)
+        source = snapshot_source(ROOT, verification_exchange, getattr(args, 'snapshot_state_root', state))
         verify_setup_sources(verification_exchange, source_digest, environment)
         verification_job = {'version': 1, 'runId': verification_id,
                     'vmId': record['vmId'], 'kind': 'run', 'profile': 'all',
@@ -2618,7 +2655,7 @@ def run_tests(args, state, environment, *, result_callback=None):
                 bootstrap_tools = bootstrap_tool_hashes(binaries)
                 if record.get('bootstrapTools') != bootstrap_tools:
                     raise RunnerError('Guest bootstrap tools changed. Re-run setup before testing.')
-                source = snapshot_source(ROOT, exchange)
+                source = snapshot_source(ROOT, exchange, getattr(args, 'snapshot_state_root', state))
                 if bootstrap_source_digest(exchange / 'source/Scripts/vm') != record['bootstrapSourceDigest']:
                     raise RunnerError('The snapshotted guest bootstrap/environment does not match the verified VM. Re-run setup before testing.')
                 job = {'version': 1, 'runId': run_id, 'vmId': record['vmId'], 'kind': 'run',
@@ -2812,6 +2849,7 @@ def main(argv=None):
         if getattr(args, 'timeout', None) is not None and args.timeout <= 0:
             raise RunnerError('Timeout must be positive')
         path = args.state_dir.expanduser().absolute()
+        validate_state_location(ROOT, path)
         if args.command in ('upgrade-xcode', 'upgrade-macos') and args.check:
             if os.path.lexists(path):
                 check_owned_directory(path)

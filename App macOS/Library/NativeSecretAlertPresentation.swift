@@ -32,11 +32,19 @@ final class NativeSecretAlertPresentation {
         var initialBackup = false
         var task: Task<Void, Never>?
         var sheet: Sheet?
+        private var onEnd: (() -> Void)?
 
-        init(token: Token, window: NSWindow, title: String) {
+        init(token: Token, window: NSWindow, title: String, onEnd: @escaping () -> Void) {
             self.token = token
             self.window = window
             self.title = title
+            self.onEnd = onEnd
+        }
+
+        func finish() {
+            let completion = onEnd
+            onEnd = nil
+            completion?()
         }
     }
 
@@ -135,9 +143,9 @@ final class NativeSecretAlertPresentation {
         return keyWindow === owner || keyWindow === sheetWindow
     }
 
-    func begin(in window: NSWindow, title: String) -> Token? {
+    func begin(in window: NSWindow, title: String, onEnd: @escaping () -> Void = {}) -> Token? {
         invalidate()
-        let reveal = Reveal(token: session.begin(), window: window, title: title)
+        let reveal = Reveal(token: session.begin(), window: window, title: title, onEnd: onEnd)
         active = reveal
         guard validatePresentation(reveal) else {
             invalidate(ifCurrent: reveal.token)
@@ -157,9 +165,13 @@ final class NativeSecretAlertPresentation {
     }
 
     private func start(for token: Token, authorization: Authorization, canExport: @escaping () -> Bool, export: @escaping Export) {
-        guard let reveal = active, reveal.token == token, reveal.phase == .waitingForSecret,
-              validatePresentation(reveal) else {
+        guard let reveal = active, reveal.token == token, reveal.phase == .waitingForSecret else {
             authorization.invalidate()
+            return
+        }
+        guard validatePresentation(reveal) else {
+            authorization.invalidate()
+            invalidate(ifCurrent: token)
             return
         }
         reveal.canExport = canExport
@@ -299,6 +311,7 @@ final class NativeSecretAlertPresentation {
         session.invalidate()
         previous?.task?.cancel()
         previous?.sheet?.dismiss()
+        previous?.finish()
     }
 
     func cancelAuthentication() {

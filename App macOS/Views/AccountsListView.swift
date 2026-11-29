@@ -24,7 +24,8 @@ final class AccountsListView: NSView {
     private var retryLoad: (() -> Void)?
     private var loadStatusBottomConstraint: NSLayoutConstraint?
 
-    func updateLoadState(_ manager: WalletsManager, isLoading: Bool, offersRecovery: Bool = false, retry: @escaping () -> Void) {
+    func updateLoadState(_ manager: WalletsManager, isLoading: Bool, isCreating: Bool = false,
+                         offersRecovery: Bool = false, retry: @escaping () -> Void) {
         if loadStatusView == nil {
             let spinner = NSProgressIndicator()
             spinner.style = .spinning
@@ -65,8 +66,8 @@ final class AccountsListView: NSView {
         case .failed: failed = true
         case .idle, .loading, .ready: failed = false
         }
-        let hidden = manager.isStoreReady
-        let canRetry = failed && !isLoading
+        let hidden = manager.isStoreReady && !isCreating
+        let canRetry = failed && !isLoading && !isCreating
         loadStatusView?.isHidden = hidden
         loadStatusLabel?.stringValue = offersRecovery ? Strings.walletRecoveryAvailable : (canRetry ? Strings.failedToLoad : Strings.loading)
         loadRetryButton?.isHidden = !failed

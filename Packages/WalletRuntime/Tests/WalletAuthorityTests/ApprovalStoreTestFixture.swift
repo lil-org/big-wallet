@@ -163,6 +163,7 @@ func requestBindingForTesting(_ request: SafariRequest) throws -> ExtensionBridg
     else { chainID = request.accountSelectionContext.flatMap { Int(hexString: $0.ethereumChainId) } ?? 1 }
     let network = AuthorityTestNetworks.withChainIdHex(String.hex(chainID, withPrefix: true)) ?? EthereumNetwork(
         chainId: chainID, name: "Fixture", symbol: "ETH",
+        nativeCurrencyDecimals: 18,
         rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
         isTestnet: true, mightShowPrice: false, explorer: nil
     )
@@ -320,6 +321,7 @@ func reviewActionForTesting(
         }
         let network = EthereumNetwork(
             chainId: identity.chainID, name: "Reviewed network", symbol: "ETH",
+            nativeCurrencyDecimals: identity.nativeCurrencyDecimals,
             rpcEndpoint: .unauthenticated(url), isTestnet: true,
             mightShowPrice: false, explorer: nil
         )

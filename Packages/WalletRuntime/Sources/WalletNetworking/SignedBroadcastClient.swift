@@ -33,7 +33,7 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
             }
         case .solana(let signedTransaction, let expectedSignature, _, let endpoint, let options):
             do {
-                let signature = try await solana.sendSignedTransaction(signedTransaction, endpoint: endpoint, sendOptions: options)
+                let signature = try await solana.sendSignedTransaction(signedTransaction, expectedSignature: expectedSignature, endpoint: endpoint, sendOptions: options)
                 guard signature == expectedSignature else { return .submissionUnknown(.solana(.unknown)) }
                 return .accepted(expectedSignature)
             } catch {
@@ -41,7 +41,7 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
                 switch failure {
                 case .notSubmitted:
                     return .notSubmitted(.solana(failure))
-                case .unknown:
+                case .unknown, .alreadyProcessed:
                     return .submissionUnknown(.solana(failure))
                 case .confirmationFailed(let signature, _, _), .confirmationTimedOut(let signature):
                     guard signature == expectedSignature else { return .submissionUnknown(.solana(.unknown)) }

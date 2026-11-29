@@ -77,7 +77,7 @@ class SafariPreparationTests(unittest.TestCase):
         self.stack.enter_context(patch.object(host, 'cached_xcode_archive', side_effect=AssertionError('No Xcode archive')))
         self.stack.enter_context(patch.object(host, 'guest_access_module', side_effect=AssertionError('No host guest access in tests')))
 
-    def snapshot(self, repository, exchange):
+    def snapshot(self, repository, exchange, state_directory):
         paths = []
         for relative in ['Scripts/vm/test_manifest.mjs', 'Scripts/safari/scenarios.mjs', 'Scripts/safari/synchronization.mjs',
                          'Scripts/vm/environment.json', 'Scripts/vm/test_policy.mjs', 'Scripts/vm/test_discovery.mjs', 'Scripts/vm/test_products.mjs',
@@ -218,8 +218,8 @@ class SafariPreparationTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 4)
 
     def test_cancel_before_first_vm_launch_can_retry(self):
-        def snapshot(repository, exchange):
-            source = self.snapshot(repository, exchange)
+        def snapshot(repository, exchange, state_directory):
+            source = self.snapshot(repository, exchange, state_directory)
             host.publish_stop(exchange, host.read_json(self.state / 'active.json')['runId'], requested=True)
             return source
 
@@ -230,8 +230,8 @@ class SafariPreparationTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
     def test_cancel_before_second_vm_launch_preserves_first_report(self):
-        def snapshot(repository, exchange):
-            source = self.snapshot(repository, exchange)
+        def snapshot(repository, exchange, state_directory):
+            source = self.snapshot(repository, exchange, state_directory)
             if self.calls:
                 host.publish_stop(exchange, host.read_json(self.state / 'active.json')['runId'], requested=True)
             return source

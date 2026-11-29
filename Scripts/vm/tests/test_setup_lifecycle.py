@@ -94,7 +94,7 @@ class SetupFixture:
         (exchange / 'provision').mkdir(mode=0o700, exist_ok=True)
         return {'consoleUser': 'wallet-test'}
 
-    def snapshot(self, repository, exchange):
+    def snapshot(self, repository, exchange, state_directory):
         self.snapshot_count += 1
         host.atomic_json(exchange / 'snapshot-manifest.json', {'version': 1, 'files': []})
         self.stop('snapshot' if self.snapshot_count == 1 else 'validation-snapshot')

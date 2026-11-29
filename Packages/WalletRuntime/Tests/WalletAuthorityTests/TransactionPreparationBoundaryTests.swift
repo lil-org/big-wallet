@@ -195,7 +195,7 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
     }
 
     private static var network: EthereumNetwork {
-        EthereumNetwork(chainId: 1, name: "Fixture", symbol: "ETH", rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
+        EthereumNetwork(chainId: 1, name: "Fixture", symbol: "ETH", nativeCurrencyDecimals: 18, rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
             isTestnet: false, mightShowPrice: false, explorer: nil)
     }
 

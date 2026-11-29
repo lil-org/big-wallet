@@ -1581,6 +1581,16 @@ final class DappRequestProcessorTests: XCTestCase {
             )
         ) else { return XCTFail("A changed reviewed network must be stale") }
 
+        let changedDecimals = try XCTUnwrap(resolvedEthereumNetworkResolution(nativeCurrencyDecimals: 6).resolvedNetwork)
+        guard case .failure(.staleTransaction) = DappApprovalValidator.resolve(
+            action: .approveTransaction(action),
+            decision: .transaction(execution),
+            context: .init(
+                accounts: [.init(walletId: action.walletId, account: action.account)],
+                transactionNetwork: changedDecimals
+            )
+        ) else { return XCTFail("Changed native currency decimals must invalidate the reviewed amount") }
+
         var unready = transaction
         unready.currentBaseFeePerGas = 11
         let unreadyExecution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
@@ -2225,20 +2235,13 @@ final class DappRequestProcessorTests: XCTestCase {
             "Transaction simulation failed: " +
             "This transaction has already been processed"
 
-        let response = SolanaDappRequestProcessor.transactionBroadcastResponse(
-            to: request,
-            expectedSignature: expectedSignature,
-            recoveryResponse: recovery,
-            result: .submissionUnknown(.solana(.rpcError(
-                message: alreadyProcessed,
-                code: -32_002
-            )))
-        )
-
-        XCTAssertEqual(
-            try encodedResponse(response),
-            try encodedResponse(recovery)
-        )
+        let failure = BroadcastFailure.solana(.alreadyProcessed(message: alreadyProcessed, code: -32_002))
+        for result in [BroadcastResult.submissionUnknown(failure), .rejected(failure)] {
+            let response = SolanaDappRequestProcessor.transactionBroadcastResponse(
+                to: request, expectedSignature: expectedSignature, recoveryResponse: recovery, result: result
+            )
+            XCTAssertEqual(try encodedResponse(response), try encodedResponse(recovery))
+        }
     }
 
     func testSolanaBroadcastPreservesBlockhashNotFoundError() throws {
@@ -3949,13 +3952,15 @@ final class DappRequestProcessorTests: XCTestCase {
     }
 
     private func resolvedEthereumNetworkResolution(
-        source: RPCSource = .custom
+        source: RPCSource = .custom,
+        nativeCurrencyDecimals: Int = 18
     ) -> EthereumNetworkResolution {
         let rpcURL = URL(string: "https://custom.example")!
         let network = EthereumNetwork(
             chainId: 64_240,
             name: "Custom",
             symbol: "CUSTOM",
+            nativeCurrencyDecimals: nativeCurrencyDecimals,
             rpcEndpoint: .unauthenticated(rpcURL),
             isTestnet: false,
             mightShowPrice: false,

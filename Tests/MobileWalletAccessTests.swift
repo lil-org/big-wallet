@@ -400,6 +400,57 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertTrue(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
     }
 
+    func testCorruptRefreshRemovesPublicRowsAndRejectsRetainedCopyThroughRetry() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let data = try XCTUnwrap(host.reader.walletData[wallet.id])
+        let copyAddress = { host.controller.copyAddress(account, wallet: wallet) }
+
+        host.reader.attributesStatus = errSecInteractionNotAllowed
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertEqual(host.controller.tableView.numberOfSections, 1)
+        let beforeCopy = UIPasteboard.general.changeCount
+        copyAddress()
+        XCTAssertGreaterThan(UIPasteboard.general.changeCount, beforeCopy)
+        XCTAssertEqual(UIPasteboard.general.string, account.address)
+        let copied = UIPasteboard.general.changeCount
+
+        host.reader.attributesStatus = errSecSuccess
+        host.reader.walletData[wallet.id] = Data("invalid".utf8)
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertEqual(host.manager.loadState, .failed(.corrupt))
+        XCTAssertEqual(host.controller.dataState, .failedToLoad)
+        XCTAssertEqual(host.controller.tableView.numberOfSections, 0)
+        copyAddress()
+        XCTAssertEqual(UIPasteboard.general.changeCount, copied)
+
+        host.reader.attributesStatus = errSecInteractionNotAllowed
+        host.inventory.holdNextRead()
+        _ = host.controller.perform(NSSelectorFromString("retryWalletLoad"))
+        await fulfillment(of: [host.inventory.entered], timeout: 3)
+        XCTAssertEqual(host.manager.loadState, .loading)
+        XCTAssertEqual(host.controller.tableView.numberOfSections, 0)
+        copyAddress()
+        XCTAssertEqual(UIPasteboard.general.changeCount, copied)
+        host.inventory.release()
+        await expectEventually {
+            host.manager.loadState == .failed(.unavailable) && host.controller.loadRetryButton?.isEnabled == true
+        }
+        XCTAssertEqual(host.controller.tableView.numberOfSections, 0)
+        copyAddress()
+        XCTAssertEqual(UIPasteboard.general.changeCount, copied)
+
+        host.reader.attributesStatus = errSecSuccess
+        host.reader.walletData[wallet.id] = data
+        _ = host.controller.perform(NSSelectorFromString("retryWalletLoad"))
+        await expectEventually { host.manager.isStoreReady && host.controller.tableView.numberOfSections == 1 }
+        copyAddress()
+        XCTAssertGreaterThan(UIPasteboard.general.changeCount, copied)
+    }
+
     func testLockedWalletListIgnoresRetainedRetryActions() async throws {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()

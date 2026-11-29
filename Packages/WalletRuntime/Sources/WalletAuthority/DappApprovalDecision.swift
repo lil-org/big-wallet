@@ -46,6 +46,7 @@ enum DappApprovalDecision: Equatable, Sendable {
         }
 
         let chainID: Int
+        let nativeCurrencyDecimals: Int
         let source: Source
         let canonicalRPCURL: String
         let allowsAlchemyAuthorization: Bool
@@ -56,6 +57,7 @@ enum DappApprovalDecision: Equatable, Sendable {
                     network.rpcURL
                   ) else { return nil }
             chainID = network.network.chainId
+            nativeCurrencyDecimals = network.network.nativeCurrencyDecimals
             source = .init(network.source)
             self.canonicalRPCURL = canonicalRPCURL
             allowsAlchemyAuthorization = network.allowsAlchemyAuthorization

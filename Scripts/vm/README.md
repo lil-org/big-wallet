@@ -260,6 +260,11 @@ It does not reinstall macOS or reset an existing account. Global `--vm`,
 `--state-dir`, and `--xcode` options appear before the command; state location can
 also be set with `BW_TEST_VM_STATE_DIR`.
 
+A state directory inside the repository is excluded from source snapshots,
+including its VM images and results. Source symlinks into that directory are
+rejected. The state directory cannot be the repository itself or an ancestor
+of it.
+
 The host also needs Node.js 18 or newer, checked by `doctor`, solely to generate
 the planned stage inventory from the source snapshot. Test commands execute in
 the guest. The host plan remains separate from guest execution results and

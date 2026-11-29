@@ -362,6 +362,141 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertNil(host.manager.takeInitialBackupAuthorization(wallet: created))
     }
 
+    func testWalletCreationRejectsOverlappingActionsUntilBackupDismissal() async throws {
+        for startsEmpty in [false, true] {
+            let host = try await WalletOperationRecoveryHost(startsEmpty: startsEmpty)
+            defer { host.close() }
+            let before = host.manager.wallets.count
+            host.inventory.holdNextRead()
+            defer { host.inventory.release() }
+            host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+            await fulfillment(of: [host.inventory.entered], timeout: 5)
+            XCTAssertFalse(host.controller.content.addButton.isEnabled)
+            XCTAssertFalse(host.controller.content.loadStatusView?.isHidden ?? true)
+            _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount"))
+            _ = host.controller.perform(NSSelectorFromString("didClickImportAccount"))
+            XCTAssertNil(NSApp.modalWindow)
+            XCTAssertNil(host.window.attachedSheet)
+            XCTAssertTrue(host.window.contentViewController === host.controller)
+            if startsEmpty {
+                let table = host.controller.tableView
+                XCTAssertTrue(host.window.makeFirstResponder(table))
+                try pressDownArrow(in: table, window: host.window)
+                try pressKey("\r", keyCode: 36, in: table, window: host.window)
+                XCTAssertNil(NSApp.modalWindow)
+                XCTAssertNil(host.window.attachedSheet)
+            } else {
+                let header = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true) as? AccountsHeaderRowView)
+                let menu = PopupRecordingMenu()
+                menu.delegate = header
+                header.titleButton.menu = menu
+                var exportEnabled = [Bool]()
+                menu.onPopup = {
+                    exportEnabled.append(menu.items.first { $0.action == NSSelectorFromString("didClickShowSecretWords") }?.isEnabled ?? true)
+                }
+                header.titleButtonTapped(header.titleButton)
+                NotificationCenter.default.post(name: Notification.Name("walletsLoadStateChanged"), object: host.manager, userInfo: nil)
+                XCTAssertTrue(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: false) === header)
+                header.titleButtonTapped(header.titleButton)
+                XCTAssertEqual(exportEnabled, [false, false])
+                menu.onPopup = nil
+            }
+            host.inventory.release()
+            await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
+            XCTAssertEqual(host.manager.wallets.count, before + 1)
+            XCTAssertFalse(host.controller.content.addButton.isEnabled)
+            let sheet = try XCTUnwrap(host.window.attachedSheet)
+            host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+            await expectEventually { host.controller.content.addButton.isEnabled }
+            XCTAssertTrue(host.controller.content.loadStatusView?.isHidden == true)
+        }
+    }
+
+    func testInitialBackupExportKeepsCreationBusyAfterWalletWasSaved() async throws {
+        let export = HeldWalletInventory()
+        export.holdNextRead()
+        defer { export.release() }
+        let host = try await WalletOperationRecoveryHost(newWalletReadStatus: {
+            if !Thread.isMainThread { export.waitIfHeld() }
+            return errSecSuccess
+        })
+        defer { host.close() }
+        let before = host.manager.wallets.count
+        host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+        await fulfillment(of: [export.entered], timeout: 5)
+        XCTAssertEqual(host.manager.wallets.count, before + 1)
+        XCTAssertFalse(host.controller.content.addButton.isEnabled)
+        XCTAssertNil(host.window.attachedSheet)
+        _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount"))
+        XCTAssertNil(NSApp.modalWindow)
+        export.release()
+        await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
+        XCTAssertEqual(host.manager.wallets.count, before + 1)
+    }
+
+    func testCreationRemainsBusyWhenItsRevealEndsBeforeItsMutation() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let before = host.manager.wallets.count
+        host.inventory.holdNextRead()
+        defer { host.inventory.release() }
+        host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+        await fulfillment(of: [host.inventory.entered], timeout: 5)
+        NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+        XCTAssertFalse(host.controller.content.addButton.isEnabled)
+        _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount"))
+        XCTAssertNil(NSApp.modalWindow)
+        host.inventory.release()
+        await expectEventually(timeout: 5) { host.manager.wallets.count == before + 1 && host.controller.content.addButton.isEnabled }
+        XCTAssertNil(host.window.attachedSheet)
+    }
+
+    func testCreationFailureRestoresControlsAndAllowsExplicitRetry() async throws {
+        let addStatus = Mutex<OSStatus>(errSecIO)
+        let host = try await WalletOperationRecoveryHost(addStatus: { addStatus.withLock { $0 } })
+        defer { host.close() }
+        let before = host.manager.wallets.count
+        host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+        await expectEventually(timeout: 5) { host.sheetContains(Strings.somethingWentWrong) }
+        XCTAssertEqual(host.manager.wallets.count, before)
+        XCTAssertTrue(host.controller.content.addButton.isEnabled)
+        XCTAssertTrue(host.controller.content.loadStatusView?.isHidden == true)
+        let error = try XCTUnwrap(host.window.attachedSheet)
+        host.window.endSheet(error)
+        error.orderOut(nil)
+        host.window.makeKeyAndOrderFront(nil)
+        await expectEventually { host.window.attachedSheet == nil && host.window.isKeyWindow }
+        addStatus.withLock { $0 = errSecSuccess }
+        host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+        await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
+        XCTAssertEqual(host.manager.wallets.count, before + 1)
+    }
+
+    func testClosingOrLockingDuringInitialExportPreservesCreatedWallet() async throws {
+        for lock in [false, true] {
+            let export = HeldWalletInventory()
+            export.holdNextRead()
+            defer { export.release() }
+            let host = try await WalletOperationRecoveryHost(newWalletReadStatus: {
+                if !Thread.isMainThread { export.waitIfHeld() }
+                return errSecSuccess
+            })
+            defer { host.close() }
+            let previousIDs = Set(host.manager.wallets.map(\.id))
+            host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+            await fulfillment(of: [export.entered], timeout: 5)
+            let created = try XCTUnwrap(host.manager.wallets.first { !previousIDs.contains($0.id) })
+            if lock { host.access.access.lock(reason: .systemSleep) }
+            else { host.window.close() }
+            export.release()
+            await assertWalletReload(host.manager)
+            XCTAssertNotNil(host.reader.walletData[created.id])
+            XCTAssertTrue(host.manager.wallets.contains { $0.id == created.id })
+            XCTAssertNil(host.window.attachedSheet)
+            XCTAssertFalse(host.window.contentViewController === host.controller)
+        }
+    }
+
     func testPendingAuthenticationSurvivesSuccessfulForegroundReload() async throws {
         for operation in WalletOperationRecoveryHost.Operation.allCases {
             let host = try await WalletOperationRecoveryHost()
@@ -493,6 +628,33 @@ final class AccountsListViewControllerTests: XCTestCase {
         await expectEventually { manager.isStoreReady && controller.content.addButton.isEnabled }
         XCTAssertEqual(controller.tableView.numberOfRows, rows)
         XCTAssertTrue(controller.content.loadStatusView?.isHidden == true)
+    }
+
+    func testCorruptRefreshRemovesCachedRowsAndInvalidatesRetainedCopyActions() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let copy = NSSelectorFromString("didClickCopyAddress:")
+        let item = try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == copy })
+        host.reader.walletData[wallet.id] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+        XCTAssertEqual(host.manager.loadState, .failed(.corrupt))
+        XCTAssertEqual(host.controller.tableView.numberOfRows, 0)
+        let changeCount = NSPasteboard.general.changeCount
+        _ = host.controller.perform(copy, with: item)
+        XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
+
+        host.inventory.holdNextRead()
+        defer { host.inventory.release() }
+        host.controller.content.loadRetryButton?.performClick(nil)
+        await fulfillment(of: [host.inventory.entered], timeout: 3)
+        XCTAssertEqual(host.controller.tableView.numberOfRows, 0)
+        host.reader.attributesStatus = errSecInteractionNotAllowed
+        host.inventory.release()
+        await expectEventually { host.manager.loadState == .failed(.unavailable) }
+        XCTAssertEqual(host.controller.tableView.numberOfRows, 0)
+        _ = host.controller.perform(copy, with: item)
+        XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
     }
 
     func testColdCorruptStoreShowsHealthyWalletWithBackupAndPublicActions() async throws {
@@ -929,12 +1091,13 @@ private final class WalletOperationRecoveryHost {
     private let walletID = "foreground-authentication"
 
     init(deleteStatus: OSStatus = errSecSuccess, walletReadStatus: @escaping @Sendable () -> OSStatus = { errSecSuccess },
+         startsEmpty: Bool = false, addStatus: @escaping @Sendable () -> OSStatus = { errSecSuccess },
          newWalletReadStatus: (@Sendable () -> OSStatus)? = nil) async throws {
         let access = WalletAccessTestFixture(password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
         self.access = access
         try access.unlock()
-        reader.attributes = [reader.walletAttributes(id: walletID)]
-        reader.walletData = [walletID: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
+        reader.attributes = startsEmpty ? [] : [reader.walletAttributes(id: walletID)]
+        reader.walletData = startsEmpty ? [:] : [walletID: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
         let reader = reader
         let inventory = inventory
@@ -956,6 +1119,8 @@ private final class WalletOperationRecoveryHost {
             }
             return reader.copyMatching(query, result)
         }, add: { query, _ in
+            let status = addStatus()
+            guard status == errSecSuccess else { return status }
             let values = query as NSDictionary
             let prefix = "org.lil.wallet.wallet."
             guard let account = values[kSecAttrAccount as String] as? String, account.hasPrefix(prefix),
