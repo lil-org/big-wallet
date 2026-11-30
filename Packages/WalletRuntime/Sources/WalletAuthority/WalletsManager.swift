@@ -891,7 +891,7 @@ actor WalletRepository {
             throw CancellationError()
         } catch {
             revision &+= 1
-            let outcome: WalletStoreValidity.LoadOutcome = error as? WalletsManager.LoadFailure == .corrupt
+            let outcome: WalletStoreValidity.LoadOutcome = foundCorruption || error as? WalletsManager.LoadFailure == .corrupt
                 ? .corrupt(recoveryWallets: []) : .unavailable
             validity.recordLoad(outcome, revision: revision, observedExternalChange: observed)
             throw error

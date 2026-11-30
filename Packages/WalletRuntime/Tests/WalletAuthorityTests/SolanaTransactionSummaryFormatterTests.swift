@@ -219,16 +219,16 @@ final class SolanaTransactionSummaryFormatterTests: XCTestCase {
 
     func testSolanaApprovalTextSanitizerEscapesVisualLineBreaksAndFormatControls() {
         let text = "safe\u{2028}line\u{202e}a\u{200b}bc"
-        let sanitized = SolanaApprovalTextSanitizer.inline(text)
+        let sanitized = ApprovalTextSanitizer.inline(text)
 
         XCTAssertEqual(sanitized, "safe\\nlineabc")
     }
 
     func testSolanaApprovalTextSanitizerOnlyAddsEllipsisWhenTruncated() {
-        XCTAssertEqual(SolanaApprovalTextSanitizer.inline("abcde", maxLength: 5), "abcde")
-        XCTAssertEqual(SolanaApprovalTextSanitizer.inline("abcdef", maxLength: 5), "ab...")
-        XCTAssertEqual(SolanaApprovalTextSanitizer.inline("ab\nc", maxLength: 5), "ab\\nc")
-        XCTAssertEqual(SolanaApprovalTextSanitizer.inline("ab\ncd", maxLength: 5), "ab...")
+        XCTAssertEqual(ApprovalTextSanitizer.inline("abcde", maxLength: 5), "abcde")
+        XCTAssertEqual(ApprovalTextSanitizer.inline("abcdef", maxLength: 5), "ab...")
+        XCTAssertEqual(ApprovalTextSanitizer.inline("ab\nc", maxLength: 5), "ab\\nc")
+        XCTAssertEqual(ApprovalTextSanitizer.inline("ab\ncd", maxLength: 5), "ab...")
     }
 
     func testSolanaSummaryDecodesTaggedAssociatedTokenCreate() {

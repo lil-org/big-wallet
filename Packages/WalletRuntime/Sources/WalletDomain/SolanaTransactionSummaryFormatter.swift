@@ -1,55 +1,5 @@
 import Foundation
 
-public enum SolanaApprovalTextSanitizer {
-    private static let unsafeFormatScalars = CharacterSet(charactersIn: "\u{061c}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}")
-
-    public static func inline(_ text: String, maxLength: Int = 500) -> String {
-        guard maxLength > 0 else { return "" }
-
-        var result = ""
-        result.reserveCapacity(min(text.count, maxLength))
-
-        func truncated(_ value: String) -> String {
-            guard maxLength > 3 else { return String(repeating: ".", count: maxLength) }
-            return String(value.prefix(maxLength - 3)) + "..."
-        }
-
-        func append(_ value: String) -> String? {
-            guard result.count + value.count <= maxLength else {
-                return truncated(result + value)
-            }
-            result += value
-            return nil
-        }
-
-        for scalar in text.unicodeScalars {
-            let replacement: String
-            switch scalar {
-            case "\n":
-                replacement = "\\n"
-            case "\r":
-                replacement = "\\r"
-            case "\t":
-                replacement = "\\t"
-            case _ where CharacterSet.newlines.contains(scalar):
-                replacement = "\\n"
-            case _ where unsafeFormatScalars.contains(scalar):
-                continue
-            case _ where CharacterSet.controlCharacters.contains(scalar):
-                replacement = " "
-            default:
-                replacement = String(scalar)
-            }
-
-            if let truncated = append(replacement) {
-                return truncated
-            }
-        }
-
-        return result
-    }
-}
-
 public enum SolanaTransactionSummaryFormatter {
     public struct Labels: Sendable {
         public let rawTransactionWarning: String
@@ -453,7 +403,7 @@ public enum SolanaTransactionSummaryFormatter {
         let memo = String(data: instruction.data, encoding: .utf8)
         let displayedMemo: String
         if let memo, !memo.isEmpty {
-            displayedMemo = SolanaApprovalTextSanitizer.inline(memo)
+            displayedMemo = ApprovalTextSanitizer.inline(memo)
         } else {
             displayedMemo = shortHex(instruction.data)
         }

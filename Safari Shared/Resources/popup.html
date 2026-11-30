@@ -37,6 +37,11 @@
         <div id="network-row" class="network-row hidden">
             <label data-string="network" class="field-label" for="network-select">Network</label>
             <select id="network-select"></select>
+            <div id="networks-pages" class="account-pages hidden">
+                <button id="networks-previous" data-string="previous" class="button secondary">Previous</button>
+                <span id="networks-page" role="status" aria-live="polite" aria-atomic="true"></span>
+                <button id="networks-next" data-string="next" class="button secondary">Next</button>
+            </div>
         </div>
         <div id="accounts-list" class="accounts-list"></div>
         <div id="accounts-pages" class="account-pages hidden">

@@ -53,9 +53,13 @@ public final class PopupApprovalStatePresenter {
     }
 
     private static let accountsPerPage = 32
+    private static let networksPerPage = 64
     private let iconDataURLs = NSCache<NSString, NSString>()
     private let environment: Environment
     private let messages: AuthorityMessages
+    private var networkCatalog = [EthereumNetwork]()
+    private var customNetworkIDs = Set<Int>()
+    private var networkCatalogRevision = UUID()
 
     init(environment: Environment, messages: AuthorityMessages) {
         self.messages = messages
@@ -116,7 +120,8 @@ public final class PopupApprovalStatePresenter {
         host: String? = nil,
         presentation: PopupAuthorityState.Content,
         transactionMutationAllowed: Bool = false,
-        accountPage: Int = 0
+        accountPage: Int = 0,
+        networkPage: Int = 0
     ) -> PopupApprovalState {
         let content: PopupApprovalState.Content
         switch presentation {
@@ -126,7 +131,8 @@ public final class PopupApprovalStatePresenter {
                 host: host,
                 review: review,
                 transactionMutationAllowed: transactionMutationAllowed,
-                accountPage: accountPage
+                accountPage: accountPage,
+                networkPage: networkPage
             )
         case .authenticating: content = .authenticating
         case .working: content = .working
@@ -151,14 +157,15 @@ public final class PopupApprovalStatePresenter {
         host: String?,
         review: PopupReviewSnapshot,
         transactionMutationAllowed: Bool,
-        accountPage: Int
+        accountPage: Int,
+        networkPage: Int
     ) -> PopupApprovalState {
         let content: PopupReview.Content
         var actions: [PopupApprovalState.Action] = [.approve, .reject]
         switch review.content {
         case .selectAccount(let action, let draft), .switchAccount(let action, let draft):
             content = .accountSelection(selectionReview(action: action, draft: draft,
-                reviewCatalog: review.reviewCatalog, requestedPage: accountPage))
+                reviewCatalog: review.reviewCatalog, requestedPage: accountPage, requestedNetworkPage: networkPage))
         case .approveMessage(let action):
             content = .signMessage(messageReview(action: action))
         case .approveTransaction(let action, let transaction):
@@ -210,7 +217,8 @@ public final class PopupApprovalStatePresenter {
         action: SelectAccountAction,
         draft: PopupReviewSnapshot.Selection,
         reviewCatalog: WalletReviewCatalog?,
-        requestedPage: Int
+        requestedPage: Int,
+        requestedNetworkPage: Int
     ) -> PopupSelectionReview {
         let candidates = (reviewCatalog?.orderedAccounts ?? []).filter {
             action.coinType == nil || $0.account.coin == action.coinType
@@ -237,13 +245,17 @@ public final class PopupApprovalStatePresenter {
                 draft.selectedAccounts.contains { $0.account.coin == .ethereum } ||
                 candidates.contains { $0.account.coin == .ethereum }
         )
+        let networks = canSelectNetwork ? networksList(selected: draft.network, requestedPage: requestedNetworkPage) : nil
         return PopupSelectionReview(
             accounts: accounts,
             accountPage: page,
             accountPageCount: pageCount,
             selectedAccounts: candidates.filter { draft.selectedAccounts.contains($0) }
                 .map(InternalSafariRequest.SelectedAccount.init),
-            networks: canSelectNetwork ? networksList(selected: draft.network) : nil,
+            networks: networks?.options,
+            networkPage: networks?.page ?? 0,
+            networkPageCount: networks?.pageCount ?? 1,
+            networkCatalogRevision: networkCatalogRevision,
             canSelectNetwork: canSelectNetwork,
             allowsEmptySelection: !action.initiallyConnectedProviders.isEmpty,
             emptyMessage: accounts.isEmpty ? action.coinType.map {
@@ -343,24 +355,30 @@ public final class PopupApprovalStatePresenter {
         )
     }
 
-    private func networksList(selected: EthereumNetwork?) -> [PopupNetworkOption] {
+    private func networksList(selected: EthereumNetwork?, requestedPage: Int) -> (options: [PopupNetworkOption], page: Int, pageCount: Int) {
         var seen = Set<Int>()
-        var list = [PopupNetworkOption]()
-        var networks = environment.networks()
-        let customChainIds = Set(environment.customNetworks().map(\.chainId))
+        var networks = environment.networks().filter { seen.insert($0.chainId).inserted }
+        let customChainIds = Set(environment.customNetworks().map(\.chainId)).intersection(seen)
+        if networks != networkCatalog || customChainIds != customNetworkIDs {
+            networkCatalog = networks
+            customNetworkIDs = customChainIds
+            networkCatalogRevision = UUID()
+        }
         if let selected,
            let selectedIndex = networks.firstIndex(where: { $0.chainId == selected.chainId }) {
             networks.insert(networks.remove(at: selectedIndex), at: 0)
         }
-        for network in networks where seen.insert(network.chainId).inserted {
-            list.append(PopupNetworkOption(
+        let pageCount = max(1, (networks.count + Self.networksPerPage - 1) / Self.networksPerPage)
+        let page = min(max(0, requestedPage), pageCount - 1)
+        let options = networks.dropFirst(page * Self.networksPerPage).prefix(Self.networksPerPage).map { network in
+            PopupNetworkOption(
                 chainId: network.chainIdHexString,
-                name: network.name,
+                name: ApprovalTextSanitizer.inline(network.name, maxLength: 256),
                 isCustom: customChainIds.contains(network.chainId),
                 isSelected: network.chainId == selected?.chainId
-            ))
+            )
         }
-        return list
+        return (options, page, pageCount)
     }
 
     private func iconDataURL(for account: WalletAccount) -> String? {

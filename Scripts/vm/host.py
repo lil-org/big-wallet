@@ -1447,7 +1447,10 @@ def stage_approval_arguments(arguments, exchange):
             raise RunnerError('Supply exactly one replay JSON path')
         source = Path(arguments[index + 1]).expanduser()
         contents = bounded_json_bytes(source, 'Replay JSON')
-        json.loads(contents)
+        try:
+            json.loads(contents)
+        except (ValueError, RecursionError) as error:
+            raise RunnerError('Approval replay must contain valid JSON within decoder limits') from error
         destination = private_directory(exchange / 'inputs') / 'approval-replay.json'
         destination.write_bytes(contents)
         arguments[index + 1] = '/Volumes/BigWalletBuild/Exchange/inputs/approval-replay.json'

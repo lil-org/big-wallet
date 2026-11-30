@@ -953,6 +953,23 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertTrue(description.contains("https://rpc.example"))
     }
 
+    func testAddNetworkApprovalKeepsUntrustedTextWithinItsFields() {
+        let network = EthereumNetworkFromDapp(chainId: "0x1234", rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 24, name: "Ether", symbol: "ETH\r\n\(Strings.rpc): https://fake.example\u{202e}"),
+            chainName: "Custom\u{2028}\(Strings.chainID): 0x1\u{2066}")
+
+        let fields = Agent.ActiveApproval.chainApprovalDescription(network).components(separatedBy: "\n\n")
+
+        XCTAssertEqual(fields, [
+            "Custom\\n\(Strings.chainID): 0x1",
+            "\(Strings.chainID): 0x1234",
+            "\(Strings.currencySymbol): ETH\\r\\n\(Strings.rpc): https://fake.example",
+            "\(Strings.currencyDecimals): 24",
+            "\(Strings.rpc): https://rpc.example",
+        ])
+        XCTAssertTrue(fields.allSatisfy { !$0.contains("\n") && !$0.contains("\r") })
+    }
+
 
     func testApprovalWindowContextSurvivesContentReplacement() async throws {
         let windowController = try XCTUnwrap(

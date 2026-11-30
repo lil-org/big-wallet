@@ -119,6 +119,63 @@ final class WalletLoadRecoveryTests: XCTestCase {
         XCTAssertTrue(manager.isStoreReady)
     }
 
+    func testCorruptionBeforeReadFailureHidesCachedAccountsUntilInventoryRecovers() async throws {
+        for corruptReadStatus in [errSecSuccess, errSecDecode] {
+            for unavailableReadStatus in [errSecInteractionNotAllowed, errSecItemNotFound] {
+                let reader = makeReader()
+                let data = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture
+                let ids = ["a-readable", "b-corrupt", "c-unavailable"]
+                reader.attributes = ids.map { reader.walletAttributes(id: $0) }
+                reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, data) })
+                let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+                await assertWalletReload(manager)
+                let original = manager.wallets
+                let token = try manager.repository.validity.token()
+                XCTAssertEqual(original.map(\.id), ids)
+
+                reader.walletData["b-corrupt"] = Data("invalid".utf8)
+                reader.walletReadStatuses = ["b-corrupt": corruptReadStatus, "c-unavailable": unavailableReadStatus]
+                await assertWalletReload(manager, succeeds: false)
+
+                XCTAssertEqual(manager.loadState, .failed(.corrupt))
+                XCTAssertEqual(manager.wallets, original)
+                XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+                XCTAssertTrue(manager.repository.validity.snapshot.recoveryWallets.isEmpty)
+                XCTAssertFalse(manager.offersWalletRecovery)
+                XCTAssertFalse(manager.canExportWallets)
+                XCTAssertFalse(token.isCurrent)
+                XCTAssertNil(manager.reviewCatalog())
+                for wallet in original {
+                    XCTAssertFalse(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet))
+                }
+
+                reader.walletReadStatuses["c-unavailable"] = nil
+                await assertWalletReload(manager, succeeds: false)
+
+                XCTAssertEqual(manager.loadState, .failed(.corrupt))
+                XCTAssertEqual(manager.walletsForDisplay.map(\.id), ["a-readable", "c-unavailable"])
+                XCTAssertTrue(manager.offersWalletRecovery)
+                XCTAssertTrue(manager.canExportWallets)
+                for wallet in original {
+                    XCTAssertEqual(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet),
+                                   wallet.id != "b-corrupt")
+                }
+
+                reader.walletReadStatuses = [:]
+                reader.walletData["b-corrupt"] = data
+                await assertWalletReload(manager)
+
+                XCTAssertEqual(manager.walletsForDisplay.map(\.id), ids)
+                XCTAssertTrue(manager.isStoreReady)
+                XCTAssertNotNil(manager.reviewCatalog())
+                XCTAssertFalse(token.isCurrent)
+                for wallet in original {
+                    XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet))
+                }
+            }
+        }
+    }
+
     func testCorruptionBeforePublicationWithholdsCachedAddressesUntilAFreshSnapshotIsApplied() async throws {
         let reader = makeReader()
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))

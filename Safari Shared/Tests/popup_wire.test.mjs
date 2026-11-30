@@ -162,6 +162,14 @@ test("popup selection pages validate bounds and include off-page selections", ()
         review => { review.accountPage = -1; },
         review => { review.accountPage = review.accountPageCount; },
         review => { review.accountPageCount = 0; },
+        review => { review.networkPage = -1; },
+        review => { review.networkPage = review.networkPageCount; },
+        review => { review.networkPageCount = 0; },
+        review => { delete review.networkCatalogRevision; },
+        review => { review.networkCatalogRevision = "invalid"; },
+        review => { review.networks = Array.from({length: 65}, (_, index) => ({
+            chainId: `0x${(index + 1).toString(16)}`, name: `Network ${index}`, isSelected: false,
+        })); },
         review => { review.selectedAccounts.push({...review.selectedAccounts[0], derivationPath: "another"}); },
         review => { review.accounts = Array.from({length: 33}, (_, index) => ({
             ...fixtures.selectAccount.review.accounts[0], derivationPath: String(index), isSelected: false,

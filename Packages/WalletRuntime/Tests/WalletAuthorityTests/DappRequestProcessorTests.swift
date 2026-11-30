@@ -3799,9 +3799,10 @@ final class DappRequestProcessorTests: XCTestCase {
             let request = try decodeInternalRequest(message)
             XCTAssertEqual(request.id, 42)
             switch request.command {
-            case .popup(.getApprovalState(let identity, let accountPage)):
+            case .popup(.getApprovalState(let identity, let accountPage, let networkPage)):
                 XCTAssertEqual(subject, "getApprovalState")
                 XCTAssertEqual(accountPage, 0)
+                XCTAssertEqual(networkPage, 0)
                 XCTAssertNil(identity.reviewToken)
             case .popup(.retryApproval(let identity)):
                 XCTAssertEqual(subject, "retryApproval")
@@ -3835,13 +3836,33 @@ final class DappRequestProcessorTests: XCTestCase {
         ]
         for page in [0, 1, 16_383] {
             message["payload"] = ["accountPage": page]
-            guard case .popup(.getApprovalState(_, let decodedPage)) = try decodeInternalRequest(message).command else {
+            guard case .popup(.getApprovalState(_, let decodedPage, let networkPage)) = try decodeInternalRequest(message).command else {
                 return XCTFail("Expected account page request")
             }
             XCTAssertEqual(decodedPage, page)
+            XCTAssertEqual(networkPage, 0)
         }
         for page: Any in [-1, 16_384, 0.5, true, "1", NSNull()] {
             message["payload"] = ["accountPage": page]
+            XCTAssertThrowsError(try decodeInternalRequest(message))
+        }
+    }
+
+    func testApprovalReadDecodesBoundedNetworkPages() throws {
+        var message: [String: Any] = [
+            "id": 42, "workflowVersion": ExtensionBridge.workflowVersion, "subject": "getApprovalState",
+            "requestToken": "00000000-0000-0000-0000-000000000001",
+        ]
+        for page in [0, 1, 9_007_199_254_740_990] {
+            message["payload"] = ["accountPage": 3, "networkPage": page]
+            guard case .popup(.getApprovalState(_, let accountPage, let networkPage)) = try decodeInternalRequest(message).command else {
+                return XCTFail("Expected network page request")
+            }
+            XCTAssertEqual(accountPage, 3)
+            XCTAssertEqual(networkPage, page)
+        }
+        for page: Any in [-1, 9_007_199_254_740_991, 0.5, true, "1", NSNull()] {
+            message["payload"] = ["accountPage": 0, "networkPage": page]
             XCTAssertThrowsError(try decodeInternalRequest(message))
         }
     }

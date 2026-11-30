@@ -1083,6 +1083,9 @@ function selectionState(request = pendingRequest(), overrides = {}, envelope = {
             accounts,
             accountPage: 0,
             accountPageCount: 1,
+            networkPage: 0,
+            networkPageCount: 1,
+            networkCatalogRevision: requestToken(201),
             selectedAccounts: accounts.filter(account => account.isSelected).map(selectedIdentity),
             allowsEmptySelection: false,
             canSelectNetwork: false,
@@ -1467,7 +1470,7 @@ test("a late review refresh preserves the current page and selection", async () 
     await flushPopup();
     const {request, state} = harness.controller;
     assert.deepEqual(harness.nativeMessages.map(message => message.payload), [
-        {accountPage: 1},
+        {accountPage: 1, networkPage: 0},
     ]);
     assert.equal(harness.get("button-approve").disabled, false);
     await harness.get("accounts-list").children[0].click();
@@ -2845,6 +2848,9 @@ test("account selection belongs to one controller and old rows cannot change its
             accounts: accounts.map(account => ({...account, isSelected: account.coin === selected})),
             accountPage: 0,
             accountPageCount: 1,
+            networkPage: 0,
+            networkPageCount: 1,
+            networkCatalogRevision: requestToken(201),
             selectedAccounts: accounts.filter(account => account.coin === selected).map(selectedIdentity),
             allowsEmptySelection: false,
             canSelectNetwork: true,
@@ -2905,12 +2911,168 @@ test("account paging preserves off-page selections and replaces only the selecte
     await harness.get("accounts-list").children[2].click();
     await harness.get("accounts-previous").click();
     assert.equal(harness.get("accounts-list").children[1]["aria-pressed"], "true");
-    assert.deepEqual(harness.nativeMessages.map(message => message.payload), [{accountPage: 1}, {accountPage: 0}]);
+    assert.deepEqual(harness.nativeMessages.map(message => message.payload), [
+        {accountPage: 1, networkPage: 0}, {accountPage: 0, networkPage: 0},
+    ]);
     assert.equal(approvalMessages(harness).length, 0);
     await harness.get("button-approve").click();
     assert.deepEqual(approvalMessages(harness)[0].payload, {
         chainId: "0x1", selectedAccounts: [selectedIdentity(solana), selectedIdentity(replacement)],
     });
+});
+
+test("network paging preserves the chosen chain independently of account pages and refreshes", async () => {
+    const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", walletId: "wallet",
+        coin: "ethereum", address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const solana = {...selectionState().review.accounts[0], isSelected: false};
+    const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
+    const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
+    const stateFor = (request, accountPage = 0, networkPage = 0) => selectionState(request, {
+        accounts: accountPage === 0 ? [ethereum] : [solana],
+        accountPage, accountPageCount: 2, selectedAccounts: [selectedIdentity(ethereum)],
+        canSelectNetwork: true, networks: networkPage === 0 ? [main] : [custom],
+        networkPage, networkPageCount: 2,
+    });
+    const harness = await reviewedPopup(stateFor);
+    harness.handlers.native = (message, fallback) => message.subject === "getApprovalState"
+        ? commandReply(stateFor(harness.controller.request,
+            message.payload?.accountPage ?? 0, message.payload?.networkPage ?? 0)) : fallback(message);
+    const select = harness.get("network-select");
+    assert.equal(harness.get("networks-page").textContent, "1 of 2");
+    assert.equal(harness.get("networks-previous").disabled, true);
+    await harness.get("networks-next").click();
+    assert.equal(harness.get("networks-page").textContent, "2 of 2");
+    assert.equal(harness.get("networks-next").disabled, true);
+    assert.deepEqual(select.children.map(option => option.value), ["", main.chainId, custom.chainId]);
+    assert.equal(select.value, main.chainId);
+    select.value = custom.chainId;
+    await select.emit("change");
+    await harness.get("networks-previous").click();
+    assert.equal(select.value, custom.chainId);
+    assert.equal(select.children[1].textContent, "Custom (0xfaf0)");
+    await harness.get("accounts-next").click();
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, custom.chainId);
+    assert.deepEqual(normalized(harness.controller.presentation.accounts), [selectedIdentity(ethereum)]);
+    await harness.get("networks-next").click();
+    await harness.get("accounts-previous").click();
+    assert.equal(harness.controller.state.review.networkPage, 1);
+    assert.equal(select.value, custom.chainId);
+    assert.deepEqual(harness.nativeMessages.map(message => message.payload), [
+        {accountPage: 0, networkPage: 1},
+        {accountPage: 0, networkPage: 0},
+        {accountPage: 1, networkPage: 0},
+        {accountPage: 1, networkPage: 0},
+        {accountPage: 1, networkPage: 1},
+        {accountPage: 0, networkPage: 1},
+    ]);
+    assert.equal(approvalMessages(harness).length, 0);
+    await harness.get("button-approve").click();
+    assert.deepEqual(approvalMessages(harness)[0].payload, {
+        chainId: custom.chainId, selectedAccounts: [selectedIdentity(ethereum)],
+    });
+});
+
+test("a network catalog change clears an off-page chain without changing the page count or review token", async () => {
+    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
+        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
+    const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
+    const other = {chainId: "0x2", name: "Other", isSelected: false};
+    let catalogRevision = 201;
+    const stateFor = (request, networkPage = 0) => selectionState(request, {
+        accounts: [account], canSelectNetwork: true,
+        networks: networkPage === 1 ? [other] : catalogRevision === 201 ? [main, custom] : [main],
+        networkPage, networkPageCount: 2, networkCatalogRevision: requestToken(catalogRevision),
+    });
+    const harness = await reviewedPopup(stateFor);
+    harness.handlers.native = (message, fallback) => message.subject === "getApprovalState"
+        ? commandReply(stateFor(harness.controller.request, message.payload?.networkPage ?? 0)) : fallback(message);
+    const select = harness.get("network-select");
+    select.value = custom.chainId;
+    await select.emit("change");
+    await harness.get("networks-next").click();
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, custom.chainId);
+    assert.equal(harness.get("button-approve").disabled, false);
+
+    catalogRevision = 202;
+    await harness.controller.readState({refresh: true});
+    assert.equal(harness.controller.state.review.reviewToken, requestToken(101));
+    assert.equal(harness.controller.state.review.networkPageCount, 2);
+    assert.equal(select.value, "");
+    assert.deepEqual(select.children.map(option => option.value), ["", other.chainId]);
+    assert.deepEqual(normalized(harness.controller.presentation.accounts), [selectedIdentity(account)]);
+    assert.equal(harness.get("button-approve").disabled, true);
+    await harness.get("button-approve").emit("click");
+    assert.equal(approvalMessages(harness).length, 0);
+
+    await harness.get("networks-previous").click();
+    assert.equal(select.value, "");
+    select.value = main.chainId;
+    await select.emit("change");
+    await harness.get("button-approve").click();
+    assert.equal(approvalMessages(harness)[0].payload.chainId, main.chainId);
+});
+
+test("a changed network review clears an off-page chain choice", async () => {
+    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
+        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
+    const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
+    const stateFor = (request, networkPage, token = 101) => selectionState(request, {
+        accounts: [account], canSelectNetwork: true, networks: networkPage === 0 ? [main] : [custom],
+        networkPage, networkPageCount: 2, reviewToken: requestToken(token),
+    });
+    const harness = await reviewedPopup(request => stateFor(request, 0));
+    const {request} = harness.controller;
+    harness.setState(request, stateFor(request, 1));
+    await harness.get("networks-next").click();
+    assert.equal(harness.get("network-select").value, main.chainId);
+    harness.setState(request, stateFor(request, 1, 102));
+    await harness.controller.readState({refresh: true});
+    const select = harness.get("network-select");
+    assert.equal(select.value, "");
+    assert.deepEqual(select.children.map(option => option.value), ["", custom.chainId]);
+    await harness.get("accounts-list").children[0].click();
+    assert.equal(harness.get("button-approve").disabled, true);
+    select.value = custom.chainId;
+    await select.emit("change");
+    assert.equal(harness.get("button-approve").disabled, false);
+    await harness.get("button-approve").click();
+    assert.equal(approvalMessages(harness)[0].payload.chainId, custom.chainId);
+    assert.equal(approvalMessages(harness)[0].reviewToken, requestToken(102));
+});
+
+test("network paging blocks duplicate actions and ignores replies for a replaced request", async () => {
+    const harness = await reviewedPopup(request => selectionState(request, {
+        canSelectNetwork: true, networks: [{chainId: "0x1", name: "Ethereum", isSelected: true}],
+        networkPageCount: 2,
+    }));
+    const original = harness.controller.request;
+    const gate = deferred();
+    harness.handlers.native = (message, fallback) => message.subject === "getApprovalState" && message.requestToken === original.requestToken
+        ? gate.promise : fallback(message);
+    const navigation = harness.get("networks-next").click();
+    await flushPopup();
+    assert.equal(harness.get("networks-next").disabled, true);
+    assert.equal(harness.get("accounts-next").disabled, true);
+    assert.equal(harness.get("button-approve").disabled, true);
+    await harness.get("networks-next").emit("click");
+    await harness.get("button-approve").emit("click");
+    assert.equal(harness.nativeMessages.length, 1);
+    const replacement = pendingRequest(original.id, 2);
+    harness.setState(replacement, messageState(replacement));
+    await harness.show([replacement]);
+    const current = harness.controller;
+    gate.resolve(commandReply(selectionState(original, {
+        canSelectNetwork: true, networks: [{chainId: "0x2", name: "Other", isSelected: false}],
+        networkPage: 1, networkPageCount: 2,
+    })));
+    await navigation;
+    assert.equal(harness.controller, current);
+    assert.equal(harness.get("request-title").textContent, "Sign message");
+    assert.equal(harness.get("section-accounts").classList.contains("hidden"), true);
 });
 
 test("an off-page default is visible and removable before connecting", async () => {

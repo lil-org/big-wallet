@@ -88,6 +88,7 @@ final class PopupStringsTests: XCTestCase {
                 .init(chainId: "0x" + String(index + 1, radix: 16), name: name(index),
                       isCustom: true, isSelected: index == count - 1)
             },
+            networkCatalogRevision: UUID(uuidString: "00000000-0000-4000-8000-000000000093")!,
             canSelectNetwork: true,
             allowsEmptySelection: false,
             emptyMessage: nil,
@@ -197,6 +198,12 @@ final class PopupStringsTests: XCTestCase {
         XCTAssertFalse(supportedLocales.isEmpty)
 
         for key in [
+            "Chain ID",
+            "Currency symbol",
+            "Currency decimal places",
+            "%@ base units",
+            "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost.",
+            "Reload website",
             "Contract creation",
             "Next",
             "Previous",
@@ -372,18 +379,18 @@ final class PopupStringsTests: XCTestCase {
         }
     }
 
-    func testAccountPageAndMoreThan256NetworkChoicesRemainExactWhenTheyFit() throws {
+    func testAccountAndNetworkPagesRemainExactWhenTheyFit() throws {
         let bounded = try boundedResponse(
-            selectionResponse(count: 32, name: { "Choice \($0)" }, networkCount: 300),
+            selectionResponse(count: 32, name: { "Choice \($0)" }, networkCount: 64),
             for: approvalStateRequest()
         )
         let review = try XCTUnwrap(bounded["review"] as? [String: Any])
         let accounts = try XCTUnwrap(review["accounts"] as? [[String: Any]])
         let networks = try XCTUnwrap(review["networks"] as? [[String: Any]])
         XCTAssertEqual(accounts.count, 32)
-        XCTAssertEqual(networks.count, 300)
+        XCTAssertEqual(networks.count, 64)
         XCTAssertEqual(accounts.last?["name"] as? String, "Choice 31")
-        XCTAssertEqual(networks.last?["name"] as? String, "Choice 299")
+        XCTAssertEqual(networks.last?["name"] as? String, "Choice 63")
     }
 
     func testControlHeavySelectionBecomesAtomicFallbackWithoutShorteningLabels() throws {
@@ -702,10 +709,12 @@ final class PopupStringsTests: XCTestCase {
                     derivation: .custom, derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: ""
                 )))],
                 networks: [.init(chainId: "0x1", name: "Ethereum", isCustom: false, isSelected: true)],
+                networkCatalogRevision: UUID(uuidString: "00000000-0000-4000-8000-000000000093")!,
                 canSelectNetwork: true, allowsEmptySelection: false, emptyMessage: nil, primaryTitle: "Connect"
             )), title: "Connect Wallet"),
             "switchAccount": reviewResponse(.accountSelection(.init(
-                accounts: [], networks: nil, canSelectNetwork: false,
+                accounts: [], networks: nil,
+                networkCatalogRevision: UUID(uuidString: "00000000-0000-4000-8000-000000000093")!, canSelectNetwork: false,
                 allowsEmptySelection: true, emptyMessage: "No accounts", primaryTitle: nil
             )), title: "Switch Account"),
             "signMessage": reviewResponse(.signMessage(.init(

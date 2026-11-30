@@ -181,6 +181,23 @@ class RunSnapshotBindingTests(unittest.TestCase):
         self.clone_vm.assert_not_called()
         self.monitor_vm.assert_not_called()
 
+    def test_invalid_approval_replay_reports_failure_and_releases_preparing_record(self):
+        replay = self.root / 'approval-replay.json'
+        self.args.approval_arg = ['--replay', str(replay)]
+        for contents in ('{"steps":', '{"steps":' + '[' * 2000 + '0' + ']' * 2000 + '}'):
+            with self.subTest(contents=contents[:40]):
+                replay.write_text(contents)
+                self.assertEqual(host.run_tests(self.args, self.state, self.environment), 1)
+                self.assertFalse((self.state / 'active.json').exists())
+        reports = list((self.state / 'results').glob('*/artifacts/result.json'))
+        self.assertEqual(len(reports), 2)
+        for path in reports:
+            report = host.read_json(path)
+            self.assertEqual(report['reason'], 'host_preparation_failed')
+            self.assertIn('Approval replay must contain valid JSON', report['hostTermination']['error'])
+        self.clone_vm.assert_not_called()
+        self.monitor_vm.assert_not_called()
+
     def test_harness_edits_reuse_the_baseline_and_are_captured_without_provisioning(self):
         baseline = host.read_json(self.state / 'baseline.json')
         snapshot = host.snapshot_source

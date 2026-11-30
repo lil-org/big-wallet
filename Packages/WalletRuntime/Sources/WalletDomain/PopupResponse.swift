@@ -311,6 +311,9 @@ public struct PopupSelectionReview: Encodable, Sendable {
     public let accountPageCount: Int
     public let selectedAccounts: [InternalSafariRequest.SelectedAccount]
     public let networks: [PopupNetworkOption]?
+    public let networkPage: Int
+    public let networkPageCount: Int
+    public let networkCatalogRevision: String
     public let canSelectNetwork: Bool
     public let allowsEmptySelection: Bool
     public let emptyMessage: String?
@@ -322,12 +325,17 @@ public struct PopupSelectionReview: Encodable, Sendable {
 
     public init(accounts: [PopupSelectableAccount], accountPage: Int = 0, accountPageCount: Int = 1,
                 selectedAccounts: [InternalSafariRequest.SelectedAccount] = [], networks: [PopupNetworkOption]?,
+                networkPage: Int = 0, networkPageCount: Int = 1,
+                networkCatalogRevision: UUID,
                 canSelectNetwork: Bool, allowsEmptySelection: Bool, emptyMessage: String?, primaryTitle: String?) {
         self.accounts = accounts
         self.accountPage = accountPage
         self.accountPageCount = accountPageCount
         self.selectedAccounts = selectedAccounts
         self.networks = networks
+        self.networkPage = networkPage
+        self.networkPageCount = networkPageCount
+        self.networkCatalogRevision = networkCatalogRevision.uuidString.lowercased()
         self.canSelectNetwork = canSelectNetwork
         self.allowsEmptySelection = allowsEmptySelection
         self.emptyMessage = emptyMessage

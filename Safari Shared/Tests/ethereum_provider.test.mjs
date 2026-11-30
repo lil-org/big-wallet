@@ -3925,6 +3925,34 @@ test("Solana checks the supplied message for raw transactions", async () => {
     assert.equal(harness.requests.length, 2);
 });
 
+test("Solana broadcasts DataView transaction ranges without reading shadowed properties", async () => {
+    const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
+    const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
+    const base58 = moduleHarness(base58Source).exports;
+    for (const kind of ["legacy", "v0"]) {
+        const {transaction} = sdkTransactionFixture(kind, wallet, cosigner);
+        const wire = transaction.serialize({requireAllSignatures: false, verifySignatures: false});
+        const backing = new Uint8Array(4096).fill(255);
+        backing.set(wire, 11);
+        const view = new DataView(backing.buffer, 11, wire.length);
+        for (const property of ["buffer", "byteOffset", "byteLength"]) {
+            Object.defineProperty(view, property, {
+                get() { throw new Error("Shadowed DataView property accessed"); },
+            });
+        }
+        const harness = connectedSolanaHarness(wallet.publicKey.toBase58());
+        const pending = harness.provider.signAndSendTransaction(view);
+        const request = harness.requests[0];
+        assert.deepEqual(normalized(request.body.object.params), {transaction: base58.encode(wire)});
+        backing.fill(0);
+        assert.equal(request.body.object.params.transaction, base58.encode(wire));
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature,
+        });
+        assert.equal((await pending).signature, validSignature);
+    }
+});
+
 test("Solana rejects failed SDK serialization without retrying or falling back to a message", async () => {
     const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
     const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
@@ -4001,7 +4029,7 @@ test("Solana rejects empty transaction bytes before checking authorization", asy
     applySolanaConfiguration(harness);
     const empty = new Uint8Array(0);
     const error = {code: 4200, message: "Big Wallet could not normalize this Solana transaction request"};
-    for (const transaction of ["", empty, {serialize: () => empty}, {serializeMessage: () => empty}]) {
+    for (const transaction of ["", empty, new DataView(empty.buffer), {serialize: () => empty}, {serializeMessage: () => empty}]) {
         await assert.rejects(harness.provider.signAndSendTransaction(transaction), error);
     }
     await assert.rejects(harness.provider.request({method: "signAndSendTransaction", params: {message: empty}}), error);
@@ -4024,6 +4052,7 @@ test("Solana enforces wire size limits for encoded, serialized and Wallet Standa
         harness.provider.signAndSendTransaction("2".repeat(1684)),
         harness.provider.signAndSendTransaction("1".repeat(1233)),
         harness.provider.signAndSendTransaction(oversized),
+        harness.provider.signAndSendTransaction(new DataView(oversized.buffer)),
         harness.provider.signTransaction({serializeMessage: () => oversized}),
         harness.provider.request({method: "signAllTransactions", params: {messages: [oversized]}}),
         harness.provider.standardSignTransaction(input),
@@ -4032,13 +4061,15 @@ test("Solana enforces wire size limits for encoded, serialized and Wallet Standa
     await Promise.all(operations.map(pending => assert.rejects(pending, {code: 4200})));
     assert.equal(harness.requests.length, 0);
     const boundary = "1".repeat(1232);
-    const pending = harness.provider.signAndSendTransaction(boundary);
-    const request = harness.requests[0];
-    assert.equal(request.body.object.params.transaction, boundary);
-    harness.applyDecodedEnvelope(harness.provider, {
-        id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature,
-    });
-    assert.equal((await pending).signature, validSignature);
+    for (const input of [boundary, new DataView(new ArrayBuffer(1248), 8, 1232)]) {
+        const pending = harness.provider.signAndSendTransaction(input);
+        const request = harness.requests.at(-1);
+        assert.equal(request.body.object.params.transaction, boundary);
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature,
+        });
+        assert.equal((await pending).signature, validSignature);
+    }
 });
 
 test("Solana includes signatures in the packet limit for signing and broadcasting", async () => {
@@ -7201,6 +7232,39 @@ test("reinjection ignores a forged exact public facade alias", async () => {
     assert.equal(anchor.configurable, false);
     assert.equal(anchor.enumerable, false);
     assert.equal(anchor.writable, false);
+});
+
+test("Solana disconnect queued during reinjection cannot revoke a replacement account", async () => {
+    const harness = inpageHarness();
+    dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 4});
+    let pending;
+    harness.window.addEventListener("solana#initialized", () => {
+        pending = harness.window.solana.disconnect();
+    });
+    harness.evaluate();
+    const rejected = assert.rejects(pending, {code: 4100});
+    assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+    dispatchConfigurations(harness, {publicKey: secondSolanaKey, solanaRevision: 0});
+    await rejected;
+    assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+    assert.equal(harness.window.solana.publicKey.toString(), secondSolanaKey);
+});
+
+test("Solana disconnect queued during reinjection can revoke the unchanged account", async () => {
+    const harness = inpageHarness();
+    dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 4});
+    harness.evaluate();
+    const pending = harness.window.solana.disconnect();
+    assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+    dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 0});
+    const [request] = pageMessages(harness, "disconnect", "solana");
+    assert.equal(request.observedRevision, 0);
+    dispatchConfigurations(harness, {solanaRevision: 1});
+    dispatchProviderResponse(harness, {
+        id: request.message.id, provider: "solana", name: "revokePermissions", result: null,
+    });
+    assert.equal(await pending, true);
+    assert.equal(harness.window.solana.publicKey, null);
 });
 
 test("exact reinjection preserves facades and rejects all old generation work", async () => {

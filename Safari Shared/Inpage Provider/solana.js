@@ -62,6 +62,9 @@ const arrayBufferByteLengthNormally = getOwnPropertyDescriptorNormally(
     ArrayBuffer.prototype,
     "byteLength"
 ).get;
+const dataViewBufferNormally = getOwnPropertyDescriptorNormally(DataView.prototype, "buffer").get;
+const dataViewByteOffsetNormally = getOwnPropertyDescriptorNormally(DataView.prototype, "byteOffset").get;
+const dataViewByteLengthNormally = getOwnPropertyDescriptorNormally(DataView.prototype, "byteLength").get;
 const isArrayBufferViewNormally = ArrayBuffer.isView;
 const providerStates = new WeakMap;
 
@@ -95,8 +98,15 @@ function byteView(value) {
         if (isArrayBuffer(value)) {
             return new Uint8Array(value);
         }
-        if (!isArrayBufferViewNormally(value) ||
-            value.BYTES_PER_ELEMENT !== 1 ||
+        if (!isArrayBufferViewNormally(value)) { return null; }
+        try {
+            return new Uint8Array(
+                applyFunction(dataViewBufferNormally, value, []),
+                applyFunction(dataViewByteOffsetNormally, value, []),
+                applyFunction(dataViewByteLengthNormally, value, [])
+            );
+        } catch {}
+        if (value.BYTES_PER_ELEMENT !== 1 ||
             typeof value.length !== "number") {
             return null;
         }
@@ -803,6 +813,13 @@ function dispatchOperation(provider, record) {
 }
 
 function dispatchDisconnect(state, record) {
+    const previousAuthorization = record.metadata.authorization;
+    if (previousAuthorization && (
+        previousAuthorization.publicKey !== null && previousAuthorization.publicKey !== state.publicKeyString ||
+        previousAuthorization.revision !== null && previousAuthorization.revision !== state.nativeRevision
+    )) {
+        return state.runtime.reject(record, new ProviderRpcError(4100, providerNotReadyMessage));
+    }
     record.metadata.authorization = authorizationSnapshot(state);
     let posted = false;
     try {

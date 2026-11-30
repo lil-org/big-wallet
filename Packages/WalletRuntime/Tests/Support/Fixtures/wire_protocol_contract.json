@@ -4015,7 +4015,10 @@
               "coin": "ethereum",
               "derivationPath": "m/44'/60'/0'/0/0"
             }
-          ]
+          ],
+          "networkPage": 0,
+          "networkPageCount": 1,
+          "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
         }
       }
     }
@@ -4069,7 +4072,10 @@
               "coin": "ethereum",
               "derivationPath": "m/44'/60'/0'/0/0"
             }
-          ]
+          ],
+          "networkPage": 0,
+          "networkPageCount": 1,
+          "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
         }
       }
     }
@@ -4121,7 +4127,10 @@
             "coin": "ethereum",
             "derivationPath": "m/44'/60'/0'/0/0"
           }
-        ]
+        ],
+        "networkPage": 0,
+        "networkPageCount": 1,
+        "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
       }
     }
   },
@@ -4164,7 +4173,10 @@
           "coin": "ethereum",
           "derivationPath": "m/44'/60'/0'/0/0"
         }
-      ]
+      ],
+      "networkPage": 0,
+      "networkPageCount": 1,
+      "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
     }
   },
   {
@@ -4216,7 +4228,10 @@
           "emptyMessage": "No accounts",
           "accountPage": 0,
           "accountPageCount": 1,
-          "selectedAccounts": []
+          "selectedAccounts": [],
+          "networkPage": 0,
+          "networkPageCount": 1,
+          "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
         }
       }
     }
@@ -4245,7 +4260,10 @@
           "emptyMessage": "No accounts",
           "accountPage": 0,
           "accountPageCount": 1,
-          "selectedAccounts": []
+          "selectedAccounts": [],
+          "networkPage": 0,
+          "networkPageCount": 1,
+          "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
         }
       }
     }
@@ -4272,7 +4290,10 @@
         "emptyMessage": "No accounts",
         "accountPage": 0,
         "accountPageCount": 1,
-        "selectedAccounts": []
+        "selectedAccounts": [],
+        "networkPage": 0,
+        "networkPageCount": 1,
+        "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
       }
     }
   },
@@ -4290,7 +4311,10 @@
       "emptyMessage": "No accounts",
       "accountPage": 0,
       "accountPageCount": 1,
-      "selectedAccounts": []
+      "selectedAccounts": [],
+      "networkPage": 0,
+      "networkPageCount": 1,
+      "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
     }
   },
   {

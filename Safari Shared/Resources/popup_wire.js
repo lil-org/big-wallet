@@ -28,6 +28,7 @@
 
     function validSelection(review) {
         return review.accountPage < review.accountPageCount &&
+            review.networkPage < review.networkPageCount &&
             hasUniqueValues(review.selectedAccounts, account => account.coin) &&
             hasUniqueValues(review.accounts, accountIdentityKey) &&
             hasUniqueValues(review.accounts.filter(account => account.isSelected), account => account.coin) &&

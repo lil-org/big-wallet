@@ -383,6 +383,7 @@ class PopupRequestController {
         this.presentation = {
             accounts: null, accountReviewToken: null,
             chainId: null, hasDisplayedNetwork: false, networksKey: null, cluster: null,
+            selectedNetwork: null, selectedNetworkPage: null, networkCatalogRevision: null,
             lastStateJSON: null,
         };
         this.nativeState = null;
@@ -424,8 +425,10 @@ class PopupRequestController {
 
     async sendCommand({subject, payload, reviewToken}) {
         if (!this.isActive) { return null; }
-        if (subject === "getApprovalState" && payload === undefined && this.state?.review?.accountPage > 0) {
-            payload = {accountPage: this.state.review.accountPage};
+        const review = this.state?.review;
+        if (subject === "getApprovalState" && payload === undefined &&
+            (review?.accountPage > 0 || review?.networkPage > 0)) {
+            payload = {accountPage: review.accountPage, networkPage: review.networkPage};
         }
         try {
             const response = await settleNativeMessage(Promise.resolve(nativeMessage(
@@ -622,6 +625,8 @@ class PopupRequestController {
         const pagingDisabled = busy || this.interaction.kind !== "viewing" || selection?.kind !== "accountSelection";
         document.getElementById("accounts-previous").disabled = pagingDisabled || selection.accountPage === 0;
         document.getElementById("accounts-next").disabled = pagingDisabled || selection.accountPage + 1 >= selection.accountPageCount;
+        document.getElementById("networks-previous").disabled = pagingDisabled || selection.networkPage === 0;
+        document.getElementById("networks-next").disabled = pagingDisabled || selection.networkPage + 1 >= selection.networkPageCount;
         for (const id of ["accounts-list", "clusters"]) {
             for (const row of document.getElementById(id).children) { row.disabled = busy; }
         }
@@ -691,39 +696,7 @@ class PopupRequestController {
     renderAccountSelection(state) {
         const review = state.review;
         this.reconcileAccountSelection(state);
-
-        if (review.canSelectNetwork && review.networks) {
-            show("network-row");
-            const select = document.getElementById("network-select");
-            const networksKey = JSON.stringify(review.networks.map(network => [
-                network.chainId,
-                network.name,
-                network.isCustom === true,
-            ]));
-            if (networksKey !== this.presentation.networksKey) {
-                this.presentation.networksKey = networksKey;
-                select.innerHTML = "";
-                const placeholder = document.createElement("option");
-                placeholder.value = "";
-                placeholder.textContent = localized("selectNetwork", "Select Network");
-                placeholder.disabled = true;
-                placeholder.hidden = true;
-                select.appendChild(placeholder);
-                for (const network of review.networks) {
-                    const option = document.createElement("option");
-                    option.value = network.chainId;
-                    // A dapp picks the name of a chain it adds, so the chain id is what tells a
-                    // dapp-added network apart from a bundled one wearing the same name.
-                    option.textContent = network.isCustom === true
-                        ? network.name + " (" + network.chainId + ")"
-                        : network.name;
-                    select.appendChild(option);
-                }
-            }
-            select.value = this.presentation.chainId ?? "";
-        } else {
-            hide("network-row");
-        }
+        this.renderNetworkSelection(review);
 
         const hint = this.presentation.accounts === null
             ? localized("reviewChanged", "Review changed. Check the values and apply again.")
@@ -747,32 +720,97 @@ class PopupRequestController {
             String(review.accountPage + 1), String(review.accountPageCount)));
     }
 
+    renderNetworkSelection(review) {
+        if (review.canSelectNetwork && review.networks) {
+            show("network-row");
+            const select = document.getElementById("network-select");
+            const selected = this.presentation.selectedNetwork;
+            const networks = selected && !review.networks.some(network => network.chainId === selected.chainId)
+                ? [selected, ...review.networks] : review.networks;
+            const networksKey = JSON.stringify(networks.map(network => [
+                network.chainId,
+                network.name,
+                network.isCustom === true,
+            ]));
+            if (networksKey !== this.presentation.networksKey) {
+                this.presentation.networksKey = networksKey;
+                select.innerHTML = "";
+                const placeholder = document.createElement("option");
+                placeholder.value = "";
+                placeholder.textContent = localized("selectNetwork", "Select Network");
+                placeholder.disabled = true;
+                placeholder.hidden = true;
+                select.appendChild(placeholder);
+                for (const network of networks) {
+                    const option = document.createElement("option");
+                    option.value = network.chainId;
+                    // A dapp picks the name of a chain it adds, so the chain id is what tells a
+                    // dapp-added network apart from a bundled one wearing the same name.
+                    option.textContent = network.isCustom === true
+                        ? network.name + " (" + network.chainId + ")"
+                        : network.name;
+                    select.appendChild(option);
+                }
+            }
+            select.value = this.presentation.chainId ?? "";
+            setHidden("networks-pages", review.networkPageCount <= 1);
+            setText("networks-page", formatted(localized("queuePosition", "%1$@ of %2$@"),
+                String(review.networkPage + 1), String(review.networkPageCount)));
+        } else {
+            hide("network-row");
+        }
+    }
+
     async changeAccountPage(offset) {
         const review = this.state?.review;
         if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || review?.kind !== "accountSelection") { return; }
         const accountPage = review.accountPage + offset;
         if (accountPage < 0 || accountPage >= review.accountPageCount) { return; }
         const operation = this.beginCommand("accountPage");
-        const outcome = await this.sendCommand({subject: "getApprovalState", payload: {accountPage}});
+        const outcome = await this.sendCommand({subject: "getApprovalState", payload: {accountPage, networkPage: review.networkPage}});
+        this.completeCommand(operation, outcome);
+    }
+
+    async changeNetworkPage(offset) {
+        const review = this.state?.review;
+        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || review?.kind !== "accountSelection" ||
+            !review.canSelectNetwork) { return; }
+        const networkPage = review.networkPage + offset;
+        if (networkPage < 0 || networkPage >= review.networkPageCount) { return; }
+        const operation = this.beginCommand("networkPage");
+        const outcome = await this.sendCommand({subject: "getApprovalState", payload: {accountPage: review.accountPage, networkPage}});
         this.completeCommand(operation, outcome);
     }
 
     reconcileAccountSelection(state) {
         const review = state.review;
-        if (this.presentation.accountReviewToken !== review.reviewToken) {
+        const reviewChanged = this.presentation.accountReviewToken !== review.reviewToken;
+        const networksChanged = this.presentation.networkCatalogRevision !== review.networkCatalogRevision;
+        if (reviewChanged) {
             this.presentation.accounts = this.presentation.accountReviewToken === null
                 ? review.selectedAccounts.map(accountIdentity) : null;
             this.presentation.accountReviewToken = review.reviewToken;
         }
 
         const networks = review.canSelectNetwork ? review.networks ?? [] : [];
+        const selected = networks.find(network => network.chainId === this.presentation.chainId);
         if (!this.presentation.hasDisplayedNetwork && networks.length > 0) {
             const suggestion = networks.find(network => network.isSelected) ?? networks[0];
             this.presentation.chainId = suggestion.chainId;
+            this.presentation.selectedNetwork = suggestion;
+            this.presentation.selectedNetworkPage = review.networkPage;
             this.presentation.hasDisplayedNetwork = true;
-        } else if (!networks.some(network => network.chainId === this.presentation.chainId)) {
+        } else if (selected) {
+            this.presentation.selectedNetwork = selected;
+            this.presentation.selectedNetworkPage = review.networkPage;
+        } else if (reviewChanged || networksChanged || !review.canSelectNetwork ||
+            review.networkPage === this.presentation.selectedNetworkPage ||
+            review.networkPageCount <= this.presentation.selectedNetworkPage) {
             this.presentation.chainId = null;
+            this.presentation.selectedNetwork = null;
+            this.presentation.selectedNetworkPage = null;
         }
+        this.presentation.networkCatalogRevision = review.networkCatalogRevision;
     }
 
     renderCheckedList(containerId, items, rowClass, fillRow, isSelected, select, itemKey) {
@@ -1549,6 +1587,8 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("button-reject").addEventListener("click", () => popupQueue.currentRequest?.rejectCurrent());
     document.getElementById("accounts-previous").addEventListener("click", () => popupQueue.currentRequest?.changeAccountPage(-1));
     document.getElementById("accounts-next").addEventListener("click", () => popupQueue.currentRequest?.changeAccountPage(1));
+    document.getElementById("networks-previous").addEventListener("click", () => popupQueue.currentRequest?.changeNetworkPage(-1));
+    document.getElementById("networks-next").addEventListener("click", () => popupQueue.currentRequest?.changeNetworkPage(1));
     document.getElementById("idle-switch-account").addEventListener("click", () => popupQueue.switchAccountFromIdle());
     document.getElementById("idle-check-status").addEventListener("click", () => popupQueue.refreshIdleStatus());
     document.getElementById("editor-apply").addEventListener("click", () => popupQueue.currentRequest?.applyEdits());
@@ -1556,9 +1596,13 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("network-select").addEventListener("change", () => {
         const controller = popupQueue.currentRequest;
         const chainId = document.getElementById("network-select").value;
+        const network = controller?.state?.review?.networks?.find(network => network.chainId === chainId);
         if (controller?.isActive && !controller.isSubmitting && controller.interaction.kind === "viewing" &&
-            controller.state?.review?.networks?.some(network => network.chainId === chainId)) {
+            network) {
             controller.presentation.chainId = chainId;
+            controller.presentation.selectedNetwork = network;
+            controller.presentation.selectedNetworkPage = controller.state.review.networkPage;
+            controller.renderNetworkSelection(controller.state.review);
             controller.updateApproveEnabled(controller.state);
         }
     });
