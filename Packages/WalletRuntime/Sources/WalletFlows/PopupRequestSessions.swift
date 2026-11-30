@@ -25,17 +25,25 @@ public final class PopupRequestSessions {
         let response = await authority.dispatch(request: request, profileIdentifier: profileIdentifier)
         let accountPage: Int
         let networkPage: Int
-        if case .popup(.getApprovalState(_, let accounts, let networks)) = request.command {
+        let messagePage: Int
+        let messageReviewToken: UUID?
+        if case .popup(.getApprovalState(let identity, let accounts, let networks, let message)) = request.command {
             accountPage = accounts
             networkPage = networks
+            messagePage = message
+            messageReviewToken = identity.reviewToken
         } else {
             accountPage = 0
             networkPage = 0
+            messagePage = 0
+            messageReviewToken = nil
         }
-        return render(response, accountPage: accountPage, networkPage: networkPage)
+        return render(response, accountPage: accountPage, networkPage: networkPage,
+            messagePage: messagePage, messageReviewToken: messageReviewToken)
     }
 
-    private func render(_ response: PopupAuthorityResponse, accountPage: Int, networkPage: Int) -> PopupResponse {
+    private func render(_ response: PopupAuthorityResponse, accountPage: Int, networkPage: Int,
+                        messagePage: Int, messageReviewToken: UUID?) -> PopupResponse {
         switch response {
         case .queue(let pending, let completed):
             return .queue(presenter.pendingResponse(requests: pending.map(presenter.pendingRequest),
@@ -44,7 +52,8 @@ public final class PopupRequestSessions {
         case .command(let status, let state):
             let presentation = state.map {
                 presenter.state(id: $0.id, host: $0.host, presentation: $0.content,
-                    transactionMutationAllowed: $0.transactionMutationAllowed, accountPage: accountPage, networkPage: networkPage)
+                    transactionMutationAllowed: $0.transactionMutationAllowed, accountPage: accountPage,
+                    networkPage: networkPage, messagePage: messagePage, messageReviewToken: messageReviewToken)
             }
             return .command(.init(status: status, approvalState: presentation))
         }

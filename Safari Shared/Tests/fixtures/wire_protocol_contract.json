@@ -4340,7 +4340,9 @@
             "croppedAddress": "0x1111…1111",
             "icon": "data:image/png;base64,AA=="
           },
-          "meta": "Hello"
+          "meta": "Hello",
+          "messagePage": 0,
+          "messagePageCount": 1
         }
       }
     }
@@ -4368,7 +4370,9 @@
             "croppedAddress": "0x1111…1111",
             "icon": "data:image/png;base64,AA=="
           },
-          "meta": "Hello"
+          "meta": "Hello",
+          "messagePage": 0,
+          "messagePageCount": 1
         }
       }
     }
@@ -4394,7 +4398,9 @@
           "croppedAddress": "0x1111…1111",
           "icon": "data:image/png;base64,AA=="
         },
-        "meta": "Hello"
+        "meta": "Hello",
+        "messagePage": 0,
+        "messagePageCount": 1
       }
     }
   },
@@ -4411,7 +4417,9 @@
         "croppedAddress": "0x1111…1111",
         "icon": "data:image/png;base64,AA=="
       },
-      "meta": "Hello"
+      "meta": "Hello",
+      "messagePage": 0,
+      "messagePageCount": 1
     }
   },
   {
@@ -4464,7 +4472,9 @@
               "isSelected": false
             }
           ],
-          "requiresClusterSelection": true
+          "requiresClusterSelection": true,
+          "messagePage": 0,
+          "messagePageCount": 1
         }
       }
     }
@@ -4509,7 +4519,9 @@
               "isSelected": false
             }
           ],
-          "requiresClusterSelection": true
+          "requiresClusterSelection": true,
+          "messagePage": 0,
+          "messagePageCount": 1
         }
       }
     }
@@ -4552,7 +4564,9 @@
             "isSelected": false
           }
         ],
-        "requiresClusterSelection": true
+        "requiresClusterSelection": true,
+        "messagePage": 0,
+        "messagePageCount": 1
       }
     }
   },
@@ -4586,7 +4600,9 @@
           "isSelected": false
         }
       ],
-      "requiresClusterSelection": true
+      "requiresClusterSelection": true,
+      "messagePage": 0,
+      "messagePageCount": 1
     }
   },
   {
@@ -8617,5 +8633,103 @@
       "dispatched": false
     },
     "valid": false
+  },
+  {
+    "name": "popup message page read",
+    "type": "NativeCommand",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "workflowVersion": 4,
+      "subject": "getApprovalState",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "reviewToken": "00000000-0000-4000-8000-000000000092",
+      "payload": {
+        "accountPage": 0,
+        "messagePage": 2
+      }
+    }
+  },
+  {
+    "name": "popup message page read negative",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 4,
+      "subject": "getApprovalState",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "reviewToken": "00000000-0000-4000-8000-000000000092",
+      "payload": {
+        "accountPage": 0,
+        "messagePage": -1
+      }
+    }
+  },
+  {
+    "name": "popup message page read fractional",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 4,
+      "subject": "getApprovalState",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "reviewToken": "00000000-0000-4000-8000-000000000092",
+      "payload": {
+        "accountPage": 0,
+        "messagePage": 0.5
+      }
+    }
+  },
+  {
+    "name": "popup message page read boolean",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 4,
+      "subject": "getApprovalState",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "reviewToken": "00000000-0000-4000-8000-000000000092",
+      "payload": {
+        "accountPage": 0,
+        "messagePage": true
+      }
+    }
+  },
+  {
+    "name": "popup message page read overflow",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 4,
+      "subject": "getApprovalState",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "reviewToken": "00000000-0000-4000-8000-000000000092",
+      "payload": {
+        "accountPage": 0,
+        "messagePage": 9007199254740991
+      }
+    }
+  },
+  {
+    "name": "popup paged message review",
+    "type": "PopupReview",
+    "valid": true,
+    "value": {
+      "kind": "signMessage",
+      "reviewToken": "00000000-0000-4000-8000-000000000092",
+      "title": "Sign Message",
+      "account": {
+        "name": "Primary",
+        "croppedAddress": "0x1111…1111",
+        "icon": "data:image/png;base64,AA=="
+      },
+      "meta": "Final page of the same review",
+      "messagePage": 2,
+      "messagePageCount": 3
+    }
   }
 ]

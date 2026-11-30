@@ -54,6 +54,22 @@ test("popup decoding requires matching identity and complete transaction fields"
     assert.equal(wire.decodeApprovalState({...fixtures.working, review: fixtures.signMessage.review}, 91), null);
 });
 
+test("message review pages require complete and consistent bounds", () => {
+    for (const field of ["messagePage", "messagePageCount"]) {
+        const source = structuredClone(fixtures.signMessage);
+        delete source.review[field];
+        assert.equal(wire.decodeApprovalState(source, source.id), null);
+    }
+    for (const [messagePage, messagePageCount] of [[-1, 2], [0, 0], [2, 2], [3, 2], [0.5, 2], [0, 1.5], ["0", 2], [0, null]]) {
+        const source = structuredClone(fixtures.signMessage);
+        Object.assign(source.review, {messagePage, messagePageCount});
+        assert.equal(wire.decodeApprovalState(source, source.id), null);
+    }
+    const source = structuredClone(fixtures.solanaSignMessage);
+    Object.assign(source.review, {messagePage: 1, messagePageCount: 3});
+    assert.deepEqual(wire.decodeApprovalState(source, source.id), source);
+});
+
 test("add-chain reviews require chain identity and a bounded currency scale", () => {
     for (const field of ["chainId", "currencySymbol", "currencyDecimals"]) {
         const source = structuredClone(fixtures.addChain);

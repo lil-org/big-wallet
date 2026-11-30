@@ -10,6 +10,257 @@ import WalletDomain
 
 @MainActor
 final class MobileWalletAccessTests: XCTestCase {
+    func testCustomNetworkRecoveryRequiresConfirmationAndUsesCapturedAccess() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let session = try host.controller.requireCurrentAccess()
+        let recovery = CustomNetworkRecovery(archive: Data([1, 2, 3]))
+        var preparations = 0
+        var resets = 0
+        host.controller.prepareCustomNetworkRecovery = { access in
+            XCTAssertTrue(access === session)
+            preparations += 1
+            return recovery
+        }
+        host.controller.recoverCustomNetworks = { token, access in
+            XCTAssertEqual(token.archive, recovery.archive)
+            XCTAssertTrue(access === session)
+            resets += 1
+        }
+
+        host.controller.repairCustomNetworks()
+        host.controller.repairCustomNetworks()
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.resetCustomNetworks
+        }
+        let confirmation = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(confirmation.message, Strings.customNetworkRecoveryExplanation)
+        XCTAssertEqual(preparations, 1)
+        XCTAssertEqual(resets, 0)
+        host.controller.completeCustomNetworkRecoveryConfirmation(true)
+
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworksReset
+        }
+        XCTAssertEqual(resets, 1)
+    }
+
+    func testHealthyCustomNetworksDoNotOfferAReset() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        host.controller.prepareCustomNetworkRecovery = { _ in nil }
+        host.controller.recoverCustomNetworks = { _, _ in XCTFail("Healthy networks were reset") }
+
+        host.controller.repairCustomNetworks()
+
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworksReady
+        }
+        XCTAssertEqual((host.controller.presentedViewController as? UIAlertController)?.message, Strings.customNetworksNoRepairNeeded)
+    }
+
+    func testCustomNetworkRecoveryCancelsPendingAuthenticationAndBlocksNewExports() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let challenge = try await host.manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current })))
+        let inspection = TestGate<Void>()
+        defer { inspection.resolve(()) }
+        let inspected = expectation(description: "Network inspection started")
+        var authentications = 0
+        host.controller.authenticate = { [authentication = host.authentication] _, _, _, challenge in
+            authentications += 1
+            return await authentication.run(challenge)
+        }
+        host.controller.prepareCustomNetworkRecovery = { _ in
+            inspected.fulfill()
+            await inspection.wait()
+            return nil
+        }
+        try await host.begin(.export)
+
+        host.controller.repairCustomNetworks()
+
+        await fulfillment(of: [inspected, host.authentication.cancelled], timeout: 3)
+        XCTAssertFalse(host.controller.validateSecretPresentation())
+        XCTAssertNil(host.controller.beginSecretPresentation())
+        host.controller.didTapExportWallet(wallet, specificAccount: nil)
+        host.controller.authenticateForExport(wallet, specificAccount: nil)
+        host.controller.showKey(wallet: wallet, specificAccount: nil, authorization: grant)
+        host.authentication.complete()
+        await fulfillment(of: [host.authentication.returned], timeout: 3)
+        XCTAssertEqual(authentications, 1)
+        XCTAssertFalse(grant.consume(authorityID: challenge.authorityID, purpose: challenge.purpose))
+        XCTAssertNil(host.controller.secretPresentation.alert)
+        XCTAssertNil(host.controller.presentedViewController)
+
+        inspection.resolve(())
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworksReady
+        }
+    }
+
+    func testCustomNetworkRecoveryCancelsPendingSecretExport() async throws {
+        let export = HeldMobileWalletInventory()
+        let shouldHold = Mutex(false)
+        let exportReturned = expectation(description: "Cancelled export read returned")
+        let host = try await MobileWalletOperationHost(prepareWalletRead: { _ in
+            guard !Thread.isMainThread, shouldHold.withLock({ pending in
+                defer { pending = false }
+                return pending
+            }) else { return }
+            export.waitIfHeld()
+            XCTAssertTrue(Task.isCancelled)
+            exportReturned.fulfill()
+        })
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { export.release(); host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let challenge = try await host.manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current })))
+        let token = try XCTUnwrap(host.controller.beginSecretPresentation())
+        let inspection = TestGate<Void>()
+        defer { inspection.resolve(()) }
+        let inspected = expectation(description: "Network inspection started")
+        host.controller.prepareCustomNetworkRecovery = { _ in
+            inspected.fulfill()
+            await inspection.wait()
+            return nil
+        }
+        export.holdNextRead()
+        shouldHold.withLock { $0 = true }
+        host.controller.showKey(wallet: wallet, specificAccount: nil, authorization: grant, initialBackupToken: token)
+        await fulfillment(of: [export.entered], timeout: 3)
+
+        host.controller.repairCustomNetworks()
+
+        await fulfillment(of: [inspected], timeout: 3)
+        XCTAssertFalse(host.controller.secretPresentation.validate(token))
+        export.release()
+        await fulfillment(of: [exportReturned], timeout: 3)
+        XCTAssertNil(host.controller.secretPresentation.alert)
+        XCTAssertNil(host.controller.presentedViewController)
+        inspection.resolve(())
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworksReady
+        }
+        XCTAssertNil(host.controller.secretPresentation.alert)
+    }
+
+    func testCustomNetworkRecoveryStopsWhenSecretRetirementLocksAccess() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let token = try XCTUnwrap(host.controller.beginSecretPresentation { [access = host.access.access] in
+            access.lock(reason: .background)
+        })
+        host.controller.prepareCustomNetworkRecovery = { _ in
+            XCTFail("Recovery continued after secret retirement locked access")
+            return nil
+        }
+        host.controller.recoverCustomNetworks = { _, _ in XCTFail("A retired repair reset networks") }
+
+        host.controller.repairCustomNetworks()
+
+        await Task.yield()
+        XCTAssertTrue(host.access.access.isLocked)
+        XCTAssertFalse(host.controller.secretPresentation.validate(token))
+        XCTAssertNil(host.controller.presentedViewController)
+    }
+
+    func testPendingCustomNetworkRecoveryIsCancelledOnLockOrDisappearance() async throws {
+        for lock in [false, true] {
+            let host = try await MobileWalletOperationHost()
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            defer { host.close() }
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()) }
+            let entered = expectation(description: "Recovery inspection started")
+            let returned = expectation(description: "Recovery inspection returned")
+            host.controller.prepareCustomNetworkRecovery = { _ in
+                entered.fulfill()
+                await gate.wait()
+                XCTAssertTrue(Task.isCancelled)
+                returned.fulfill()
+                return CustomNetworkRecovery(archive: Data())
+            }
+            host.controller.recoverCustomNetworks = { _, _ in XCTFail("A retired repair reset networks") }
+            host.controller.repairCustomNetworks()
+            await fulfillment(of: [entered], timeout: 3)
+            if lock {
+                host.access.access.lock(reason: .background)
+                try host.access.unlock()
+            } else {
+                host.controller.viewWillDisappear(false)
+            }
+            gate.resolve(())
+            await fulfillment(of: [returned], timeout: 3)
+            await Task.yield()
+            XCTAssertNil(host.controller.presentedViewController)
+        }
+    }
+
+    func testCustomNetworkResetConfirmationCannotOutliveWalletAccess() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        host.controller.prepareCustomNetworkRecovery = { _ in CustomNetworkRecovery(archive: Data()) }
+        host.controller.recoverCustomNetworks = { _, _ in XCTFail("Stale confirmation reset networks") }
+        host.controller.repairCustomNetworks()
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.resetCustomNetworks
+        }
+
+        host.access.access.lock(reason: .background)
+        try host.access.unlock()
+        host.controller.completeCustomNetworkRecoveryConfirmation(true)
+
+        await expectEventually { host.controller.presentedViewController == nil }
+    }
+
+    func testCustomNetworkRecoveryFailureOffersAFreshRetry() async throws {
+        for failure in [CustomNetworkRecoveryError.changed, .unavailable] {
+            let host = try await MobileWalletOperationHost()
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            defer { host.close() }
+            var preparations = 0
+            host.controller.prepareCustomNetworkRecovery = { _ in
+                preparations += 1
+                return CustomNetworkRecovery(archive: Data())
+            }
+            host.controller.recoverCustomNetworks = { _, _ in throw failure }
+            host.controller.repairCustomNetworks()
+            await expectEventually {
+                (host.controller.presentedViewController as? UIAlertController)?.title == Strings.resetCustomNetworks
+            }
+            host.controller.completeCustomNetworkRecoveryConfirmation(true)
+            await expectEventually {
+                (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworkRecoveryFailed
+            }
+            let alert = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+            let message = switch failure {
+            case .changed: Strings.customNetworkRecoveryChanged
+            case .unavailable: Strings.customNetworkRecoveryRetry
+            }
+            XCTAssertEqual(alert.message, message)
+            await withCheckedContinuation { continuation in
+                alert.dismissAfterCurrentTransition(animated: false) { continuation.resume() }
+            }
+            host.controller.prepareCustomNetworkRecovery = { _ in preparations += 1; return nil }
+
+            host.controller.repairCustomNetworks()
+
+            await expectEventually {
+                (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworksReady
+            }
+            XCTAssertEqual(preparations, 2)
+        }
+    }
+
     func testConfirmingUnchangedNameSkipsTheWrite() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }

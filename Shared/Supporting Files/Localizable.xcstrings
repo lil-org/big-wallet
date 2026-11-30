@@ -1,6 +1,106 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Repair Custom Networks" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repair Custom Networks"
+          }
+        }
+      }
+    },
+    "Reset Custom Networks?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset Custom Networks?"
+          }
+        }
+      }
+    },
+    "Saved custom networks could not be loaded. Reset them so you can add networks again. A backup of the original data will be kept." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved custom networks could not be loaded. Reset them so you can add networks again. A backup of the original data will be kept."
+          }
+        }
+      }
+    },
+    "Custom Networks Are Ready" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom Networks Are Ready"
+          }
+        }
+      }
+    },
+    "Your saved custom networks loaded successfully. No repair is needed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your saved custom networks loaded successfully. No repair is needed."
+          }
+        }
+      }
+    },
+    "Custom Networks Reset" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom Networks Reset"
+          }
+        }
+      }
+    },
+    "You can add custom networks again from a website." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can add custom networks again from a website."
+          }
+        }
+      }
+    },
+    "Could Not Repair Custom Networks" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could Not Repair Custom Networks"
+          }
+        }
+      }
+    },
+    "Open Repair Custom Networks in preferences to try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Repair Custom Networks in preferences to try again."
+          }
+        }
+      }
+    },
+    "Your saved custom networks changed. Open Repair Custom Networks in preferences to review them again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your saved custom networks changed. Open Repair Custom Networks in preferences to review them again."
+          }
+        }
+      }
+    },
     "Chain ID" : {
       "localizations" : {
         "ar" : {

@@ -26,6 +26,7 @@ struct AuthorityComposition {
         var freshCustomSnapshot: @Sendable () -> CustomNetworkSnapshotLoadResult = { CustomNetworkCache.shared.refreshSnapshot() }
         var definitionResult: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = Self.customDefinitionResult
         var insertNetwork: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = SharedDefaults.insertNetwork
+        var networkRecovery = CustomNetworkRecoveryOperations()
         var invalidateCache: @Sendable () -> Void = { CustomNetworkCache.shared.invalidate() }
         var fileIO: ExtensionRequestStoreFiles.IO?
         var clock: @Sendable () -> Date = Date.init

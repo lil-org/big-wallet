@@ -846,12 +846,13 @@ public enum WireProtocol {
     }
 
     private static func n66(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken"], optional: ["payload"]) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken"], optional: ["payload", "reviewToken"]) else { return false }
         guard let field0 = value["id"], n43(field0) else { return false }
         guard let field1 = value["workflowVersion"], n44(field1) else { return false }
         guard let field2 = value["subject"], n67(field2) else { return false }
         guard let field3 = value["requestToken"], n60(field3) else { return false }
         if let field = value["payload"], !n68(field) { return false }
+        if let field = value["reviewToken"], !n60(field) { return false }
         return true
     }
 
@@ -861,9 +862,10 @@ public enum WireProtocol {
     }
 
     private static func n68(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["accountPage"], optional: ["networkPage"]) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["accountPage"], optional: ["networkPage", "messagePage"]) else { return false }
         guard let field0 = value["accountPage"], n69(field0) else { return false }
         if let field = value["networkPage"], !n70(field) { return false }
+        if let field = value["messagePage"], !n70(field) { return false }
         return true
     }
 
@@ -1687,12 +1689,14 @@ public enum WireProtocol {
     }
 
     private static func n195(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "meta", "account"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "meta", "account", "messagePage", "messagePageCount"], optional: []) else { return false }
         guard let field0 = value["reviewToken"], n60(field0) else { return false }
         guard let field1 = value["title"], n17(field1) else { return false }
         guard let field2 = value["kind"], n196(field2) else { return false }
         guard let field3 = value["meta"], n17(field3) else { return false }
         guard let field4 = value["account"], n197(field4) else { return false }
+        guard let field5 = value["messagePage"], n70(field5) else { return false }
+        guard let field6 = value["messagePageCount"], n2(field6) else { return false }
         return true
     }
 
@@ -1706,7 +1710,7 @@ public enum WireProtocol {
     }
 
     private static func n198(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "meta", "account", "clusters", "requiresClusterSelection"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "meta", "account", "clusters", "requiresClusterSelection", "messagePage", "messagePageCount"], optional: []) else { return false }
         guard let field0 = value["reviewToken"], n60(field0) else { return false }
         guard let field1 = value["title"], n17(field1) else { return false }
         guard let field2 = value["kind"], n196(field2) else { return false }
@@ -1714,6 +1718,8 @@ public enum WireProtocol {
         guard let field4 = value["account"], n197(field4) else { return false }
         guard let field5 = value["clusters"], n199(field5) else { return false }
         guard let field6 = value["requiresClusterSelection"], n111(field6) else { return false }
+        guard let field7 = value["messagePage"], n70(field7) else { return false }
+        guard let field8 = value["messagePageCount"], n2(field8) else { return false }
         return true
     }
 

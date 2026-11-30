@@ -3799,10 +3799,11 @@ final class DappRequestProcessorTests: XCTestCase {
             let request = try decodeInternalRequest(message)
             XCTAssertEqual(request.id, 42)
             switch request.command {
-            case .popup(.getApprovalState(let identity, let accountPage, let networkPage)):
+            case .popup(.getApprovalState(let identity, let accountPage, let networkPage, let messagePage)):
                 XCTAssertEqual(subject, "getApprovalState")
                 XCTAssertEqual(accountPage, 0)
                 XCTAssertEqual(networkPage, 0)
+                XCTAssertEqual(messagePage, 0)
                 XCTAssertNil(identity.reviewToken)
             case .popup(.retryApproval(let identity)):
                 XCTAssertEqual(subject, "retryApproval")
@@ -3814,12 +3815,18 @@ final class DappRequestProcessorTests: XCTestCase {
                 ("payload", ["mode": "full"]),
                 ("payload", ["mode": "poll"]),
                 ("payload", [:]),
-                ("reviewToken", "00000000-0000-0000-0000-000000000002"),
                 ("host", "example.com"),
             ] {
                 var invalid = message
                 invalid[field.0] = field.1
                 XCTAssertThrowsError(try decodeInternalRequest(invalid))
+            }
+            var reviewed = message
+            reviewed["reviewToken"] = "00000000-0000-0000-0000-000000000002"
+            if subject == "getApprovalState" {
+                XCTAssertNoThrow(try decodeInternalRequest(reviewed))
+            } else {
+                XCTAssertThrowsError(try decodeInternalRequest(reviewed))
             }
             for token: Any in [NSNull(), "invalid", ""] {
                 var invalid = message
@@ -3836,11 +3843,12 @@ final class DappRequestProcessorTests: XCTestCase {
         ]
         for page in [0, 1, 16_383] {
             message["payload"] = ["accountPage": page]
-            guard case .popup(.getApprovalState(_, let decodedPage, let networkPage)) = try decodeInternalRequest(message).command else {
+            guard case .popup(.getApprovalState(_, let decodedPage, let networkPage, let messagePage)) = try decodeInternalRequest(message).command else {
                 return XCTFail("Expected account page request")
             }
             XCTAssertEqual(decodedPage, page)
             XCTAssertEqual(networkPage, 0)
+            XCTAssertEqual(messagePage, 0)
         }
         for page: Any in [-1, 16_384, 0.5, true, "1", NSNull()] {
             message["payload"] = ["accountPage": page]
@@ -3855,14 +3863,43 @@ final class DappRequestProcessorTests: XCTestCase {
         ]
         for page in [0, 1, 9_007_199_254_740_990] {
             message["payload"] = ["accountPage": 3, "networkPage": page]
-            guard case .popup(.getApprovalState(_, let accountPage, let networkPage)) = try decodeInternalRequest(message).command else {
+            guard case .popup(.getApprovalState(_, let accountPage, let networkPage, let messagePage)) = try decodeInternalRequest(message).command else {
                 return XCTFail("Expected network page request")
             }
             XCTAssertEqual(accountPage, 3)
             XCTAssertEqual(networkPage, page)
+            XCTAssertEqual(messagePage, 0)
         }
         for page: Any in [-1, 9_007_199_254_740_991, 0.5, true, "1", NSNull()] {
             message["payload"] = ["accountPage": 0, "networkPage": page]
+            XCTAssertThrowsError(try decodeInternalRequest(message))
+        }
+    }
+
+    func testApprovalReadDecodesBoundedMessagePagesAndReviewIdentity() throws {
+        let reviewToken = UUID()
+        var message: [String: Any] = [
+            "id": 42, "workflowVersion": ExtensionBridge.workflowVersion, "subject": "getApprovalState",
+            "requestToken": "00000000-0000-0000-0000-000000000001",
+            "reviewToken": reviewToken.uuidString.lowercased(),
+        ]
+        for page in [0, 1, 9_007_199_254_740_990] {
+            message["payload"] = ["accountPage": 0, "messagePage": page]
+            guard case .popup(.getApprovalState(let identity, let accountPage, let networkPage, let messagePage)) = try decodeInternalRequest(message).command else {
+                return XCTFail("Expected message page request")
+            }
+            XCTAssertEqual(identity.reviewToken, reviewToken)
+            XCTAssertEqual(accountPage, 0)
+            XCTAssertEqual(networkPage, 0)
+            XCTAssertEqual(messagePage, page)
+        }
+        for page: Any in [-1, 9_007_199_254_740_991, 0.5, true, "1", NSNull()] {
+            message["payload"] = ["accountPage": 0, "messagePage": page]
+            XCTAssertThrowsError(try decodeInternalRequest(message))
+        }
+        message["payload"] = ["accountPage": 0, "messagePage": 1]
+        for token: Any in ["invalid", "", NSNull(), 1] {
+            message["reviewToken"] = token
             XCTAssertThrowsError(try decodeInternalRequest(message))
         }
     }

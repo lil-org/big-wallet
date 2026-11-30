@@ -54,7 +54,12 @@
 
     <div id="section-message" class="section hidden">
         <div id="signing-account" class="account-row"></div>
-        <pre id="message-meta" class="message-meta"></pre>
+        <div id="message-pages" class="account-pages hidden">
+            <button id="message-previous" data-string="previous" class="button secondary">Previous</button>
+            <span id="message-page" role="status" aria-live="polite" aria-atomic="true"></span>
+            <button id="message-next" data-string="next" class="button secondary">Next</button>
+        </div>
+        <pre id="message-meta" class="message-meta" role="region" tabindex="0" aria-labelledby="request-title"></pre>
         <div id="clusters" class="clusters hidden"></div>
     </div>
 

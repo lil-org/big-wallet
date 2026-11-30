@@ -172,7 +172,9 @@
           "croppedAddress": "0x1111…1111",
           "icon": "data:image/png;base64,AA=="
         },
-        "meta": "Hello"
+        "meta": "Hello",
+        "messagePage": 0,
+        "messagePageCount": 1
       }
     }
   },
@@ -212,7 +214,9 @@
             "isSelected": false
           }
         ],
-        "requiresClusterSelection": true
+        "requiresClusterSelection": true,
+        "messagePage": 0,
+        "messagePageCount": 1
       }
     }
   },

@@ -27,7 +27,7 @@ cd Workers/alchemy-jwt && npm run probe:fee-markets -- --expected-kid KID --outp
 
 ## keep the network catalog and ownership set in lockstep
 
-When adding or removing chains, update `Shared/Ethereum/NetworkCatalog.json` and `BundledNetworkOwnership.chainIds` (`Shared/Ethereum/NetworkCatalog.swift`) together. A mismatch trips the ownership kill-switch and disables the entire bundled catalog at runtime.
+When adding or removing chains, update `Shared/Ethereum/NetworkCatalog.json` and `BundledNetworkOwnership.chainIds` (`Packages/WalletRuntime/Sources/WalletDomain/NetworkCatalog.swift`) together. A mismatch trips the ownership kill-switch and disables the entire bundled catalog at runtime.
 
 ## before a release
 

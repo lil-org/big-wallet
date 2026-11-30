@@ -33,6 +33,16 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         await LocalAuthentication.authorize(reason: reason, presentPasswordAlertFrom: { controller },
             passwordReason: passwordReason, challenge: challenge, credentials: ApplicationServices.shared.credentials)
     }
+    var prepareCustomNetworkRecovery: @MainActor (WalletAccessSession) async throws -> CustomNetworkRecovery? = {
+        try await ApplicationServices.shared.prepareCustomNetworkRecovery(access: $0)
+    }
+    var recoverCustomNetworks: @MainActor (CustomNetworkRecovery, WalletAccessSession) async throws -> Void = {
+        try await ApplicationServices.shared.recoverCustomNetworks($0, access: $1)
+    }
+    private var customNetworkRecoveryTask: Task<Void, Never>?
+    private var customNetworkRecoveryID: UUID?
+    private var customNetworkRecoveryConfirmation: CheckedContinuation<Bool, Never>?
+    private weak var customNetworkRecoveryAlert: UIAlertController?
     private var layoutTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
     private var authenticationTask: Task<Void, Never>?
@@ -64,7 +74,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     func validateSecretPresentation() -> Bool {
-        canPresent(in: secretScene) && walletsManager.canExportWallets
+        customNetworkRecoveryID == nil && canPresent(in: secretScene) && walletsManager.canExportWallets
     }
 
     private var wallets = [WalletSnapshot]()
@@ -91,12 +101,15 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         authenticationTask?.cancel()
         walletMutationTask?.cancel()
         nameSaveTask?.cancel()
+        customNetworkRecoveryTask?.cancel()
+        customNetworkRecoveryConfirmation?.resume(returning: false)
         NotificationCenter.default.removeObserver(self)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         isVisible = false
+        cancelCustomNetworkRecovery()
         nameSaveFailureLabel.isHidden = true
         invalidateSecretPresentation()
     }
@@ -176,6 +189,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     override func walletAccessDidLock() {
         super.walletAccessDidLock()
         isVisible = false
+        cancelCustomNetworkRecovery()
         invalidateSecretPresentation()
         authenticationTask?.cancel()
         authenticationTask = nil
@@ -364,7 +378,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     private func beginStoreAction() -> Bool {
-        !isMutatingWallet && initialBackupID == nil && walletsManager.isStoreReady && beginWalletAction()
+        !isMutatingWallet && initialBackupID == nil && customNetworkRecoveryID == nil && walletsManager.isStoreReady && beginWalletAction()
     }
 
     private func trackWalletActions(for wallet: WalletSnapshot, account: WalletAccount? = nil, store: [UIAlertAction] = [], names: [UIAlertAction] = [], exports: [UIAlertAction]) {
@@ -397,7 +411,8 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
     
     @objc private func preferencesButtonTapped() {
-        guard !isMutatingWallet, initialBackupID == nil, beginWalletAction() else { return }
+        guard !isMutatingWallet, initialBackupID == nil, customNetworkRecoveryID == nil,
+              presentedViewController == nil, beginWalletAction() else { return }
         let actionSheet = UIAlertController(title: Strings.bigWallet, message: nil, preferredStyle: .actionSheet)
         actionSheet.popoverPresentationController?.barButtonItem = preferencesItem
         
@@ -422,8 +437,12 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
             guard self?.beginWalletAction() == true else { return }
             UIApplication.shared.open(URL.iosSafariGuide)
         }
+        let repairNetworks = UIAlertAction(title: Strings.repairCustomNetworks.withEllipsis, style: .default) { [weak self, weak actionSheet] _ in
+            self?.repairCustomNetworks(dismissing: actionSheet)
+        }
         let cancelAction = UIAlertAction(title: Strings.cancel, style: .cancel)
         actionSheet.addAction(howToEnableSafariExtension)
+        actionSheet.addAction(repairNetworks)
         actionSheet.addAction(appStoreAction)
         
         actionSheet.addAction(githubAction)
@@ -431,6 +450,103 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         actionSheet.addAction(xAction)
         actionSheet.addAction(cancelAction)
         present(actionSheet, animated: true)
+    }
+
+    func repairCustomNetworks(dismissing preferences: UIAlertController? = nil) {
+        guard customNetworkRecoveryID == nil, !isMutatingWallet, initialBackupID == nil, nameSaveTask == nil,
+              presentedViewController == nil || presentedViewController === preferences,
+              beginWalletAction(), canPresent(in: nil),
+              let scene = viewIfLoaded?.window?.windowScene, let session = try? requireCurrentAccess() else { return }
+        let id = UUID()
+        customNetworkRecoveryID = id
+        authenticationTask?.cancel()
+        authenticationTask = nil
+        invalidateSecretPresentation()
+        guard canContinueCustomNetworkRecovery(id: id, session: session, scene: scene),
+              presentedViewController == nil || presentedViewController === preferences else {
+            finishCustomNetworkRecovery(id: id)
+            return
+        }
+        let prepare = prepareCustomNetworkRecovery
+        let recover = recoverCustomNetworks
+        customNetworkRecoveryTask = Task { [weak self, weak scene] in
+            defer { self?.finishCustomNetworkRecovery(id: id) }
+            if let preferences {
+                await withCheckedContinuation { continuation in
+                    preferences.dismissAfterCurrentTransition(animated: true) { continuation.resume() }
+                }
+            }
+            guard self?.canContinueCustomNetworkRecovery(id: id, session: session, scene: scene) == true,
+                  self?.presentedViewController == nil else { return }
+            do {
+                let recovery = try await prepare(session)
+                guard let self, canContinueCustomNetworkRecovery(id: id, session: session, scene: scene),
+                      presentedViewController == nil else { return }
+                guard let recovery else {
+                    showMessageAlert(text: Strings.customNetworksReady, message: Strings.customNetworksNoRepairNeeded)
+                    return
+                }
+                let confirmed = await withCheckedContinuation { continuation in
+                    customNetworkRecoveryConfirmation = continuation
+                    let alert = UIAlertController(title: Strings.resetCustomNetworks,
+                        message: Strings.customNetworkRecoveryExplanation, preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: Strings.cancel, style: .cancel) { [weak self] _ in
+                        self?.completeCustomNetworkRecoveryConfirmation(false, id: id)
+                    })
+                    alert.addAction(UIAlertAction(title: Strings.reset, style: .destructive) { [weak self] _ in
+                        self?.completeCustomNetworkRecoveryConfirmation(true, id: id)
+                    })
+                    customNetworkRecoveryAlert = alert
+                    present(alert, animated: true)
+                }
+                guard confirmed, canContinueCustomNetworkRecovery(id: id, session: session, scene: scene),
+                      presentedViewController == nil else { return }
+                try await recover(recovery, session)
+                guard canContinueCustomNetworkRecovery(id: id, session: session, scene: scene),
+                      presentedViewController == nil else { return }
+                showMessageAlert(text: Strings.customNetworksReset, message: Strings.customNetworksCanBeAddedAgain)
+            } catch {
+                guard let self, !(error is CancellationError),
+                      canContinueCustomNetworkRecovery(id: id, session: session, scene: scene),
+                      presentedViewController == nil else { return }
+                let message = switch error {
+                case CustomNetworkRecoveryError.changed: Strings.customNetworkRecoveryChanged
+                default: Strings.customNetworkRecoveryRetry
+                }
+                showMessageAlert(text: Strings.customNetworkRecoveryFailed, message: message)
+            }
+        }
+        updateWalletMutationPresentation()
+    }
+
+    func completeCustomNetworkRecoveryConfirmation(_ confirmed: Bool, id: UUID? = nil) {
+        if let id, customNetworkRecoveryID != id { return }
+        guard let continuation = customNetworkRecoveryConfirmation else { return }
+        customNetworkRecoveryConfirmation = nil
+        let accepted = confirmed && beginWalletAction()
+        let alert = customNetworkRecoveryAlert
+        customNetworkRecoveryAlert = nil
+        guard let alert else { continuation.resume(returning: false); return }
+        alert.dismissAfterCurrentTransition(animated: true) { continuation.resume(returning: accepted) }
+    }
+
+    private func canContinueCustomNetworkRecovery(id: UUID, session: WalletAccessSession, scene: UIWindowScene?) -> Bool {
+        !Task.isCancelled && customNetworkRecoveryID == id && access.session === session && scene != nil && canPresent(in: scene)
+    }
+
+    private func finishCustomNetworkRecovery(id: UUID) {
+        guard customNetworkRecoveryID == id else { return }
+        customNetworkRecoveryID = nil
+        customNetworkRecoveryTask = nil
+        updateWalletMutationPresentation()
+    }
+
+    private func cancelCustomNetworkRecovery() {
+        customNetworkRecoveryTask?.cancel()
+        customNetworkRecoveryTask = nil
+        customNetworkRecoveryID = nil
+        completeCustomNetworkRecoveryConfirmation(false)
+        updateWalletMutationPresentation()
     }
     
     @objc private func addWallet() {
@@ -482,7 +598,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     
 
     func showKey(wallet: WalletSnapshot, specificAccount: WalletAccount?, authorization: WalletAuthenticationGrant, initialBackupToken: SecretAlertPresentation.Token? = nil) {
-        guard validateCurrentAccess(), walletsManager.canExport(wallet),
+        guard customNetworkRecoveryID == nil, validateCurrentAccess(), walletsManager.canExport(wallet),
               let token = initialBackupToken ?? beginSecretPresentation(), secretPresentation.validate(token) else {
             authorization.invalidate()
             if let initialBackupToken { secretPresentation.invalidate(ifCurrent: initialBackupToken) }
@@ -530,6 +646,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     func beginSecretPresentation(onEnd: (() -> Void)? = nil) -> SecretAlertPresentation.Token? {
+        guard customNetworkRecoveryID == nil else { return nil }
         keyExportTask?.cancel()
         keyExportTask = nil
         secretScene = viewIfLoaded?.window?.windowScene
@@ -673,7 +790,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     private func beginPublicAccountAction(_ account: WalletAccount, wallet: WalletSnapshot) -> Bool {
-        guard !isMutatingWallet, initialBackupID == nil,
+        guard !isMutatingWallet, initialBackupID == nil, customNetworkRecoveryID == nil,
               walletsManager.canUsePublicAccount(account, wallet: wallet) else { return false }
         return beginWalletAction()
     }
@@ -862,7 +979,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
 
     private func updateWalletMutationPresentation() {
         guard isViewLoaded else { return }
-        let enabled = !isMutatingWallet && initialBackupID == nil && hasCurrentWalletPresentation
+        let enabled = !isMutatingWallet && initialBackupID == nil && customNetworkRecoveryID == nil && hasCurrentWalletPresentation
         view.isUserInteractionEnabled = enabled
         addWalletItem?.isEnabled = enabled && walletsManager.isStoreReady
         preferencesItem?.isEnabled = enabled
@@ -870,7 +987,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     
 
     func didTapExportWallet(_ wallet: WalletSnapshot, specificAccount: WalletAccount?) {
-        guard walletsManager.canExport(wallet), beginWalletAction() else { return }
+        guard customNetworkRecoveryID == nil, walletsManager.canExport(wallet), beginWalletAction() else { return }
         let willExportMnemonic = wallet.isMnemonic && specificAccount == nil
         let title = willExportMnemonic ? Strings.secretWordsGiveFullAccess : Strings.privateKeyGivesFullAccess
         let alert = UIAlertController(title: title, message: specificAccount?.nameOrCroppedAddress(walletId: wallet.id), preferredStyle: .alert)
@@ -885,7 +1002,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     func authenticateForExport(_ wallet: WalletSnapshot, specificAccount: WalletAccount?, dismissing warning: UIAlertController? = nil) {
-        guard walletsManager.canExport(wallet), beginWalletAction(), let confirmedSession = access.session,
+        guard customNetworkRecoveryID == nil, walletsManager.canExport(wallet), beginWalletAction(), let confirmedSession = access.session,
               let scene = viewIfLoaded?.window?.windowScene else { return }
         let willExportMnemonic = wallet.isMnemonic && specificAccount == nil
         let reason = willExportMnemonic ? Strings.showSecretWords : Strings.showPrivateKey

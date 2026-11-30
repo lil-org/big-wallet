@@ -74,6 +74,7 @@ function makeHarness({
     scheduleTimeout,
     sendTabMessage,
     tabs = [{id: 3}, {id: 4}],
+    storageBeforeRemove,
     storageBeforeSet,
     workerPrivateBrowsing = false,
 } = {}) {
@@ -191,7 +192,7 @@ function makeHarness({
                 get(keys) {
                     storageReads.push(clone(keys));
                     const values = {};
-                    for (const key of Array.isArray(keys) ? keys : [keys]) {
+                    for (const key of keys === null ? storage.keys() : Array.isArray(keys) ? keys : [keys]) {
                         if (storage.has(key)) { values[key] = clone(storage.get(key)); }
                     }
                     return storageGet
@@ -205,10 +206,10 @@ function makeHarness({
                         storage.set(key, clone(value));
                     }
                 },
-                remove(key) {
-                    storageRemovals.push(key);
-                    storage.delete(key);
-                    return Promise.resolve();
+                async remove(keys) {
+                    await storageBeforeRemove?.(clone(keys));
+                    storageRemovals.push(clone(keys));
+                    for (const key of Array.isArray(keys) ? keys : [keys]) { storage.delete(key); }
                 },
             },
         },
@@ -504,6 +505,115 @@ test("bootstrap reads native and ignores all old browser authority", async () =>
     assert.deepEqual(harness.storageRemovals, []);
     assert.equal(harness.nativeMessages.at(-1).message.subject, "getLatestConfiguration");
 });
+
+test("extension update removes shipped host connections without importing grants or deleting unrelated storage", async () => {
+    const ethereum = {provider: "ethereum", results: [`0x${"1".repeat(40)}`], chainId: "0x1"};
+    const solana = {provider: "solana", publicKey: "11111111111111111111111111111111"};
+    const obsolete = new Map([
+        ["wallet.example", [ethereum, solana]],
+        ["localhost:8080", [ethereum]],
+        ["wallet.example:80", [solana]],
+        ["wallet.example:443", [ethereum]],
+        ["[::1]:8080", [solana]],
+        ["single.example", ethereum],
+        ["wrapped.example", {latestConfigurations: [solana]}],
+    ]);
+    const preserved = new Map([
+        ["workflowUpdateRecoveryNeeded", true],
+        ["preferences", {theme: "dark"}],
+        ["settings", []],
+        ["disconnected.example", []],
+        ["empty-wrapper.example", {latestConfigurations: []}],
+        ["notes.example", {notes: "Keep this"}],
+        ["mixed.example", [ethereum, {notes: "Keep this too"}]],
+        ["wrapped-settings.example", {latestConfigurations: [solana], theme: "dark"}],
+        ["https://wallet.example", {permissions: "unrelated record"}],
+        ["https://origin.example", [ethereum]],
+        ["wallet.example/path", [solana]],
+        ["providerApprovalLease:wallet.example", {token: "unrelated"}],
+        ["nativeExecutionJobs", {jobs: []}],
+    ]);
+    const storage = new Map([...obsolete, ...preserved]);
+    const harness = makeHarness({storage});
+    await settle();
+
+    await harness.install({reason: "update", previousVersion: "1.0.98"});
+
+    assert.deepEqual([...storage], [...preserved]);
+    assert.deepEqual(harness.storageReads, [null]);
+    assert.deepEqual(harness.storageRemovals, [[...obsolete.keys()]]);
+    assert.deepEqual(harness.storageWrites, [{workflowUpdateRecoveryNeeded: true}]);
+    assert.deepEqual(clone(await harness.dispatch(configurationRequest())), {kind: "configuration", state: snapshot()});
+    assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject), ["getLatestConfiguration"]);
+    await harness.install({reason: "update", previousVersion: packagedMarketingVersion});
+    assert.deepEqual([...storage], [...preserved]);
+    assert.deepEqual(harness.storageRemovals, [[...obsolete.keys()]]);
+});
+
+test("fresh installation and browser startup leave host records untouched", async () => {
+    const saved = ["wallet.example", [{provider: "ethereum", results: ["0x01"], chainId: "0x1"}]];
+    const storage = new Map([saved, ["workflowUpdateRecoveryNeeded", true], ["preferences", {theme: "dark"}]]);
+    const harness = makeHarness({storage});
+    await settle();
+    await harness.install({reason: "install"});
+    assert.equal(storage.get("workflowUpdateRecoveryNeeded"), true);
+    await harness.startup();
+    assert.deepEqual([...storage], [saved, ["preferences", {theme: "dark"}]]);
+    assert.deepEqual(harness.storageReads, []);
+    assert.deepEqual(harness.storageRemovals, ["workflowUpdateRecoveryNeeded"]);
+});
+
+test("update cleanup follows recovery-marker persistence and finishes before a queued startup clears it", async () => {
+    let finishMarker;
+    let finishRemoval;
+    const storage = new Map([["wallet.example", [{provider: "solana", publicKey: "11111111111111111111111111111111"}]]]);
+    const harness = makeHarness({storage,
+        storageBeforeSet: () => new Promise(resolve => { finishMarker = resolve; }),
+        storageBeforeRemove: keys => Array.isArray(keys) ? new Promise(resolve => { finishRemoval = resolve; }) : undefined,
+    });
+    await settle();
+    const updating = harness.install({reason: "update"});
+    const starting = harness.startup();
+    await settle();
+    assert.deepEqual(harness.storageReads, []);
+    assert.deepEqual(harness.storageRemovals, []);
+    finishMarker();
+    await settle();
+    assert.deepEqual(harness.storageReads, [null]);
+    assert.equal(storage.get("workflowUpdateRecoveryNeeded"), true);
+    assert.equal(storage.has("wallet.example"), true);
+    finishRemoval();
+    await Promise.all([updating, starting]);
+    assert.equal(storage.size, 0);
+    assert.deepEqual(harness.storageRemovals, [["wallet.example"], "workflowUpdateRecoveryNeeded"]);
+});
+
+for (const failure of ["read", "remove"]) {
+    test(`failed update cleanup ${failure} preserves recovery and does not block native requests`, async () => {
+        const record = [{provider: "solana", publicKey: "11111111111111111111111111111111"}];
+        const storage = new Map([["wallet.example", record], ["preferences", {theme: "dark"}]]);
+        const harness = makeHarness({storage,
+            storageGet: (keys, values) => {
+                if (failure === "read" && keys === null) { throw new Error("storage unavailable"); }
+                return values;
+            },
+            storageBeforeRemove: keys => {
+                if (failure === "remove" && Array.isArray(keys)) { throw new Error("storage unavailable"); }
+            },
+        });
+        await settle();
+        const discoveries = harness.recoveryMessages.length;
+        await harness.install({reason: "update"});
+        await settle();
+        assert.deepEqual(storage.get("wallet.example"), record);
+        assert.equal(storage.get("workflowUpdateRecoveryNeeded"), true);
+        assert.deepEqual(storage.get("preferences"), {theme: "dark"});
+        assert.ok(harness.recoveryMessages.length > discoveries);
+        assert.deepEqual(clone(await harness.dispatch(configurationRequest())), {kind: "configuration", state: snapshot()});
+        await harness.startup();
+        assert.equal(storage.has("workflowUpdateRecoveryNeeded"), false);
+    });
+}
 
 test("unreadable browser records cannot block configuration or account switching across origins and worker restarts", async () => {
     const origins = ["https://wallet.example", "https://other.example", "http://wallet.example"];

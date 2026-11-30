@@ -1051,6 +1051,8 @@ function messageState(request = pendingRequest(), overrides = {}, envelope = {})
             account: {name: "Primary", croppedAddress: "0x1234"},
             kind: "signMessage",
             meta: "Hello from the dapp",
+            messagePage: 0,
+            messagePageCount: 1,
             reviewToken: requestToken(101),
             title: "Sign message",
             ...overrides,
@@ -2882,6 +2884,124 @@ test("account selection belongs to one controller and old rows cannot change its
             walletId: "wallet",
         }],
     });
+});
+
+test("message paging preserves the complete review and approval identity", async () => {
+    const pages = ["Transaction 1\n\nFrom: account A\n", "To: account B\n\n", "Transaction 2\n\nAll remaining details"];
+    const stateFor = (request, messagePage = 0) => messageState(request, {
+        meta: pages[messagePage], messagePage, messagePageCount: pages.length,
+    });
+    const harness = await reviewedPopup(stateFor);
+    harness.handlers.native = (message, fallback) => message.subject === "getApprovalState"
+        ? commandReply(stateFor(harness.controller.request, message.payload?.messagePage ?? 0)) : fallback(message);
+    assert.equal(harness.get("message-pages").classList.contains("hidden"), false);
+    assert.equal(harness.get("message-page").textContent, "1 of 3");
+    assert.equal(harness.get("message-previous").disabled, true);
+    const displayed = [harness.get("message-meta").textContent];
+    for (let index = 1; index < pages.length; index += 1) {
+        harness.get("message-meta").scrollTop = 50;
+        await harness.get("message-next").click();
+        assert.equal(harness.get("message-meta").scrollTop, 0);
+        assert.equal(harness.get("message-page").textContent, `${index + 1} of 3`);
+        displayed.push(harness.get("message-meta").textContent);
+    }
+    assert.equal(displayed.join(""), pages.join(""));
+    assert.equal(harness.get("message-next").disabled, true);
+    await harness.get("message-previous").click();
+    harness.get("message-meta").scrollTop = 25;
+    await harness.controller.readState({refresh: true});
+    assert.equal(harness.get("message-page").textContent, "2 of 3");
+    assert.equal(harness.get("message-meta").scrollTop, 25);
+    assert.deepEqual(harness.nativeMessages.map(message => message.payload), [
+        {accountPage: 0, messagePage: 1}, {accountPage: 0, messagePage: 2},
+        {accountPage: 0, messagePage: 1}, {accountPage: 0, messagePage: 1},
+    ]);
+    assert.ok(harness.nativeMessages.every(message => message.reviewToken === requestToken(101)));
+    assert.equal(approvalMessages(harness).length, 0);
+    await harness.get("button-approve").click();
+    assert.equal(approvalMessages(harness)[0].reviewToken, requestToken(101));
+    assert.deepEqual(approvalMessages(harness)[0].payload, {});
+});
+
+test("a changed message review resets paging and binds approval to the new review", async () => {
+    const harness = await reviewedPopup(request => messageState(request, {
+        meta: "Original page", messagePage: 2, messagePageCount: 4,
+    }));
+    const request = harness.controller.request;
+    harness.handlers.native = (message, fallback) => message.subject === "getApprovalState"
+        ? commandReply(messageState(request, {meta: "Replacement page zero", messagePage: 0,
+            messagePageCount: 3, reviewToken: requestToken(102)})) : fallback(message);
+    await harness.get("message-next").click();
+    assert.equal(harness.nativeMessages[0].reviewToken, requestToken(101));
+    assert.equal(harness.nativeMessages[0].payload.messagePage, 3);
+    assert.equal(harness.get("message-meta").textContent, "Replacement page zero");
+    assert.equal(harness.get("message-page").textContent, "1 of 3");
+    assert.equal(harness.get("message-previous").disabled, true);
+    await harness.get("button-approve").click();
+    assert.equal(approvalMessages(harness)[0].reviewToken, requestToken(102));
+    assert.deepEqual(approvalMessages(harness)[0].payload, {});
+});
+
+test("message paging preserves the selected Solana cluster", async () => {
+    const clusters = [
+        {value: "mainnetBeta", label: "Mainnet", isSelected: true},
+        {value: "devnet", label: "Devnet", isSelected: false},
+    ];
+    const stateFor = (request, messagePage = 0) => messageState(request, {
+        meta: `Page ${messagePage}`, messagePage, messagePageCount: 2,
+        clusters, requiresClusterSelection: false,
+    });
+    const harness = await reviewedPopup(stateFor);
+    harness.handlers.native = (message, fallback) => message.subject === "getApprovalState"
+        ? commandReply(stateFor(harness.controller.request, message.payload?.messagePage ?? 0)) : fallback(message);
+    await harness.get("clusters").children[1].click();
+    await harness.get("message-next").click();
+    assert.equal(harness.controller.presentation.cluster, "devnet");
+    await harness.get("button-approve").click();
+    assert.deepEqual(approvalMessages(harness)[0].payload, {cluster: "devnet"});
+});
+
+test("message paging blocks duplicate decisions and ignores replies for a replaced request", async () => {
+    const harness = await reviewedPopup(request => messageState(request, {messagePageCount: 2}));
+    const original = harness.controller.request;
+    const gate = deferred();
+    harness.handlers.native = (message, fallback) => message.subject === "getApprovalState" && message.requestToken === original.requestToken
+        ? gate.promise : fallback(message);
+    const navigation = harness.get("message-next").click();
+    await flushPopup();
+    assert.equal(harness.get("message-next").disabled, true);
+    assert.equal(harness.get("message-previous").disabled, true);
+    assert.equal(harness.get("button-approve").disabled, true);
+    await harness.get("message-next").emit("click");
+    await harness.get("button-approve").emit("click");
+    assert.equal(harness.nativeMessages.length, 1);
+    const replacement = pendingRequest(original.id, 2);
+    harness.setState(replacement, messageState(replacement, {meta: "Replacement request", reviewToken: requestToken(202)}));
+    await harness.show([replacement]);
+    const current = harness.controller;
+    gate.resolve(commandReply(messageState(original, {meta: "Late original page", messagePage: 1, messagePageCount: 2})));
+    await navigation;
+    assert.equal(harness.controller, current);
+    assert.equal(harness.get("message-meta").textContent, "Replacement request");
+    assert.equal(harness.get("message-pages").classList.contains("hidden"), true);
+    await harness.get("button-approve").click();
+    assert.equal(approvalMessages(harness)[0].requestToken, replacement.requestToken);
+    assert.equal(approvalMessages(harness)[0].reviewToken, requestToken(202));
+});
+
+test("a failed message page hides stale approval until the review is recovered", async () => {
+    const harness = await reviewedPopup(request => messageState(request, {messagePageCount: 2}));
+    harness.handlers.native = (message, fallback) => {
+        if (message.subject === "getApprovalState") { throw new Error("Unavailable"); }
+        return fallback(message);
+    };
+    await harness.get("message-next").click();
+    assert.equal(harness.controller.interaction.kind, "failed");
+    assert.equal(harness.get("section-message").classList.contains("hidden"), true);
+    assert.equal(harness.get("message-next").disabled, true);
+    await harness.get("button-approve").click();
+    assert.equal(harness.nativeMessages.at(-1).subject, "retryApproval");
+    assert.equal(approvalMessages(harness).length, 0);
 });
 
 test("account paging preserves off-page selections and replaces only the selected coin", async () => {

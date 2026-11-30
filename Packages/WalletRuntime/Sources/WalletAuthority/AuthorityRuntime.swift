@@ -78,6 +78,7 @@ public final class AuthorityRuntime {
     public let messages: AuthorityMessages
     public let metadata: WalletsMetadataService
     private nonisolated let invalidateCache: @Sendable () -> Void
+    private let networkRecovery: CustomNetworkRecoveryOperations
 #if os(macOS)
     private let nativeApprovals: ApplicationNativeApprovals
 #else
@@ -102,6 +103,7 @@ public final class AuthorityRuntime {
         networks = composition.networks
         messages = composition.configuration.messages
         invalidateCache = composition.dependencies.invalidateCache
+        networkRecovery = composition.dependencies.networkRecovery
         nativeApprovals = ApplicationNativeApprovals(composition: composition, management: management,
             solanaEndpoints: solanaEndpoints, broadcaster: broadcaster)
     }
@@ -123,6 +125,7 @@ public final class AuthorityRuntime {
         networks = composition.networks
         messages = composition.configuration.messages
         invalidateCache = composition.dependencies.invalidateCache
+        networkRecovery = composition.dependencies.networkRecovery
         vaultHost = management.vaultHost
     }
 #endif
@@ -131,6 +134,40 @@ public final class AuthorityRuntime {
 
     public func rename(_ wallet: WalletSnapshot, account: WalletAccount? = nil, to name: String, access: WalletAccessSession) async throws {
         try await wallets.rename(wallet, account: account, to: name, access: access)
+    }
+
+    public func prepareCustomNetworkRecovery(access: WalletAccessSession) async throws -> CustomNetworkRecovery? {
+        try await Self.prepareCustomNetworkRecovery(operations: networkRecovery, credentials: credentials, access: access)
+    }
+
+    public func recoverCustomNetworks(_ recovery: CustomNetworkRecovery, access: WalletAccessSession) async throws {
+        try await Self.recoverCustomNetworks(recovery, operations: networkRecovery, credentials: credentials, access: access)
+        invalidateNetworkCache()
+    }
+
+    @concurrent nonisolated private static func prepareCustomNetworkRecovery(
+        operations: CustomNetworkRecoveryOperations, credentials: WalletCredentials, access: WalletAccessSession
+    ) async throws -> CustomNetworkRecovery? {
+        let validate: @Sendable () throws -> Void = {
+            try Task.checkCancellation()
+            guard credentials.validateAccess(access) else { throw WalletCredentialError.authorizationUnavailable }
+            try Task.checkCancellation()
+        }
+        try validate()
+        return try operations.prepare(validate)
+    }
+
+    @concurrent nonisolated private static func recoverCustomNetworks(
+        _ recovery: CustomNetworkRecovery, operations: CustomNetworkRecoveryOperations,
+        credentials: WalletCredentials, access: WalletAccessSession
+    ) async throws {
+        let validate: @Sendable () throws -> Void = {
+            try Task.checkCancellation()
+            guard credentials.validateAccess(access) else { throw WalletCredentialError.authorizationUnavailable }
+            try Task.checkCancellation()
+        }
+        try validate()
+        try operations.recover(recovery, validate)
     }
 
     @concurrent nonisolated public func recordReviewRequest(at date: Date) async {

@@ -8,6 +8,155 @@ import XCTest
 
 @MainActor
 final class AccountsListViewControllerTests: XCTestCase {
+    func testCustomNetworkRecoveryRequiresConfirmationAndUsesCapturedAccess() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let session = try host.controller.walletAccess.requireCurrentAccess()
+        let recovery = CustomNetworkRecovery(archive: Data([1, 2, 3]))
+        var preparations = 0
+        var resets = 0
+        host.controller.prepareCustomNetworkRecovery = { access in
+            XCTAssertTrue(access === session)
+            preparations += 1
+            return recovery
+        }
+        host.controller.recoverCustomNetworks = { token, access in
+            XCTAssertEqual(token.archive, recovery.archive)
+            XCTAssertTrue(access === session)
+            resets += 1
+        }
+
+        host.controller.repairCustomNetworks()
+        host.controller.repairCustomNetworks()
+        await expectEventually { host.sheetContains(Strings.resetCustomNetworks) }
+        XCTAssertEqual(preparations, 1)
+        XCTAssertEqual(resets, 0)
+        XCTAssertTrue(host.sheetContains(Strings.customNetworkRecoveryExplanation))
+        let confirmation = try XCTUnwrap(host.window.attachedSheet)
+        host.window.endSheet(confirmation, returnCode: .alertSecondButtonReturn)
+
+        await expectEventually { host.sheetContains(Strings.customNetworksReset) }
+        XCTAssertEqual(resets, 1)
+    }
+
+    func testHealthyCustomNetworksDoNotOfferAReset() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        host.controller.prepareCustomNetworkRecovery = { _ in nil }
+        host.controller.recoverCustomNetworks = { _, _ in XCTFail("Healthy networks were reset") }
+
+        host.controller.repairCustomNetworks()
+
+        await expectEventually { host.sheetContains(Strings.customNetworksReady) }
+        XCTAssertTrue(host.sheetContains(Strings.customNetworksNoRepairNeeded))
+    }
+
+    func testCustomNetworkRecoveryCancelsPendingWalletAuthentication() async throws {
+        for operation in WalletOperationRecoveryHost.Operation.allCases {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let inspection = TestGate<Void>()
+            defer { inspection.resolve(()) }
+            let inspected = expectation(description: "Network inspection started")
+            host.controller.prepareCustomNetworkRecovery = { _ in
+                inspected.fulfill()
+                await inspection.wait()
+                return nil
+            }
+            host.controller.recoverCustomNetworks = { _, _ in XCTFail("Healthy networks were reset") }
+            try await host.begin(operation)
+
+            host.controller.repairCustomNetworks()
+
+            await fulfillment(of: [inspected, host.authentication.cancelled], timeout: 3)
+            host.authentication.complete()
+            await fulfillment(of: [host.authentication.returned], timeout: 3)
+            XCTAssertFalse(host.didPerform(.export))
+            XCTAssertFalse(host.didPerform(.delete))
+            XCTAssertNil(host.window.attachedSheet)
+            inspection.resolve(())
+            await expectEventually { host.sheetContains(Strings.customNetworksReady) }
+            XCTAssertFalse(host.didPerform(.export))
+            XCTAssertFalse(host.didPerform(.delete))
+        }
+    }
+
+    func testPendingCustomNetworkRecoveryIsCancelledOnLockOrRetirement() async throws {
+        for lock in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let controller = host.controller
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()) }
+            let entered = expectation(description: "Recovery inspection started")
+            let returned = expectation(description: "Recovery inspection returned")
+            controller.prepareCustomNetworkRecovery = { _ in
+                entered.fulfill()
+                await gate.wait()
+                XCTAssertTrue(Task.isCancelled)
+                returned.fulfill()
+                return CustomNetworkRecovery(archive: Data())
+            }
+            controller.recoverCustomNetworks = { _, _ in XCTFail("A retired repair reset networks") }
+            controller.repairCustomNetworks()
+            await fulfillment(of: [entered], timeout: 3)
+            if lock {
+                host.access.access.lock(reason: .background)
+                try host.access.unlock()
+            } else {
+                controller.retire()
+            }
+            gate.resolve(())
+            await fulfillment(of: [returned], timeout: 3)
+            await Task.yield()
+            XCTAssertNil(host.window.attachedSheet)
+        }
+    }
+
+    func testCustomNetworkResetConfirmationCannotOutliveWalletAccess() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        host.controller.prepareCustomNetworkRecovery = { _ in CustomNetworkRecovery(archive: Data()) }
+        host.controller.recoverCustomNetworks = { _, _ in XCTFail("Stale confirmation reset networks") }
+        host.controller.repairCustomNetworks()
+        await expectEventually { host.sheetContains(Strings.resetCustomNetworks) }
+
+        host.access.access.lock(reason: .background)
+        try host.access.unlock()
+
+        await expectEventually { host.window.attachedSheet == nil }
+    }
+
+    func testCustomNetworkRecoveryFailureOffersAFreshRetry() async throws {
+        for failure in [CustomNetworkRecoveryError.changed, .unavailable] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            var preparations = 0
+            host.controller.prepareCustomNetworkRecovery = { _ in
+                preparations += 1
+                return CustomNetworkRecovery(archive: Data())
+            }
+            host.controller.recoverCustomNetworks = { _, _ in throw failure }
+            host.controller.repairCustomNetworks()
+            await expectEventually { host.sheetContains(Strings.resetCustomNetworks) }
+            host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertSecondButtonReturn)
+            await expectEventually { host.sheetContains(Strings.customNetworkRecoveryFailed) }
+            let message = switch failure {
+            case .changed: Strings.customNetworkRecoveryChanged
+            case .unavailable: Strings.customNetworkRecoveryRetry
+            }
+            XCTAssertTrue(host.sheetContains(message))
+            host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertFirstButtonReturn)
+            await expectEventually { host.window.attachedSheet == nil }
+            host.controller.prepareCustomNetworkRecovery = { _ in preparations += 1; return nil }
+
+            host.controller.repairCustomNetworks()
+
+            await expectEventually { host.sheetContains(Strings.customNetworksReady) }
+            XCTAssertEqual(preparations, 2)
+        }
+    }
+
     private func editableField(in view: NSView) -> NSTextField? {
         if let field = view as? NSTextField, field.isEditable { return field }
         return view.subviews.lazy.compactMap { self.editableField(in: $0) }.first

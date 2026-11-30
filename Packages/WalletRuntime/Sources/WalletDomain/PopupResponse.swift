@@ -367,16 +367,20 @@ public struct PopupClusterSelection: Sendable {
 
 public struct PopupMessageReview: Encodable, Sendable {
     public let meta: String
+    public let messagePage: Int
+    public let messagePageCount: Int
     public var account: PopupDisplayAccount
     public let clusterSelection: PopupClusterSelection?
 
     private enum CodingKeys: String, CodingKey, Sendable {
-        case meta, account, clusters, requiresClusterSelection
+        case meta, messagePage, messagePageCount, account, clusters, requiresClusterSelection
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(meta, forKey: .meta)
+        try container.encode(messagePage, forKey: .messagePage)
+        try container.encode(messagePageCount, forKey: .messagePageCount)
         try container.encode(account, forKey: .account)
         if let clusterSelection {
             try container.encode(clusterSelection.clusters, forKey: .clusters)
@@ -384,8 +388,11 @@ public struct PopupMessageReview: Encodable, Sendable {
         }
     }
 
-    public init(meta: String, account: PopupDisplayAccount, clusterSelection: PopupClusterSelection?) {
+    public init(meta: String, messagePage: Int = 0, messagePageCount: Int = 1,
+                account: PopupDisplayAccount, clusterSelection: PopupClusterSelection?) {
         self.meta = meta
+        self.messagePage = messagePage
+        self.messagePageCount = messagePageCount
         self.account = account
         self.clusterSelection = clusterSelection
     }

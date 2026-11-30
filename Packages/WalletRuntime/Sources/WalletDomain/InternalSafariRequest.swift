@@ -171,7 +171,7 @@ public struct InternalSafariRequest: Decodable, Sendable {
 
     public enum PopupCommand: Sendable {
         case getPendingRequests
-        case getApprovalState(PopupIdentity, accountPage: Int = 0, networkPage: Int = 0)
+        case getApprovalState(PopupIdentity, accountPage: Int = 0, networkPage: Int = 0, messagePage: Int = 0)
         case retryApproval(PopupIdentity)
         case approveRequest(PopupIdentity, ApprovalPayload)
         case rejectRequest(PopupIdentity)
@@ -183,7 +183,7 @@ public struct InternalSafariRequest: Decodable, Sendable {
             switch self {
             case .getPendingRequests:
                 return nil
-            case .getApprovalState(let identity, _, _), .retryApproval(let identity),
+            case .getApprovalState(let identity, _, _, _), .retryApproval(let identity),
                  .approveRequest(let identity, _), .rejectRequest(let identity),
                  .setTransactionSpeed(let identity, _), .applyTransactionEdits(let identity, _),
                  .retryTransaction(let identity):
@@ -254,7 +254,9 @@ public struct InternalSafariRequest: Decodable, Sendable {
             let payload: [String: Any]? = try fields.optional("payload")
             let page: Int = try payload.map { try NativeRequestFields($0).value("accountPage") } ?? 0
             let networkPage: Int = try payload.flatMap { try NativeRequestFields($0).optional("networkPage") } ?? 0
-            command = .popup(.getApprovalState(try fields.popupIdentity(), accountPage: page, networkPage: networkPage))
+            let messagePage: Int = try payload.flatMap { try NativeRequestFields($0).optional("messagePage") } ?? 0
+            command = .popup(.getApprovalState(try fields.popupIdentity(), accountPage: page,
+                networkPage: networkPage, messagePage: messagePage))
         case "retryApproval":
             command = .popup(.retryApproval(try fields.popupIdentity()))
         case "approveRequest":

@@ -252,6 +252,63 @@ final class RuntimeCompositionTests: XCTestCase {
         XCTAssertEqual(reader.passwordData, WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword)
     }
 
+    func testNetworkRecoveryUsesInjectedStorageAndRequiresCurrentAccess() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let storage = fixture.preferences
+        let original = Data([0x7b])
+        storage.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        let calls = Mutex([String]())
+        var compositionDependencies = fixture.composition.dependencies
+        compositionDependencies.networkRecovery = CustomNetworkRecoveryOperations(prepare: { validate in
+            calls.withLock { $0.append("prepare") }
+            return try SharedDefaults.prepareCustomNetworkRecovery(from: storage, validateAccess: validate)
+        }, recover: { recovery, validate in
+            calls.withLock { $0.append("recover") }
+            try SharedDefaults.recoverCustomNetworks(recovery, in: storage, validateAccess: validate)
+        })
+        compositionDependencies.invalidateCache = { calls.withLock { $0.append("invalidate") } }
+        let composition = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: compositionDependencies)
+        let reader = KeychainCopyMatchingStub()
+        reader.passwordData = Data("network recovery password".utf8)
+        let keychain = Keychain(copyMatching: reader.copyMatching)
+        var management = WalletManagementServices.Dependencies()
+        management.makeKeychain = { keychain }
+        management.makeMetadata = { WalletsMetadataService(storage: storage) }
+#if os(macOS)
+        let runtime = AuthorityRuntime(composition: composition, management: management,
+            solanaEndpoints: AuthorityTestSolanaEndpoints(), broadcaster: RejectingBroadcastForTesting())
+#else
+        management.makeVault = { _, _ in SafariApprovalVault(fileURL: nil) }
+        management.makeIntegrityKeyStore = { UnusedIntegrityStore() }
+        management.vaultHostDefaults = storage
+        let runtime = AuthorityRuntime(composition: composition, management: management)
+#endif
+        let challenge = runtime.credentials.makeWalletAccessChallenge()
+        defer { challenge.invalidate() }
+        let grant = try XCTUnwrap(runtime.credentials.verify(password: "network recovery password", challenge: challenge))
+        let access = try XCTUnwrap(runtime.credentials.accessSession(authorization: grant))
+        let prepared = try await runtime.prepareCustomNetworkRecovery(access: access)
+        let recovery = try XCTUnwrap(prepared)
+        try await runtime.recoverCustomNetworks(recovery, access: access)
+        XCTAssertEqual(storage.data(forKey: recovery.backupKey), original)
+        XCTAssertEqual(storage.data(forKey: SharedDefaults.customEthereumNetworksKey), Data("[]".utf8))
+        XCTAssertEqual(calls.withLock { $0 }, ["prepare", "recover", "invalidate"])
+
+        storage.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        access.invalidate()
+        do {
+            _ = try await runtime.prepareCustomNetworkRecovery(access: access)
+            XCTFail("Recovery preparation accepted expired access")
+        } catch WalletCredentialError.authorizationUnavailable {}
+        do {
+            try await runtime.recoverCustomNetworks(recovery, access: access)
+            XCTFail("Recovery accepted expired access")
+        } catch WalletCredentialError.authorizationUnavailable {}
+        XCTAssertEqual(calls.withLock { $0 }, ["prepare", "recover", "invalidate"])
+        XCTAssertEqual(storage.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
+    }
+
     @MainActor
     private struct Fixture {
         let suite: String

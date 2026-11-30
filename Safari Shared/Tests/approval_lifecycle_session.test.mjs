@@ -330,7 +330,8 @@ async function terminalPopupRecoverySession({queuedSuccessor = false} = {}) {
             return {status: "ok", approval: {id: current.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"], review: {
                 kind: current === terminal ? "signMessage" : "accountSelection", title: "Review",
                 reviewToken: "00000000-0000-0000-0000-000000000101",
-                ...(current === terminal ? {meta: "0x010203", account: {name: "Account", croppedAddress: "1234"}} :
+                ...(current === terminal ? {meta: "0x010203", messagePage: 0, messagePageCount: 1,
+                    account: {name: "Account", croppedAddress: "1234"}} :
                     {allowsEmptySelection: false, canSelectNetwork: false, accounts: [],
                         accountPage: 0, accountPageCount: 1, networkPage: 0, networkPageCount: 1,
                         networkCatalogRevision: "00000000-0000-0000-0000-000000000201", selectedAccounts: []}),
@@ -419,7 +420,7 @@ test("popup recovery refreshes a failed queue through Check Status before reject
             }
             if (message.subject === "getApprovalState") {
                 return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
-                    review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", account: {name: "Account", croppedAddress: "1234"},
+                    review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", messagePage: 0, messagePageCount: 1, account: {name: "Account", croppedAddress: "1234"},
                         reviewToken: "00000000-0000-0000-0000-000000000101"}}};
             }
             assert.equal(message.subject, "rejectRequest");
@@ -486,7 +487,7 @@ test("popup recovery observes an initially busy review through Refresh before dr
                         reason: "busy", code: -32005, dispatched: false, retryAfterMilliseconds: 500};
                 }
                 return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
-                    review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", account: {name: "Account", croppedAddress: "1234"},
+                    review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", messagePage: 0, messagePageCount: 1, account: {name: "Account", croppedAddress: "1234"},
                         reviewToken: "00000000-0000-0000-0000-000000000101"}}};
             }
             assert.equal(message.subject, "rejectRequest");

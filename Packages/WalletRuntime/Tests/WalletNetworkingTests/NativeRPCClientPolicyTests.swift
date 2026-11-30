@@ -260,6 +260,35 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         }
     }
 
+    func testSolanaAmbiguousSubmissionAfter401DoesNotReplayOrLoseUncertainty() async throws {
+        let errors = [
+            (-32_603, "all upstream attempts failed"),
+            (-32_000, "request timed out"),
+            (1002, "unrecognized vendor failure"),
+        ]
+        let laterRejection = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Simulation failed","data":{"err":"BlockhashNotFound"}}}"#.utf8)
+        for (code, message) in errors {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 1, "error": ["code": code, "message": message],
+            ])
+            for commitment in [nil, Solana.Commitment.confirmed, .finalized] {
+                let authorization = NativeClientAuthorization()
+                let session = makeSession { _, index in
+                    index == 0 ? .init(status: 401, chunks: [body]) : .init(chunks: [laterRejection])
+                }
+                defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+                let result = await broadcaster(session, authorization: authorization).broadcast(
+                    broadcastRequest(.solana, confirmation: commitment))
+
+                XCTAssertEqual(result, .submissionUnknown(.solana(.rpcError(message: message, code: code))))
+                XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+                XCTAssertEqual(authorization.authorizationCount, 1)
+                XCTAssertEqual(authorization.replacementCount, 0)
+                XCTAssertEqual(authorization.invalidatedTokens, ["initial-token"])
+            }
+        }
+    }
+
     func testSolanaStructuredPreflightBlockhashFailureIsRejected() async throws {
         let cases: [([String: Any], Bool)] = [
             (["err": "BlockhashNotFound"], true),
@@ -549,14 +578,19 @@ final class NativeRPCClientPolicyTests: XCTestCase {
     }
 
     func testSolanaSendStillRecoversFromValidUnauthorizedResponseOnce() async throws {
-        let authorization = NativeClientAuthorization()
-        let session = makeSession { _, index in
-            index == 0 ? .init(status: 401, chunks: [Self.unauthorized]) : .init(chunks: [Self.success("known-signature")])
+        for (code, message) in [(401, "unauthorized"), (-32_600, "Must be authenticated!")] {
+            let unauthorized = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 1, "error": ["code": code, "message": message],
+            ])
+            let authorization = NativeClientAuthorization()
+            let session = makeSession { _, index in
+                index == 0 ? .init(status: 401, chunks: [unauthorized]) : .init(chunks: [Self.success("known-signature")])
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+            XCTAssertEqual(result, .accepted("known-signature"))
+            assertAuthorizedReplay(method: "sendTransaction", url: solanaEndpoint.url, authorization: authorization)
         }
-        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
-        let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
-        XCTAssertEqual(result, .accepted("known-signature"))
-        assertAuthorizedReplay(method: "sendTransaction", url: solanaEndpoint.url, authorization: authorization)
     }
 
     func testEthereumSubmissionStillDoesNotReplayValidUnauthorizedResponse() async throws {

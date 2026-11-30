@@ -594,7 +594,7 @@
     }
 
     function n66(value, context) {
-        record(value, ["id","workflowVersion","subject","requestToken"], ["payload"]);
+        record(value, ["id","workflowVersion","subject","requestToken"], ["payload","reviewToken"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
@@ -603,6 +603,7 @@
             put(result, "subject", n67(read(value, "subject"), context));
             put(result, "requestToken", n60(read(value, "requestToken"), context));
             if (descriptor(value, "payload")) { put(result, "payload", n68(read(value, "payload"), context)); }
+            if (descriptor(value, "reviewToken")) { put(result, "reviewToken", n60(read(value, "reviewToken"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
@@ -612,12 +613,13 @@
     }
 
     function n68(value, context) {
-        record(value, ["accountPage"], ["networkPage"]);
+        record(value, ["accountPage"], ["networkPage","messagePage"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "accountPage", n69(read(value, "accountPage"), context));
             if (descriptor(value, "networkPage")) { put(result, "networkPage", n70(read(value, "networkPage"), context)); }
+            if (descriptor(value, "messagePage")) { put(result, "messagePage", n70(read(value, "messagePage"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
@@ -1669,7 +1671,7 @@
     }
 
     function n195(value, context) {
-        record(value, ["reviewToken","title","kind","meta","account"], []);
+        record(value, ["reviewToken","title","kind","meta","account","messagePage","messagePageCount"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
@@ -1678,6 +1680,8 @@
             put(result, "kind", n196(read(value, "kind"), context));
             put(result, "meta", n17(read(value, "meta"), context));
             put(result, "account", n197(read(value, "account"), context));
+            put(result, "messagePage", n70(read(value, "messagePage"), context));
+            put(result, "messagePageCount", n2(read(value, "messagePageCount"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
@@ -1691,7 +1695,7 @@
     }
 
     function n198(value, context) {
-        record(value, ["reviewToken","title","kind","meta","account","clusters","requiresClusterSelection"], []);
+        record(value, ["reviewToken","title","kind","meta","account","clusters","requiresClusterSelection","messagePage","messagePageCount"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
@@ -1702,6 +1706,8 @@
             put(result, "account", n197(read(value, "account"), context));
             put(result, "clusters", n199(read(value, "clusters"), context));
             put(result, "requiresClusterSelection", n111(read(value, "requiresClusterSelection"), context));
+            put(result, "messagePage", n70(read(value, "messagePage"), context));
+            put(result, "messagePageCount", n2(read(value, "messagePageCount"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
@@ -2779,7 +2785,7 @@
     /** @typedef {{selectedAccounts?: Array<SelectedAccount>, chainId?: string, cluster?: SolanaCluster}} ApprovalPayload */
     /** @typedef {{interaction: ("ended"|"cancelled"), value: number}} TransactionSpeedPayload */
     /** @typedef {({mode: "suggested"}|{mode: "custom", nonce: string, gasPriceGwei?: string, maxPriorityFeePerGasGwei?: string, maxFeePerGasGwei?: string})} TransactionEditsPayload */
-    /** @typedef {({id: RequestID, workflowVersion: WorkflowVersion, subject: "openApp"}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getRecoveryRequests"}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getPendingRequests"}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "rpc", body: string, chainId: string}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getLatestConfiguration", configurationKey: string}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "disconnect", configurationKey: string, provider: Provider, attempt: PrivateToken, authority: AuthorityVersion}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "pollResponse", configurationKey: string, requestToken: RequestToken, maintenance: ("none"|"quiet"|"interactive")}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "acknowledgeResponse", configurationKey: string, requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "showApproval", configurationKey: string, requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getApprovalState", requestToken: RequestToken, payload?: {accountPage: number, networkPage?: number}}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "retryApproval", requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "rejectRequest", requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "approveRequest", requestToken: RequestToken, reviewToken: RequestToken, payload: ApprovalPayload}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "setTransactionSpeed", requestToken: RequestToken, reviewToken: RequestToken, payload: TransactionSpeedPayload}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "applyTransactionEdits", requestToken: RequestToken, reviewToken: RequestToken, payload: TransactionEditsPayload}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "retryTransaction", requestToken: RequestToken, reviewToken: RequestToken})} NativeCommand */
+    /** @typedef {({id: RequestID, workflowVersion: WorkflowVersion, subject: "openApp"}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getRecoveryRequests"}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getPendingRequests"}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "rpc", body: string, chainId: string}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getLatestConfiguration", configurationKey: string}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "disconnect", configurationKey: string, provider: Provider, attempt: PrivateToken, authority: AuthorityVersion}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "pollResponse", configurationKey: string, requestToken: RequestToken, maintenance: ("none"|"quiet"|"interactive")}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "acknowledgeResponse", configurationKey: string, requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "showApproval", configurationKey: string, requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "getApprovalState", requestToken: RequestToken, payload?: {accountPage: number, networkPage?: number, messagePage?: number}, reviewToken?: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "retryApproval", requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "rejectRequest", requestToken: RequestToken}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "approveRequest", requestToken: RequestToken, reviewToken: RequestToken, payload: ApprovalPayload}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "setTransactionSpeed", requestToken: RequestToken, reviewToken: RequestToken, payload: TransactionSpeedPayload}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "applyTransactionEdits", requestToken: RequestToken, reviewToken: RequestToken, payload: TransactionEditsPayload}|{id: RequestID, workflowVersion: WorkflowVersion, subject: "retryTransaction", requestToken: RequestToken, reviewToken: RequestToken})} NativeCommand */
     /** @typedef {{address: string, chainId?: (string|null), object?: ProtocolJSONValue}} EthereumRequestBody */
     /** @typedef {{id?: RequestID, params?: ProtocolJSONValue, method?: string}} SolanaRequestObject */
     /** @typedef {{publicKey: string, object: SolanaRequestObject}} SolanaRequestBody */
@@ -2810,7 +2816,7 @@
     /** @typedef {{visible: boolean, position: number, maximum: number}} PopupTransactionSlider */
     /** @typedef {({usesEIP1559: false, nonce: string, gasPriceGwei: string, suggestedGasPriceGwei?: string, maxPriorityFeePerGasGwei?: string, maxFeePerGasGwei?: string, suggestedMaxPriorityFeePerGasGwei?: string, suggestedMaxFeePerGasGwei?: string}|{usesEIP1559: true, nonce: string, maxPriorityFeePerGasGwei: string, maxFeePerGasGwei: string, suggestedMaxPriorityFeePerGasGwei?: string, suggestedMaxFeePerGasGwei?: string, gasPriceGwei?: string, suggestedGasPriceGwei?: string})} PopupTransactionEditor */
     /** @typedef {{title: string, message?: string}} PopupTransactionNotice */
-    /** @typedef {({reviewToken: RequestToken, title: string, kind: "accountSelection", accounts: Array<PopupSelectableAccount>, canSelectNetwork: boolean, allowsEmptySelection: boolean, accountPage: number, accountPageCount: number, selectedAccounts: Array<SelectedAccount>, networkPage: number, networkPageCount: number, networkCatalogRevision: string, networks?: Array<PopupNetworkOption>, emptyMessage?: string, primaryTitle?: string}|{reviewToken: RequestToken, title: string, kind: "signMessage", meta: string, account: PopupDisplayAccount}|{reviewToken: RequestToken, title: string, kind: "signMessage", meta: string, account: PopupDisplayAccount, clusters: Array<PopupClusterOption>, requiresClusterSelection: boolean}|{reviewToken: RequestToken, title: string, kind: "sendTransaction", account: PopupDisplayAccount, networkName: string, destination: string, feeLines: Array<string>, slider: PopupTransactionSlider, editor: PopupTransactionEditor, balance?: string, valueLine?: string, dataInterpretation?: string, canBackOffRefresh?: boolean, notice?: PopupTransactionNotice}|{reviewToken: RequestToken, title: string, kind: "addChain", chainName: string, rpcURL: string, chainId: string, currencySymbol: string, currencyDecimals: number})} PopupReview */
+    /** @typedef {({reviewToken: RequestToken, title: string, kind: "accountSelection", accounts: Array<PopupSelectableAccount>, canSelectNetwork: boolean, allowsEmptySelection: boolean, accountPage: number, accountPageCount: number, selectedAccounts: Array<SelectedAccount>, networkPage: number, networkPageCount: number, networkCatalogRevision: string, networks?: Array<PopupNetworkOption>, emptyMessage?: string, primaryTitle?: string}|{reviewToken: RequestToken, title: string, kind: "signMessage", meta: string, account: PopupDisplayAccount, messagePage: number, messagePageCount: number}|{reviewToken: RequestToken, title: string, kind: "signMessage", meta: string, account: PopupDisplayAccount, clusters: Array<PopupClusterOption>, requiresClusterSelection: boolean, messagePage: number, messagePageCount: number}|{reviewToken: RequestToken, title: string, kind: "sendTransaction", account: PopupDisplayAccount, networkName: string, destination: string, feeLines: Array<string>, slider: PopupTransactionSlider, editor: PopupTransactionEditor, balance?: string, valueLine?: string, dataInterpretation?: string, canBackOffRefresh?: boolean, notice?: PopupTransactionNotice}|{reviewToken: RequestToken, title: string, kind: "addChain", chainName: string, rpcURL: string, chainId: string, currencySymbol: string, currencyDecimals: number})} PopupReview */
     /** @typedef {({id: RequestID, host: string, state: "review", actions: Array<("approve"|"reject"|"editTransaction"|"setTransactionSpeed"|"retryTransaction")>, review: PopupReview, error?: string}|{id: RequestID, state: "error", actions: Array<("retry"|"reject")>, error: string, host?: string}|{id: RequestID, state: ("missing"|"authenticating"|"working"), actions: Array<string>, host?: string})} PopupApprovalState */
     /** @typedef {{id: RequestID, host: string, receivedAt: number, sequence: NonnegativeInteger, requestToken: RequestToken, configurationKey: string, provider: RequestProvider, enqueueAttempt?: PrivateToken}} PopupPendingRequest */
     /** @typedef {{id: RequestID, host: string, configurationKey: string, requestToken: RequestToken}} PopupCompletedResponse */

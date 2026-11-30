@@ -70,6 +70,14 @@ final class ApplicationServices {
         try await runtime.rename(wallet, account: account, to: name, access: access)
     }
 
+    func prepareCustomNetworkRecovery(access: WalletAccessSession) async throws -> CustomNetworkRecovery? {
+        try await runtime.prepareCustomNetworkRecovery(access: access)
+    }
+
+    func recoverCustomNetworks(_ recovery: CustomNetworkRecovery, access: WalletAccessSession) async throws {
+        try await runtime.recoverCustomNetworks(recovery, access: access)
+    }
+
 #if os(macOS)
     func makeNativeApprovalCoordinator(handle: RequestHandle, nativeDeliveryNonce: NativeDeliveryNonce) -> NativeApprovalCoordinator {
         NativeApprovalCoordinator(authority: runtime.makeNativeApprovalAuthority(handle: handle, nativeDeliveryNonce: nativeDeliveryNonce))

@@ -18,6 +18,7 @@ const toolbarClicks = new Map;
 const rpcBudget = WIRE.createRPCRequestBudget();
 let recoveryFlight = null;
 let recoveryQueued = false;
+let updateRecoveryStorageFlight = Promise.resolve();
 
 const sendNativeMessage = WIRE.createTrustedNativeMessageSender({
     sendRawNativeMessage: message => browser.runtime.sendNativeMessage(APPLICATION_ID, message),
@@ -568,17 +569,46 @@ async function sendResponseReady(request) {
     }
 }
 
+function shippedConnection(value) {
+    if (!WIRE.isRecord(value)) { return false; }
+    const keys = Object.keys(value).sort().join(",");
+    return value.provider === "ethereum" && keys === "chainId,provider,results" &&
+        typeof value.chainId === "string" && Array.isArray(value.results) && value.results.every(address => typeof address === "string") ||
+        value.provider === "solana" && keys === "provider,publicKey" && typeof value.publicKey === "string";
+}
+
+function shippedHostConnections(key, value) {
+    if (key === UPDATE_RECOVERY_STORAGE_KEY || !["http:", "https:"].some(protocol => {
+        try {
+            const url = new URL(`${protocol}//${key}`);
+            return url.host === key && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash;
+        } catch { return false; }
+    })) { return false; }
+    if (Array.isArray(value)) { return value.length > 0 && value.every(shippedConnection); }
+    if (WIRE.isRecord(value) && Object.keys(value).length === 1 && Array.isArray(value.latestConfigurations)) {
+        return value.latestConfigurations.length > 0 && value.latestConfigurations.every(shippedConnection);
+    }
+    return shippedConnection(value);
+}
+
+function queueUpdateRecoveryStorage(operation) {
+    const pending = updateRecoveryStorageFlight.then(operation);
+    updateRecoveryStorageFlight = pending.catch(() => {});
+    return pending;
+}
+
 function persistUpdateRecovery(details) {
     if (details?.reason !== "update") { return; }
-    try {
-        return browser.storage.local.set({[UPDATE_RECOVERY_STORAGE_KEY]: true});
-    } catch {}
+    return queueUpdateRecoveryStorage(async () => {
+        try { await browser.storage.local.set({[UPDATE_RECOVERY_STORAGE_KEY]: true}); } catch {}
+        const stored = await browser.storage.local.get(null);
+        const obsolete = Object.entries(stored).filter(([key, value]) => shippedHostConnections(key, value)).map(([key]) => key);
+        if (obsolete.length) { await browser.storage.local.remove(obsolete); }
+    });
 }
 
 function clearUpdateRecovery() {
-    try {
-        return browser.storage.local.remove(UPDATE_RECOVERY_STORAGE_KEY);
-    } catch {}
+    return queueUpdateRecoveryStorage(() => browser.storage.local.remove(UPDATE_RECOVERY_STORAGE_KEY));
 }
 
 async function handleMessage(request, context) {
@@ -626,14 +656,16 @@ browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 try {
     browser.runtime.onInstalled?.addListener?.(details => {
-        Promise.resolve(persistUpdateRecovery(details)).catch(() => {});
+        const storage = Promise.resolve(persistUpdateRecovery(details)).catch(() => {});
         Promise.resolve(clearBadgeWithoutPopup()).catch(() => {});
         void recoverRequests().catch(() => {});
+        return storage;
     });
     browser.runtime.onStartup?.addListener?.(() => {
-        Promise.resolve(clearUpdateRecovery()).catch(() => {});
+        const storage = Promise.resolve(clearUpdateRecovery()).catch(() => {});
         Promise.resolve(clearBadgeWithoutPopup()).catch(() => {});
         void recoverRequests().catch(() => {});
+        return storage;
     });
     Promise.resolve(clearBadgeWithoutPopup()).catch(() => {});
     void recoverRequests().catch(() => {});

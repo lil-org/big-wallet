@@ -384,6 +384,7 @@ class PopupRequestController {
             accounts: null, accountReviewToken: null,
             chainId: null, hasDisplayedNetwork: false, networksKey: null, cluster: null,
             selectedNetwork: null, selectedNetworkPage: null, networkCatalogRevision: null,
+            messageReviewToken: null, messagePage: null,
             lastStateJSON: null,
         };
         this.nativeState = null;
@@ -426,6 +427,11 @@ class PopupRequestController {
     async sendCommand({subject, payload, reviewToken}) {
         if (!this.isActive) { return null; }
         const review = this.state?.review;
+        if (subject === "getApprovalState" && review?.kind === "signMessage" &&
+            review.messagePageCount > 1) {
+            if (payload === undefined) { payload = {accountPage: 0, messagePage: review.messagePage}; }
+            reviewToken ??= review.reviewToken;
+        }
         if (subject === "getApprovalState" && payload === undefined &&
             (review?.accountPage > 0 || review?.networkPage > 0)) {
             payload = {accountPage: review.accountPage, networkPage: review.networkPage};
@@ -627,6 +633,9 @@ class PopupRequestController {
         document.getElementById("accounts-next").disabled = pagingDisabled || selection.accountPage + 1 >= selection.accountPageCount;
         document.getElementById("networks-previous").disabled = pagingDisabled || selection.networkPage === 0;
         document.getElementById("networks-next").disabled = pagingDisabled || selection.networkPage + 1 >= selection.networkPageCount;
+        const messagePagingDisabled = busy || this.interaction.kind !== "viewing" || selection?.kind !== "signMessage";
+        document.getElementById("message-previous").disabled = messagePagingDisabled || selection.messagePage === 0;
+        document.getElementById("message-next").disabled = messagePagingDisabled || selection.messagePage + 1 >= selection.messagePageCount;
         for (const id of ["accounts-list", "clusters"]) {
             for (const row of document.getElementById(id).children) { row.disabled = busy; }
         }
@@ -782,6 +791,17 @@ class PopupRequestController {
         this.completeCommand(operation, outcome);
     }
 
+    async changeMessagePage(offset) {
+        const review = this.state?.review;
+        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || review?.kind !== "signMessage") { return; }
+        const messagePage = review.messagePage + offset;
+        if (messagePage < 0 || messagePage >= review.messagePageCount) { return; }
+        const operation = this.beginCommand("messagePage");
+        const outcome = await this.sendCommand({subject: "getApprovalState",
+            payload: {accountPage: 0, messagePage}, reviewToken: review.reviewToken});
+        this.completeCommand(operation, outcome);
+    }
+
     reconcileAccountSelection(state) {
         const review = state.review;
         const reviewChanged = this.presentation.accountReviewToken !== review.reviewToken;
@@ -921,6 +941,14 @@ class PopupRequestController {
         const review = state.review;
         renderAccountRow("signing-account", review.account);
         setText("message-meta", review.meta || "");
+        if (this.presentation.messageReviewToken !== review.reviewToken || this.presentation.messagePage !== review.messagePage) {
+            document.getElementById("message-meta").scrollTop = 0;
+        }
+        this.presentation.messageReviewToken = review.reviewToken;
+        this.presentation.messagePage = review.messagePage;
+        setHidden("message-pages", review.messagePageCount <= 1);
+        setText("message-page", formatted(localized("queuePosition", "%1$@ of %2$@"),
+            String(review.messagePage + 1), String(review.messagePageCount)));
         const clusters = review.clusters || [];
         setHidden("clusters", !(clusters.length > 0));
         if (clusters.length > 0) {
@@ -1589,6 +1617,8 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("accounts-next").addEventListener("click", () => popupQueue.currentRequest?.changeAccountPage(1));
     document.getElementById("networks-previous").addEventListener("click", () => popupQueue.currentRequest?.changeNetworkPage(-1));
     document.getElementById("networks-next").addEventListener("click", () => popupQueue.currentRequest?.changeNetworkPage(1));
+    document.getElementById("message-previous").addEventListener("click", () => popupQueue.currentRequest?.changeMessagePage(-1));
+    document.getElementById("message-next").addEventListener("click", () => popupQueue.currentRequest?.changeMessagePage(1));
     document.getElementById("idle-switch-account").addEventListener("click", () => popupQueue.switchAccountFromIdle());
     document.getElementById("idle-check-status").addEventListener("click", () => popupQueue.refreshIdleStatus());
     document.getElementById("editor-apply").addEventListener("click", () => popupQueue.currentRequest?.applyEdits());

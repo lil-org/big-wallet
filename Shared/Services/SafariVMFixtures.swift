@@ -777,6 +777,16 @@ final class SafariVMCustomNetworks: Sendable {
         } catch { return .unavailable }
     }
 
+    func prepareRecovery(validateAccess: () throws -> Void) throws -> CustomNetworkRecovery? {
+        try SharedDefaults.prepareCustomNetworkRecovery(from: preferences, crossProcessLock: fileLock,
+            validateAccess: validateAccess)
+    }
+
+    func recover(_ recovery: CustomNetworkRecovery, validateAccess: () throws -> Void) throws {
+        try SharedDefaults.recoverCustomNetworks(recovery, in: preferences, crossProcessLock: fileLock,
+            validateAccess: validateAccess)
+    }
+
     func replace(chainID: Int, rpcURL: URL) throws {
         guard (64_000...64_999).contains(chainID),
               let parameters = URLComponents(url: rpcURL, resolvingAgainstBaseURL: false)?.queryItems?.filter({ $0.name == "chainId" }),
@@ -868,6 +878,14 @@ struct SafariVMRuntimeEnvironment {
             }
             return result
         }
+        dependencies.networkRecovery = CustomNetworkRecoveryOperations(
+            prepare: { try custom.prepareRecovery(validateAccess: $0) },
+            recover: { recovery, validateAccess in
+                try custom.recover(recovery, validateAccess: validateAccess)
+                cache.invalidate()
+                CustomNetworkChangeNotification.post()
+            }
+        )
         dependencies.invalidateCache = { cache.invalidate() }
         dependencies.hooks = Self.executionHooks(fixtures)
         composition = AuthorityComposition(configuration: self.configuration, dependencies: dependencies)

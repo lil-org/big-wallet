@@ -60,6 +60,7 @@ public final class PopupApprovalStatePresenter {
     private var networkCatalog = [EthereumNetwork]()
     private var customNetworkIDs = Set<Int>()
     private var networkCatalogRevision = UUID()
+    private var messagePages: (reviewToken: UUID, pages: PopupMessagePages)?
 
     init(environment: Environment, messages: AuthorityMessages) {
         self.messages = messages
@@ -121,7 +122,9 @@ public final class PopupApprovalStatePresenter {
         presentation: PopupAuthorityState.Content,
         transactionMutationAllowed: Bool = false,
         accountPage: Int = 0,
-        networkPage: Int = 0
+        networkPage: Int = 0,
+        messagePage: Int = 0,
+        messageReviewToken: UUID? = nil
     ) -> PopupApprovalState {
         let content: PopupApprovalState.Content
         switch presentation {
@@ -132,7 +135,8 @@ public final class PopupApprovalStatePresenter {
                 review: review,
                 transactionMutationAllowed: transactionMutationAllowed,
                 accountPage: accountPage,
-                networkPage: networkPage
+                networkPage: networkPage,
+                messagePage: review.reviewToken == messageReviewToken ? messagePage : 0
             )
         case .authenticating: content = .authenticating
         case .working: content = .working
@@ -158,7 +162,8 @@ public final class PopupApprovalStatePresenter {
         review: PopupReviewSnapshot,
         transactionMutationAllowed: Bool,
         accountPage: Int,
-        networkPage: Int
+        networkPage: Int,
+        messagePage: Int
     ) -> PopupApprovalState {
         let content: PopupReview.Content
         var actions: [PopupApprovalState.Action] = [.approve, .reject]
@@ -167,7 +172,8 @@ public final class PopupApprovalStatePresenter {
             content = .accountSelection(selectionReview(action: action, draft: draft,
                 reviewCatalog: review.reviewCatalog, requestedPage: accountPage, requestedNetworkPage: networkPage))
         case .approveMessage(let action):
-            content = .signMessage(messageReview(action: action))
+            content = .signMessage(messageReview(action: action, reviewToken: review.reviewToken,
+                requestedPage: messagePage))
         case .approveTransaction(let action, let transaction):
             actions = [.reject]
             let snapshot = transaction.snapshot
@@ -265,9 +271,20 @@ public final class PopupApprovalStatePresenter {
         )
     }
 
-    private func messageReview(action: SignMessageAction) -> PopupMessageReview {
-        PopupMessageReview(
-            meta: action.meta,
+    private func messageReview(action: SignMessageAction, reviewToken: UUID, requestedPage: Int) -> PopupMessageReview {
+        let pages: PopupMessagePages
+        if let cached = messagePages, cached.reviewToken == reviewToken,
+           cached.pages.text.utf8.elementsEqual(action.meta.utf8) {
+            pages = cached.pages
+        } else {
+            pages = PopupMessagePages(action.meta)
+            messagePages = (reviewToken, pages)
+        }
+        let page = min(max(0, requestedPage), pages.count - 1)
+        return PopupMessageReview(
+            meta: pages[page],
+            messagePage: page,
+            messagePageCount: pages.count,
             account: accountModel(walletId: action.walletId, account: action.account),
             clusterSelection: action.solanaClusterOptions.map { selection in
                 PopupClusterSelection(

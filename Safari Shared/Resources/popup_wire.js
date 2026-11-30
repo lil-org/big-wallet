@@ -41,6 +41,7 @@
     }
 
     function validMessage(review) {
+        if (review.messagePage >= review.messagePageCount) { return false; }
         if (review.clusters === undefined) { return review.requiresClusterSelection === undefined; }
         return typeof review.requiresClusterSelection === "boolean" && review.clusters.length > 0 &&
             hasUniqueValues(review.clusters, cluster => cluster.value) &&
