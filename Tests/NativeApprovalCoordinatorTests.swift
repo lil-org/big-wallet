@@ -963,7 +963,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertEqual(fields, [
             "Custom\\n\(Strings.chainID): 0x1",
             "\(Strings.chainID): 0x1234",
-            "\(Strings.currencySymbol): ETH\\r\\n\(Strings.rpc): https://fake.example",
+            "\(Strings.currencySymbol): ETH\(Strings.rpc): https://fake.example",
             "\(Strings.currencyDecimals): 24",
             "\(Strings.rpc): https://rpc.example",
         ])

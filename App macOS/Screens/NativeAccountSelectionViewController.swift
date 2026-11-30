@@ -26,7 +26,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
     var secondaryButton: NSButton { content.secondaryButton }
     var networkButton: NSButton { content.networkButton }
     var titleLabel: NSTextField { content.titleLabel }
-    private var wallets: [WalletSnapshot] { walletsManager.wallets }
+    private var wallets: [WalletSnapshot] { walletsManager.walletsForDisplay }
     private var hasActivePresentation: Bool { !isRetired && accountSelection.review.isActive && !accountSelection.hasCompleted }
     private var hasCurrentPresentation: Bool { hasActivePresentation && walletAccess.hasCurrentPresentation }
     private var hasReadySelection: Bool { hasCurrentPresentation && walletsManager.isStoreReady }

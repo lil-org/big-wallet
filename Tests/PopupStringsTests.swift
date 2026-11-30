@@ -527,6 +527,74 @@ final class PopupStringsTests: XCTestCase {
         XCTAssertEqual(rendered["currencyDecimals"] as? Int, network.nativeCurrency.decimals)
     }
 
+    @MainActor
+    func testAddNetworkPresenterSanitizesLabelsWithoutChangingTheRequestedNetwork() throws {
+        let network = EthereumNetworkFromDapp(chainId: "0x1234", rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 24, name: "Ether", symbol: "\u{202e}E\nTH\u{2069}"),
+            chainName: "\u{202e}Custom\u{2069}\nNetwork")
+        let review = PopupReviewSnapshot(reviewToken: UUID(), content: .addEthereumChain(.init(chainToAdd: network)),
+            reviewCatalog: nil, feedback: nil)
+        let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
+        let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+        let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
+        let rendered = try XCTUnwrap(response["review"] as? [String: Any])
+
+        XCTAssertEqual(rendered["chainName"] as? String, "Custom\\nNetwork")
+        XCTAssertEqual(rendered["currencySymbol"] as? String, "ETH")
+        XCTAssertEqual(rendered["chainId"] as? String, network.chainId)
+        XCTAssertEqual(rendered["rpcURL"] as? String, network.defaultRpcUrl)
+        XCTAssertEqual(rendered["currencyDecimals"] as? Int, 24)
+        guard case .addEthereumChain(let action) = review.content else { return XCTFail("Expected a network review") }
+        XCTAssertEqual(action.chainToAdd.chainName, network.chainName)
+        XCTAssertEqual(action.chainToAdd.nativeCurrency.symbol, network.nativeCurrency.symbol)
+    }
+
+    @MainActor
+    func testLongCustomCurrencySymbolKeepsPreparedTransactionReviewWithinResponseBudget() async throws {
+        let symbol = String(repeating: "x", count: 180_000)
+        let definition = EthereumNetworkFromDapp(chainId: "0x1234", rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Ether", symbol: symbol), chainName: "\u{202e}Custom\u{2069}\nNetwork")
+        XCTAssertLessThan(try JSONEncoder().encode(definition).count, WireProtocol.maximumPayloadBytes)
+        let network = try XCTUnwrap(CustomNetworkSnapshot(records: [definition]).orderedEntries.first?.resolvedNetwork)
+        let account = WalletAccount(address: "0x" + String(repeating: "1", count: 40), coin: .ethereum,
+            derivation: .custom, derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
+        let transaction = Transaction(from: account.address, to: "0x" + String(repeating: "2", count: 40),
+            nonce: "0x0", gasPrice: "0x1", gas: "0x5208", value: "0x1", data: "0x")
+        let coordinator = TransactionApprovalCoordinator(transaction: transaction, network: network.network,
+            operations: .init(prepare: { _, _, _ in
+                AsyncThrowingStream { continuation in
+                    continuation.yield(.ready)
+                    continuation.finish()
+                }
+            }, preflight: { _, _ in .unavailable(.init(info: nil, nextBaseFee: nil)) }))
+        coordinator.startPreparation(forceGasCheck: false)
+        await expectEventually { coordinator.snapshot.canApprove }
+        let review = PopupReviewSnapshot(reviewToken: UUID(), content: .approveTransaction(
+            action: .init(transaction: transaction, resolvedNetwork: network, walletId: "wallet", account: account),
+            transaction: .init(snapshot: coordinator.snapshot, balance: network.network.balanceWithSymbol(BigUInt(1)))),
+            reviewCatalog: nil, feedback: nil)
+        let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
+        let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+        let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
+        let rendered = try XCTUnwrap(response["review"] as? [String: Any])
+        let displaySymbol = String(repeating: "x", count: 61) + "..."
+
+        XCTAssertEqual(response["state"] as? String, "review")
+        XCTAssertEqual(response["actions"] as? [String], ["approve", "reject"])
+        XCTAssertEqual(rendered["networkName"] as? String, "Custom\\nNetwork")
+        for text in [try XCTUnwrap(rendered["balance"] as? String),
+                     try XCTUnwrap(rendered["valueLine"] as? String),
+                     try XCTUnwrap((rendered["feeLines"] as? [String])?.first)] {
+            XCTAssertTrue(text.contains(displaySymbol))
+            XCTAssertLessThan(text.utf8.count, 256)
+        }
+        XCTAssertEqual(network.network.symbol, symbol)
+#if os(macOS)
+        let nativeDescription = ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
+        XCTAssertTrue(nativeDescription.hasPrefix("🌐 Custom\\nNetwork\n"))
+#endif
+    }
+
     func testPopupResponseDropsDecorativeImagesBeforeFailingClosed() throws {
         let icon = "data:image/png;base64," + String(repeating: "A", count: PopupResponseEncoder.maximumResponseBytes)
         var transaction = transactionReview()

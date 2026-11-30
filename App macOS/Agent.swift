@@ -773,7 +773,7 @@ extension Agent.ActiveApproval {
     static func chainApprovalDescription(_ network: EthereumNetworkFromDapp) -> String {
         [ApprovalTextSanitizer.inline(network.chainName),
          "\(Strings.chainID): \(network.chainId)",
-         "\(Strings.currencySymbol): \(ApprovalTextSanitizer.inline(network.nativeCurrency.symbol))",
+         "\(Strings.currencySymbol): \(ApprovalTextSanitizer.currencySymbol(network.nativeCurrency.symbol))",
          "\(Strings.currencyDecimals): \(network.nativeCurrency.decimals)",
          "\(Strings.rpc): \(network.defaultRpcUrl)"].joined(separator: "\n\n")
     }

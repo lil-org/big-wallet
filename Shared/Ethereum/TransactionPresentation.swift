@@ -3,6 +3,12 @@ import WalletAuthority
 import WalletNetworking
 import Foundation
 
+extension EthereumNetwork {
+    func balanceWithSymbol(_ balance: BigUInt) -> String {
+        balance.formattedUnits(decimals: nativeCurrencyDecimals, shortest: true) + " " + ApprovalTextSanitizer.currencySymbol(symbol)
+    }
+}
+
 extension Transaction {
     var nonEmptyDataWithLabel: String? {
         if data.count > 2 {
@@ -56,7 +62,7 @@ extension Transaction {
                 ? cost(value: fee, price: price, decimals: chain.nativeCurrencyDecimals)
                 : ""
             feeString = fee.formattedUnits(decimals: chain.nativeCurrencyDecimals, shortest: true) +
-                " \(currencySymbol(network: network))" +
+                " \(ApprovalTextSanitizer.currencySymbol(chain.symbol))" +
                 costString + baseUnits(fee, network: network)
         } else {
             feeString = Strings.calculating.withEllipsis
@@ -97,7 +103,7 @@ extension Transaction {
         }
         let chain = network.network
         let costString = chain.mightShowPrice ? cost(value: value, price: price, decimals: chain.nativeCurrencyDecimals) : ""
-        let valueString = "\(value.formattedUnits(decimals: chain.nativeCurrencyDecimals)) \(currencySymbol(network: network))" + costString + baseUnits(value, network: network)
+        let valueString = "\(value.formattedUnits(decimals: chain.nativeCurrencyDecimals)) \(ApprovalTextSanitizer.currencySymbol(chain.symbol))" + costString + baseUnits(value, network: network)
         return withLabel ? "\(Strings.value): " + valueString : valueString
     }
 
@@ -105,18 +111,6 @@ extension Transaction {
         guard network.source == .custom else { return "" }
         return " (" + String(format: Strings.baseUnits, amount.description) + ")"
     }
-
-    private func currencySymbol(network: ResolvedEthereumNetwork) -> String {
-        let symbol = network.network.symbol
-        guard network.source == .custom else { return symbol }
-        return String(String.UnicodeScalarView(symbol.unicodeScalars.filter {
-            switch $0.value {
-            case 0...0x1f, 0x7f...0x9f, 0x061c, 0x200e...0x200f, 0x2028...0x202e, 0x2066...0x206f: false
-            default: true
-            }
-        }))
-    }
-    
 
     private func cost(value: BigUInt, price: Double?, decimals: Int) -> String {
         guard let price = price else { return "" }

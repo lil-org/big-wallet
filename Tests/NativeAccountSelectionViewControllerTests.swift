@@ -82,6 +82,74 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         XCTAssertTrue(controller.content.loadStatusView?.isHidden == true)
     }
 
+    func testCorruptRefreshReplacesCachedAccountsWithRecoveryRowsUntilStoreRecovers() async throws {
+        let reader = KeychainCopyMatchingStub()
+        let data = WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture
+        let ids = ["corrupt-selection", "healthy-selection"]
+        reader.attributes = ids.map { reader.walletAttributes(id: $0) }
+        reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, data) })
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.wallets.first { $0.id == ids[0] })
+        let selected = SpecificWalletAccount(walletId: wallet.id, account: try XCTUnwrap(wallet.accounts.first))
+        var decisions = [[SpecificWalletAccount]?]()
+        let controller = try accountSelectionController(manager: manager, mode: .selectAccount,
+            selectedAccounts: [selected], completion: { accounts, _ in decisions.append(accounts) })
+        let session = controller.accountSelection
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+        XCTAssertEqual(controller.tableView.numberOfRows, 5)
+        XCTAssertTrue(controller.primaryButton.isEnabled)
+
+        reader.attributesStatus = errSecInteractionNotAllowed
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertEqual(controller.tableView.numberOfRows, 4)
+        XCTAssertFalse(controller.primaryButton.isEnabled)
+        controller.didClickPrimaryButton(controller.primaryButton)
+        XCTAssertTrue(decisions.isEmpty)
+
+        reader.attributesStatus = errSecSuccess
+        reader.walletData[ids[0]] = Data()
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertEqual(manager.loadState, .failed(.corrupt))
+        XCTAssertEqual(controller.tableView.numberOfRows, 2)
+        let recoveryRow = try XCTUnwrap(controller.tableView(
+            controller.tableView, rowViewForRow: 1) as? AccountCellView)
+        XCTAssertEqual(recoveryRow.addressTextField.alphaValue, 0.4)
+        XCTAssertFalse(controller.primaryButton.isEnabled)
+        XCTAssertFalse(controller.tableView(controller.tableView, shouldSelectRow: 1))
+        controller.didClickPrimaryButton(controller.primaryButton)
+        XCTAssertTrue(decisions.isEmpty)
+
+        reader.walletData[ids[1]] = Data()
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertEqual(controller.tableView.numberOfRows, 0)
+        XCTAssertFalse(controller.primaryButton.isEnabled)
+        XCTAssertTrue(controller.secondaryButton.isEnabled)
+        XCTAssertTrue(controller.content.loadRetryButton?.isEnabled == true)
+
+        reader.attributesStatus = errSecInteractionNotAllowed
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertEqual(manager.loadState, .failed(.unavailable))
+        XCTAssertEqual(controller.tableView.numberOfRows, 0)
+        controller.didClickPrimaryButton(controller.primaryButton)
+        XCTAssertTrue(decisions.isEmpty)
+
+        reader.attributesStatus = errSecSuccess
+        reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, data) })
+        controller.content.loadRetryButton?.performClick(nil)
+        await expectEventually { manager.isStoreReady && controller.tableView.numberOfRows == 5 }
+        XCTAssertTrue(controller.accountSelection === session)
+        XCTAssertTrue(session.review.isActive)
+        XCTAssertFalse(session.hasCompleted)
+        XCTAssertEqual(session.selectedAccounts, [selected])
+        XCTAssertTrue(controller.primaryButton.isEnabled)
+
+        session.review.invalidate()
+        controller.didClickPrimaryButton(controller.primaryButton)
+        XCTAssertTrue(decisions.isEmpty)
+    }
+
     func testControllersLoadIndependentInstancesOfTheSharedAccountView() async throws {
         let manager = try await accountSelectionWalletsManager()
         let selection = try accountSelectionController(manager: manager, mode: .selectAccount, selectedAccounts: [])

@@ -16,4 +16,11 @@ final class ApprovalTextSanitizerTests: XCTestCase {
         XCTAssertEqual(ApprovalTextSanitizer.inline("a\nbc", maxLength: 4), "a...")
         XCTAssertEqual(ApprovalTextSanitizer.inline("\u{202e}safe\u{2069}", maxLength: 4), "safe")
     }
+
+    func testCurrencySymbolsStripControlsAndBoundMultibyteDisplayText() {
+        XCTAssertEqual(ApprovalTextSanitizer.currencySymbol("\u{202e}E\nT\rH\u{2069}\u{200b}"), "ETH")
+        XCTAssertEqual(ApprovalTextSanitizer.currencySymbol(String(repeating: "x", count: 64)), String(repeating: "x", count: 64))
+        XCTAssertEqual(ApprovalTextSanitizer.currencySymbol(String(repeating: "🦊", count: 180_000)),
+                       String(repeating: "🦊", count: 61) + "...")
+    }
 }

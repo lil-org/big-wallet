@@ -32,6 +32,10 @@ public final class SolanaRPCClient: Sendable {
             error?.isStructuredAlreadyProcessed == true
         }
 
+        var isAlreadyProcessed: Bool {
+            error?.isAlreadyProcessed == true
+        }
+
         func failure(fallbackMessage: String) -> Solana.SendTransactionError? {
             guard let error else { return nil }
             if error.isAlreadyProcessed {
@@ -372,7 +376,7 @@ public final class SolanaRPCClient: Sendable {
                 provider: authorizationProvider
             ),
             shouldRecoverUnauthorizedResponse: { response in
-                response.map { $0.result == nil && !$0.isStructuredAlreadyProcessed } ?? false
+                response.map { $0.result == nil && !$0.isAlreadyProcessed } ?? false
             }
         )
         switch outcome {

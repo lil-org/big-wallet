@@ -1640,6 +1640,7 @@ test("Ethereum emits authoritative deltas from copied state", () => {
     const harness = ethereumHarness({
         address: firstAddress,
         chainId: "0x1",
+        hasKnownAuthorization: true,
     });
     const events = [];
     harness.provider.on("accountsChanged", accounts => {
@@ -1706,7 +1707,7 @@ test("queued Ethereum transactions accept unchanged copied chains and fresh boot
 test("Ethereum configuration events precede bootstrap FIFO dispatch", async () => {
     const first = "0x0000000000000000000000000000000000000001";
     const second = "0x0000000000000000000000000000000000000002";
-    const h = ethereumHarness({address: first, chainId: "0x1"});
+    const h = ethereumHarness({address: first, chainId: "0x1", hasKnownAuthorization: true});
     const order = [];
     h.provider.on("accountsChanged", () => { order.push("accounts"); });
     h.provider.on("chainChanged", () => { order.push("chain"); });
@@ -2151,6 +2152,37 @@ test("Ethereum preserves batch IDs when the transport retires during normalizati
     assert.equal(harness.rpc.length, 0);
 });
 
+test("Ethereum revocation rejects authorization changes during request and batch normalization", async () => {
+    const address = "0x0000000000000000000000000000000000000001";
+    for (const initialAddress of [address, ""]) {
+        for (const batch of [false, true]) {
+            const harness = ethereumHarness();
+            applyEthereumConfiguration(harness, initialAddress);
+            const payload = {
+                id: 17,
+                jsonrpc: "2.0",
+                method: "wallet_revokePermissions",
+                params: [{
+                    toJSON() {
+                        applyEthereumConfiguration(harness, address);
+                        return {eth_accounts: {}};
+                    },
+                }],
+            };
+            if (batch) {
+                const responses = await new Promise((resolve, reject) => harness.provider.sendAsync([payload],
+                    (error, results) => error ? reject(error) : resolve(results)));
+                assert.equal(responses[0].id, payload.id);
+                assert.equal(responses[0].error.code, 4100);
+            } else {
+                await assert.rejects(harness.provider.request(payload), {code: 4100});
+            }
+            assert.equal(harness.disconnects.length, 0);
+            assert.equal(harness.provider.selectedAddress, address);
+        }
+    }
+});
+
 test("late Ethereum revocation preserves newer account authorization", async () => {
     const firstAddress = "0x0000000000000000000000000000000000000001";
     const secondAddress = "0x0000000000000000000000000000000000000002";
@@ -2326,7 +2358,7 @@ test("invalid initial Ethereum revision neither drains nor emits connect", async
 
 test("Ethereum first connect follows current configuration events synchronously", () => {
     for (const retireDuring of [null, "accountsChanged", "chainChanged", "networkChanged"]) {
-        const harness = ethereumHarness({address: "", chainId: "0x1"});
+        const harness = ethereumHarness({address: "", chainId: "0x1", hasKnownAuthorization: true});
         const events = [];
         for (const name of ["accountsChanged", "chainChanged", "networkChanged", "connect"]) {
             harness.provider.on(name, value => {
@@ -7232,6 +7264,98 @@ test("reinjection ignores a forged exact public facade alias", async () => {
     assert.equal(anchor.configurable, false);
     assert.equal(anchor.enumerable, false);
     assert.equal(anchor.writable, false);
+});
+
+test("Ethereum revocation queued during reinjection cannot revoke a replacement account", async () => {
+    const harness = inpageHarness();
+    dispatchConfigurations(harness, {address: firstEthereumAddress, ethereumRevision: 4});
+    let pending;
+    harness.window.addEventListener("ethereum#initialized", () => {
+        pending = harness.window.ethereum.request({
+            method: "wallet_revokePermissions", params: [{eth_accounts: {}}],
+        });
+    });
+    harness.evaluate();
+    const rejected = assert.rejects(pending, {code: 4100});
+    assert.equal(pageMessages(harness, "disconnect", "ethereum").length, 0);
+    dispatchConfigurations(harness, {address: secondEthereumAddress, ethereumRevision: 0});
+    await rejected;
+    assert.equal(pageMessages(harness, "disconnect", "ethereum").length, 0);
+    assert.equal(harness.window.ethereum.selectedAddress, secondEthereumAddress);
+});
+
+test("Ethereum revocation preserves a known disconnected baseline across reinjection", async () => {
+    for (const reinjections of [1, 2]) {
+        for (const batch of [false, true]) {
+            const harness = inpageHarness();
+            dispatchConfigurations(harness, {address: "", ethereumRevision: 4});
+            for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+            const payload = {id: 17, jsonrpc: "2.0", method: "wallet_revokePermissions", params: [{eth_accounts: {}}]};
+            const pending = batch
+                ? new Promise(resolve => harness.window.ethereum.sendAsync([payload], (error, results) =>
+                    resolve({error: error ?? results?.[0]?.error, result: results?.[0]?.result})))
+                : harness.window.ethereum.request(payload).then(result => ({result}), error => ({error}));
+            assert.equal(pageMessages(harness, "disconnect", "ethereum").length, 0);
+
+            dispatchConfigurations(harness, {address: secondEthereumAddress, ethereumRevision: 0});
+            const requests = pageMessages(harness, "disconnect", "ethereum");
+            for (const request of requests) {
+                dispatchProviderResponse(harness, {
+                    id: request.message.id, provider: "ethereum", name: "revokePermissions", result: null,
+                });
+            }
+            const outcome = await pending;
+
+            assert.equal(outcome.error?.code, 4100);
+            assert.equal(requests.length, 0);
+            assert.equal(harness.window.ethereum.selectedAddress, secondEthereumAddress);
+        }
+    }
+});
+
+test("Ethereum revocation queued during reinjection can revoke unchanged authorization", async () => {
+    for (const address of [firstEthereumAddress, ""]) {
+        for (const reinjections of [1, 2]) {
+            const harness = inpageHarness();
+            dispatchConfigurations(harness, {address, ethereumRevision: 4});
+            for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+            const pending = harness.window.ethereum.request({
+                method: "wallet_revokePermissions", params: [{eth_accounts: {}}],
+            });
+            assert.equal(pageMessages(harness, "disconnect", "ethereum").length, 0);
+            dispatchConfigurations(harness, {address, ethereumRevision: 0});
+            const [request] = pageMessages(harness, "disconnect", "ethereum");
+            assert.equal(request.observedRevision, 0);
+            dispatchConfigurations(harness, {ethereumRevision: 1});
+            dispatchProviderResponse(harness, {
+                id: request.message.id, provider: "ethereum", name: "revokePermissions", result: null,
+            });
+            assert.equal(await pending, null);
+            assert.equal(harness.window.ethereum.selectedAddress, null);
+        }
+    }
+});
+
+test("Ethereum revocation before the first configuration uses the loaded authorization", async () => {
+    for (const address of [firstEthereumAddress, ""]) {
+        for (const reinjections of [0, 1, 2]) {
+            const harness = inpageHarness();
+            for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+            const pending = harness.window.ethereum.request({
+                method: "wallet_revokePermissions", params: [{eth_accounts: {}}],
+            });
+            assert.equal(pageMessages(harness, "disconnect", "ethereum").length, 0);
+            dispatchConfigurations(harness, {address, ethereumRevision: 4});
+            const [request] = pageMessages(harness, "disconnect", "ethereum");
+            assert.equal(request.observedRevision, 4);
+            dispatchConfigurations(harness, {ethereumRevision: 5});
+            dispatchProviderResponse(harness, {
+                id: request.message.id, provider: "ethereum", name: "revokePermissions", result: null,
+            });
+            assert.equal(await pending, null);
+            assert.equal(harness.window.ethereum.selectedAddress, null);
+        }
+    }
 });
 
 test("Solana disconnect queued during reinjection cannot revoke a replacement account", async () => {

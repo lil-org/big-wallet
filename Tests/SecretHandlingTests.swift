@@ -185,6 +185,40 @@ final class SecretHandlingTests: XCTestCase {
         XCTAssertEqual(pasteboard.clearCount, 0)
     }
 
+    func testFailedClipboardReplacementPreservesOriginalExpiration() {
+        let fixture = ClipboardFixture()
+        fixture.clipboard.copy("first secret")
+        fixture.clock.advance(by: 10_000_000_000)
+        fixture.pasteboard.writeFailsBeforeReplacement = true
+
+        fixture.clipboard.copy("second secret")
+
+        XCTAssertEqual(fixture.pasteboard.value, "first secret")
+        XCTAssertEqual(fixture.scheduler.intervals, [30])
+        XCTAssertEqual(fixture.scheduler.cancellations, [false])
+        fixture.clock.advance(by: 20_000_000_000)
+        fixture.scheduler.fire(0)
+
+        XCTAssertNil(fixture.pasteboard.value)
+        XCTAssertEqual(fixture.pasteboard.clearCount, 1)
+        XCTAssertEqual(fixture.scheduler.cancellations, [true])
+    }
+
+    func testFailedClipboardReplacementPreservesTerminationCleanup() {
+        let fixture = ClipboardFixture()
+        fixture.clipboard.copy("first secret")
+        fixture.clock.advance(by: 10_000_000_000)
+        fixture.pasteboard.writeFailsBeforeReplacement = true
+
+        fixture.clipboard.copy("second secret")
+        fixture.applicationNotifications.post(name: terminationNotification, object: nil)
+
+        XCTAssertNil(fixture.pasteboard.value)
+        XCTAssertEqual(fixture.pasteboard.clearCount, 1)
+        XCTAssertEqual(fixture.scheduler.intervals, [30])
+        XCTAssertEqual(fixture.scheduler.cancellations, [true])
+    }
+
     #if os(macOS)
     func testClipboardPublishesConfidentialAndTransientMarkersWithTheSecret() throws {
         let fixture = ClipboardFixture()
@@ -615,6 +649,7 @@ private final class ClipboardScheduler {
 private final class ClipboardPasteboard {
     var value: String?
     var writeSucceeds = true
+    var writeFailsBeforeReplacement = false
     var replacementDuringWrite: String?
     private var ownership = 0
     private(set) var clearCount = 0
@@ -626,7 +661,7 @@ private final class ClipboardPasteboard {
 
     var adapter: SecretClipboard.Pasteboard {
         #if os(macOS)
-        .macOS(
+        let adapter = SecretClipboard.Pasteboard.macOS(
             prepare: { [self] options in
                 self.options.append(options)
                 ownership += 1
@@ -648,7 +683,7 @@ private final class ClipboardPasteboard {
             clear: { [self] in clear() }
         )
         #else
-        .applicationManaged(
+        let adapter = SecretClipboard.Pasteboard.applicationManaged(
             write: { [self] secret in
                 value = secret
                 ownership += 1
@@ -661,6 +696,17 @@ private final class ClipboardPasteboard {
             clear: { [self] in clear() }
         )
         #endif
+        if case .applicationManaged(let write, let changeCount, let clear) = adapter {
+            return .applicationManaged(
+                write: { [self] secret in
+                    guard !writeFailsBeforeReplacement else { return nil }
+                    return write(secret)
+                },
+                changeCount: changeCount,
+                clear: clear
+            )
+        }
+        return adapter
     }
 
     func replace(with text: String) {

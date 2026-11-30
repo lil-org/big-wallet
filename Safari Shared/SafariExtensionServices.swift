@@ -26,7 +26,7 @@ final class SafariExtensionServices {
             loadTransactionContext: { [ethereum, prices] action in
                 Task { await prices.update() }
                 guard let balance = try? await ethereum.getBalance(network: action.chain, address: action.account.address) else { return nil }
-                return balance.formattedUnits(decimals: action.chain.nativeCurrencyDecimals, shortest: true) + " " + action.chain.symbol
+                return action.chain.balanceWithSymbol(balance)
             }), presentation: presentation, messages: authority.messages)
     }()
 #endif

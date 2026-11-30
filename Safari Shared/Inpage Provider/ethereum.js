@@ -204,6 +204,7 @@ function operationMetadata(wrapResult) {
         authorization: null,
         expectedAddress: null,
         expectedChainId: null,
+        expectedRevision: null,
         dispatched: false,
         responseName: null,
         wrapResult,
@@ -220,7 +221,7 @@ function requireCurrentProvider(provider, state) {
     }
 }
 
-function registerOperation(provider, state, payload, {originalId, expectedAddress, expectedChainId, wrapResult}) {
+function registerOperation(provider, state, payload, {originalId, expectedAddress, expectedChainId, expectedRevision, wrapResult}) {
     requireCurrentProvider(provider, state);
     if (payload.method === "eth_sign") {
         throw new ProviderRpcError(4200, "Big Wallet does not support eth_sign");
@@ -232,6 +233,7 @@ function registerOperation(provider, state, payload, {originalId, expectedAddres
     });
     record.metadata.expectedAddress = expectedAddress;
     record.metadata.expectedChainId = expectedChainId;
+    record.metadata.expectedRevision = expectedRevision;
     if (state.runtime.phase === "ready") {
         try {
             dispatchOperation(provider, record);
@@ -247,13 +249,14 @@ function registerOperation(provider, state, payload, {originalId, expectedAddres
 function requestOperation(provider, payload, wrapResult = false) {
     try {
         const state = stateFor(provider);
-        const expectedAddress = state?.address || null;
+        const expectedAddress = state?.hasKnownAuthorization ? state.address : null;
+        const expectedRevision = state?.nativeRevision ?? null;
         const expectedChainId = state && (state.hasCopiedStateBaseline || state.nativeRevision !== null)
             ? state.chainId : null;
         const originalId = payload?.id;
         requireCurrentProvider(provider, state);
         const normalized = normalizeRequestPayload(payload, false);
-        return registerOperation(provider, state, normalized, {originalId, expectedAddress, expectedChainId, wrapResult}).promise;
+        return registerOperation(provider, state, normalized, {originalId, expectedAddress, expectedChainId, expectedRevision, wrapResult}).promise;
     } catch (error) {
         return Promise.reject(error);
     }
@@ -265,7 +268,8 @@ function batchOperation(provider, payload, index) {
     let notification = false;
     try {
         const state = stateFor(provider);
-        const expectedAddress = state?.address || null;
+        const expectedAddress = state?.hasKnownAuthorization ? state.address : null;
+        const expectedRevision = state?.nativeRevision ?? null;
         const expectedChainId = state && (state.hasCopiedStateBaseline || state.nativeRevision !== null)
             ? state.chainId : null;
         let request;
@@ -295,7 +299,7 @@ function batchOperation(provider, payload, index) {
         }
         const record = registerOperation(provider, state, normalized, {
             expectedChainId,
-            originalId, expectedAddress, wrapResult: true,
+            originalId, expectedAddress, expectedRevision, wrapResult: true,
         });
         if (originalId === undefined) { id = record.wireId; }
         pending = record.promise;
@@ -404,6 +408,10 @@ function validPermissions(params) {
 function postPermissionRevocation(provider, state, record) {
     const params = paramsFor(record);
     if (!validPermissions(params)) { throw invalidParameters(); }
+    if (record.metadata.expectedAddress !== null && record.metadata.expectedAddress !== state.address ||
+        record.metadata.expectedRevision !== null && record.metadata.expectedRevision !== state.nativeRevision) {
+        throw authorizationChangedError();
+    }
     setDispatchAuthorization(state, record);
     record.metadata.responseName = "revokePermissions";
     const message = {
@@ -617,6 +625,7 @@ function commitConfiguration(provider, prepared) {
     const accountsChanged = state.address !== prepared.address;
     const chainChanged = state.chainId !== prepared.chainId;
     state.address = prepared.address;
+    state.hasKnownAuthorization = true;
     state.chainId = prepared.chainId;
     state.networkVersion = prepared.networkVersion;
     if (state.nativeRevision !== prepared.revision) { state.stateEpoch += 1; }
@@ -750,6 +759,7 @@ function snapshot(provider) {
     if (!state) { return null; }
     return freezeObjectNormally({
         nativeRevision: state.nativeRevision,
+        hasKnownAuthorization: state.hasKnownAuthorization,
         address: state.address,
         chainId: state.chainId,
         generation: state.runtime.generation,
@@ -788,6 +798,7 @@ class BigWalletEthereum {
             address: normalizedAddress(initial?.address),
             chainId,
             hasCopiedStateBaseline: copiedInitialState,
+            hasKnownAuthorization: copiedInitialState && initial.hasKnownAuthorization === true,
             notificationListener: null,
             networkVersion: normalizedNetworkVersion(chainId),
             runtime: new OperationRuntime(providerGeneration, {

@@ -185,10 +185,10 @@ public final class PopupApprovalStatePresenter {
             ))
         case .addEthereumChain(let action):
             content = .addChain(PopupChainReview(
-                chainName: action.chainToAdd.chainName,
+                chainName: ApprovalTextSanitizer.inline(action.chainToAdd.chainName),
                 rpcURL: action.chainToAdd.defaultRpcUrl,
                 chainId: action.chainToAdd.chainId,
-                currencySymbol: action.chainToAdd.nativeCurrency.symbol,
+                currencySymbol: ApprovalTextSanitizer.currencySymbol(action.chainToAdd.nativeCurrency.symbol),
                 currencyDecimals: action.chainToAdd.nativeCurrency.decimals
             ))
         }
@@ -305,7 +305,7 @@ public final class PopupApprovalStatePresenter {
         }
         return PopupTransactionReview(
             account: accountModel(walletId: action.walletId, account: action.account),
-            networkName: chain.name,
+            networkName: ApprovalTextSanitizer.inline(chain.name),
             destination: transaction.to,
             balance: transactionSession.balance,
             valueLine: environment.transactionValue(transaction, action.resolvedNetwork, price),

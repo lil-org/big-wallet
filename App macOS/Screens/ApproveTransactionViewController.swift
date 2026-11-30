@@ -181,7 +181,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         balanceTask = Task { [weak self, ethereum] in
             guard let balance = try? await ethereum.getBalance(network: network, address: address),
                   let self, !Task.isCancelled, validateReview() else { return }
-            self.balance = balance.formattedUnits(decimals: network.nativeCurrencyDecimals, shortest: true) + " " + network.symbol
+            self.balance = network.balanceWithSymbol(balance)
             updateTextView()
         }
         
@@ -377,7 +377,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         if let notice {
             result.append([notice.title, notice.message].compactMap { $0 }.joined(separator: "\n"))
         }
-        result.append("🌐 " + chain.name)
+        result.append("🌐 " + ApprovalTextSanitizer.inline(chain.name))
         result.append("\(Strings.to): " + (transaction.to.isEmpty ? Strings.contractCreation : transaction.to))
         if let value = transaction.valueWithSymbol(
             network: network,

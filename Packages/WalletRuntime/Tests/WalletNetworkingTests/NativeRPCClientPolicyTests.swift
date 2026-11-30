@@ -213,6 +213,28 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         XCTAssertEqual(authorization.replacementCount, 0)
     }
 
+    func testSolanaTextOnlyAlreadyProcessedAfter401PreservesUncertainSubmissionWithoutReplay() async throws {
+        let message = "Transaction already processed"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "error": ["code": -32_002, "message": message],
+        ])
+        let laterRejection = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Simulation failed","data":{"err":"BlockhashNotFound"}}}"#.utf8)
+        for commitment in [nil, Solana.Commitment.confirmed, .finalized] {
+            let authorization = NativeClientAuthorization()
+            let session = makeSession { _, index in
+                index == 0 ? .init(status: 401, chunks: [body]) : .init(chunks: [laterRejection])
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: authorization).broadcast(
+                broadcastRequest(.solana, confirmation: commitment))
+
+            XCTAssertEqual(result, .submissionUnknown(.solana(.alreadyProcessed(message: message, code: -32_002))))
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+            XCTAssertEqual(authorization.replacementCount, 0)
+            XCTAssertEqual(authorization.invalidatedTokens, ["initial-token"])
+        }
+    }
+
     func testSolanaGatewayBlockhashDiagnosticsKeepSubmissionUnknown() async throws {
         let errors: [(Int, String, [String: Any])] = [
             (-32_603, "upstream blockhash not found lookup failed", [:]),

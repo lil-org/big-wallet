@@ -150,16 +150,21 @@ final class SecretClipboard: NSObject {
     }
 
     func copy(_ secret: String) {
-        retireCopy()
         let ownership: Int
         let deadline: ContinuousClock.Instant
         switch pasteboard {
         case .systemManaged(let write):
+            retireCopy()
             write(secret, now().addingTimeInterval(Self.lifetime))
             return
-        case .applicationManaged(let write, _, _):
+        case .applicationManaged(let write, let changeCount, _):
             deadline = monotonicNow().advanced(by: .seconds(Self.lifetime))
-            guard let writtenOwnership = write(secret) else { return }
+            guard let writtenOwnership = write(secret) else {
+                if let copy = currentCopy, changeCount() != copy.ownership {
+                    retireCopy()
+                }
+                return
+            }
             ownership = writtenOwnership
         }
         let copy = Copy(ownership: ownership, deadline: deadline)
