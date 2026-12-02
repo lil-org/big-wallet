@@ -29,10 +29,12 @@ struct ExtensionRequestProfileCodec: Sendable {
         var bound = request
         bound.authority = authority.version
         bound.authorizedAccount = nil
+        bound.authorizedEthereumChainId = nil
         bound.accountSelectionContext = request.usesAccountSelectionContext ? .init(authority: authority) : nil
         switch request.body {
         case .ethereum:
             bound.authorizedAccount = authority.ethereumAccount
+            bound.authorizedEthereumChainId = authority.ethereumChainId
         case .solana:
             bound.authorizedAccount = authority.solanaAccount
         case .unknown:
@@ -258,6 +260,8 @@ struct ExtensionResponseEncoder: Sendable {
         recoveryResponseData: Data? = nil
     ) -> Data? {
         if let data = exactResponseData(response) { return data }
+        if let fallback = response.usingOversizedErrorFallback,
+           let data = exactResponseData(fallback) { return data }
         if let recoveryResponseData { return recoveryResponseData }
         var fallback = ResponseToExtension(
             for: request,
@@ -270,6 +274,11 @@ struct ExtensionResponseEncoder: Sendable {
     }
 
     func exactResponseData(_ response: ResponseToExtension) -> Data? {
+        if case .error(let error) = response.payload,
+           case .literal(let message) = error.message,
+           message.utf8.prefix(ExtensionBridge.maximumPayloadBytes + 1).count > ExtensionBridge.maximumPayloadBytes {
+            return nil
+        }
         guard let data = ExtensionBridge.payloadData(response.json(messages: messages), options: [.sortedKeys]),
               data.count <= ExtensionBridge.maximumPayloadBytes,
               ExtensionRequestProfileCodec.decodeResponseData(data, id: response.id) != nil else { return nil }

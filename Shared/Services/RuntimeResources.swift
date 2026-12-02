@@ -33,6 +33,7 @@ enum RuntimeResources {
             .canceled: Strings.canceled,
             .connect: Strings.connect,
             .connectWallet: Strings.connectWallet,
+            .customNetworkRepairRequired: Strings.customNetworkRepairRequired,
             .data: Strings.data,
             .failedToLoad: Strings.failedToLoad,
             .failedToSend: Strings.failedToSend,

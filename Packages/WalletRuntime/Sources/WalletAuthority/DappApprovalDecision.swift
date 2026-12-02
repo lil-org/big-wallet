@@ -397,15 +397,22 @@ enum DappApprovalResolver {
             switch networkResolver(chainID) {
             case .resolved(let resolved): network = .resolved(resolved)
             case .missing: network = .unknown
+            case .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
+            case .repairRequired:
+                return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
             case .unavailable: return .reviewRequired
             }
-            if let immediate = EthereumDappRequestProcessor.chainAdditionResolution(
+            switch EthereumDappRequestProcessor.chainAdditionResolution(
                 action.chainToAdd, networkResolver: { _ in network },
                 customDefinitionResult: customDefinitionResult
             ) {
+            case .immediate(let immediate):
                 return .immediate(immediate)
+            case .unavailable:
+                return .reviewRequired
+            case .approvalRequired:
+                return resolve(consent, context: .init(accounts: []))
             }
-            return resolve(consent, context: .init(accounts: []))
         }
 
         let catalog = await refreshWalletCatalog()
@@ -434,7 +441,9 @@ enum DappApprovalResolver {
                 }
                 switch networkResolver(value) {
                 case .resolved(let network): selectionNetwork = network.network
-                case .missing: return .immediate(.failure(.internalError))
+                case .missing, .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
+                case .repairRequired:
+                    return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
                 case .unavailable: return .reviewRequired
                 }
             } else {
@@ -444,7 +453,9 @@ enum DappApprovalResolver {
         case (.approveTransaction(let action), _):
             switch networkResolver(action.chain.chainId) {
             case .resolved(let network): transactionNetwork = network
-            case .missing: return .immediate(.failure(.internalError))
+            case .missing, .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
+            case .repairRequired:
+                return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
             case .unavailable: return .reviewRequired
             }
             selectionNetwork = nil

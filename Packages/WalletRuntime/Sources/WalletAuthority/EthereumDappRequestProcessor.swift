@@ -6,6 +6,18 @@ import Foundation
 
 struct EthereumDappRequestProcessor {
 
+    enum ChainAdditionResolution {
+        case approvalRequired
+        case immediate(ImmediateResolution)
+        case unavailable
+    }
+
+    private enum ChainSwitchValidation {
+        case valid
+        case failure(ProviderResponseError)
+        case unavailable
+    }
+
     @MainActor
     static func prepare(
         request: SafariRequest,
@@ -74,7 +86,9 @@ struct EthereumDappRequestProcessor {
             let resolvedNetwork: ResolvedEthereumNetwork
             switch networkResolver(chainId) {
             case .resolved(let network): resolvedNetwork = network
-            case .missing: return .immediate(.failure(.internalError))
+            case .missing, .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
+            case .repairRequired:
+                return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
             case .unavailable: return .unavailable
             }
             guard resolvedNetwork.network.chainId == chainId else {
@@ -113,11 +127,13 @@ struct EthereumDappRequestProcessor {
                     error: .init(messageKey: .unrecognizedChainId, code: 4902)
                 ))
             }
-            switch networkResolver(chainId) {
-            case .resolved: break
-            case .missing:
-                return .immediate(.failure(.init(messageKey: .unrecognizedChainId, code: 4902)))
+            switch validateChainSwitch(request: request, body: body, chainId: chainId, network: networkResolver(chainId)) {
+            case .valid: break
+            case .failure(let error): return .immediate(.failure(error))
             case .unavailable: return .unavailable
+            }
+            if request.authorizedEthereumChainId == String.hex(chainId, withPrefix: true) {
+                return .immediate(.ethereumChain(String.hex(chainId, withPrefix: true)))
             }
             if !body.address.isEmpty {
                 guard catalog != nil else { return .needsCatalog }
@@ -130,6 +146,50 @@ struct EthereumDappRequestProcessor {
             }
             return .immediate(.ethereumChain(String.hex(chainId, withPrefix: true)))
         }
+    }
+
+    static func sameChainSwitchTarget(for request: SafariRequest) -> Int? {
+        guard case .ethereum(let body) = request.body,
+              body.method == .switchEthereumChain,
+              let chainId = body.switchToChainId,
+              request.authorizedEthereumChainId == String.hex(chainId, withPrefix: true) else { return nil }
+        return chainId
+    }
+
+    static func sameChainSwitchResponse(
+        for request: SafariRequest,
+        network: ApprovalNetworkResolution
+    ) -> ResponseToExtension? {
+        guard case .ethereum(let body) = request.body,
+              let chainId = sameChainSwitchTarget(for: request) else { return nil }
+        switch validateChainSwitch(request: request, body: body, chainId: chainId, network: network) {
+        case .valid: return ResponseToExtension(for: request, payload: .result(.null))
+        case .failure(let error): return ResponseToExtension(for: request, error: error)
+        case .unavailable: return nil
+        }
+    }
+
+    private static func validateChainSwitch(
+        request: SafariRequest,
+        body: SafariRequest.Ethereum,
+        chainId: Int,
+        network: ApprovalNetworkResolution
+    ) -> ChainSwitchValidation {
+        switch network {
+        case .resolved: break
+        case .missing: return .failure(.init(messageKey: .unrecognizedChainId, code: 4902))
+        case .catalogOwnedButUnavailable: return .failure(.internalError)
+        case .repairRequired:
+            return .failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode))
+        case .unavailable: return .unavailable
+        }
+        if request.authorizedEthereumChainId == String.hex(chainId, withPrefix: true), !body.address.isEmpty {
+            guard let account = request.authorizedAccount, account.coin == .ethereum,
+                  account.normalizedAddress == WalletCoin.ethereum.normalizedAddress(body.address) else {
+                return .failure(.init(messageKey: .providerNotReady, code: 4100))
+            }
+        }
+        return .valid
     }
 
     static func signingReviewContent(for body: SafariRequest.Ethereum) -> SigningReviewContent? {
@@ -214,13 +274,20 @@ struct EthereumDappRequestProcessor {
         switch networkResolver(chainId) {
         case .resolved(let resolved): network = .resolved(resolved)
         case .missing: network = .unknown
+        case .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
+        case .repairRequired:
+            return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
         case .unavailable: return .unavailable
         }
-        if let immediate = chainAdditionResolution(chainToAdd, networkResolver: { _ in network },
+        switch chainAdditionResolution(chainToAdd, networkResolver: { _ in network },
             customDefinitionResult: customDefinitionResult) {
+        case .immediate(let immediate):
             return .immediate(immediate)
+        case .unavailable:
+            return .unavailable
+        case .approvalRequired:
+            return .approval(.addEthereumChain(AddEthereumChainAction(chainToAdd: chainToAdd)))
         }
-        return .approval(.addEthereumChain(AddEthereumChainAction(chainToAdd: chainToAdd)))
     }
 
     @MainActor
@@ -228,55 +295,63 @@ struct EthereumDappRequestProcessor {
         _ chainToAdd: EthereumNetworkFromDapp,
         networkResolver: @MainActor (Int) -> EthereumNetworkResolution,
         customDefinitionResult: @MainActor (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
-    ) -> ImmediateResolution? {
+    ) -> ChainAdditionResolution {
         guard let chainId = Int(hexString: chainToAdd.chainId), chainId > 0 else {
-            return .failure(.init(messageKey: .somethingWentWrong))
+            return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
         }
         switch networkResolver(chainId) {
         case .resolved(let resolvedNetwork):
-            guard existingChainAdditionMatches(
-                approvedNetwork: chainToAdd,
-                resolvedNetwork: resolvedNetwork,
-                customDefinitionResult: customDefinitionResult
-            ) else {
-                return .failure(.init(messageKey: .somethingWentWrong))
+            if resolvedNetwork.source == .custom {
+                guard !CustomNetworkDefinition.requestedRPCURLs(for: chainToAdd).isEmpty else {
+                    return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
+                }
+                switch customDefinitionResult(chainToAdd) {
+                case .matching: break
+                case .busy, .unavailable: return .unavailable
+                case .repairRequired:
+                    return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
+                case .inserted, .conflict:
+                    return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
+                }
             }
-            return .ethereumChain(String.hex(chainId, withPrefix: true))
+            return .immediate(.ethereumChain(String.hex(chainId, withPrefix: true)))
         case .catalogOwnedButUnavailable:
-            return .failure(.init(messageKey: .somethingWentWrong))
+            return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
         case .unknown:
             guard chainToAdd.defaultRpcURL != nil else {
-                return .failure(.init(messageKey: .somethingWentWrong))
+                return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
             }
-            return nil
+            return .approvalRequired
         }
     }
 
     static func completeApprovedChainAddition(
         permit: ExtensionBridge.ApprovedExecutionPermit,
-        networkResolver: (Int) -> EthereumNetworkResolution,
-        customDefinitionResult: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult,
+        catalogResolution: (Int) -> EthereumNetworkResolution,
         insertNetwork: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
-    ) -> Bool {
+    ) -> ExtensionRequestFileStore.ChainAdditionCompletion {
+        let failure = ExtensionRequestFileStore.ChainAdditionCompletion.failed(.init(messageKey: .somethingWentWrong))
         guard permit.isExecuting,
               case .addEthereumChain(let action) = permit.approval.kind,
               case .ethereum(let body) = permit.request.body,
               body.method == .addEthereumChain,
-              let chainId = Int(hexString: action.chainToAdd.chainId), chainId > 0 else { return false }
-        let network = action.chainToAdd
-        switch networkResolver(chainId) {
-        case .resolved(let resolvedNetwork):
-            return resolvedNetwork.source != .custom ||
-                customDefinitionResult(network) == .matching
+              let chainId = Int(hexString: action.chainToAdd.chainId), chainId > 0 else { return failure }
+        switch catalogResolution(chainId) {
+        case .resolved(let network) where network.source != .custom:
+            return .completed
         case .catalogOwnedButUnavailable:
-            return false
-        case .unknown:
-            guard insertNetwork(network).succeeded,
-                  case .resolved(let resolvedNetwork) = networkResolver(chainId),
-                  resolvedNetwork.source == .custom else {
-                return false
+            return failure
+        case .resolved, .unknown:
+            switch insertNetwork(action.chainToAdd) {
+            case .inserted, .matching:
+                return .completed
+            case .repairRequired:
+                return .failed(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode))
+            case .busy:
+                return .busy
+            case .conflict, .unavailable:
+                return failure
             }
-            return customDefinitionResult(network) == .matching
         }
     }
 

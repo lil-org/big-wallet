@@ -1193,8 +1193,11 @@ final class PopupRequestSessionsTests: XCTestCase {
         let store = try makeStore(clock: { clock.date })
         let setup = try await makeExecutionSetup(store: store, id: 456)
         let gate = makeGate()
+        let deadlineGate = makeGate()
+        let started = expectation(description: "signed broadcast prepared before operation stalls")
         let finished = expectation(description: "timed out before gate opened")
         let late = expectation(description: "late operation returned")
+        clock.setDate(setup.claim.executionDeadline.addingTimeInterval(-0.1))
         var leases = 0
         let executor = DurableApprovalExecutor(
             store: store,
@@ -1204,6 +1207,7 @@ final class PopupRequestSessionsTests: XCTestCase {
                         XCTFail("Expected a signed broadcast before the operation stalls")
                         return .rollback
                     }
+                    started.fulfill()
                     await gate.wait()
                     XCTAssertTrue(Task.isCancelled)
                     late.fulfill()
@@ -1213,7 +1217,12 @@ final class PopupRequestSessionsTests: XCTestCase {
                     XCTFail("Late prepared broadcast must not send")
                     return .submissionUnknown(.ethereum(.transport))
                 },
-                clock: { setup.claim.executionDeadline.addingTimeInterval(-0.1) }
+                clock: { clock.date },
+                waitForExecutionDeadline: { deadline in
+                    await deadlineGate.wait()
+                    guard !Task.isCancelled else { return }
+                    clock.setDate(deadline)
+                }
             )
         )
         let task = Task { @MainActor in
@@ -1223,11 +1232,13 @@ final class PopupRequestSessionsTests: XCTestCase {
                         deadline: setup.claim.executionDeadline
                     ),
                     commit: .vault(acquire: { leases += 1; return WalletExecutionLease(release: {}) }),
-                    clock: { setup.claim.executionDeadline.addingTimeInterval(-0.1) }
+                    clock: { clock.date }
                 ))
             XCTAssertEqual(result, .abandoned)
             finished.fulfill()
         }
+        await fulfillment(of: [started], timeout: 1)
+        deadlineGate.resolve(())
         await fulfillment(of: [finished], timeout: 1)
         XCTAssertEqual(leases, 0)
         let events = await store.events()
@@ -2522,11 +2533,12 @@ extension PopupRequestSessionsTests {
     }
 
     func testCatalogPreparationFailuresPreserveAdmissionAndPopupRecovery() async throws {
-        let cases: [(name: String, catalogAvailable: Bool, walletIndependent: Bool, next: UnboundDappRequestPreparation)] = [
-            ("missing catalog", false, false, .needsCatalog),
-            ("repeated catalog requirement", true, false, .needsCatalog),
-            ("unavailable after catalog", true, false, .unavailable),
-            ("unavailable without catalog", true, true, .unavailable),
+        let cases: [(name: String, catalogAvailable: Bool, walletIndependent: Bool,
+                     next: UnboundDappRequestPreparation, disposition: DappAdmissionDisposition)] = [
+            ("missing catalog", false, false, .needsCatalog, .approvalRequired),
+            ("repeated catalog requirement", true, false, .needsCatalog, .approvalRequired),
+            ("unavailable after catalog", true, false, .unavailable, .unavailable),
+            ("unavailable without catalog", true, true, .unavailable, .unavailable),
         ]
         for testCase in cases {
             let store = try makeStore()
@@ -2547,7 +2559,7 @@ extension PopupRequestSessionsTests {
                 }
             )
             let disposition = await admission.materialize(handle: snapshot.handle)
-            XCTAssertEqual(disposition, .approvalRequired, testCase.name)
+            XCTAssertEqual(disposition, testCase.disposition, testCase.name)
 
             let controller = makePopupSessionsForTesting(
                 store: store,
@@ -3982,6 +3994,60 @@ extension PopupRequestSessionsTests {
         let committed = await store.completedApprovalWasCommitted(handle: snapshot.handle)
         let events = await store.events()
         XCTAssertEqual(error, ProviderResponseError.internalErrorCode)
+        XCTAssertFalse(committed)
+        XCTAssertEqual(events, ["claim", "complete"])
+        let retried = try await retryApproval(controller: controller, snapshot: snapshot)
+        XCTAssertEqual(retried["state"] as? String, "missing")
+    }
+
+    func testSelectionNetworkCorruptionAfterClaimCompletesWithRepairGuidance() async throws {
+        let store = try makeStore()
+        let snapshot = try await enqueue(popupSnapshot(id: 709, provider: .ethereum), in: store)
+        let account = popupTestAccount()
+        let catalog = WalletReviewCatalog(account: account)
+        let networks = CustomNetworkSnapshot(records: [popupTestNetwork()])
+        let network = try XCTUnwrap(networks.orderedEntries.first?.resolvedNetwork.network)
+        let storage = Mutex<CustomNetworkSnapshotLoadResult>(.loaded(networks))
+        let cache = CustomNetworkCache(loader: { storage.withLock { $0 } })
+        let resolver = NetworkResolver(
+            catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+        )
+        let controller = makePopupSessionsForTesting(
+            store: store,
+            walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }),
+            loadsTransactionContext: false,
+            selectionNetworkResolver: { resolver.network(chainIdHex: $0) },
+            approvalNetworkResolver: { resolver.approvalResolution(chainId: $0) },
+            executionEnvironment: popupExecutionEnvironment(requestProcessor: CompactPopupAccessProcessor(execute: { _, _, _, _ in
+                XCTFail("A network requiring repair must not grant account access")
+                return .rollback
+            }) { _, _ in
+                .approval(.selectAccount(.init(
+                    coinType: .ethereum, selectedAccounts: Set(catalog.orderedAccounts),
+                    initiallyConnectedProviders: [], network: network
+                )))
+            })
+        )
+        let token = try await materializeToken(controller: controller, snapshot: snapshot)
+        await store.observeNextClaim { _ in storage.withLock { $0 = .corrupt(recovered: .empty) } }
+        let result = await controller.dispatchJSON(request: try popupCommand(
+            subject: "approveRequest", id: snapshot.handle.id,
+            requestToken: snapshot.handle.requestToken, reviewToken: token,
+            payload: [
+                "selectedAccounts": [["walletId": "wallet", "address": account.address,
+                                      "coin": "ethereum", "derivationPath": account.derivationPath]],
+                "chainId": network.chainIdHexString,
+            ]
+        ), profileIdentifier: nil)
+        XCTAssertEqual(result["status"] as? String, "ok")
+        let response = await store.response(handle: snapshot.handle)
+        let error = try XCTUnwrap(response?["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
+        XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.customNetworkRepairRequired])
+        XCTAssertNil(response?["result"])
+        let committed = await store.completedApprovalWasCommitted(handle: snapshot.handle)
+        let events = await store.events()
         XCTAssertFalse(committed)
         XCTAssertEqual(events, ["claim", "complete"])
         let retried = try await retryApproval(controller: controller, snapshot: snapshot)
@@ -6050,7 +6116,7 @@ extension PopupRequestSessionsTests {
             let controller = makePopupSessionsForTesting(
                 store: store,
                 walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }) { _, authorization in
-                    storage.withLock { $0 = .corrupt }
+                    storage.withLock { $0 = .unavailable }
                     return .unlocked(catalog: catalog, preparation: makeWalletSigningPreparationForTesting(
                         scope: authorization,
                         sign: { operation, _ in await signingAccess.sign(operation) },
@@ -6069,12 +6135,12 @@ extension PopupRequestSessionsTests {
                 requestToken: snapshot.handle.requestToken, reviewToken: originalToken, payload: [:]
             ), profileIdentifier: nil)
             XCTAssertEqual(failed["state"] as? String, "error")
-            XCTAssertTrue(cache.snapshot().orderedEntries.isEmpty)
+            XCTAssertNotNil(cache.snapshot().entriesByChainId[10])
 
-            for unavailable in [CustomNetworkSnapshotLoadResult.corrupt, .unavailable, .corrupt] {
-                storage.withLock { $0 = unavailable }
+            for _ in 0..<2 {
+                storage.withLock { $0 = .unavailable }
                 let disposition = await admission.materialize(handle: snapshot.handle)
-                XCTAssertEqual(disposition, .approvalRequired)
+                XCTAssertEqual(disposition, .unavailable)
                 let retry = try await retryApproval(controller: controller, snapshot: snapshot)
                 XCTAssertEqual(retry["state"] as? String, "error")
                 XCTAssertEqual(retry["actions"] as? [String], ["retry", "reject"])
@@ -6089,7 +6155,6 @@ extension PopupRequestSessionsTests {
             XCTAssertTrue(signingAccess.operations.isEmpty)
 
             storage.withLock { $0 = .loaded(removed ? .empty : networks) }
-            XCTAssertTrue(cache.snapshot().orderedEntries.isEmpty)
             let recovered = try await retryApproval(controller: controller, snapshot: snapshot)
             if removed {
                 try await waitForEvent("complete", store: store)
@@ -6109,6 +6174,144 @@ extension PopupRequestSessionsTests {
             }
             XCTAssertTrue(signingAccess.operations.isEmpty)
         }
+    }
+
+    func testAuthenticationCancellationCompletesWithRepairGuidanceWhenNetworkBecomesCorrupt() async throws {
+        try await assertInterruptedApprovalCompletesWithRepairGuidance(cancelAuthentication: true)
+    }
+
+    func testFeeCorrectionCompletesWithRepairGuidanceWhenNetworkBecomesCorrupt() async throws {
+        try await assertInterruptedApprovalCompletesWithRepairGuidance(cancelAuthentication: false)
+    }
+
+    private func assertInterruptedApprovalCompletesWithRepairGuidance(cancelAuthentication: Bool) async throws {
+        let store = try makeStore()
+        let snapshot = try await enqueue(popupSnapshot(
+            id: 724, provider: .ethereum, method: "signTransaction"
+        ), in: store)
+        var definition = popupTestNetwork()
+        definition.chainId = "0xa"
+        let networks = CustomNetworkSnapshot(records: [definition])
+        let storage = Mutex<CustomNetworkSnapshotLoadResult>(.loaded(networks))
+        let cache = CustomNetworkCache(loader: { storage.withLock { $0 } })
+        let resolver = NetworkResolver(
+            catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+        )
+        let resolve: @MainActor @Sendable (Int) -> ApprovalNetworkResolution = { resolver.approvalResolution(chainId: $0) }
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: resolve)
+        let catalog = WalletReviewCatalog(account: popupTestAccount())
+        let signingAccess = PopupSigningProbe()
+        var authentications = 0
+        var preflights = 0
+        var broadcasts = 0
+        let controller = makePopupSessionsForTesting(
+            store: store,
+            walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }) { _, authorization in
+                authentications += 1
+                if cancelAuthentication {
+                    storage.withLock { $0 = .corrupt(recovered: .empty) }
+                    return .canceled
+                }
+                return .unlocked(catalog: catalog, preparation: makeWalletSigningPreparationForTesting(
+                    scope: authorization,
+                    sign: { operation, _ in await signingAccess.sign(operation) },
+                    retireSigningMaterial: { signingAccess.retireSigningMaterial() }
+                ))
+            },
+            loadsTransactionContext: false,
+            transactionApprovalOperations: .init(
+                prepare: popupImmediateTransactionOperations().prepare,
+                preflight: { transaction, _ in
+                    preflights += 1
+                    storage.withLock { $0 = .corrupt(recovered: .empty) }
+                    var updated = transaction
+                    updated.replacePreparedFee(.legacy(gasPrice: 25), provenance: .init(gasPrice: .automatic))
+                    return .walletManagedUpdated(
+                        .init(preparedFee: updated.preparedFee!, provenance: updated.feeProvenance),
+                        popupTransactionEstimate()
+                    )
+                }
+            ),
+            invalidateNetworkCache: { cache.invalidate() },
+            approvalNetworkResolver: resolve,
+            executionEnvironment: popupExecutionEnvironment(requestProcessor: processor, broadcaster: PopupBroadcastSender { _, _ in
+                broadcasts += 1
+                return .notSubmitted(.ethereum(.rpc(.notSubmitted)))
+            })
+        )
+        let token = try await materializeToken(controller: controller, snapshot: snapshot)
+        let result = await controller.dispatchJSON(request: try popupCommand(
+            subject: "approveRequest", id: snapshot.handle.id,
+            requestToken: snapshot.handle.requestToken, reviewToken: token, payload: [:]
+        ), profileIdentifier: nil)
+        XCTAssertEqual(result["status"] as? String, "ok")
+        XCTAssertNotEqual(result["state"] as? String, "error")
+        try await waitForEvent("complete", store: store)
+        let response = await store.response(handle: snapshot.handle)
+        let error = try XCTUnwrap(response?["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
+        XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.customNetworkRepairRequired])
+        XCTAssertEqual(response?["approvalCommitted"] as? Bool, false)
+        XCTAssertNil(response?["result"])
+        let terminal = await controller.dispatchJSON(request: try popupCommand(
+            subject: "getApprovalState", id: snapshot.handle.id, requestToken: snapshot.handle.requestToken
+        ), profileIdentifier: nil)
+        XCTAssertEqual(terminal["state"] as? String, "missing")
+        let events = await store.events()
+        XCTAssertEqual(events, ["claim", "abandon", "complete"])
+        XCTAssertEqual(authentications, 1)
+        XCTAssertEqual(preflights, cancelAuthentication ? 0 : 1)
+        XCTAssertTrue(signingAccess.operations.isEmpty)
+        XCTAssertEqual(signingAccess.retirementCount, cancelAuthentication ? 0 : 1)
+        XCTAssertEqual(broadcasts, 0)
+    }
+
+    func testTransactionNetworkCorruptionDuringApprovalCompletesWithRepairGuidance() async throws {
+        let store = try makeStore()
+        let snapshot = try await enqueue(popupSnapshot(
+            id: 723, provider: .ethereum, method: "signTransaction"
+        ), in: store)
+        var definition = popupTestNetwork()
+        definition.chainId = "0xa"
+        let networks = CustomNetworkSnapshot(records: [definition])
+        let storage = Mutex<CustomNetworkSnapshotLoadResult>(.loaded(networks))
+        let cache = CustomNetworkCache(loader: { storage.withLock { $0 } })
+        let resolver = NetworkResolver(
+            catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+        )
+        let resolve: @MainActor @Sendable (Int) -> ApprovalNetworkResolution = { resolver.approvalResolution(chainId: $0) }
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: resolve)
+        let catalog = WalletReviewCatalog(account: popupTestAccount())
+        let signingAccess = PopupSigningProbe()
+        let controller = makePopupSessionsForTesting(
+            store: store,
+            walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }) { _, authorization in
+                storage.withLock { $0 = .corrupt(recovered: .empty) }
+                return .unlocked(catalog: catalog, preparation: makeWalletSigningPreparationForTesting(
+                    scope: authorization,
+                    sign: { operation, _ in await signingAccess.sign(operation) },
+                    retireSigningMaterial: { signingAccess.retireSigningMaterial() }
+                ))
+            },
+            loadsTransactionContext: false,
+            transactionApprovalOperations: popupImmediateTransactionOperations(),
+            approvalNetworkResolver: resolve,
+            executionEnvironment: popupExecutionEnvironment(requestProcessor: processor)
+        )
+        let token = try await materializeToken(controller: controller, snapshot: snapshot)
+        _ = await controller.dispatchJSON(request: try popupCommand(
+            subject: "approveRequest", id: snapshot.handle.id,
+            requestToken: snapshot.handle.requestToken, reviewToken: token, payload: [:]
+        ), profileIdentifier: nil)
+        let response = await store.response(handle: snapshot.handle)
+        let error = try XCTUnwrap(response?["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
+        XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.customNetworkRepairRequired])
+        let terminal = try await retryApproval(controller: controller, snapshot: snapshot)
+        XCTAssertEqual(terminal["state"] as? String, "missing")
+        XCTAssertTrue(signingAccess.operations.isEmpty)
     }
 
     func testReusedTransactionRequestIDAndReplacementAccountDoNotInheritEdits() async throws {
@@ -7870,6 +8073,7 @@ extension PopupRequestSessionsTests {
             let catalog = WalletReviewCatalog(account: popupTestAccount())
             var access: WalletSigningPreparation!
             let cancellation = PopupCancellationRecorder()
+            let deadlineGate = makeGate()
             var preflightCompletion: ((TransactionFeePreflightResult) -> Void)?
             var dispatchCompleted = false
             var executionCount = 0
@@ -7911,7 +8115,12 @@ extension PopupRequestSessionsTests {
                             walletId: "wallet", account: popupTestAccount()
                         )))
                     },
-                    clock: { nativeClock.date }
+                    clock: { nativeClock.date },
+                    waitForExecutionDeadline: { deadline in
+                        await deadlineGate.wait()
+                        guard !Task.isCancelled else { return }
+                        nativeClock.setDate(deadline)
+                    }
                 )
             )
             let token = try await materializeToken(controller: controller, snapshot: snapshot)
@@ -7926,9 +8135,15 @@ extension PopupRequestSessionsTests {
                 return response
             }
             defer {
+                deadlineGate.resolve(())
                 preflightCompletion?(.unavailable(popupTransactionEstimate()))
             }
 
+            if remainingAfterAuthentication > 0 {
+                try await waitForCondition { preflightCompletion != nil }
+                XCTAssertFalse(dispatchCompleted)
+                deadlineGate.resolve(())
+            }
             try await waitForCondition { dispatchCompleted }
             let response = await dispatch.value
 

@@ -355,6 +355,12 @@ struct SolanaDappRequestProcessor {
             )
         case .rejected(.solana(let error)):
             switch error {
+            case .authorizationRejected(let message, let code):
+                return ResponseToExtension(
+                    for: request,
+                    payload: .error(.init(message: message, code: code)),
+                    oversizedErrorFallback: .init(messageKey: .failedToSend, code: code)
+                )
             case .invalidMessage, .invalidSendOptions,
                  .blockhashNotFound, .unsupportedMultiSignature,
                  .rpcError, .rpcUnavailable:
@@ -455,6 +461,8 @@ struct SolanaDappRequestProcessor {
             return .init(messageKey: .failedToSend, code: 4200)
         case .rpcError(let message, let code), .alreadyProcessed(let message, let code):
             return .init(message: message, code: code ?? -32003)
+        case .authorizationRejected(let message, let code):
+            return .init(message: message, code: code)
         case .rpcUnavailable:
             return .internalError
         case .notSubmitted:

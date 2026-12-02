@@ -609,6 +609,139 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         XCTAssertEqual(authorization.invalidatedTokens, ["initial-token"])
     }
 
+    func testSolanaVerifiedAuthorizationRejectionsRemainDefinitive() async throws {
+        for (code, message) in [(401, "unauthorized"), (-32_600, "Must be authenticated!")] {
+            for replacementFails in [false, true] {
+                let body = try JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0", "id": 1, "error": ["code": code, "message": message],
+                ])
+                let authorization = NativeClientAuthorization(replacementFails: replacementFails)
+                let session = makeSession { _, _ in .init(status: 401, chunks: [body]) }
+                defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+                let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+                XCTAssertEqual(result, .rejected(.solana(.authorizationRejected(message: message, code: code))))
+                XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod),
+                               Array(repeating: "sendTransaction", count: replacementFails ? 1 : 2))
+                XCTAssertEqual(authorization.replacementCount, 1)
+                XCTAssertEqual(authorization.invalidatedTokens, replacementFails ? [] : ["replacement-token"])
+            }
+        }
+    }
+
+    func testSolanaRPC401WithoutHTTPRejectionRemainsUncertain() async throws {
+        let authorization = NativeClientAuthorization()
+        let session = makeSession { _, _ in .init(chunks: [Self.unauthorized]) }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+        XCTAssertEqual(result, .submissionUnknown(.solana(.rpcError(message: "unauthorized", code: 401))))
+        XCTAssertEqual(NativeClientURLProtocol.requests.count, 1)
+        XCTAssertEqual(authorization.replacementCount, 0)
+    }
+
+    func testSolanaAuthorizationRecoveryDoesNotHideAnAmbiguousRetry() async throws {
+        for malformed in [false, true] {
+            let authorization = NativeClientAuthorization()
+            let session = makeSession { _, index in
+                if index == 0 { return .init(status: 401, chunks: [Self.unauthorized]) }
+                return malformed ? .init(status: 401, chunks: [Data("{".utf8)]) : .init(chunks: [Self.unauthorized])
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana))
+            let failure: Solana.SendTransactionError = malformed ? .unknown : .rpcError(message: "unauthorized", code: 401)
+            XCTAssertEqual(result, .submissionUnknown(.solana(failure)))
+            XCTAssertEqual(NativeClientURLProtocol.requests.count, 2)
+            XCTAssertEqual(authorization.replacementCount, 1)
+        }
+    }
+
+    func testSolanaKeylessSubmissionUsesVerifiedHTTPAuthorizationStatus() async throws {
+        let oversizedMessage = String(repeating: "a", count: 300_000)
+        let oversizedResponse = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "error": ["code": 401, "message": oversizedMessage],
+        ])
+        let invalidRequest = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"Must be authenticated!"}}"#.utf8)
+        let wrongID = Data(#"{"jsonrpc":"2.0","id":2,"error":{"code":401,"message":"unauthorized"}}"#.utf8)
+        let cases: [(Int, Data, BroadcastResult)] = [
+            (401, Self.unauthorized, .rejected(.solana(.authorizationRejected(message: "unauthorized", code: 401)))),
+            (401, invalidRequest, .rejected(.solana(.authorizationRejected(message: "Must be authenticated!", code: -32_600)))),
+            (401, oversizedResponse, .rejected(.solana(.authorizationRejected(message: oversizedMessage, code: 401)))),
+            (200, Self.unauthorized, .submissionUnknown(.solana(.rpcError(message: "unauthorized", code: 401)))),
+            (401, Data("{".utf8), .submissionUnknown(.solana(.unknown))),
+            (401, wrongID, .submissionUnknown(.solana(.unknown))),
+            (401, Self.success(NativeChain.solana.transactionID), .accepted(NativeChain.solana.transactionID)),
+        ]
+        for (status, body, expected) in cases {
+            let authorization = NativeClientAuthorization()
+            let session = makeSession { _, _ in .init(status: status, chunks: [body]) }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: authorization).broadcast(keylessSolanaRequest())
+            XCTAssertEqual(result, expected)
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+            XCTAssertTrue(NativeClientURLProtocol.requests.allSatisfy { $0.url == keylessSolanaEndpoint.url && $0.authorization == nil })
+            XCTAssertEqual(authorization.authorizationCount, 0)
+            XCTAssertEqual(authorization.replacementCount, 0)
+            XCTAssertTrue(authorization.invalidatedTokens.isEmpty)
+        }
+    }
+
+    func testSolanaKeylessTimedOutTransferKeepsSubmissionUnknown() async throws {
+        let started = expectation(description: "Started keyless submission")
+        let authorization = NativeClientAuthorization()
+        let session = makeSession { _, _ in
+            .init(status: 401, chunks: [], finishes: false, started: { started.fulfill() })
+        }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let client = broadcaster(session, authorization: authorization)
+        let request = keylessSolanaRequest()
+        let pending = Task { await client.broadcast(request) }
+        await fulfillment(of: [started], timeout: 2)
+        let tasks: [URLSessionTask] = await withCheckedContinuation { continuation in
+            session.getAllTasks { continuation.resume(returning: $0) }
+        }
+        let task = try XCTUnwrap(tasks.first as? URLSessionDataTask)
+        let delegate = try XCTUnwrap(task.delegate as? any URLSessionDataDelegate)
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: keylessSolanaEndpoint.url, statusCode: 401, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json", "Content-Length": String(Self.unauthorized.count + 1)]
+        ))
+        let headers = expectation(description: "Delivered keyless rejection headers")
+        delegate.urlSession?(session, dataTask: task, didReceive: response) { disposition in
+            XCTAssertEqual(disposition, .allow)
+            headers.fulfill()
+        }
+        await fulfillment(of: [headers], timeout: 2)
+        delegate.urlSession?(session, dataTask: task, didReceive: Self.unauthorized)
+        delegate.urlSession?(session, task: task, didCompleteWithError: URLError(.timedOut))
+        let result = await pending.value
+        XCTAssertEqual(result, .submissionUnknown(.solana(.unknown)))
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
+        XCTAssertEqual(authorization.authorizationCount, 0)
+        XCTAssertEqual(authorization.replacementCount, 0)
+    }
+
+    func testSolanaKeylessConfirmation401KeepsSubmittedSignature() async throws {
+        let authorization = NativeClientAuthorization()
+        let sleeps = NativeClientCounter()
+        let session = makeSession { request, _ in
+            request.rpcMethod == "sendTransaction"
+                ? .init(chunks: [Self.success(NativeChain.solana.transactionID)])
+                : .init(status: 401, chunks: [Self.unauthorized])
+        }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let client = broadcaster(session, authorization: authorization, timing: .init(
+            now: { Date(timeIntervalSince1970: Double(sleeps.value) * 60) },
+            sleep: { _ in sleeps.increment() }
+        ))
+        let result = await client.broadcast(keylessSolanaRequest(confirmation: .confirmed))
+        XCTAssertEqual(result, .confirmationFailed(
+            transactionID: NativeChain.solana.transactionID,
+            failure: .solana(.confirmationFailed(signature: NativeChain.solana.transactionID, message: "unauthorized", code: 401))
+        ))
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
+        XCTAssertEqual(authorization.authorizationCount, 0)
+        XCTAssertEqual(authorization.replacementCount, 0)
+    }
+
     func testEthereumReadRejectsEveryRedirectWithoutRetrying() async throws {
         for status in Self.redirectStatuses {
             for sameOrigin in [true, false] {
@@ -704,6 +837,15 @@ final class NativeRPCClientPolicyTests: XCTestCase {
 
     private var solanaEndpoint: SolanaRPCEndpoint {
         .init(url: URL(string: "https://solana-mainnet.g.alchemy.com/v2")!, allowsAlchemyAuthorization: true)
+    }
+
+    private var keylessSolanaEndpoint: SolanaRPCEndpoint {
+        .init(url: URL(string: "https://api.testnet.solana.com")!, allowsAlchemyAuthorization: false)
+    }
+
+    private func keylessSolanaRequest(confirmation: Solana.Commitment? = nil) -> BroadcastRequest {
+        .solana(signedTransaction: "AQID", expectedSignature: NativeChain.solana.transactionID, cluster: .testnet,
+                endpoint: keylessSolanaEndpoint, options: .init(confirmationCommitment: confirmation))
     }
 
     private func endpointURL(_ chain: NativeChain) -> URL {
@@ -816,6 +958,12 @@ private final class NativeClientAuthorization: AlchemyAuthorizationProviding {
         var invalidatedTokens = [String]()
     }
     private let state = Mutex(State())
+    private let replacementFails: Bool
+
+    init(replacementFails: Bool = false) {
+        self.replacementFails = replacementFails
+    }
+
     var authorizationCount: Int { state.withLock { $0.authorizations } }
     var replacementCount: Int { state.withLock { $0.replacements } }
     var invalidatedTokens: [String] { state.withLock { $0.invalidatedTokens } }
@@ -827,6 +975,7 @@ private final class NativeClientAuthorization: AlchemyAuthorizationProviding {
 
     func replacementAuthorization(afterUnauthorized rejected: AlchemyAuthorization, for url: URL) async throws -> AlchemyAuthorization? {
         state.withLock { $0.replacements += 1 }
+        if replacementFails { throw URLError(.userAuthenticationRequired) }
         return .init(token: "replacement-token")
     }
 

@@ -27,6 +27,7 @@ struct CustomNetworkRecoveryOperations: Sendable {
 
 protocol SharedPreferenceStorage: AnyObject, Sendable {
     func object(forKey key: String) -> Any?
+    func dictionaryRepresentation() -> [String: Any]
     func string(forKey key: String) -> String?
     func bool(forKey key: String) -> Bool
     func integer(forKey key: String) -> Int
@@ -118,8 +119,8 @@ struct SharedDefaults {
             try validateAccess()
             try Task.checkCancellation()
             guard case .corrupt = customNetworksArchive(in: defaults) else { return nil }
-            guard let original = defaults.object(forKey: customEthereumNetworksKey),
-                  let archive = try? PropertyListSerialization.data(fromPropertyList: ["archive": original],
+            guard let snapshot = customNetworkRecoverySnapshot(in: defaults),
+                  let archive = try? PropertyListSerialization.data(fromPropertyList: snapshot,
                       format: .binary, options: 0) else { throw CustomNetworkRecoveryError.unavailable }
             return CustomNetworkRecovery(archive: archive)
         }
@@ -136,12 +137,15 @@ struct SharedDefaults {
             try validateAccess()
             try Task.checkCancellation()
             guard case .corrupt = customNetworksArchive(in: defaults),
-                  let original = defaults.object(forKey: customEthereumNetworksKey),
+                  let snapshot = customNetworkRecoverySnapshot(in: defaults),
+                  let original = snapshot["archive"],
                   let expected = try? PropertyListSerialization.propertyList(from: recovery.archive, format: nil) as? [String: Any],
-                  NSDictionary(dictionary: ["archive": original]).isEqual(to: expected) else {
+                  recoveryPropertyListsMatch(snapshot, expected) else {
                 throw CustomNetworkRecoveryError.changed
             }
-            defaults.set(original, forKey: recovery.backupKey)
+            guard let backup = try? PropertyListSerialization.data(fromPropertyList: snapshot,
+                format: .binary, options: 0) else { throw CustomNetworkRecoveryError.unavailable }
+            defaults.set(backup, forKey: recovery.backupKey)
             guard synchronizeDefaults(defaults) else { throw CustomNetworkRecoveryError.unavailable }
             try Task.checkCancellation()
             try validateAccess()
@@ -152,6 +156,43 @@ struct SharedDefaults {
                 _ = synchronizeDefaults(defaults)
                 throw CustomNetworkRecoveryError.unavailable
             }
+        }
+    }
+
+    private static func customNetworkRecoverySnapshot(in defaults: any SharedPreferenceStorage) -> [String: Any]? {
+        let preferences = defaults.dictionaryRepresentation()
+        guard let archive = preferences[customEthereumNetworksKey] else { return nil }
+        let overrides = preferences.filter { $0.key.hasPrefix(customEthereumNetworkNodeKeyPrefix) }
+        return ["archive": archive, "nodeOverrides": overrides]
+    }
+
+    private static func recoveryPropertyListsMatch(_ lhs: Any, _ rhs: Any) -> Bool {
+        switch (lhs, rhs) {
+        case (let lhs as NSDictionary, let rhs as NSDictionary):
+            guard lhs.count == rhs.count else { return false }
+            return lhs.allSatisfy { key, value in
+                guard let key = key as? String, let other = rhs[key] else { return false }
+                return recoveryPropertyListsMatch(value, other)
+            }
+        case (let lhs as NSArray, let rhs as NSArray):
+            return lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { recoveryPropertyListsMatch($0.0, $0.1) }
+        case (let lhs as NSNumber, let rhs as NSNumber):
+            let type = CFGetTypeID(lhs)
+            guard type == CFGetTypeID(rhs) else { return false }
+            if type == CFBooleanGetTypeID() { return lhs.boolValue == rhs.boolValue }
+            guard type == CFNumberGetTypeID() else { return false }
+            let lhsIsReal = ["f", "d"].contains(String(cString: lhs.objCType))
+            let rhsIsReal = ["f", "d"].contains(String(cString: rhs.objCType))
+            guard lhsIsReal == rhsIsReal else { return false }
+            return lhs.isEqual(to: rhs)
+        case (let lhs as NSString, let rhs as NSString):
+            return lhs.isEqual(rhs)
+        case (let lhs as NSData, let rhs as NSData):
+            return lhs.isEqual(rhs)
+        case (let lhs as NSDate, let rhs as NSDate):
+            return lhs.isEqual(rhs)
+        default:
+            return false
         }
     }
 
@@ -214,27 +255,28 @@ struct SharedDefaults {
 
         if let crossProcessLock {
             do {
-                try crossProcessLock.acquire(
-                    timeoutNanoseconds: customNetworksStorageLockTimeoutNanoseconds,
-                    pollNanoseconds: customNetworksStorageLockPollNanoseconds
-                )
+                guard try crossProcessLock.tryAcquire() else { return .busy }
             } catch {
                 return .unavailable
             }
         }
         defer { crossProcessLock?.release() }
 
-        return withCustomNetworksStorageLock {
+        return customNetworksStorageLock.withLockIfAvailable { _ in
             guard synchronizeDefaults(defaults) else { return .unavailable }
 
             let storedNetworks: [EthereumNetworkFromDapp]
+            let requiresRepair: Bool
             switch customNetworksArchive(in: defaults) {
             case .missing:
                 storedNetworks = []
+                requiresRepair = false
             case .decoded(let networks):
                 storedNetworks = networks
-            case .corrupt:
-                return .unavailable
+                requiresRepair = false
+            case .corrupt(let recoveredRecords):
+                storedNetworks = recoveredRecords
+                requiresRepair = true
             }
 
             if let existing = storedNetworks.last(where: {
@@ -265,6 +307,7 @@ struct SharedDefaults {
                 return .matching
             }
 
+            guard !requiresRepair else { return .repairRequired }
             guard network.defaultRpcURL != nil else { return .unavailable }
 
             var networkToStore = network
@@ -289,42 +332,53 @@ struct SharedDefaults {
                 return .unavailable
             }
             return .inserted
-        }
+        } ?? .busy
     }
 
     static func loadCustomNetworkSnapshot() -> CustomNetworkSnapshotLoadResult {
         guard let defaults else { return .unavailable }
-        do {
-            try customNetworksStorageFileLock.acquire(
-                timeoutNanoseconds: customNetworksStorageLockTimeoutNanoseconds,
-                pollNanoseconds: customNetworksStorageLockPollNanoseconds
-            )
-        } catch {
-            return .unavailable
-        }
-        defer { customNetworksStorageFileLock.release() }
-        return loadCustomNetworkSnapshotResult(from: defaults)
+        return loadCustomNetworkSnapshotResult(from: defaults, crossProcessLock: customNetworksStorageFileLock)
     }
 
     static func loadCustomNetworkSnapshotResult(
         from defaults: any SharedPreferenceStorage,
+        crossProcessLock: CrossProcessFileLock? = nil,
         synchronizeDefaults: (any SharedPreferenceStorage) -> Bool = { $0.synchronize() }
     ) -> CustomNetworkSnapshotLoadResult {
+        if let crossProcessLock {
+            do {
+                try crossProcessLock.acquire(
+                    timeoutNanoseconds: customNetworksStorageLockTimeoutNanoseconds,
+                    pollNanoseconds: customNetworksStorageLockPollNanoseconds
+                )
+            } catch {
+                return .unavailable
+            }
+        }
+        defer { crossProcessLock?.release() }
         return withCustomNetworksStorageLock {
             guard synchronizeDefaults(defaults) else { return .unavailable }
-            let records: [EthereumNetworkFromDapp]
-            switch customNetworksArchive(in: defaults) {
-            case .missing:
-                return .loaded(.empty)
-            case .decoded(let decodedRecords):
-                records = decodedRecords
-            case .corrupt:
-                return .corrupt
-            }
-            return .loaded(CustomNetworkSnapshot(records: records) { chainId in
-                defaults.string(forKey: customEthereumNetworkNodeKey(chainId: chainId))
-            })
+            return customNetworkSnapshotResult(in: defaults)
         }
+    }
+
+    private static func customNetworkSnapshotResult(in defaults: any SharedPreferenceStorage) -> CustomNetworkSnapshotLoadResult {
+        let records: [EthereumNetworkFromDapp]
+        let requiresRepair: Bool
+        switch customNetworksArchive(in: defaults) {
+        case .missing:
+            return .loaded(.empty)
+        case .decoded(let decodedRecords):
+            records = decodedRecords
+            requiresRepair = false
+        case .corrupt(let recoveredRecords):
+            records = recoveredRecords
+            requiresRepair = true
+        }
+        let snapshot = CustomNetworkSnapshot(records: records) { chainId in
+            defaults.string(forKey: customEthereumNetworkNodeKey(chainId: chainId))
+        }
+        return requiresRepair ? .corrupt(recovered: snapshot) : .loaded(snapshot)
     }
 
     static func customEthereumNetworkNodeKey(chainId: Int) -> String {
@@ -334,7 +388,7 @@ struct SharedDefaults {
     private enum CustomNetworksArchive {
         case missing
         case decoded([EthereumNetworkFromDapp])
-        case corrupt
+        case corrupt(recoveredRecords: [EthereumNetworkFromDapp])
     }
 
     private static func customNetworksArchive(in defaults: any SharedPreferenceStorage) -> CustomNetworksArchive {
@@ -342,11 +396,11 @@ struct SharedDefaults {
             return .missing
         }
         guard let data = storedValue as? Data else {
-            return .corrupt
+            return .corrupt(recoveredRecords: [])
         }
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let values = object as? [Any] else {
-            return .corrupt
+            return .corrupt(recoveredRecords: [])
         }
         let decoder = JSONDecoder()
         let records = values.compactMap { value -> EthereumNetworkFromDapp? in
@@ -369,7 +423,7 @@ struct SharedDefaults {
             }
             return record
         }
-        return .decoded(records)
+        return records.count == values.count ? .decoded(records) : .corrupt(recoveredRecords: records)
     }
 
     private static func restore(
@@ -396,13 +450,22 @@ final class CustomNetworkCache: Sendable {
         observesDarwinChanges: true
     )
 
+    private final class InvalidationToken: Sendable {}
+
+    private enum LoadResult: Sendable {
+        case completed(CustomNetworkSnapshotLoadResult)
+        case superseded
+    }
+
     private struct State {
         var cachedSnapshot: CustomNetworkSnapshot?
         var needsReload = true
+        var invalidationToken = InvalidationToken()
         var changeObserver: DarwinNotificationObserver?
     }
 
     private let state = Mutex(State())
+    private let reload = Mutex(())
     private let loader: @Sendable () -> CustomNetworkSnapshotLoadResult
 
     init(loader: @escaping @Sendable () -> CustomNetworkSnapshotLoadResult,
@@ -419,43 +482,55 @@ final class CustomNetworkCache: Sendable {
     }
 
     func snapshot() -> CustomNetworkSnapshot {
-        state.withLock { state in
-            if !state.needsReload, let cachedSnapshot = state.cachedSnapshot {
-                return cachedSnapshot
-            }
-            switch loader() {
-            case .loaded(let loadedSnapshot):
-                state.cachedSnapshot = loadedSnapshot
-                state.needsReload = false
-            case .unavailable:
-                break
-            case .corrupt:
-                state.cachedSnapshot = .empty
-                state.needsReload = false
-            }
-            return state.cachedSnapshot ?? .empty
+        if let cached = state.withLock({ $0.needsReload ? nil : $0.cachedSnapshot }) { return cached }
+        return reload.withLock { _ in
+            if let cached = state.withLock({ $0.needsReload ? nil : $0.cachedSnapshot }) { return cached }
+            if case .superseded = loadSnapshot() { _ = loadSnapshot() }
+            return state.withLock { $0.cachedSnapshot ?? .empty }
         }
     }
 
     func refreshSnapshot() -> CustomNetworkSnapshotLoadResult {
-        state.withLock { state in
-            let result = loader()
+        reload.withLockIfAvailable { _ in
+            switch loadSnapshot() {
+            case .completed(let result): return result
+            case .superseded: return .unavailable
+            }
+        } ?? .unavailable
+    }
+
+    func routingSnapshot() -> CustomNetworkSnapshot? {
+        reload.withLock { _ in
+            if let cached = state.withLock({ $0.needsReload ? nil : $0.cachedSnapshot }) { return cached }
+            if case .superseded = loadSnapshot() { _ = loadSnapshot() }
+            return state.withLock { $0.needsReload ? nil : $0.cachedSnapshot }
+        }
+    }
+
+    private func loadSnapshot() -> LoadResult {
+        let token = state.withLock { $0.invalidationToken }
+        let result = loader()
+        return state.withLock { state in
+            guard state.invalidationToken === token else {
+                state.cachedSnapshot = nil
+                return .superseded
+            }
             switch result {
-            case .loaded(let snapshot):
+            case .loaded(let snapshot), .corrupt(let snapshot):
                 state.cachedSnapshot = snapshot
                 state.needsReload = false
             case .unavailable:
                 state.needsReload = true
-            case .corrupt:
-                state.cachedSnapshot = .empty
-                state.needsReload = false
             }
-            return result
+            return .completed(result)
         }
     }
 
     func invalidate() {
-        state.withLock { $0.needsReload = true }
+        state.withLock {
+            $0.needsReload = true
+            $0.invalidationToken = InvalidationToken()
+        }
     }
 }
 

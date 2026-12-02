@@ -308,7 +308,11 @@ final class SafariVMFixtures: Sendable {
     }
 
     func preference(_ key: String) -> Any? {
-        do { return try withStorage { try preferences()[key] } }
+        preferenceSnapshot()[key]
+    }
+
+    func preferenceSnapshot() -> [String: Any] {
+        do { return try withStorage { try preferences() } }
         catch { fatalError("Safari VM preferences are unavailable") }
     }
 
@@ -481,7 +485,7 @@ actor SafariVMLockProbe {
     }
 
     private enum Failure: String, Error {
-        case invalidProbe, invalidAcknowledgement, alreadyLocked, exclusionFailed, timedOut, peerFailed
+        case invalidProbe, invalidAcknowledgement, alreadyLocked, exclusionFailed, networkInsertionFailed, timedOut, peerFailed
     }
 
     static let shared = SafariVMLockProbe()
@@ -587,8 +591,41 @@ actor SafariVMLockProbe {
             try await Task.sleep(for: .milliseconds(25))
         }
         defer { lock.release() }
+        try verifyNetworkInsertionContention(fixtures: fixtures)
         emit("fixtureLockAcquired", probe: probe, acknowledgement: excluded, role: "app", fixtures: fixtures)
         try write(try JSONEncoder().encode(excluded), probe: probe, phase: "acquired", fixtures: fixtures)
+    }
+
+    private func verifyNetworkInsertionContention(fixtures: SafariVMFixtures) throws {
+        let identifier = UUID().uuidString.lowercased()
+        let root = fixtures.root.appendingPathComponent("network-contention-" + identifier, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "org.lil.wallet.tests.safari.network-contention." + identifier
+        guard let preferences = UserDefaultsPreferenceStorage(suiteName: suiteName) else { throw Failure.networkInsertionFailed }
+        defer { preferences.removePersistentDomain(forName: suiteName) }
+        preferences.set("preserved", forKey: "fixtureMarker")
+        guard preferences.synchronize() else { throw Failure.networkInsertionFailed }
+        let original = preferences.persistentDomain(forName: suiteName) ?? [:]
+        let networks = SafariVMCustomNetworks(preferences: preferences, containerURL: root)
+        let holder = AuthorityFileLock(fileURL: root.appendingPathComponent(".custom-ethereum-networks.lock"))
+        guard try holder.tryAcquire() else { throw Failure.alreadyLocked }
+        defer { holder.release() }
+        let network = EthereumNetworkFromDapp(chainId: "0xfa00", rpcUrls: ["https://rpc.fixture.invalid/64000"],
+            blockExplorerUrls: [], nativeCurrency: .init(decimals: 18, name: "Ether", symbol: "ETH"), chainName: "Contention fixture")
+        guard networks.insert(network) == .busy, networks.insert(network) == .busy,
+              NSDictionary(dictionary: original).isEqual(to: preferences.persistentDomain(forName: suiteName) ?? [:]) else {
+            throw Failure.networkInsertionFailed
+        }
+        holder.release()
+        guard networks.insert(network) == .inserted,
+              let inserted = preferences.data(forKey: SharedDefaults.customEthereumNetworksKey),
+              try JSONDecoder().decode([EthereumNetworkFromDapp].self, from: inserted).map(\.chainId) == [network.chainId],
+              networks.insert(network) == .matching,
+              preferences.data(forKey: SharedDefaults.customEthereumNetworksKey) == inserted else {
+            throw Failure.networkInsertionFailed
+        }
     }
 
     private func wait(_ probe: Probe, phase: String, deadline: ContinuousClock.Instant, fixtures: SafariVMFixtures) async throws -> Acknowledgement {
@@ -646,6 +683,7 @@ actor SafariVMLockProbe {
 final class SafariVMPreferenceStorage: SharedPreferenceStorage, Sendable {
     static let shared = SafariVMPreferenceStorage()
     func object(forKey key: String) -> Any? { SafariVMFixtures.shared.preference(key) }
+    func dictionaryRepresentation() -> [String: Any] { SafariVMFixtures.shared.preferenceSnapshot() }
     func string(forKey key: String) -> String? { object(forKey: key) as? String }
     func bool(forKey key: String) -> Bool { object(forKey: key) as? Bool ?? false }
     func integer(forKey key: String) -> Int { object(forKey: key) as? Int ?? 0 }
@@ -764,14 +802,17 @@ final class SafariVMCustomNetworks: Sendable {
             try fileLock.acquire(timeoutNanoseconds: 1_000_000_000, pollNanoseconds: 10_000_000)
             defer { fileLock.release() }
             let result = preferencesMutex.withLock { _ in SharedDefaults.loadCustomNetworkSnapshotResult(from: preferences) }
-            if case .loaded(let snapshot) = result { routing?.register(snapshot) }
+            switch result {
+            case .loaded(let snapshot), .corrupt(let snapshot): routing?.register(snapshot)
+            case .unavailable: break
+            }
             return result
         } catch { return .unavailable }
     }
 
     func insert(_ network: EthereumNetworkFromDapp) -> CustomNetworkInsertionResult {
         do {
-            try fileLock.acquire(timeoutNanoseconds: 1_000_000_000, pollNanoseconds: 10_000_000)
+            guard try fileLock.tryAcquire() else { return .busy }
             defer { fileLock.release() }
             return preferencesMutex.withLock { _ in SharedDefaults.insertNetwork(network, to: preferences) }
         } catch { return .unavailable }
@@ -859,9 +900,10 @@ struct SafariVMRuntimeEnvironment {
         _ = cache.snapshot()
         var dependencies = AuthorityComposition.Dependencies()
         dependencies.customSnapshot = { cache.snapshot() }
+        dependencies.routingCustomSnapshot = { cache.routingSnapshot() }
         dependencies.freshCustomSnapshot = { cache.refreshSnapshot() }
         dependencies.definitionResult = { network in
-            guard let chainID = Int(hexString: network.chainId), let entry = cache.snapshot().entriesByChainId[chainID] else { return .unavailable }
+            guard let chainID = Int(hexString: network.chainId), let entry = cache.routingSnapshot()?.entriesByChainId[chainID] else { return .unavailable }
             let urls = CustomNetworkDefinition.requestedRPCURLs(for: network)
             guard !urls.isEmpty else { return .unavailable }
             return urls.contains {

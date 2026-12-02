@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {rename} from "node:fs/promises";
+import {readFile, rename} from "node:fs/promises";
 import {join} from "node:path";
 import vm from "node:vm";
 import {nativeSiteContext} from "./browser.mjs";
@@ -14,7 +14,7 @@ const semanticStages = ["admission.after", "claim.after", "authorize.after", "si
 
 export function mandatoryScenarios(mode, seed = 1) {
     const cases = [
-        {kind: "success"}, {kind: "competition"}, {kind: "consentReplay"}, {kind: "revocationCrash"},
+        {kind: "success"}, {kind: "competition"}, {kind: "networkInsertionContention"}, {kind: "consentReplay"}, {kind: "revocationCrash"},
         {kind: "authenticationCancellation"}, {kind: "revocationBeforeSigning"},
         ...(mode === "native" ? [{kind: "retryRequiredFocus"}, {kind: "chainSwitchAuthentication"}, {kind: "manualSwitchCoalescing"}] : []),
         ...(mode === "popup" ? [{kind: "editedReview"}, {kind: "abandonedPopupReview"}, {kind: "walletReconciliationAfterClockJump"},
@@ -263,6 +263,108 @@ async function grantPublicationCrash(session, {provider, checkpoint}) {
     }
     assert.deepEqual(countEffects(session), {signing: 0, submissions: 0, accepted: 0});
     session.coverage.add(`grant-publication:${provider}:${published ? "after" : "before"}`);
+}
+
+async function networkInsertionContention(session) {
+    const bridge = session.child("bridge");
+    const result = await bridge.command("verifyNetworkInsertionContention", {});
+    assert.deepEqual(result, {verified: true});
+    await session.connect(0, "ethereum");
+    const operation = session.request({tab: 0, provider: "ethereum", method: "addChain"});
+    const request = await awaitReview(session, "ethereum", {name: "addEthereumChain"});
+    assert.equal(handleKey(operation.handle), handleKey(request.handle));
+    const matches = event => event.handle && handleKey(event.handle) === handleKey(request.handle);
+    const insertions = () => session.ledger.events.filter(event =>
+        event.type === "observation" && event.boundary === "network.insertion" && matches(event));
+    const checkpoints = name => session.ledger.events.filter(event =>
+        event.type === "checkpoint" && event.name === name && matches(event));
+    const file = join(session.storeRoot, "networks.json");
+    const original = await readFile(file);
+    const chain = operation.payload.params[0];
+    const chainID = String(BigInt(chain.chainId));
+    assert.equal(Object.hasOwn(JSON.parse(original), chainID), false);
+    const owner = session.child(session.mode === "native" ? "approval" : "bridge");
+    const authorizationGate = () => [...session.gates.values()].find(gate =>
+        gate.child === owner && gate.details.name === "authorize.after" && matches(gate.details));
+    await owner.command("checkpoints", {rules: [{name: "authorize.after", occurrence: 1, action: "hold"}]});
+    let networkLockHeld = false;
+    try {
+        assert.equal(await session.decide({}, "approve", request), true, "The chain addition must receive one explicit approval");
+        await session.pumpUntil(() => authorizationGate() !== undefined);
+        assert.equal(insertions().length, 0, "Authorization must complete before network contention begins");
+        const held = await bridge.command("holdNetworkLock", {});
+        networkLockHeld = true;
+        assert.deepEqual(held, {held: true});
+        const gate = authorizationGate();
+        gate.child.release(gate.event.gate, null);
+        session.gates.delete(`${gate.child.epoch}:${gate.event.gate}`);
+        await session.pumpUntil(() => insertions().filter(event => event.result === "busy").length >= 2);
+        assert.equal(operation.status, "pending", "Storage contention must preserve the browser request");
+        assert.deepEqual(await readFile(file), original, "Contention must not change the network archive");
+        const inspectionDeadline = performance.now() + session.options.timeout;
+        let pending;
+        while (performance.now() < inspectionDeadline) {
+            const requests = await session.inspect();
+            assert.equal(operation.status, "pending");
+            if (session.lastInspectionAvailable) {
+                pending = requests.find(matches);
+                assert.ok(pending, "A fresh inspection must retain the approved request");
+                break;
+            }
+            await session.pump();
+        }
+        assert.ok(pending, "Both bridge actors must become observable before the contention deadline");
+        assert.equal(pending?.phase, "approving");
+        assert.equal(pending?.terminal, false);
+        const unrelated = session.tabs[2];
+        const configurationDeadline = performance.now() + session.options.timeout;
+        let configuration;
+        while (performance.now() < configurationDeadline) {
+            const reply = await bridge.command("native", {profileIdentifier: unrelated.profile.id, message: {
+                id: 1, subject: "getLatestConfiguration", configurationKey: new URL(unrelated.url).origin,
+                workflowVersion: bridge.ready.workflowVersion, __bwContext: nativeSiteContext(unrelated),
+            }});
+            assert.equal(operation.status, "pending");
+            assert.equal(reply?.id, 1);
+            if (reply.unavailable === true) {
+                assert.deepEqual(reply, {id: 1, unavailable: true});
+                await session.pump();
+                continue;
+            }
+            assert.equal(Object.hasOwn(reply, "unavailable"), false);
+            assert.ok(reply.state && typeof reply.state === "object" && !Array.isArray(reply.state),
+                "A configuration reply must contain an authority state");
+            configuration = reply;
+            break;
+        }
+        assert.ok(configuration, "Unrelated bridge configuration reads must finish before the contention deadline");
+        assert.equal(operation.status, "pending");
+        assert.deepEqual(await readFile(file), original);
+        assert.ok(insertions().every(event => event.result === "busy"));
+        assert.equal(checkpoints("completion.after").length, 0);
+    } finally {
+        const gate = authorizationGate();
+        if (gate) {
+            gate.child.release(gate.event.gate, null);
+            session.gates.delete(`${gate.child.epoch}:${gate.event.gate}`);
+        }
+        if (networkLockHeld) { await bridge.command("releaseNetworkLock", {}); }
+    }
+    await session.pumpUntil(() => insertions().some(event => event.result === "inserted"));
+    await session.complete(operation, {approve: false, expectedSuccess: true});
+    await session.quiesce();
+    const authorized = checkpoints("authorize.after");
+    assert.equal(authorized.length, 1, "Retrying storage must reuse the original authorization");
+    assert.equal(session.ledger.events.filter(event => event.type === "consent" && matches(event)).length, 1);
+    assert.equal(insertions().filter(event => event.result === "inserted").length, 1);
+    assert.ok(insertions().every(event => event.executionID === authorized[0].executionID &&
+        event.chainId === chain.chainId && ["busy", "inserted"].includes(event.result)));
+    assert.equal(checkpoints("completion.after").length, 1);
+    assert.equal(checkpoints("completion.after")[0].executionID, authorized[0].executionID);
+    assert.deepEqual(JSON.parse(await readFile(file)), {...JSON.parse(original), [chainID]: chain});
+    assert.equal(operation.result, null);
+    assert.equal(session.trace.filter(event => event.type === "browser-settlement" && event.label === operation.label).length, 1);
+    session.coverage.add("network-insertion-contention");
 }
 
 async function competition(session) {
@@ -629,6 +731,7 @@ export async function runMandatory(session, scenario) {
     case "grantPublicationCrash": await grantPublicationCrash(session, specification); break;
     case "persistenceRecovery": await runPersistenceRecovery(session, specification, {awaitReview, approveOnce}); break;
     case "competition": await competition(session); break;
+    case "networkInsertionContention": await networkInsertionContention(session); break;
     case "contenderDuringBroadcast": await contenderDuringBroadcast(session); break;
     case "consentReplay": await consentReplay(session); break;
     case "revocationCrash": await revocationCrash(session); break;

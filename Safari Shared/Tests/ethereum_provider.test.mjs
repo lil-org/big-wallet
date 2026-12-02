@@ -113,6 +113,14 @@ function normalized(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
+function ethereumRequestOutcome(provider, adapter, payload, batch = [payload]) {
+    if (adapter === "request") {
+        return provider.request(payload).then(result => ({result}), error => ({error}));
+    }
+    return new Promise(resolve => provider.sendAsync(adapter === "batch" ? batch : payload,
+        (error, response) => resolve(error ? {error} : adapter === "batch" ? response.at(-1) : response)));
+}
+
 function decodedDelivery(envelope) {
     return Object.freeze({__proto__: null, ...envelope});
 }
@@ -754,7 +762,7 @@ for (const change of ["account", "chain"]) {
     });
 }
 
-test("Ethereum RPC uses the final chain after caller serialization", async () => {
+test("Ethereum RPC preserves its observed chain across caller serialization", async () => {
     for (const chainChanges of [["0x2"], ["0x2", "0x1"]]) {
         const h = ethereumHarness();
         applyEthereumConfiguration(h);
@@ -773,6 +781,11 @@ test("Ethereum RPC uses the final chain after caller serialization", async () =>
         });
 
         assert.equal(serializationCalls, 1);
+        if (chainChanges.at(-1) !== "0x1") {
+            await assert.rejects(pending, {code: 4100});
+            assert.equal(h.rpc.length, 0);
+            continue;
+        }
         assert.equal(h.rpc.length, 1);
         const {message} = h.rpc[0];
         assert.equal(message.chainId, chainChanges.at(-1));
@@ -781,6 +794,246 @@ test("Ethereum RPC uses the final chain after caller serialization", async () =>
         assert.equal(await pending, true);
     }
 });
+
+for (const hook of ["length", "item", "toJSON"]) {
+    test(`Ethereum batches retain one chain baseline before the ${hook} hook`, async () => {
+        for (const chainChanges of [["0x2"], ["0x2", "0x1"]]) {
+            const harness = ethereumHarness();
+            applyEthereumConfiguration(harness);
+            let hookCalls = 0;
+            const changeChain = () => {
+                hookCalls += 1;
+                for (const chainId of chainChanges) { applyEthereumConfiguration(harness, "", chainId); }
+            };
+            const first = {id: "first", jsonrpc: "2.0", method: "eth_call", params: [{to: firstEthereumAddress}, "latest"]};
+            const inputs = [
+                first,
+                {id: "second", jsonrpc: "2.0", method: "eth_getBalance", params: [firstEthereumAddress, "latest"]},
+                {jsonrpc: "2.0", method: "eth_blockNumber"},
+                {id: "local", jsonrpc: "2.0", method: "eth_chainId"},
+            ];
+            let payload = inputs;
+            if (hook === "length") {
+                payload = new Proxy(inputs, {
+                    get(target, name, receiver) {
+                        if (name === "length") { changeChain(); }
+                        return Reflect.get(target, name, receiver);
+                    },
+                });
+            } else if (hook === "item") {
+                Object.defineProperty(inputs, 0, {get() { changeChain(); return first; }});
+            } else {
+                first.params[0].toJSON = () => { changeChain(); return {to: firstEthereumAddress}; };
+            }
+            const pending = new Promise((resolve, reject) => harness.provider.sendAsync(payload,
+                (error, results) => error ? reject(error) : resolve(results)));
+            assert.equal(hookCalls, 1);
+            const changed = chainChanges.at(-1) !== "0x1";
+            assert.deepEqual(harness.rpc.map(({message}) => JSON.parse(message.body).method),
+                changed ? [] : ["eth_call", "eth_getBalance", "eth_blockNumber"]);
+            for (const {message} of harness.rpc) {
+                assert.equal(message.chainId, "0x1");
+                harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x7"});
+            }
+            const results = normalized(await pending);
+            assert.deepEqual(results.map(result => result.id), ["first", "second", "local"]);
+            for (const result of results.slice(0, 2)) {
+                if (changed) { assert.equal(result.error.code, 4100); }
+                else { assert.equal(result.result, "0x7"); }
+            }
+            assert.equal(results[2].result, chainChanges.at(-1));
+        }
+    });
+}
+
+for (const change of ["account", "revision"]) {
+    test(`Ethereum batches retain their authorization before an earlier item changes ${change}`, async () => {
+        const harness = ethereumHarness();
+        applyEthereumConfiguration(harness, firstEthereumAddress);
+        const inputs = [
+            {id: "local", method: "eth_accounts", params: [{toJSON() {
+                applyEthereumConfiguration(harness, change === "account" ? secondEthereumAddress : firstEthereumAddress);
+                return {};
+            }}]},
+            {id: "revoke", method: "wallet_revokePermissions", params: [{eth_accounts: {}}]},
+        ];
+        if (change === "account") { inputs.push({id: "sign", method: "personal_sign", params: ["0x01"]}); }
+        const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+            (error, replies) => error ? reject(error) : resolve(replies)));
+        assert.equal(harness.disconnects.length, 0);
+        assert.equal(harness.requests.length, 0);
+        const results = normalized(await pending);
+        assert.deepEqual(results[0].result, [change === "account" ? secondEthereumAddress : firstEthereumAddress]);
+        for (const result of results.slice(1)) { assert.equal(result.error.code, 4100); }
+    });
+}
+
+for (const changeAfterFirst of [false, true]) {
+    test(`Ethereum unknown batches bind their first configuration during serialization changed=${changeAfterFirst}`, async () => {
+        const harness = ethereumHarness();
+        const inputs = [
+            {id: "first", method: "eth_call", params: [{toJSON() {
+                applyEthereumConfiguration(harness, firstEthereumAddress, "0xa");
+                return {to: firstEthereumAddress};
+            }}, "latest"]},
+            {id: "second", method: "eth_getBalance", params: {toJSON() {
+                if (changeAfterFirst) { applyEthereumConfiguration(harness, firstEthereumAddress, "0xb"); }
+                return [firstEthereumAddress, "latest"];
+            }}},
+            {id: "local", method: "eth_chainId"},
+        ];
+        const pending = new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+            (error, results) => error ? reject(error) : resolve(results)));
+        assert.deepEqual(harness.rpc.map(({message}) => JSON.parse(message.body).method),
+            changeAfterFirst ? ["eth_call"] : ["eth_call", "eth_getBalance"]);
+        for (const {message} of harness.rpc) {
+            assert.equal(message.chainId, "0xa");
+            harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x7"});
+        }
+        const results = normalized(await pending);
+        assert.deepEqual(results.map(result => result.id), ["first", "second", "local"]);
+        assert.equal(results[0].result, "0x7");
+        if (changeAfterFirst) { assert.equal(results[1].error.code, 4100); }
+        else { assert.equal(results[1].result, "0x7"); }
+        assert.equal(results[2].result, changeAfterFirst ? "0xb" : "0xa");
+    });
+}
+
+for (const reentry of ["configuration callback", "first dispatch"]) {
+    test(`queued Ethereum unknown batches bind before ${reentry} changes the chain`, async () => {
+        const harness = ethereumHarness({address: "", chainId: "0x1", hasKnownAuthorization: false});
+        const changeChain = () => applyEthereumConfiguration(harness, firstEthereumAddress, "0xb");
+        if (reentry === "configuration callback") {
+            harness.provider.on("chainChanged", chainId => { if (chainId === "0xa") { changeChain(); } });
+        } else {
+            harness.setRPCObserver(() => {
+                harness.setRPCObserver(null);
+                changeChain();
+            });
+        }
+        const pending = new Promise((resolve, reject) => harness.provider.sendAsync([
+            {id: "first", method: "eth_blockNumber"},
+            {id: "second", method: "eth_gasPrice"},
+            {id: "local", method: "eth_chainId"},
+        ], (error, results) => error ? reject(error) : resolve(results)));
+        assert.equal(harness.rpc.length, 0);
+
+        applyEthereumConfiguration(harness, firstEthereumAddress, "0xa");
+
+        assert.deepEqual(harness.rpc.map(({message}) => JSON.parse(message.body).method),
+            reentry === "first dispatch" ? ["eth_blockNumber"] : []);
+        for (const {message} of harness.rpc) {
+            assert.equal(message.chainId, "0xa");
+            harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x7"});
+        }
+        const results = normalized(await pending);
+        if (reentry === "first dispatch") { assert.equal(results[0].result, "0x7"); }
+        else { assert.equal(results[0].error.code, 4100); }
+        assert.equal(results[1].error.code, 4100);
+        assert.equal(results[2].result, "0xb");
+        const fresh = new Promise((resolve, reject) => harness.provider.sendAsync([
+            {id: "fresh", method: "eth_blockNumber"},
+        ], (error, replies) => error ? reject(error) : resolve(replies)));
+        const request = harness.rpc.at(-1).message;
+        assert.equal(request.chainId, "0xb");
+        harness.applyDecodedEnvelope({id: request.id, kind: "result", result: "0x8"});
+        assert.equal((await fresh)[0].result, "0x8");
+    });
+}
+
+for (const adapter of ["request", "sendAsync"]) {
+    for (const reentry of ["configuration callback", "earlier dispatch"]) {
+        test(`queued Ethereum ${adapter} binds its first chain before ${reentry}`, async () => {
+            const harness = ethereumHarness({address: "", chainId: "0x1", hasKnownAuthorization: false});
+            let earlier;
+            const changeChain = () => applyEthereumConfiguration(harness, firstEthereumAddress, "0xb");
+            if (reentry === "configuration callback") {
+                harness.provider.on("chainChanged", chainId => { if (chainId === "0xa") { changeChain(); } });
+            } else {
+                earlier = harness.provider.request({method: "eth_blockNumber"});
+                harness.setRPCObserver(() => {
+                    harness.setRPCObserver(null);
+                    changeChain();
+                });
+            }
+            const payload = {id: "read", method: "eth_getBalance", params: [firstEthereumAddress, "latest"]};
+            const pending = adapter === "request" ? harness.provider.request(payload)
+                : new Promise((resolve, reject) => harness.provider.sendAsync(payload,
+                    (error, result) => error ? reject(error) : resolve(result)));
+            const rejected = assert.rejects(pending, {code: 4100});
+
+            applyEthereumConfiguration(harness, firstEthereumAddress, "0xa");
+
+            assert.equal(harness.rpc.length, earlier ? 1 : 0);
+            if (earlier) {
+                const {message} = harness.rpc[0];
+                assert.equal(message.chainId, "0xa");
+                harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x7"});
+                assert.equal(await earlier, "0x7");
+            }
+            await rejected;
+            const fresh = harness.provider.request({method: "eth_gasPrice"});
+            const {message} = harness.rpc.at(-1);
+            assert.equal(message.chainId, "0xb");
+            harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x8"});
+            assert.equal(await fresh, "0x8");
+        });
+    }
+}
+
+for (const method of ["personal_sign", "eth_signTypedData_v4", "eth_sendTransaction"]) {
+    test(`Ethereum ${method} retains a known disconnected batch baseline`, async () => {
+        for (const copied of [false, true]) {
+            const harness = ethereumHarness(copied
+                ? {address: "", chainId: "0x1", hasKnownAuthorization: true} : null);
+            if (!copied) { applyEthereumConfiguration(harness); }
+            const params = method === "personal_sign" ? ["0x01", firstEthereumAddress]
+                : method === "eth_signTypedData_v4" ? [firstEthereumAddress, "{}"]
+                    : [{from: firstEthereumAddress, to: secondEthereumAddress}];
+            const pending = new Promise((resolve, reject) => harness.provider.sendAsync([
+                {id: "local", method: "eth_accounts", params: [{toJSON() {
+                    applyEthereumConfiguration(harness, firstEthereumAddress);
+                    return {};
+                }}]},
+                {id: "sign", method, params},
+            ], (error, results) => error ? reject(error) : resolve(results)));
+
+            assert.equal(harness.requests.length, 0);
+            const results = normalized(await pending);
+            assert.deepEqual(results[0].result, [firstEthereumAddress]);
+            assert.equal(results[1].error.code, 4100);
+        }
+    });
+}
+
+for (const changeAfterFirst of [false, true]) {
+    test(`copied Ethereum batches bind their first revision changed=${changeAfterFirst}`, async () => {
+        for (const address of [firstEthereumAddress, ""]) {
+            const harness = ethereumHarness({address, chainId: "0x1", hasKnownAuthorization: true});
+            const pending = new Promise((resolve, reject) => harness.provider.sendAsync([
+                {id: "local", method: "eth_accounts", params: [{toJSON() {
+                    applyEthereumConfiguration(harness, address);
+                    return {};
+                }}]},
+                {id: "revoke", method: "wallet_revokePermissions", params: {toJSON() {
+                    if (changeAfterFirst) { applyEthereumConfiguration(harness, address); }
+                    return [{eth_accounts: {}}];
+                }}},
+            ], (error, results) => error ? reject(error) : resolve(results)));
+
+            assert.equal(harness.disconnects.length, changeAfterFirst ? 0 : 1);
+            if (!changeAfterFirst) {
+                const [message] = harness.disconnects;
+                assert.equal(message.observedRevision, 0);
+                harness.applyDecodedEnvelope({id: message.id, kind: "result", name: "revokePermissions", result: null});
+            }
+            const results = normalized(await pending);
+            assert.deepEqual(results[0].result, address ? [address] : []);
+            if (changeAfterFirst) { assert.equal(results[1].error.code, 4100); }
+            else { assert.equal(results[1].result, null); }
+        }
+    });
+}
 
 test("Ethereum waits for configuration and supports local and RPC methods", async () => {
     const harness = ethereumHarness();
@@ -1634,6 +1887,223 @@ test("Ethereum personal signing snapshots data after buffer conversion hooks", a
     assert.equal(await pending, "0xsignature");
 });
 
+for (const adapter of ["request", "sendAsync", "batch"]) {
+    for (const changed of [false, true]) {
+        test(`Ethereum personal signing preserves its account through conversion via ${adapter} changed=${changed}`, async () => {
+            for (const address of changed ? [firstEthereumAddress, ""] : [firstEthereumAddress]) {
+                for (const loading of [false, true]) {
+                    const harness = inpageHarness();
+                    dispatchConfigurations(harness, {address});
+                    if (loading) { harness.evaluate(); }
+                    const prototype = vm.runInContext("String.prototype", harness.context);
+                    const original = prototype.replace;
+                    let conversions = 0;
+                    prototype.replace = function (...args) {
+                        prototype.replace = original;
+                        conversions += 1;
+                        const current = harness.window.bigWalletInpageStableFacadeRecord.snapshots();
+                        dispatchConfigurations(harness, {
+                            address: changed ? secondEthereumAddress : address,
+                            ethereumRevision: current.ethereum.nativeRevision + (changed ? 1 : 0),
+                            solanaRevision: current.solana.nativeRevision,
+                        });
+                        return Reflect.apply(original, this, args);
+                    };
+                    let pending;
+                    try {
+                        const payload = {id: "sign", method: "personal_sign", params: ["0x41", address]};
+                        pending = ethereumRequestOutcome(harness.window.ethereum, adapter, payload);
+                        if (loading) { dispatchConfigurations(harness, {address}); }
+                    } finally {
+                        prototype.replace = original;
+                    }
+                    assert.equal(conversions, 1);
+                    const requests = pageMessages(harness, "request", "ethereum");
+                    assert.equal(requests.length, changed ? 0 : 1);
+                    if (changed) {
+                        assert.equal((await pending).error.code, 4100);
+                    } else {
+                        assert.equal(requests[0].message.body.address, address);
+                        assert.equal(requests[0].observedRevision,
+                            harness.window.bigWalletInpageStableFacadeRecord.snapshots().ethereum.nativeRevision);
+                        dispatchProviderResponse(harness, {
+                            id: requests[0].message.id, provider: "ethereum", name: "signPersonalMessage", result: "0xsignature",
+                        });
+                        assert.equal((await pending).result, "0xsignature");
+                    }
+                    assert.equal(harness.listenerErrors.length, 0);
+                }
+            }
+        });
+    }
+}
+
+for (const adapter of ["request", "sendAsync", "batch"]) {
+    test(`Ethereum signing retains its entry revision through normalization via ${adapter}`, async () => {
+        for (const method of ["personal_sign", "eth_signTypedData_v4", "eth_sendTransaction"]) {
+            for (const change of ["revision", "regrant", "chain"]) {
+                const harness = inpageHarness();
+                dispatchConfigurations(harness, {address: firstEthereumAddress, ethereumRevision: 4});
+                const params = method === "personal_sign" ? ["0x01", firstEthereumAddress]
+                    : method === "eth_signTypedData_v4" ? [firstEthereumAddress, "{}"]
+                        : [{from: firstEthereumAddress, to: secondEthereumAddress}];
+                const payload = {id: "sign", method, params: {toJSON() {
+                    if (change === "regrant") { dispatchConfigurations(harness, {ethereumRevision: 5}); }
+                    dispatchConfigurations(harness, {
+                        address: firstEthereumAddress,
+                        chainId: change === "chain" ? "0xa" : "0x1",
+                        ethereumRevision: change === "regrant" ? 6 : 5,
+                    });
+                    return params;
+                }}};
+                const pending = ethereumRequestOutcome(harness.window.ethereum, adapter, payload);
+
+                assert.equal(pageMessages(harness, "request", "ethereum").length, 0);
+                assert.equal((await pending).error.code, 4100);
+                assert.equal(harness.window.ethereum.selectedAddress, firstEthereumAddress);
+            }
+        }
+    });
+}
+
+for (const adapter of ["request", "sendAsync", "batch"]) {
+    for (const method of ["personal_sign", "eth_signTypedData_v4"]) {
+        test(`queued Ethereum ${method} preserves known chains through ${adapter}`, async () => {
+            for (const initialChain of [null, "0x1", "0xa"]) {
+                const harness = inpageHarness();
+                if (initialChain !== null) {
+                    dispatchConfigurations(harness, {
+                        address: firstEthereumAddress, chainId: initialChain, ethereumRevision: 7,
+                    });
+                    harness.evaluate();
+                    assert.equal(harness.window.ethereum.chainId, initialChain);
+                }
+                const payload = {id: "sign", jsonrpc: "2.0", method,
+                    params: method === "personal_sign" ? ["0x01", firstEthereumAddress]
+                        : [firstEthereumAddress, "{}"]};
+                const pending = ethereumRequestOutcome(harness.window.ethereum, adapter, payload);
+                assert.equal(pageMessages(harness, "request", "ethereum").length, 0);
+
+                dispatchConfigurations(harness, {
+                    address: firstEthereumAddress, chainId: "0xa", ethereumRevision: 1,
+                });
+
+                const changedKnownChain = initialChain === "0x1";
+                const requests = pageMessages(harness, "request", "ethereum");
+                assert.equal(requests.length, changedKnownChain ? 0 : 1);
+                if (changedKnownChain) {
+                    assert.equal((await pending).error.code, 4100);
+                } else {
+                    const [request] = requests;
+                    assert.equal(request.message.body.address, firstEthereumAddress);
+                    assert.equal(request.message.body.chainId, "0xa");
+                    assert.equal(request.observedRevision, 1);
+                    assert.deepEqual(normalized(request.message.body.object), method === "personal_sign"
+                        ? {data: "0x01"} : {raw: "{}"});
+                    dispatchProviderResponse(harness, {
+                        id: request.message.id, provider: "ethereum",
+                        name: method === "personal_sign" ? "signPersonalMessage" : "signTypedMessage",
+                        result: "0xsignature",
+                    });
+                    assert.equal((await pending).result, "0xsignature");
+                }
+                assert.equal(harness.window.ethereum.selectedAddress, firstEthereumAddress);
+                assert.equal(harness.window.ethereum.chainId, "0xa");
+                assert.equal(harness.listenerErrors.length, 0);
+            }
+        });
+    }
+}
+
+for (const changed of [false, true]) {
+    test(`queued Ethereum signing binds its first revision before configuration callbacks changed=${changed}`, async () => {
+        for (const copied of [false, true]) {
+            const harness = inpageHarness();
+            if (copied) {
+                dispatchConfigurations(harness, {address: firstEthereumAddress, ethereumRevision: 4});
+                harness.evaluate();
+            }
+            harness.window.solana.on("accountChanged", () => {
+                if (!changed) { return; }
+                dispatchConfigurations(harness, {
+                    address: firstEthereumAddress, publicKey: firstSolanaKey,
+                    ethereumRevision: 1, solanaRevision: 0,
+                });
+            });
+            const pending = harness.window.ethereum.request({
+                method: "personal_sign", params: ["0x01", firstEthereumAddress],
+            }).then(result => ({result}), error => ({error}));
+
+            dispatchConfigurations(harness, {
+                address: firstEthereumAddress, publicKey: firstSolanaKey,
+                ethereumRevision: 0, solanaRevision: 0,
+            });
+
+            const requests = pageMessages(harness, "request", "ethereum");
+            assert.equal(requests.length, changed ? 0 : 1);
+            if (changed) {
+                assert.equal((await pending).error.code, 4100);
+            } else {
+                assert.equal(requests[0].observedRevision, 0);
+                dispatchProviderResponse(harness, {
+                    id: requests[0].message.id, provider: "ethereum", name: "signPersonalMessage", result: "0xsignature",
+                });
+                assert.equal((await pending).result, "0xsignature");
+            }
+            assert.equal(harness.listenerErrors.length, 0);
+        }
+    });
+}
+
+for (const change of ["none", "account", "revision"]) {
+    test(`Ethereum personal signing validates the constructed authorization after serialization change=${change}`, async () => {
+        const harness = inpageHarness();
+        dispatchConfigurations(harness, {address: firstEthereumAddress});
+        harness.evaluate();
+        const pending = harness.window.ethereum.request({
+            method: "personal_sign", params: [{type: "Buffer", data: [65]}],
+        }).then(result => ({result}), error => ({error}));
+        const prototype = vm.runInContext("Object.prototype", harness.context);
+        const original = Object.getOwnPropertyDescriptor(prototype, "toJSON");
+        const restore = () => {
+            if (original) { Object.defineProperty(prototype, "toJSON", original); }
+            else { delete prototype.toJSON; }
+        };
+        let serializations = 0;
+        prototype.toJSON = function () {
+            if (this.data?.type === "Buffer") {
+                restore();
+                serializations += 1;
+                const current = harness.window.bigWalletInpageStableFacadeRecord.snapshots();
+                dispatchConfigurations(harness, {
+                    address: change === "account" ? secondEthereumAddress : firstEthereumAddress,
+                    ethereumRevision: current.ethereum.nativeRevision + (change === "none" ? 0 : 1),
+                    solanaRevision: current.solana.nativeRevision,
+                });
+            }
+            return this;
+        };
+        try {
+            dispatchConfigurations(harness, {address: firstEthereumAddress});
+        } finally {
+            restore();
+        }
+        assert.equal(serializations, 1);
+        const requests = pageMessages(harness, "request", "ethereum");
+        assert.equal(requests.length, change === "none" ? 1 : 0);
+        if (change === "none") {
+            assert.deepEqual(normalized(requests[0].message.body.object), {data: {type: "Buffer", data: [65]}});
+            dispatchProviderResponse(harness, {
+                id: requests[0].message.id, provider: "ethereum", name: "signPersonalMessage", result: "0xsignature",
+            });
+            assert.equal((await pending).result, "0xsignature");
+        } else {
+            assert.equal((await pending).error.code, 4100);
+        }
+        assert.equal(harness.listenerErrors.length, 0);
+    });
+}
+
 test("Ethereum emits authoritative deltas from copied state", () => {
     const firstAddress = "0x0000000000000000000000000000000000000001";
     const secondAddress = "0x0000000000000000000000000000000000000002";
@@ -1684,6 +2154,121 @@ for (const method of ["request", "sendAsync", "batch"]) {
     });
 }
 
+for (const adapter of ["request", "sendAsync", "batch"]) {
+    for (const configurationTime of ["queued", "serialization"]) {
+        test(`Ethereum transactions preserve unconfigured copied chains through ${adapter} during ${configurationTime}`, async () => {
+            for (const reinjections of [0, 1, 2]) {
+                for (const chainId of ["0x1", "0xa"]) {
+                    const harness = inpageHarness();
+                    const provider = harness.window.ethereum;
+                    for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+                    assert.equal(provider.chainId, "0x1");
+                    let serializations = 0;
+                    const configure = () => dispatchConfigurations(harness, {
+                        address: firstEthereumAddress, chainId, ethereumRevision: 1,
+                    });
+                    const transaction = {from: firstEthereumAddress, to: secondEthereumAddress, value: "0x1"};
+                    const payload = {id: "transfer", jsonrpc: "2.0", method: "eth_sendTransaction", params: [transaction]};
+                    const batch = [payload];
+                    if (configurationTime === "serialization") {
+                        const params = {toJSON() {
+                            serializations += 1;
+                            configure();
+                            return adapter === "batch" ? [] : [transaction];
+                        }};
+                        if (adapter === "batch") {
+                            batch.unshift({id: "first", jsonrpc: "2.0", method: "eth_chainId", params});
+                        } else {
+                            payload.params = params;
+                        }
+                    }
+                    const pending = ethereumRequestOutcome(provider, adapter, payload, batch);
+                    if (configurationTime === "queued") {
+                        assert.equal(pageMessages(harness, "request", "ethereum").length, 0);
+                        configure();
+                    }
+                    assert.equal(serializations, configurationTime === "serialization" ? 1 : 0);
+                    const changedCopiedChain = reinjections > 0 && chainId !== "0x1";
+                    const requests = pageMessages(harness, "request", "ethereum");
+                    assert.equal(requests.length, changedCopiedChain ? 0 : 1);
+                    if (changedCopiedChain) {
+                        assert.equal((await pending).error.code, 4100);
+                    } else {
+                        const [request] = requests;
+                        assert.equal(request.message.body.address, firstEthereumAddress);
+                        assert.equal(request.message.body.chainId, chainId);
+                        assert.equal(request.observedRevision, 1);
+                        assert.deepEqual(normalized(request.message.body.object), transaction);
+                        dispatchProviderResponse(harness, {id: request.message.id, provider: "ethereum",
+                            name: "signTransaction", result: "0xhash"});
+                        assert.equal((await pending).result, "0xhash");
+                    }
+                    assert.equal(provider.chainId, chainId);
+                    assert.equal(harness.listenerErrors.length, 0);
+                }
+            }
+        });
+    }
+}
+
+for (const adapter of ["request", "sendAsync", "batch"]) {
+    for (const configurationTime of ["queued", "serialization"]) {
+        test(`Ethereum RPC submissions preserve copied chains through ${adapter} during ${configurationTime}`, async () => {
+            for (const [previouslyConfigured, reinjections] of [[false, 0], [false, 1], [false, 2], [true, 1]]) {
+                for (const chainId of ["0x1", "0xa"]) {
+                    const harness = inpageHarness();
+                    if (previouslyConfigured) { dispatchConfigurations(harness, {chainId: "0x1", ethereumRevision: 7}); }
+                    const provider = harness.window.ethereum;
+                    for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+                    assert.equal(provider.chainId, "0x1");
+                    const method = "eth_sendRawTransaction";
+                    const requestParams = ["0x010203"];
+                    let serializations = 0;
+                    const configure = () => dispatchConfigurations(harness, {chainId, ethereumRevision: 1});
+                    const payload = {id: "submission", jsonrpc: "2.0", method, params: requestParams};
+                    const batch = [payload];
+                    if (configurationTime === "serialization") {
+                        const params = {toJSON() {
+                            serializations += 1;
+                            configure();
+                            return adapter === "batch" ? [] : requestParams;
+                        }};
+                        if (adapter === "batch") {
+                            batch.unshift({id: "first", jsonrpc: "2.0", method: "eth_chainId", params});
+                        } else {
+                            payload.params = params;
+                        }
+                    }
+                    const pending = ethereumRequestOutcome(provider, adapter, payload, batch);
+                    if (configurationTime === "queued") {
+                        assert.equal(pageMessages(harness, "rpc").length, 0);
+                        configure();
+                    }
+                    assert.equal(serializations, configurationTime === "serialization" ? 1 : 0);
+                    const changedCopiedChain = reinjections > 0 && chainId !== "0x1";
+                    const requests = pageMessages(harness, "rpc");
+                    assert.equal(requests.length, changedCopiedChain ? 0 : 1);
+                    if (changedCopiedChain) {
+                        assert.equal((await pending).error.code, 4100);
+                    } else {
+                        const [request] = requests;
+                        assert.equal(request.message.chainId, chainId);
+                        assert.deepEqual(JSON.parse(request.message.body), {
+                            id: request.message.id, jsonrpc: "2.0", method, params: requestParams,
+                        });
+                        harness.dispatch({kind: "rpc", id: request.message.id, response: terminalResponse({
+                            id: request.message.id, provider: "ethereum", name: null, result: "0xhash",
+                        })});
+                        assert.equal((await pending).result, "0xhash");
+                    }
+                    assert.equal(provider.chainId, chainId);
+                    assert.equal(harness.listenerErrors.length, 0);
+                }
+            }
+        });
+    }
+}
+
 test("queued Ethereum transactions accept unchanged copied chains and fresh bootstrap chains", async () => {
     for (const reinjected of [false, true]) {
         const harness = inpageHarness();
@@ -1704,17 +2289,109 @@ test("queued Ethereum transactions accept unchanged copied chains and fresh boot
     }
 });
 
-test("Ethereum configuration events precede bootstrap FIFO dispatch", async () => {
+test("every shared known RPC read may adopt the first native chain from an unconfigured copy", async () => {
+    for (const method of rpcPolicy.knownReadMethods) {
+        const harness = ethereumHarness({address: "", chainId: "0x1", hasKnownAuthorization: false});
+        const pending = harness.provider.request({method, params: []});
+        assert.equal(harness.rpc.length, 0, method);
+
+        applyEthereumConfiguration(harness, "", "0xa");
+
+        assert.equal(harness.rpc.length, 1, method);
+        const {message} = harness.rpc[0];
+        assert.equal(message.chainId, "0xa", method);
+        assert.equal(JSON.parse(message.body).method, method);
+        harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x2"});
+        assert.equal(await pending, "0x2", method);
+    }
+});
+
+test("RPC submissions, unknown names, and altered read names keep an unconfigured copied chain", async () => {
+    for (const method of ["eth_sendRawTransaction", "eth_sendRawTransactionSync", "eth_sendUserOperation",
+        "eth_sendPrivateTransaction", "eth_sendBundle", "eth_getVendorMutation",
+        "vendor_futureMethod", "vendor_getSomething", "alchemy_simulateUnknown",
+        "ETH_GETBALANCE", " eth_call ", "eth_callVendorMutation", "constructor", "__proto__"]) {
+        const harness = ethereumHarness({address: "", chainId: "0x1", hasKnownAuthorization: false});
+        const params = [{signedTransaction: "0x010203"}];
+        const pending = harness.provider.request({method, params});
+        const rejected = assert.rejects(pending, {code: 4100});
+
+        applyEthereumConfiguration(harness, "", "0xa");
+
+        await rejected;
+        assert.equal(harness.rpc.length, 0, method);
+        const fresh = harness.provider.request({method, params});
+        assert.equal(harness.rpc.length, 1, method);
+        const {message} = harness.rpc[0];
+        assert.equal(message.chainId, "0xa", method);
+        assert.deepEqual(JSON.parse(message.body), {id: message.id, jsonrpc: "2.0", method, params});
+        harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x2"});
+        assert.equal(await fresh, "0x2", method);
+    }
+});
+
+for (const adapter of ["request", "sendAsync", "batch"]) {
+    for (const method of ["eth_call", "eth_getBalance"]) {
+        test(`queued Ethereum ${method} rejects a changed chain through ${adapter}`, async () => {
+            for (const reinjections of [1, 2]) {
+                const harness = inpageHarness();
+                dispatchConfigurations(harness, {chainId: "0x1", ethereumRevision: 7});
+                const provider = harness.window.ethereum;
+                for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+                assert.equal(provider.chainId, "0x1");
+                const payload = {id: "read", jsonrpc: "2.0", method,
+                    params: [method === "eth_call" ? {to: firstEthereumAddress} : firstEthereumAddress, "latest"]};
+                const pending = adapter === "request" ? provider.request(payload)
+                    : new Promise((resolve, reject) => provider.sendAsync(adapter === "batch" ? [payload] : payload,
+                        (error, response) => error ? reject(error) : resolve(response)));
+                const completion = adapter === "batch" ? pending : assert.rejects(pending, error => error.code === 4100);
+                assert.equal(pageMessages(harness, "rpc").length, 0);
+
+                dispatchConfigurations(harness, {chainId: "0xa", ethereumRevision: 1});
+
+                const result = await completion;
+                if (adapter === "batch") {
+                    assert.equal(result[0].id, "read");
+                    assert.equal(result[0].error.code, 4100);
+                }
+                assert.equal(provider.chainId, "0xa");
+                assert.equal(pageMessages(harness, "rpc").length, 0);
+                assert.equal(await provider.request({method: "eth_chainId"}), "0xa");
+            }
+        });
+    }
+}
+
+test("queued Ethereum RPC accepts unchanged chains and a first authoritative chain", async () => {
+    for (const previouslyConfigured of [false, true]) {
+        for (const reinjections of [0, 1, 2]) {
+            const harness = inpageHarness();
+            if (previouslyConfigured) {
+                dispatchConfigurations(harness, {chainId: "0xa", ethereumRevision: 7});
+            }
+            for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+            const pending = harness.window.ethereum.request({method: "eth_getBalance", params: [firstEthereumAddress, "latest"]});
+            dispatchConfigurations(harness, {chainId: "0xa", ethereumRevision: 8});
+            const [request] = pageMessages(harness, "rpc");
+            assert.equal(request.message.chainId, "0xa");
+            harness.dispatch({kind: "rpc", id: request.message.id, response: terminalResponse({
+                id: request.message.id, provider: "ethereum", name: null, result: "0x2",
+            })});
+            assert.equal(await pending, "0x2");
+        }
+    }
+});
+
+test("Ethereum account changes precede bootstrap FIFO dispatch", async () => {
     const first = "0x0000000000000000000000000000000000000001";
     const second = "0x0000000000000000000000000000000000000002";
     const h = ethereumHarness({address: first, chainId: "0x1", hasKnownAuthorization: true});
     const order = [];
     h.provider.on("accountsChanged", () => { order.push("accounts"); });
-    h.provider.on("chainChanged", () => { order.push("chain"); });
     h.setRPCObserver(() => order.push("request"));
     const pending = h.provider.request({method: "eth_blockNumber"});
-    applyEthereumConfiguration(h, second, "0x2");
-    assert.deepEqual(order, ["accounts", "chain", "request"]);
+    applyEthereumConfiguration(h, second, "0x1");
+    assert.deepEqual(order, ["accounts", "request"]);
     h.applyDecodedEnvelope({kind: "result", id: h.rpc[0].message.id, result: "0x1"});
     assert.equal(await pending, "0x1");
 });
@@ -1736,17 +2413,9 @@ test("malformed configuration from a listener cannot interrupt the copied Ethere
     harness.window.ethereum.on("chainChanged", chainId => {
         events.push(["chainChanged", chainId]);
     });
-    const pending = harness.window.ethereum.request({method: "eth_blockNumber"});
+    const pending = harness.window.ethereum.request({method: "eth_chainId"});
     dispatchConfigurations(harness, {address: secondAddress, chainId: "0x2"});
-    const request = pageMessages(harness, "rpc").at(-1);
-    harness.dispatch({
-        id: request.message.id,
-        kind: "rpc",
-        response: terminalResponse({
-            id: request.message.id, provider: "ethereum", name: null, result: "0x1",
-        }),
-    });
-    assert.equal(await pending, "0x1");
+    assert.equal(await pending, "0x2");
     assert.deepEqual(events, [
         ["accountsChanged", [secondAddress]],
         ["chainChanged", "0x2"],
@@ -3472,6 +4141,98 @@ test("Solana send options remain private when generated fields have inherited se
     }
 });
 
+test("Solana message signing ignores inherited display setters before capturing authorization", async () => {
+    const harness = connectedSolanaHarness();
+    const prototype = vm.runInContext("Object.prototype", harness.context);
+    let calls = 0;
+    Object.defineProperty(prototype, "display", {
+        configurable: true,
+        set(value) {
+            delete prototype.display;
+            calls += 1;
+            applySolanaConfiguration(harness, {publicKey: secondSolanaKey, nativeRevision: 2});
+            Object.defineProperty(this, "display", {configurable: true, enumerable: true, value, writable: true});
+        },
+    });
+    let pending;
+    try {
+        pending = harness.standardProvider.signMessage("hello", "utf8");
+    } finally {
+        delete prototype.display;
+    }
+    assert.equal(calls, 0);
+    assert.equal(harness.requests.length, 1);
+    const [request] = harness.requests;
+    assert.equal(request.observedRevision, 1);
+    assert.equal(request.body.publicKey, firstSolanaKey);
+    assert.deepEqual(normalized(request.body.object.params), {
+        message: "hello", display: "utf8", messageEncoding: "utf8",
+    });
+    harness.applyDecodedEnvelope(harness.provider, {
+        id: request.id, kind: "result", name: "signMessage", result: validSignature,
+    });
+    const result = await pending;
+    assert.equal(result.publicKey.toString(), firstSolanaKey);
+    assert.equal(result.signature.length, 64);
+});
+
+for (const adapter of ["direct", "Wallet Standard"]) {
+    test(`Solana ${adapter} transaction sending ignores inherited options setters before capturing authorization`, async () => {
+        const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
+        const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
+        const fixture = sdkTransactionFixture("legacy", wallet, cosigner);
+        const transaction = new Uint8Array(fixture.transaction.serialize({
+            requireAllSignatures: false, verifySignatures: false,
+        }));
+        const address = wallet.publicKey.toBase58();
+        const harness = connectedSolanaHarness(address, {Uint8Array});
+        const account = harness.wallet.accounts[0];
+        const prototype = vm.runInContext("Object.prototype", harness.context);
+        const options = {skipPreflight: false};
+        let calls = 0;
+        Object.defineProperty(prototype, "options", {
+            configurable: true,
+            set(value) {
+                delete prototype.options;
+                calls += 1;
+                applySolanaConfiguration(harness, {publicKey: address, nativeRevision: 2});
+                Object.defineProperty(this, "options", {configurable: true, enumerable: true, value, writable: true});
+            },
+        });
+        let pending;
+        try {
+            pending = adapter === "direct"
+                ? harness.standardProvider.signAndSendTransaction(transaction, options)
+                : harness.wallet.features["solana:signAndSendTransaction"].signAndSendTransaction({
+                    account, chain: "solana:mainnet", transaction, options,
+                });
+        } finally {
+            delete prototype.options;
+        }
+        assert.equal(calls, 0);
+        assert.equal(harness.requests.length, 1);
+        const [request] = harness.requests;
+        const base58 = moduleHarness(base58Source).exports;
+        assert.equal(request.observedRevision, 1);
+        assert.equal(request.body.publicKey, address);
+        assert.deepEqual(normalized(request.body.object.params), {
+            transaction: base58.encode(transaction),
+            options: adapter === "direct" ? options : {...options, bigWalletCluster: "solana:mainnet"},
+        });
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, kind: "result", name: "signAndSendTransaction", result: fixture.response,
+        });
+        const result = await pending;
+        if (adapter === "direct") {
+            assert.equal(result.publicKey.toString(), address);
+            assert.equal(result.signature, fixture.response);
+        } else {
+            assert.equal(result.length, 1);
+            assert.deepEqual(Buffer.from(result[0].signature), Buffer.from(base58.decode(fixture.response)));
+        }
+    });
+}
+
 
 test("Solana rejects non-string encoder results before dispatch", async () => {
     const cases = [
@@ -3584,6 +4345,64 @@ test("Wallet Standard rejects non-string encoder results before dispatch", async
         assert.equal(harness.requests.length, 0, method);
     }
 });
+
+for (const change of ["none", "account", "revision"]) {
+    test(`Wallet Standard transaction encoding retains the original authorization change=${change}`, async () => {
+        const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
+        const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
+        const fixture = sdkTransactionFixture("legacy", wallet, cosigner);
+        for (const changedItem of [1, 2]) {
+            const harness = connectedSolanaHarness(wallet.publicKey.toBase58(), {Uint8Array});
+            const input = {
+                account: harness.wallet.accounts[0],
+                chain: "solana:mainnet",
+                transaction: new Uint8Array(fixture.transaction.serialize({
+                    requireAllSignatures: false, verifySignatures: false,
+                })),
+            };
+            const prototype = vm.runInContext("String.prototype", harness.context);
+            const original = prototype.repeat;
+            let encodings = 0;
+            prototype.repeat = function (count) {
+                if (String(this) === "1" && ++encodings === changedItem) {
+                    applySolanaConfiguration(harness, {
+                        publicKey: (change === "account" ? cosigner : wallet).publicKey.toBase58(),
+                        nativeRevision: change === "none" ? 1 : 2,
+                    });
+                }
+                return Reflect.apply(original, this, [count]);
+            };
+            try {
+                const pending = harness.wallet.features["solana:signTransaction"].signTransaction(
+                    ...Array.from({length: changedItem}, () => input)
+                ).then(result => ({result}), error => ({error}));
+                for (let index = 0; index < changedItem; index += 1) {
+                    const rejected = change !== "none" && index === changedItem - 1;
+                    assert.equal(harness.requests.length, index + (rejected ? 0 : 1));
+                    if (rejected) { break; }
+                    const request = harness.requests[index];
+                    assert.equal(request.body.publicKey, wallet.publicKey.toBase58());
+                    harness.applyDecodedEnvelope(harness.provider, {
+                        id: request.id, name: "signTransaction", kind: "result", result: fixture.response,
+                    });
+                    for (let turn = 0; turn < 5; turn += 1) { await Promise.resolve(); }
+                }
+                assert.equal(encodings, changedItem);
+                const completion = await pending;
+                if (change !== "none") {
+                    assert.equal(completion.error.code, 4100);
+                } else {
+                    assert.equal(completion.result.length, changedItem);
+                    for (const result of completion.result) {
+                        assert.deepEqual(Buffer.from(result.signedTransaction), fixture.expectedBytes);
+                    }
+                }
+            } finally {
+                prototype.repeat = original;
+            }
+        }
+    });
+}
 
 test("Solana settles a committed signature after later authorization drift", async () => {
     const harness = solanaHarness({
@@ -7374,22 +8193,375 @@ test("Solana disconnect queued during reinjection cannot revoke a replacement ac
     assert.equal(harness.window.solana.publicKey.toString(), secondSolanaKey);
 });
 
-test("Solana disconnect queued during reinjection can revoke the unchanged account", async () => {
+test("Solana disconnect preserves a known disconnected baseline across reinjection", async () => {
+    for (const reinjections of [1, 2]) {
+        const harness = inpageHarness();
+        dispatchConfigurations(harness, {solanaRevision: 4});
+        for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+        const pending = harness.window.solana.disconnect();
+        const rejected = assert.rejects(pending, {code: 4100});
+        assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+
+        dispatchConfigurations(harness, {publicKey: secondSolanaKey, solanaRevision: 0});
+
+        await rejected;
+        assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+        assert.equal(harness.window.solana.publicKey.toString(), secondSolanaKey);
+    }
+});
+
+test("Solana disconnect queued during reinjection can revoke unchanged authorization", async () => {
+    for (const publicKey of [firstSolanaKey, null]) {
+        for (const reinjections of [1, 2]) {
+            const harness = inpageHarness();
+            dispatchConfigurations(harness, {publicKey, solanaRevision: 4});
+            for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+            const pending = harness.window.solana.disconnect();
+            assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+            dispatchConfigurations(harness, {publicKey, solanaRevision: 0});
+            const [request] = pageMessages(harness, "disconnect", "solana");
+            assert.equal(request.observedRevision, 0);
+            dispatchConfigurations(harness, {solanaRevision: 1});
+            dispatchProviderResponse(harness, {
+                id: request.message.id, provider: "solana", name: "revokePermissions", result: null,
+            });
+            assert.equal(await pending, true);
+            assert.equal(harness.window.solana.publicKey, null);
+        }
+    }
+});
+
+test("Solana disconnect before the first configuration uses the loaded authorization", async () => {
+    for (const publicKey of [firstSolanaKey, null]) {
+        for (const reinjections of [0, 1, 2]) {
+            const harness = inpageHarness();
+            for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+            const pending = harness.window.solana.disconnect();
+            assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+            dispatchConfigurations(harness, {publicKey, solanaRevision: 4});
+            const [request] = pageMessages(harness, "disconnect", "solana");
+            assert.equal(request.observedRevision, 4);
+            dispatchConfigurations(harness, {solanaRevision: 5});
+            dispatchProviderResponse(harness, {
+                id: request.message.id, provider: "solana", name: "revokePermissions", result: null,
+            });
+            assert.equal(await pending, true);
+            assert.equal(harness.window.solana.publicKey, null);
+        }
+    }
+});
+
+for (const change of ["none", "account", "revision"]) {
+    test(`queued Solana disconnect binds its first authorization before callback change=${change}`, async () => {
+        const harness = solanaHarness();
+        let changed = false;
+        harness.standardProvider.on("accountChanged", () => {
+            if (changed || change === "none") { return; }
+            changed = true;
+            applySolanaConfiguration(harness, {
+                publicKey: change === "account" ? secondSolanaKey : firstSolanaKey,
+            });
+        });
+        const pending = harness.provider.disconnect();
+        const rejected = change === "none" ? null : assert.rejects(pending, {code: 4100});
+
+        applySolanaConfiguration(harness, {publicKey: firstSolanaKey, nativeRevision: 4});
+
+        assert.equal(harness.disconnects.length, change === "none" ? 1 : 0);
+        if (rejected) { await rejected; }
+        const fresh = change === "none" ? pending : harness.provider.disconnect();
+        const message = harness.disconnects.at(-1);
+        assert.equal(message.observedRevision, change === "none" ? 4 : 5);
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: message.id, kind: "result", name: "revokePermissions", result: null,
+        });
+        assert.equal(await fresh, true);
+    });
+}
+
+for (const hook of ["id", "method", "params", "id serializer"]) {
+    test(`Solana signing retains its entry authorization through the ${hook} hook`, async () => {
+        for (const loading of [false, true]) {
+            for (const change of ["none", "account", "revision", "regrant"]) {
+                const harness = inpageHarness();
+                dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 4});
+                if (loading) { harness.evaluate(); }
+                const initialRevision = loading ? 0 : 4;
+                let hooks = 0;
+                const update = () => {
+                    hooks += 1;
+                    dispatchConfigurations(harness, {
+                        publicKey: change === "account" ? secondSolanaKey : firstSolanaKey,
+                        solanaRevision: initialRevision + (change === "account" && !loading ? 1 : 0),
+                    });
+                    if (change === "regrant") {
+                        dispatchConfigurations(harness, {solanaRevision: initialRevision + 1});
+                    }
+                    if (change === "revision" || change === "regrant") {
+                        dispatchConfigurations(harness, {
+                            publicKey: firstSolanaKey,
+                            solanaRevision: initialRevision + (change === "regrant" ? 2 : 1),
+                        });
+                    }
+                };
+                const payload = {id: 1, method: "signMessage", params: {message: new Uint8Array([1])}};
+                if (hook === "id serializer") {
+                    payload.id = {toJSON() { update(); return 1; }};
+                } else {
+                    const value = payload[hook];
+                    Object.defineProperty(payload, hook, {get() { update(); return value; }});
+                }
+                const pending = harness.window.solana.request(payload);
+                assert.equal(hooks, 1);
+                const requests = pageMessages(harness, "request", "solana");
+                assert.equal(requests.length, change === "none" ? 1 : 0);
+                if (change !== "none") {
+                    await assert.rejects(pending, {code: 4100});
+                } else {
+                    assert.equal(requests[0].observedRevision, initialRevision);
+                    assert.equal(requests[0].message.body.publicKey, firstSolanaKey);
+                    assert.equal(requests[0].message.body.object.params.message, "0x01");
+                    dispatchProviderResponse(harness, {
+                        id: requests[0].message.id, provider: "solana", name: "signMessage", result: validSignature,
+                    });
+                    assert.equal((await pending).signature.length, 64);
+                }
+                assert.equal(harness.listenerErrors.length, 0);
+            }
+        }
+    });
+}
+
+test("Solana signing distinguishes unknown startup authorization from a known disconnected snapshot", async () => {
+    for (const known of [false, true]) {
+        for (const reinjections of [0, 1, 2]) {
+            const harness = inpageHarness();
+            if (known) { dispatchConfigurations(harness, {solanaRevision: 4}); }
+            for (let index = 0; index < reinjections; index += 1) { harness.evaluate(); }
+            const pending = harness.window.solana.request({
+                method: "signMessage",
+                get params() {
+                    dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 5});
+                    return {message: new Uint8Array([1])};
+                },
+            });
+            const requests = pageMessages(harness, "request", "solana");
+            assert.equal(requests.length, known ? 0 : 1);
+            if (known) {
+                await assert.rejects(pending, {code: 4100});
+            } else {
+                assert.equal(requests[0].observedRevision, 5);
+                assert.equal(requests[0].message.body.publicKey, firstSolanaKey);
+                dispatchProviderResponse(harness, {
+                    id: requests[0].message.id, provider: "solana", name: "signMessage", result: validSignature,
+                });
+                assert.equal((await pending).signature.length, 64);
+            }
+            assert.equal(harness.listenerErrors.length, 0);
+        }
+    }
+});
+
+for (const adapter of ["request", "signMessage", "Wallet Standard"]) {
+    test(`queued Solana ${adapter} retains its first revision through configuration callbacks`, async () => {
+        for (const change of ["none", "revision", "regrant"]) {
+            const harness = inpageHarness();
+            dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 4});
+            harness.evaluate();
+            const wallet = harness.window.bigWalletInpageStableFacadeRecord.wallet;
+            harness.window.ethereum.on("chainChanged", () => {
+                if (change === "none") { return; }
+                if (change === "regrant") {
+                    dispatchConfigurations(harness, {chainId: "0xa", ethereumRevision: 0, solanaRevision: 1});
+                }
+                dispatchConfigurations(harness, {
+                    chainId: "0xa", publicKey: firstSolanaKey, ethereumRevision: 0,
+                    solanaRevision: change === "regrant" ? 2 : 1,
+                });
+            });
+            const message = new Uint8Array([1]);
+            const operation = adapter === "request"
+                ? harness.window.solana.request({method: "signMessage", params: {message}})
+                : adapter === "signMessage" ? harness.window.solana.signMessage(message)
+                    : wallet.features["solana:signMessage"].signMessage({account: wallet.accounts[0], message});
+            const pending = operation.then(result => ({result}), error => ({error}));
+
+            dispatchConfigurations(harness, {
+                chainId: "0xa", publicKey: firstSolanaKey, ethereumRevision: 0, solanaRevision: 0,
+            });
+            for (let turn = 0; turn < 5; turn += 1) { await Promise.resolve(); }
+
+            const requests = pageMessages(harness, "request", "solana");
+            assert.equal(requests.length, change === "none" ? 1 : 0);
+            if (change !== "none") {
+                assert.equal((await pending).error.code, 4100);
+            } else {
+                assert.equal(requests[0].observedRevision, 0);
+                dispatchProviderResponse(harness, {
+                    id: requests[0].message.id, provider: "solana", name: "signMessage", result: validSignature,
+                });
+                const {result} = await pending;
+                assert.equal((adapter === "Wallet Standard" ? result[0] : result).signature.length, 64);
+            }
+            assert.equal(harness.listenerErrors.length, 0);
+        }
+    });
+}
+
+test("Solana explicit connect can adopt authorization changed by its parameter getter", async () => {
     const harness = inpageHarness();
     dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 4});
-    harness.evaluate();
-    const pending = harness.window.solana.disconnect();
-    assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
-    dispatchConfigurations(harness, {publicKey: firstSolanaKey, solanaRevision: 0});
-    const [request] = pageMessages(harness, "disconnect", "solana");
-    assert.equal(request.observedRevision, 0);
-    dispatchConfigurations(harness, {solanaRevision: 1});
+    const pending = harness.window.solana.request({
+        method: "connect",
+        get params() {
+            dispatchConfigurations(harness, {publicKey: secondSolanaKey, solanaRevision: 5});
+            return {onlyIfTrusted: true};
+        },
+    });
+    const [request] = pageMessages(harness, "request", "solana");
+    assert.equal(request.observedRevision, 5);
+    assert.equal(request.message.body.publicKey, secondSolanaKey);
     dispatchProviderResponse(harness, {
-        id: request.message.id, provider: "solana", name: "revokePermissions", result: null,
+        id: request.message.id, provider: "solana", name: "connect", result: {publicKey: secondSolanaKey},
+    });
+    assert.equal((await pending).publicKey.toString(), secondSolanaKey);
+});
+
+for (const hook of ["id getter", "method getter", "id serializer"]) {
+    for (const change of ["none", "account", "revision"]) {
+        test(`Solana disconnect requests retain their entry authorization through ${hook} change=${change}`, async () => {
+            for (const publicKey of [firstSolanaKey, null]) {
+                for (const coalesce of [false, true]) {
+                    const harness = inpageHarness();
+                    dispatchConfigurations(harness, {publicKey, solanaRevision: 4});
+                    harness.evaluate();
+                    let fresh;
+                    let hooks = 0;
+                    const update = () => {
+                        hooks += 1;
+                        dispatchConfigurations(harness, {
+                            publicKey: change === "account" ? secondSolanaKey : publicKey,
+                            solanaRevision: 0,
+                        });
+                        if (change === "revision") {
+                            dispatchConfigurations(harness, {publicKey, solanaRevision: 1});
+                        }
+                        if (coalesce) { fresh = harness.window.solana.disconnect(); }
+                    };
+                    const payload = {id: 1, method: "disconnect"};
+                    if (hook === "id serializer") {
+                        payload.id = {toJSON() { update(); return 1; }};
+                    } else {
+                        const property = hook === "id getter" ? "id" : "method";
+                        Object.defineProperty(payload, property, {
+                            get() { update(); return property === "id" ? 1 : "disconnect"; },
+                        });
+                    }
+                    const pending = harness.window.solana.request(payload);
+                    assert.equal(hooks, 1);
+                    const requests = pageMessages(harness, "disconnect", "solana");
+                    assert.equal(requests.length, coalesce || change === "none" ? 1 : 0);
+                    if (change !== "none") {
+                        assert.notEqual(pending, fresh);
+                        await assert.rejects(pending, {code: 4100});
+                    } else if (coalesce) {
+                        assert.equal(pending, fresh);
+                    }
+                    if (coalesce) { assert.equal(harness.window.solana.disconnect(), fresh); }
+                    if (requests.length > 0) {
+                        assert.equal(requests[0].observedRevision, change === "revision" ? 1 : 0);
+                        dispatchProviderResponse(harness, {
+                            id: requests[0].message.id, provider: "solana", name: "revokePermissions", result: null,
+                        });
+                        assert.equal(await (fresh ?? pending), true);
+                    }
+                    assert.equal(harness.listenerErrors.length, 0);
+                }
+            }
+        });
+    }
+}
+
+test("Solana disconnect request hooks bind an unknown first configuration and share its work", async () => {
+    for (const publicKey of [firstSolanaKey, null]) {
+        const harness = inpageHarness();
+        let fresh;
+        const pending = harness.window.solana.request({
+            get method() {
+                dispatchConfigurations(harness, {publicKey});
+                fresh = harness.window.solana.disconnect();
+                return "disconnect";
+            },
+        });
+        assert.equal(pending, fresh);
+        const requests = pageMessages(harness, "disconnect", "solana");
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].observedRevision, 0);
+        dispatchProviderResponse(harness, {
+            id: requests[0].message.id, provider: "solana", name: "revokePermissions", result: null,
+        });
+        assert.equal(await pending, true);
+    }
+});
+
+test("Solana disconnect request hooks cannot forward work from a retired generation", async () => {
+    const harness = inpageHarness();
+    dispatchConfigurations(harness, {publicKey: firstSolanaKey});
+    const pending = harness.window.solana.request({
+        get method() {
+            harness.evaluate();
+            dispatchConfigurations(harness, {publicKey: secondSolanaKey});
+            return "disconnect";
+        },
     });
     assert.equal(await pending, true);
-    assert.equal(harness.window.solana.publicKey, null);
+    assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+    assert.equal(harness.window.solana.publicKey.toString(), secondSolanaKey);
 });
+
+for (const inheritedFlag of ["true", "throwing getter"]) {
+    test(`first installation ignores an inherited authorization flag ${inheritedFlag}`, async () => {
+        for (const publicKey of [firstSolanaKey, null]) {
+            let accesses = 0;
+            let prototype;
+            const harness = inpageHarness({beforeEvaluate(_window, context) {
+                prototype = vm.runInContext("Object.prototype", context);
+                Object.defineProperty(prototype, "hasKnownAuthorization", {
+                    configurable: true,
+                    ...(inheritedFlag === "true" ? {value: true, writable: true} : {
+                        get() { accesses += 1; throw new Error("Inherited authorization accessed"); },
+                    }),
+                });
+            }});
+            try {
+                assert.equal(typeof harness.window.ethereum.request, "function");
+                assert.equal(typeof harness.window.solana.disconnect, "function");
+                const snapshots = harness.window.bigWalletInpageStableFacadeAnchorV1.record.snapshots();
+                assert.equal(snapshots.ethereum.hasKnownAuthorization, false);
+                assert.equal(snapshots.solana.hasKnownAuthorization, false);
+                const chain = harness.window.ethereum.request({method: "eth_chainId"});
+                const pending = harness.window.solana.disconnect();
+                assert.equal(pageMessages(harness, "disconnect", "solana").length, 0);
+
+                dispatchConfigurations(harness, {chainId: "0xa", publicKey, solanaRevision: 4});
+
+                assert.equal(await chain, "0xa");
+                const requests = pageMessages(harness, "disconnect", "solana");
+                assert.equal(requests.length, 1);
+                assert.equal(requests[0].observedRevision, 4);
+                dispatchConfigurations(harness, {solanaRevision: 5});
+                dispatchProviderResponse(harness, {
+                    id: requests[0].message.id, provider: "solana", name: "revokePermissions", result: null,
+                });
+                assert.equal(await pending, true);
+                assert.equal(harness.window.solana.publicKey, null);
+                assert.equal(accesses, 0);
+            } finally {
+                delete prototype.hasKnownAuthorization;
+            }
+        }
+    });
+}
 
 test("exact reinjection preserves facades and rejects all old generation work", async () => {
     const harness = inpageHarness();
@@ -7634,13 +8806,13 @@ for (const changeAfterFirst of [false, true]) {
 }
 
 test("bootstrap callbacks enqueue behind earlier pending requests", async () => {
-    const h = ethereumHarness({address: "", chainId: "0x1"});
+    const h = ethereumHarness({address: "", chainId: "0x1", hasKnownAuthorization: true});
     const order = [];
     h.setRPCObserver(message => order.push(JSON.parse(message.body).method));
     const first = h.provider.request({method: "eth_blockNumber"});
     let second;
-    h.provider.on("chainChanged", () => { second = h.provider.request({method: "eth_gasPrice"}); });
-    applyEthereumConfiguration(h, "", "0x2");
+    h.provider.on("accountsChanged", () => { second = h.provider.request({method: "eth_gasPrice"}); });
+    applyEthereumConfiguration(h, firstEthereumAddress, "0x1");
     assert.deepEqual(order, ["eth_blockNumber", "eth_gasPrice"]);
     for (const request of h.rpc) { h.applyDecodedEnvelope({id: request.message.id, kind: "result", result: "0x1"}); }
     await Promise.all([first, second]);

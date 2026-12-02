@@ -44,7 +44,7 @@ final class HarnessNetworks: Sendable {
 
     func insert(_ definition: EthereumNetworkFromDapp) -> CustomNetworkInsertionResult {
         do {
-            try lock.acquire(timeoutNanoseconds: 1_000_000_000, pollNanoseconds: 1_000_000)
+            guard try lock.tryAcquire() else { return .busy }
             defer { lock.release() }
             guard let id = Int(hexString: definition.chainId), definition.defaultRpcURL != nil else { return .unavailable }
             var records = try load()
@@ -97,6 +97,7 @@ final class HarnessRuntime {
     private var configurationKeys = Set<String>()
     private let ingressGate = NativeIngressGate()
     private var heldClaims = [String: ExtensionBridge.ApprovalClaim]()
+    private var heldNetworkLock: AuthorityFileLock?
     private var activeCommands = Set<String>()
     private var activeWalletMutations = 0
     private var authenticationResult = true
@@ -112,9 +113,16 @@ final class HarnessRuntime {
         let fileStore = ExtensionRequestFileStore(rootURL: fixtures.root.appendingPathComponent("bridge", isDirectory: true),
             directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now,
                 fileIO: persistence.fileIO(directoryBoundary: fixtures.root),
+                ethereumNetworkResolver: networks.approval,
                 completeChainAddition: { permit in
                     EthereumDappRequestProcessor.completeApprovedChainAddition(permit: permit,
-                        networkResolver: networks.resolution, customDefinitionResult: networks.matches, insertNetwork: networks.insert)
+                        catalogResolution: { _ in .unknown }, insertNetwork: { definition in
+                            let result = networks.insert(definition)
+                            ipc.event("observation", details: .object(["boundary": .string("network.insertion"),
+                                "handle": harnessHandle(permit.handle), "executionID": .string(permit.executionID.uuidString.lowercased()),
+                                "chainId": .string(definition.chainId), "result": .string(String(describing: result))]))
+                            return result
+                        })
                 }, resolveImmediate: { resolution, request in
                     resolution.response(for: request, networkResolver: networks.resolution, customDefinitionResult: networks.matches)
                 }))
@@ -472,6 +480,20 @@ final class HarnessRuntime {
             return .object(["registered": .bool(registeredRuntime != nil)])
         case "wallet": return try await HarnessOperation.$name.withValue("walletMutation") { try await mutateWallet(payload) }
         case "network": try networks.change(payload); return .object(["changed": .bool(true)])
+        case "verifyNetworkInsertionContention":
+            try verifyNetworkInsertionContention()
+            return .object(["verified": .bool(true)])
+        case "holdNetworkLock":
+            guard heldNetworkLock == nil else { throw HarnessError.invalid("Network fixture lock is already held") }
+            let lock = AuthorityFileLock(fileURL: fixtures.root.appendingPathComponent("fixture-networks.lock"))
+            guard try lock.tryAcquire() else { throw HarnessError.invalid("Network fixture lock is unavailable") }
+            heldNetworkLock = lock
+            return .object(["held": .bool(true)])
+        case "releaseNetworkLock":
+            guard let lock = heldNetworkLock else { throw HarnessError.invalid("Network fixture lock is not held") }
+            lock.release()
+            heldNetworkLock = nil
+            return .object(["released": .bool(true)])
         case "authenticate": authenticationResult = payload["success"].bool ?? false; return .object(["configured": .bool(true)])
         case "maintain":
             await bridge.performMaintenance(profileIdentifier: payload["profileIdentifier"].string.flatMap(UUID.init(uuidString:)))
@@ -491,6 +513,33 @@ final class HarnessRuntime {
             return .object(["released": .bool(true)])
         case "shutdown": return .object(["stopped": .bool(true)])
         default: throw HarnessError.invalid("Unknown harness operation: \(operation)")
+        }
+    }
+
+    private func verifyNetworkInsertionContention() throws {
+        let root = fixtures.root.appendingPathComponent("network-contention-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let networks = try HarnessNetworks(root: root)
+        let file = root.appendingPathComponent("networks.json")
+        let original = try Data(contentsOf: file)
+        let holder = AuthorityFileLock(fileURL: root.appendingPathComponent("fixture-networks.lock"))
+        guard try holder.tryAcquire() else { throw HarnessError.invalid("Network contention probe could not hold its lock") }
+        defer { holder.release() }
+        let network = EthereumNetworkFromDapp(chainId: "0xfa00", rpcUrls: ["https://rpc.fixture.invalid/64000"],
+            blockExplorerUrls: [], nativeCurrency: .init(decimals: 18, name: "Ether", symbol: "ETH"), chainName: "Contention fixture")
+        guard networks.insert(network) == .busy, networks.insert(network) == .busy,
+              try Data(contentsOf: file) == original else {
+            throw HarnessError.invalid("Network insertion must return busy without changing storage while its lock is held")
+        }
+        holder.release()
+        guard networks.insert(network) == .inserted, networks.resolved(64_000) != nil else {
+            throw HarnessError.invalid("Network insertion must succeed after its lock is released")
+        }
+        let inserted = try Data(contentsOf: file)
+        guard networks.insert(network) == .matching, try Data(contentsOf: file) == inserted else {
+            throw HarnessError.invalid("Repeated network insertion must match without rewriting storage")
         }
     }
 
@@ -697,7 +746,8 @@ final class HarnessRuntime {
 
     private func durableFacts(profile: UUID?) -> [RequestHandle: HarnessValue]? {
         let files = ExtensionRequestStoreFiles(rootURL: fixtures.root.appendingPathComponent("bridge", isDirectory: true),
-            directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now, completeChainAddition: { _ in false }))
+            directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now,
+                completeChainAddition: { _ in .failed(.init(messageKey: .somethingWentWrong)) }))
         return files.withExistingStoreLock(unavailable: nil, missing: [:]) {
             let data: Data
             switch files.readProfileDataLocked(at: files.profileURL(profile)) {

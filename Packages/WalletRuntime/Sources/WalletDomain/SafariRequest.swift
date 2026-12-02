@@ -15,6 +15,7 @@ public struct SafariRequest: Sendable {
     public let workflowVersion: Int
     public var authority: RequestAuthorityVersion?
     public var authorizedAccount: WalletAccountDescriptor?
+    package var authorizedEthereumChainId: String?
     public var accountSelectionContext: AccountSelectionContext?
 
     package var usesAccountSelectionContext: Bool {

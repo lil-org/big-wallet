@@ -11,6 +11,7 @@ public struct AuthorityMessages: Sendable {
         case canceled
         case connect
         case connectWallet
+        case customNetworkRepairRequired
         case data
         case failedToLoad
         case failedToSend
@@ -55,6 +56,7 @@ public struct AuthorityMessages: Sendable {
         .canceled: "Canceled",
         .connect: "Connect",
         .connectWallet: "Connect Wallet",
+        .customNetworkRepairRequired: "Custom network data needs repair. Open Big Wallet and choose Repair Custom Networks in preferences. After repair, re-add the required network from the website, then retry.",
         .data: "Data",
         .failedToLoad: "Failed to load",
         .failedToSend: "Failed to send",

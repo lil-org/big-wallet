@@ -54,7 +54,7 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
                     return .rejected(.solana(failure))
                 case .rpcError:
                     return .submissionUnknown(.solana(failure))
-                case .invalidMessage, .invalidSendOptions, .blockhashNotFound,
+                case .authorizationRejected, .invalidMessage, .invalidSendOptions, .blockhashNotFound,
                      .unsupportedMultiSignature, .rpcUnavailable:
                     return .rejected(.solana(failure))
                 }

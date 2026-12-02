@@ -868,7 +868,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .snapshot(let original) = await bridge.configurationSnapshot(
             configurationKey: signing.request.configurationKey, profileIdentifier: nil
         ) else { return XCTFail("Expected original authority") }
-        let admission = DappRequestAdmission(store: bridge, requestProcessor: requestProcessorForTesting())
+        let catalog = WalletReviewCatalog(
+            identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [account.specificAccount]
+        )
+        var catalogReads = 0
+        let admission = DappRequestAdmission(
+            store: bridge, requestProcessor: requestProcessorForTesting(), reviewCatalog: {
+                catalogReads += 1
+                return catalog
+            }
+        )
 
         for (id, chainId) in [(60_102, "0x1"), (60_103, "0xa")] {
             let template = try makeFixture(id: id, name: "switchEthereumChain")
@@ -881,15 +890,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let unchanged = chainId == original.ethereumChainId
             XCTAssertEqual(enqueued.approvalRequired, !unchanged)
             let disposition = await admission.materialize(handle: handle)
-            XCTAssertEqual(disposition, unchanged ? .responseReady : .approvalRequired)
+            XCTAssertEqual(disposition, .responseReady)
+            XCTAssertEqual(catalogReads, unchanged ? 0 : 1)
             if unchanged {
                 let replay = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
                 XCTAssertEqual(replay.handle, handle)
                 XCTAssertEqual(replay.admissionKind, .replay)
                 XCTAssertFalse(replay.approvalRequired)
-            } else {
-                let completion = await bridge.completeImmediate(handle: handle, resolution: .ethereumChain(chainId))
-                XCTAssertEqual(completion, .persisted)
             }
             let delivery = try await deliveredAuthority(handle)
             XCTAssertTrue(delivery.response["result"] is NSNull)
@@ -911,6 +918,909 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         _ = await bridge.complete(claim: claim, resolution: immediateResolution(for: signing.request))
         let signingDelivery = try await deliveredAuthority(signing.handle)
         XCTAssertEqual((signingDelivery.response["error"] as? [String: Any])?["code"] as? Int, 4100)
+    }
+
+    @MainActor
+    func testSameChainSwitchAdmissionsPreserveApprovalCapacityAndBounds() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 60_140)
+        let original = try await removalSnapshot()
+        var signingHandles = [RequestHandle]()
+        for id in 60_141...60_143 {
+            signingHandles.append(try await admittedSigning(account, id: id).handle)
+        }
+        func switching(_ id: Int, host: String = "wallet.example") throws -> Fixture {
+            let template = try makeFixture(id: id, name: "switchEthereumChain", host: host)
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            raw["body"] = ["address": host == "wallet.example" ? account.normalizedAddress : "", "chainId": "0x1",
+                           "object": ["chainId": "0x1"]]
+            return try authorityFixture(raw)
+        }
+        for id in 60_150..<(60_150 + ExtensionBridge.maximumRetainedRequests + 2) {
+            let fixture = try switching(id)
+            let admission = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+            XCTAssertFalse(admission.approvalRequired)
+            let delivery = try await deliveredAuthority(admission.handle)
+            XCTAssertTrue(delivery.response["result"] is NSNull)
+        }
+        let first = try switching(60_180)
+        let second = try switching(60_181)
+        let firstBridge = try XCTUnwrap(bridge)
+        let now = clock.date
+        let secondBridge = makeBridge(clock: { now })
+        async let firstResult = firstBridge.enqueue(ingress: first.ingress, profileIdentifier: nil)
+        async let secondResult = secondBridge.enqueue(ingress: second.ingress, profileIdentifier: nil)
+        let admissions = try await [accepted(firstResult), accepted(secondResult)]
+        for admission in admissions {
+            XCTAssertFalse(admission.approvalRequired)
+            let delivery = try await deliveredAuthority(admission.handle)
+            XCTAssertTrue(delivery.response["result"] is NSNull)
+        }
+        for handle in signingHandles {
+            guard case .found(let snapshot) = await bridge.load(handle: handle) else {
+                return XCTFail("Same-chain completions must retain pending approvals")
+            }
+            XCTAssertEqual(snapshot.phase, .queued)
+        }
+        let profile = try PropertyListDecoder().decode(
+            ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+        )
+        XCTAssertEqual(profile.records.filter(\.state.isActive).count, 3)
+        let retainedBytes = try profile.records.map {
+            try XCTUnwrap(ExtensionRequestProfile.retainedStorageBytes($0))
+        }.reduce(0, +)
+        XCTAssertLessThanOrEqual(retainedBytes, ExtensionBridge.maximumRetainedBytes)
+        XCTAssertLessThanOrEqual(retainedBytes, ExtensionBridge.maximumRetainedBytesPerOrigin)
+        let current = try await removalSnapshot()
+        XCTAssertEqual(current.version, original.version)
+        XCTAssertEqual(current.ethereumAccount, original.ethereumAccount)
+        XCTAssertEqual(current.ethereumChainId, original.ethereumChainId)
+
+        _ = try await admittedSigning(account, id: 60_182)
+        guard case .rejected = await bridge.enqueue(ingress: try switching(60_183).ingress, profileIdentifier: nil) else {
+            return XCTFail("A full origin must keep its existing admission limit")
+        }
+        for id in 60_184...60_187 {
+            _ = try accepted(await bridge.enqueue(
+                ingress: try makeFixture(id: id, host: "other.example").ingress, profileIdentifier: nil
+            ))
+        }
+        guard case .rejected = await bridge.enqueue(
+            ingress: try switching(60_188, host: "available.example").ingress, profileIdentifier: nil
+        ) else { return XCTFail("A full profile must keep its existing admission limit") }
+    }
+
+    @MainActor
+    func testSameChainSwitchValidatesAddressWithoutReadingWalletCatalog() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 60_130)
+        var catalogReads = 0
+        let admission = DappRequestAdmission(store: bridge, requestProcessor: requestProcessorForTesting(), reviewCatalog: {
+            catalogReads += 1
+            return nil
+        })
+        let cases: [(host: String, address: String, unauthorized: Bool)] = [
+            ("wallet.example", "0x0000000000000000000000000000000000000043", true),
+            ("unconnected.example", account.normalizedAddress, true),
+            ("wallet.example", account.normalizedAddress, false),
+            ("wallet.example", "", false),
+            ("unconnected.example", "", false),
+        ]
+        for (index, testCase) in cases.enumerated() {
+            let original = try await removalSnapshot(host: testCase.host)
+            let template = try makeFixture(id: 60_131 + index, name: "switchEthereumChain", host: testCase.host)
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            raw["body"] = ["address": testCase.address, "chainId": original.ethereumChainId,
+                           "object": ["chainId": original.ethereumChainId]]
+            let switching = try authorityFixture(raw)
+            let enqueued = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
+            XCTAssertFalse(enqueued.approvalRequired)
+
+            let disposition = await admission.materialize(handle: enqueued.handle)
+            XCTAssertEqual(disposition, .responseReady)
+            XCTAssertEqual(catalogReads, 0)
+            guard case .found(let completed) = await bridge.load(handle: enqueued.handle) else {
+                return XCTFail("Expected a completed same-chain switch")
+            }
+            XCTAssertEqual(completed.phase, .responded)
+            let delivery = try await deliveredAuthority(enqueued.handle)
+            if testCase.unauthorized {
+                let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
+                XCTAssertEqual(error["code"] as? Int, 4100)
+                XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.providerNotReady])
+                XCTAssertNil(delivery.response["result"])
+            } else {
+                XCTAssertTrue(delivery.response["result"] is NSNull)
+                XCTAssertNil(delivery.response["error"])
+            }
+
+            let replay = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
+            XCTAssertEqual(replay.handle, enqueued.handle)
+            XCTAssertEqual(replay.admissionKind, .replay)
+            XCTAssertFalse(replay.approvalRequired)
+            let replayDisposition = await admission.materialize(handle: replay.handle)
+            XCTAssertEqual(replayDisposition, .responseReady)
+            XCTAssertEqual(catalogReads, 0)
+            let repeatedDelivery = try await deliveredAuthority(replay.handle)
+            XCTAssertEqual(repeatedDelivery.response as NSDictionary, delivery.response as NSDictionary)
+            let current = try await removalSnapshot(host: testCase.host)
+            XCTAssertEqual(current.version, original.version)
+            XCTAssertEqual(current.ethereumChainId, original.ethereumChainId)
+            XCTAssertEqual(current.ethereumAccount, original.ethereumAccount)
+        }
+    }
+
+    @MainActor
+    func testSameChainSwitchRevalidatesCustomNetworkStorageBeforeResponding() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 60_104, chainId: "0xa")
+        let original = try await removalSnapshot()
+        let network = EthereumNetworkFromDapp(
+            chainId: "0xa", rpcUrls: ["https://custom.example/rpc"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Custom Coin", symbol: "CUS"), chainName: "Custom Network"
+        )
+        let networks = CustomNetworkSnapshot(records: [network])
+        let storage = Mutex<CustomNetworkSnapshotLoadResult>(.loaded(networks))
+        let cache = CustomNetworkCache(loader: { storage.withLock { $0 } })
+        let resolver = NetworkResolver(
+            catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+        )
+        let admissionLookups = LockedTestValue(0)
+        bridge = ExtensionBridge(store: ExtensionRequestFileStore(
+            rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
+                clock: { [clock = clock!] in clock.date },
+                fileIO: approvalStoreIO(directoryBoundary: rootURL),
+                ethereumNetworkResolver: { chainId in
+                    admissionLookups.increment()
+                    return resolver.approvalResolution(chainId: chainId)
+                },
+                resolveImmediate: { resolution, request in
+                    resolution.response(for: request, networkResolver: resolver.resolution)
+                }
+            )
+        ))
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: { resolver.approvalResolution(chainId: $0) })
+        let admission = DappRequestAdmission(store: bridge, requestProcessor: processor, reviewCatalog: {
+            XCTFail("A same-chain switch must not need access to wallets")
+            return nil
+        })
+        let cases: [(CustomNetworkSnapshotLoadResult, Int?)] = [
+            (.loaded(networks), nil),
+            (.corrupt(recovered: networks), nil),
+            (.corrupt(recovered: .empty), ProviderResponseError.internalErrorCode),
+            (.loaded(.empty), 4902),
+        ]
+        for (index, testCase) in cases.enumerated() {
+            admissionLookups.value = 0
+            storage.withLock { $0 = testCase.0 }
+            let template = try makeFixture(id: 60_105 + index, name: "switchEthereumChain")
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            raw["body"] = ["address": account.normalizedAddress, "chainId": "0xa", "object": ["chainId": "0xa"]]
+            let switching = try authorityFixture(raw)
+            let enqueued = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
+            XCTAssertEqual(admissionLookups.value, 1)
+            let disposition = await admission.materialize(handle: enqueued.handle)
+            XCTAssertFalse(enqueued.approvalRequired)
+            XCTAssertEqual(disposition, .responseReady)
+            let delivery = try await deliveredAuthority(enqueued.handle)
+            if let expectedCode = testCase.1 {
+                let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
+                XCTAssertEqual(error["code"] as? Int, expectedCode)
+                XCTAssertNil(delivery.response["result"])
+                if expectedCode == ProviderResponseError.internalErrorCode {
+                    XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.customNetworkRepairRequired])
+                }
+            } else {
+                XCTAssertTrue(delivery.response["result"] is NSNull)
+                XCTAssertNil(delivery.response["error"])
+            }
+            let current = try await removalSnapshot()
+            XCTAssertEqual(current.version, original.version)
+            XCTAssertEqual(current.ethereumChainId, original.ethereumChainId)
+        }
+    }
+
+    @MainActor
+    func testUnavailableSameChainLookupKeepsAdmissionRetryableWithoutReservingCapacity() async throws {
+        let switching = try sameChainFixture(id: 60_109, address: "")
+        let available = LockedTestValue(false)
+        let lookups = LockedTestValue(0)
+        let testClock = try XCTUnwrap(clock)
+        bridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: { chainId in
+            lookups.increment()
+            return available.value ? AuthorityTestNetworks.resolver.approvalResolution(chainId: chainId) : .unavailable
+        })
+
+        guard case .unavailable = await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil) else {
+            return XCTFail("Unavailable network storage must leave admission retryable")
+        }
+        XCTAssertEqual(lookups.value, 1)
+        let profile = try PropertyListDecoder().decode(
+            ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+        )
+        XCTAssertTrue(profile.records.isEmpty)
+
+        var pendingHandles = [RequestHandle]()
+        for id in 60_190..<(60_190 + ExtensionBridge.maximumRequestsPerHost) {
+            let fixture = try makeFixture(id: id)
+            pendingHandles.append(try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle)
+        }
+        XCTAssertEqual(lookups.value, 1)
+        for handle in pendingHandles {
+            let rejected = await bridge.reject(handle: handle)
+            XCTAssertEqual(rejected, .persisted)
+        }
+
+        available.value = true
+        let retried = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
+        XCTAssertEqual(retried.admissionKind, .new)
+        XCTAssertFalse(retried.approvalRequired)
+        XCTAssertEqual(lookups.value, 2)
+        let delivery = try await deliveredAuthority(retried.handle)
+        XCTAssertTrue(delivery.response["result"] is NSNull)
+        let replay = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.admissionKind, .replay)
+        XCTAssertEqual(replay.handle, retried.handle)
+        XCTAssertFalse(replay.approvalRequired)
+        XCTAssertEqual(lookups.value, 2)
+    }
+
+    @MainActor
+    func testSlowSameChainLookupAllowsSameActorAndIndependentStoreOperations() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 61_000)
+        _ = try await grantAuthority(account, id: 61_001, host: "unrelated.example")
+        let original = try await removalSnapshot()
+        let unrelated = try await removalSnapshot(host: "unrelated.example")
+        let switching = try sameChainFixture(id: 61_002, address: account.normalizedAddress)
+        let entered = expectation(description: "Same-chain lookup entered")
+        let gate = SameChainLookupGate(entered: entered)
+        defer { gate.open() }
+        let testClock = try XCTUnwrap(clock)
+        let lookupBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: gate.resolve)
+        let independentBridge = makeBridge(clock: { testClock.date })
+        let independentStore = removalStore()
+        let pending = Task { await lookupBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil) }
+        await fulfillment(of: [entered], timeout: 2)
+
+        let progressed = expectation(description: "Other bridge operations completed before lookup release")
+        let completed = LockedTestValue(false)
+        let progress = Task {
+            guard case .snapshot(let sameActor) = await lookupBridge.configurationSnapshot(
+                configurationKey: switching.request.configurationKey, profileIdentifier: nil
+            ) else { return XCTFail("The enqueue actor must remain available during lookup") }
+            XCTAssertEqual(sameActor.version, original.version)
+            guard case .revoked = await lookupBridge.revoke(
+                configurationKey: "https://unrelated.example", provider: .ethereum,
+                attempt: attempt(for: 61_003), expected: unrelated.version, profileIdentifier: nil
+            ) else { return XCTFail("The enqueue actor must allow unrelated revocation") }
+            guard case .snapshot = await independentBridge.configurationSnapshot(
+                configurationKey: switching.request.configurationKey, profileIdentifier: nil
+            ), case .snapshot = independentStore.configurationSnapshot(
+                configurationKey: switching.request.configurationKey, profileIdentifier: nil
+            ) else { return XCTFail("Lookup must release the shared bridge lock") }
+            completed.value = true
+            progressed.fulfill()
+        }
+        await fulfillment(of: [progressed], timeout: 2)
+        let completedBeforeRelease = completed.value
+        gate.open()
+        await progress.value
+        let admission = try accepted(await pending.value)
+        XCTAssertTrue(completedBeforeRelease)
+        XCTAssertFalse(admission.approvalRequired)
+        XCTAssertEqual(gate.calls, 1)
+        let delivery = try await deliveredAuthority(admission.handle)
+        XCTAssertTrue(delivery.response["result"] is NSNull)
+        let current = try await removalSnapshot()
+        XCTAssertEqual(current.version, original.version)
+    }
+
+    @MainActor
+    func testConcurrentSlowSameChainLookupsDoNotReserveApprovalSlots() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 61_010)
+        let original = try await removalSnapshot()
+        for id in 61_011...61_013 { _ = try await admittedSigning(account, id: id) }
+        let first = try sameChainFixture(id: 61_014, address: account.normalizedAddress)
+        let second = try sameChainFixture(id: 61_015, address: account.normalizedAddress)
+        let entered = expectation(description: "Both same-actor lookups entered")
+        entered.expectedFulfillmentCount = 2
+        let gate = SameChainLookupGate(entered: entered, expectedCalls: 2)
+        defer { gate.open() }
+        let testClock = try XCTUnwrap(clock)
+        let lookupBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: gate.resolve)
+        let firstPending = Task { await lookupBridge.enqueue(ingress: first.ingress, profileIdentifier: nil) }
+        let secondPending = Task { await lookupBridge.enqueue(ingress: second.ingress, profileIdentifier: nil) }
+        await fulfillment(of: [entered], timeout: 2)
+        let beforeRelease = try PropertyListDecoder().decode(
+            ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+        )
+        XCTAssertEqual(beforeRelease.records.filter(\.state.isActive).count, 3)
+        XCTAssertFalse(beforeRelease.records.contains { $0.id == first.request.id || $0.id == second.request.id })
+        gate.open()
+        let admissions = try await [accepted(firstPending.value), accepted(secondPending.value)]
+        for admission in admissions {
+            XCTAssertFalse(admission.approvalRequired)
+            let delivery = try await deliveredAuthority(admission.handle)
+            XCTAssertTrue(delivery.response["result"] is NSNull)
+        }
+        XCTAssertEqual(gate.calls, 2)
+        let after = try PropertyListDecoder().decode(
+            ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+        )
+        XCTAssertEqual(after.records.filter(\.state.isActive).count, 3)
+        let current = try await removalSnapshot()
+        XCTAssertEqual(current.version, original.version)
+    }
+
+    @MainActor
+    func testSlowSameChainLookupRechecksRevokedOrChangedAuthority() async throws {
+        let account = authorityTestAccount()
+        for (index, revoke) in [true, false].enumerated() {
+            let base = 61_030 + index * 10
+            _ = try await grantAuthority(account, id: base)
+            let original = try await removalSnapshot()
+            let switching = try sameChainFixture(id: base + 1, address: account.normalizedAddress)
+            let changedChain = try sameChainFixture(id: base + 2, chainId: "0xa", address: account.normalizedAddress)
+            let entered = expectation(description: "Authority recheck lookup entered")
+            let gate = SameChainLookupGate(entered: entered)
+            defer { gate.open() }
+            let testClock = try XCTUnwrap(clock)
+            let lookupBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: gate.resolve)
+            let otherBridge = makeBridge(clock: { testClock.date })
+            let pending = Task { await lookupBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil) }
+            await fulfillment(of: [entered], timeout: 2)
+            let changed = expectation(description: "Authority changed while lookup is blocked")
+            let change = Task {
+                if revoke {
+                    guard case .revoked = await otherBridge.revoke(
+                        configurationKey: switching.request.configurationKey, provider: .ethereum,
+                        attempt: attempt(for: base + 3), expected: original.version, profileIdentifier: nil
+                    ) else { return XCTFail("Expected revocation during lookup") }
+                } else {
+                    let admission = try accepted(await otherBridge.enqueue(ingress: changedChain.ingress, profileIdentifier: nil))
+                    let result = await otherBridge.completeImmediate(handle: admission.handle, resolution: .ethereumChain("0xa"))
+                    XCTAssertEqual(result, .persisted)
+                }
+                changed.fulfill()
+            }
+            await fulfillment(of: [changed], timeout: 2)
+            gate.open()
+            try await change.value
+            guard case .unauthorized(let current) = await pending.value else {
+                return XCTFail("A stale same-chain result must not commit after authority changes")
+            }
+            XCTAssertNotEqual(current.version, original.version)
+            XCTAssertEqual(current.ethereumChainId, revoke ? original.ethereumChainId : "0xa")
+            XCTAssertEqual(gate.calls, 1)
+            let profile = try PropertyListDecoder().decode(
+                ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+            )
+            XCTAssertFalse(profile.records.contains { $0.id == switching.request.id })
+        }
+    }
+
+    @MainActor
+    func testSlowSameChainLookupRechecksDeadlineAndCancellation() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 61_050)
+        for (index, cancel) in [false, true].enumerated() {
+            let switching = try sameChainFixture(id: 61_051 + index, address: account.normalizedAddress)
+            let entered = expectation(description: "Abandoned admission lookup entered")
+            let gate = SameChainLookupGate(entered: entered)
+            defer { gate.open() }
+            let testClock = try XCTUnwrap(clock)
+            let lookupBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: gate.resolve)
+            let pending = Task { await lookupBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil) }
+            await fulfillment(of: [entered], timeout: 2)
+            if cancel { pending.cancel() }
+            else { testClock.setDate(switching.request.admissionDeadline.addingTimeInterval(1)) }
+            gate.open()
+            let result = await pending.value
+            switch (cancel, result) {
+            case (false, .expired), (true, .unavailable): break
+            default: XCTFail("Expired and canceled lookups must not admit a request")
+            }
+            XCTAssertEqual(gate.calls, 1)
+            let profile = try PropertyListDecoder().decode(
+                ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+            )
+            XCTAssertFalse(profile.records.contains { $0.id == switching.request.id })
+        }
+    }
+
+    @MainActor
+    func testSameChainAdmissionExpiresWhenFinalProfileReadCrossesDeadline() async throws {
+        let request = try sameChainFixture(id: 61_053, address: "")
+        let deadline = request.request.admissionDeadline
+        let testClock = try XCTUnwrap(clock)
+        testClock.setDate(deadline.addingTimeInterval(-1))
+        let lookupFinished = LockedTestValue(false)
+        let finalReads = LockedTestValue(0)
+        let target = defaultProfileURL
+        let originalProfile = try Data(contentsOf: target)
+        let testBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: { chainID in
+            defer { lookupFinished.value = true }
+            return AuthorityTestNetworks.resolver.approvalResolution(chainId: chainID)
+        }, configureIO: { io in
+            let readSnapshot = io.readSnapshot
+            io.readSnapshot = { url, maximumBytes in
+                let data = readSnapshot(url, maximumBytes)
+                if lookupFinished.value, url == target {
+                    finalReads.increment()
+                    testClock.setDate(deadline.addingTimeInterval(1))
+                }
+                return data
+            }
+        })
+
+        let result = await testBridge.enqueue(ingress: request.ingress, profileIdentifier: nil)
+        XCTAssertGreaterThan(finalReads.value, 0)
+        XCTAssertGreaterThan(testClock.date, deadline)
+        guard case .expired = result else {
+            return XCTFail("A same-chain switch expiring during its final profile read must not be admitted")
+        }
+        XCTAssertEqual(try Data(contentsOf: target), originalProfile)
+    }
+
+    @MainActor
+    func testSlowSameChainLookupRechecksOriginAndProfileCapacity() async throws {
+        let account = authorityTestAccount()
+        for (index, fillsProfile) in [false, true].enumerated() {
+            let base = 61_060 + index * 20
+            let host = fillsProfile ? "profile-capacity.example" : "origin-capacity.example"
+            _ = try await grantAuthority(account, id: base, host: host)
+            var activeHandles = [RequestHandle]()
+            let initialCount = fillsProfile ? ExtensionBridge.maximumRequests - 1 : ExtensionBridge.maximumRequestsPerHost - 1
+            for offset in 0..<initialCount {
+                let pendingHost = fillsProfile ? "capacity-\(offset / ExtensionBridge.maximumRequestsPerHost).example" : host
+                let fixture = try makeFixture(id: base + 1 + offset, host: pendingHost)
+                activeHandles.append(try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle)
+            }
+            let switching = try sameChainFixture(id: base + 10, address: account.normalizedAddress, host: host)
+            let finalSlot = try makeFixture(id: base + 11, host: fillsProfile ? "last-slot.example" : host)
+            let entered = expectation(description: "Capacity recheck lookup entered")
+            let gate = SameChainLookupGate(entered: entered)
+            defer { gate.open() }
+            let testClock = try XCTUnwrap(clock)
+            let lookupBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: gate.resolve)
+            let otherBridge = makeBridge(clock: { testClock.date })
+            let pending = Task { await lookupBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil) }
+            await fulfillment(of: [entered], timeout: 2)
+            let filled = expectation(description: "Final active slot filled while lookup is blocked")
+            let fill = Task {
+                let result = await otherBridge.enqueue(ingress: finalSlot.ingress, profileIdentifier: nil)
+                filled.fulfill()
+                return result
+            }
+            await fulfillment(of: [filled], timeout: 2)
+            gate.open()
+            activeHandles.append(try accepted(await fill.value).handle)
+            guard case .rejected = await pending.value else {
+                return XCTFail("Admission must recheck capacity after lookup")
+            }
+            XCTAssertEqual(gate.calls, 1)
+            for handle in activeHandles {
+                let rejected = await bridge.reject(handle: handle)
+                XCTAssertEqual(rejected, .persisted)
+            }
+        }
+    }
+
+    @MainActor
+    func testSlowSameChainLookupRechecksReplayAndDuplicateIdentity() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 61_100)
+        for (index, mismatches) in [false, true].enumerated() {
+            let switching = try sameChainFixture(id: 61_101 + index * 2, address: account.normalizedAddress)
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: switching.ingress.canonicalData) as? [String: Any])
+            if mismatches { raw["id"] = switching.request.id + 1 }
+            let duplicate = try authorityFixture(raw)
+            let entered = expectation(description: "Replay recheck lookup entered")
+            let gate = SameChainLookupGate(entered: entered)
+            defer { gate.open() }
+            let testClock = try XCTUnwrap(clock)
+            let lookupBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: gate.resolve)
+            let otherBridge = makeBridge(clock: { testClock.date })
+            let pending = Task { await lookupBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil) }
+            await fulfillment(of: [entered], timeout: 2)
+            let admitted = expectation(description: "Duplicate admitted while first lookup is blocked")
+            let duplicateTask = Task {
+                let result = await otherBridge.enqueue(ingress: duplicate.ingress, profileIdentifier: nil)
+                admitted.fulfill()
+                return result
+            }
+            await fulfillment(of: [admitted], timeout: 2)
+            gate.open()
+            let duplicateAdmission = try accepted(await duplicateTask.value)
+            let result = await pending.value
+            if mismatches {
+                guard case .rejected = result else { return XCTFail("A conflicting attempt must not reuse the prepared result") }
+            } else {
+                let replay = try accepted(result)
+                XCTAssertEqual(replay.handle, duplicateAdmission.handle)
+                XCTAssertEqual(replay.nativeDeliveryNonce, duplicateAdmission.nativeDeliveryNonce)
+                XCTAssertEqual(replay.admissionKind, .replay)
+                XCTAssertFalse(replay.approvalRequired)
+            }
+            XCTAssertEqual(gate.calls, 1)
+            let profile = try PropertyListDecoder().decode(
+                ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+            )
+            XCTAssertEqual(profile.records.filter { $0.enqueueAttempt == switching.request.enqueueAttempt }.count, 1)
+        }
+    }
+
+    @MainActor
+    func testSlowSameChainLookupLimitKeepsCanceledReadsCountedUntilTheyFinish() async throws {
+        let requests = try (0..<ExtensionBridge.maximumRequests).map { index in
+            try sameChainFixture(id: 61_120 + index, address: "", host: "lookup-\(index).example")
+        }
+        let overflow = try sameChainFixture(id: 61_140, address: "", host: "lookup-overflow.example")
+        let entered = expectation(description: "Every permitted lookup entered")
+        entered.expectedFulfillmentCount = ExtensionBridge.maximumRequests
+        let gate = SameChainLookupGate(entered: entered, expectedCalls: ExtensionBridge.maximumRequests)
+        defer { gate.open() }
+        let testClock = try XCTUnwrap(clock)
+        let lookupBridge = makeBridge(clock: { testClock.date }, ethereumNetworkResolver: gate.resolve)
+        let pending = requests.map { request in
+            Task { await lookupBridge.enqueue(ingress: request.ingress, profileIdentifier: nil) }
+        }
+        await fulfillment(of: [entered], timeout: 5)
+        pending[0].cancel()
+        let overflowFinished = expectation(description: "Overflow rejected before blocked lookups finish")
+        let overflowTask = Task {
+            let result = await lookupBridge.enqueue(ingress: overflow.ingress, profileIdentifier: nil)
+            overflowFinished.fulfill()
+            return result
+        }
+        await fulfillment(of: [overflowFinished], timeout: 2)
+        let beforeRelease = try PropertyListDecoder().decode(
+            ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+        )
+        XCTAssertTrue(beforeRelease.records.isEmpty)
+        gate.open()
+        guard case .unavailable = await overflowTask.value else {
+            return XCTFail("A canceled but unfinished lookup must retain its in-flight slot")
+        }
+        for (index, task) in pending.enumerated() {
+            let result = await task.value
+            if index == 0 {
+                guard case .unavailable = result else { return XCTFail("Canceled lookup must not admit a request") }
+            } else {
+                XCTAssertFalse(try accepted(result).approvalRequired)
+            }
+        }
+        XCTAssertEqual(gate.calls, ExtensionBridge.maximumRequests)
+        let retry = try accepted(await lookupBridge.enqueue(ingress: overflow.ingress, profileIdentifier: nil))
+        XCTAssertFalse(retry.approvalRequired)
+        XCTAssertEqual(gate.calls, ExtensionBridge.maximumRequests + 1)
+        let after = try PropertyListDecoder().decode(
+            ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+        )
+        XCTAssertFalse(after.records.contains { $0.id == requests[0].request.id })
+    }
+
+    @MainActor
+    func testSlowImmediateCompletionRechecksRevokedOrChangedAuthority() async throws {
+        for (index, revoke) in [true, false].enumerated() {
+            let base = 61_200 + index * 10
+            let host = "completion-authority-\(index).example"
+            let switching = try sameChainFixture(id: base, chainId: "0xa", address: "", host: host)
+            let entered = expectation(description: "Immediate completion resolver entered")
+            let gate = ImmediateCompletionGate(entered: entered)
+            defer { gate.open() }
+            let completionBridge = makeCompletionBridge(gate: gate)
+            let handle = try accepted(await completionBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil)).handle
+            let original = try await removalSnapshot(host: host)
+            let replacement = try sameChainFixture(id: base + 1, chainId: "0xa4b1", address: "", host: host)
+            let replacementHandle: RequestHandle?
+            if revoke {
+                replacementHandle = nil
+            } else {
+                replacementHandle = try accepted(await bridge.enqueue(ingress: replacement.ingress, profileIdentifier: nil)).handle
+            }
+            let pending = Task { await completionBridge.completeImmediate(handle: handle, resolution: .ethereumChain("0xa")) }
+            await fulfillment(of: [entered], timeout: 2)
+            let changed = expectation(description: "Authority changed during immediate resolution")
+            let change = Task {
+                guard case .snapshot = await completionBridge.configurationSnapshot(
+                    configurationKey: switching.request.configurationKey, profileIdentifier: nil
+                ) else { return XCTFail("The completion actor must remain responsive") }
+                if revoke {
+                    guard case .revoked = await completionBridge.revoke(
+                        configurationKey: switching.request.configurationKey, provider: .ethereum,
+                        attempt: attempt(for: base + 2), expected: original.version, profileIdentifier: nil
+                    ) else { return XCTFail("Expected revocation during immediate resolution") }
+                } else {
+                    let result = await bridge.completeImmediate(handle: try XCTUnwrap(replacementHandle), resolution: .ethereumChain("0xa4b1"))
+                    XCTAssertEqual(result, .persisted)
+                }
+                changed.fulfill()
+            }
+            await fulfillment(of: [changed], timeout: 2)
+            gate.open()
+            try await change.value
+            let result = await pending.value
+            XCTAssertEqual(result, .ownershipLost)
+            let current = try await removalSnapshot(host: host)
+            XCTAssertNotEqual(current.version, original.version)
+            XCTAssertEqual(current.ethereumChainId, revoke ? "0x1" : "0xa4b1")
+            XCTAssertEqual(gate.calls, 1)
+        }
+    }
+
+    @MainActor
+    func testSlowImmediateCompletionRechecksDeadlineAndCancellationBeforeRetry() async throws {
+        for (index, cancel) in [false, true].enumerated() {
+            let host = "completion-expiry-\(index).example"
+            let switching = try sameChainFixture(id: 61_230 + index, chainId: "0xa", address: "", host: host)
+            let entered = expectation(description: "Abandoned immediate completion resolver entered")
+            let gate = ImmediateCompletionGate(entered: entered)
+            defer { gate.open() }
+            let completionBridge = makeCompletionBridge(gate: gate)
+            let handle = try accepted(await completionBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil)).handle
+            let pending = Task { await completionBridge.completeImmediate(handle: handle, resolution: .ethereumChain("0xa")) }
+            await fulfillment(of: [entered], timeout: 2)
+            if cancel { pending.cancel() }
+            else { clock.setDate(switching.request.admissionDeadline.addingTimeInterval(1)) }
+            gate.open()
+            let result = await pending.value
+            XCTAssertEqual(result, .ownershipLost)
+            let unchanged = try await removalSnapshot(host: host)
+            XCTAssertEqual(unchanged.ethereumChainId, "0x1")
+            if cancel {
+                guard case .found(let snapshot) = await completionBridge.load(handle: handle) else {
+                    return XCTFail("Canceled completion must preserve the pending request")
+                }
+                XCTAssertEqual(snapshot.phase, .queued)
+                let retried = await completionBridge.completeImmediate(handle: handle, resolution: .ethereumChain("0xa"))
+                XCTAssertEqual(retried, .persisted)
+                let selected = try await removalSnapshot(host: host)
+                XCTAssertEqual(selected.ethereumChainId, "0xa")
+                XCTAssertEqual(gate.calls, 2)
+            } else {
+                let response = try responseJSON(await completionBridge.prepareResponseDelivery(
+                    id: handle.id, configurationKey: switching.request.configurationKey,
+                    requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                ))
+                XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
+                XCTAssertNil(response["result"])
+                XCTAssertEqual(gate.calls, 1)
+            }
+        }
+    }
+
+    func testPendingImmediateCompletionRechecksReadDeadlineWithoutDuplicatingLocalReads() async throws {
+        for (index, mode) in [(network: false, native: false), (network: true, native: false), (network: true, native: true)].enumerated() {
+            for expiresDuringRead in [false, true] {
+                let id = 61_234 + index * 2 + (expiresDuringRead ? 1 : 0)
+                let host = "completion-read-\(id).example"
+                let fixture = try sameChainFixture(id: id, chainId: "0xa", address: "", host: host)
+                let admission = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+                let owner = storedRequestNativeOwner()
+                if mode.native {
+                    let receipt = await bridge.recordNativeDeliveryReceipt(
+                        handle: admission.handle, nativeDeliveryNonce: admission.nativeDeliveryNonce, owner: owner
+                    )
+                    XCTAssertEqual(receipt, .persisted)
+                }
+                let expectedReads = mode.network ? 2 : 1
+                let profileReads = LockedTestValue(0)
+                let ledgerReads = LockedTestValue(0)
+                let target = defaultProfileURL
+                let ledger = rootURL.appendingPathComponent("wallet-authority-revocations.state")
+                let deadline = fixture.request.admissionDeadline
+                let testClock = try XCTUnwrap(clock)
+                testClock.setDate(deadline.addingTimeInterval(-0.01))
+                let writer = makeBridge(clock: { testClock.date }, configureIO: { io in
+                    let readSnapshot = io.readSnapshot
+                    io.readSnapshot = { url, maximumBytes in
+                        let result = readSnapshot(url, maximumBytes)
+                        if url == ledger { ledgerReads.increment() }
+                        if url == target, profileReads.increment() == expectedReads, expiresDuringRead {
+                            testClock.setDate(deadline)
+                        }
+                        return result
+                    }
+                })
+                let resolution: ImmediateResolution = mode.network ? .ethereumChain("0xa") : .failure(.internalError)
+                let result: ExtensionBridge.StoreMutationResult
+                if mode.native {
+                    result = await writer.completeNativeImmediate(
+                        handle: admission.handle, nativeDeliveryNonce: admission.nativeDeliveryNonce,
+                        runtimeInstanceIdentifier: owner.runtimeInstanceIdentifier, resolution: resolution
+                    )
+                } else {
+                    result = await writer.completeImmediate(handle: admission.handle, resolution: resolution)
+                }
+                XCTAssertEqual(result, expiresDuringRead ? .ownershipLost : .persisted)
+                XCTAssertEqual(profileReads.value, expectedReads)
+                XCTAssertEqual(ledgerReads.value, expectedReads)
+                let authority = try await removalSnapshot(host: host)
+                XCTAssertEqual(authority.ethereumChainId, mode.network && !expiresDuringRead ? "0xa" : "0x1")
+                let delivered = try responseJSON(await bridge.prepareResponseDelivery(
+                    id: admission.handle.id, configurationKey: fixture.request.configurationKey,
+                    requestToken: admission.handle.requestToken, profileIdentifier: nil, access: .worker
+                ))
+                if expiresDuringRead || !mode.network {
+                    XCTAssertEqual((delivered["error"] as? [String: Any])?["code"] as? Int,
+                        expiresDuringRead ? ProviderResponseError.userRejectedCode : ProviderResponseError.internalErrorCode)
+                    XCTAssertNil(delivered["result"])
+                } else {
+                    XCTAssertTrue(delivered["result"] is NSNull)
+                    XCTAssertNil(delivered["error"])
+                }
+            }
+        }
+    }
+
+    func testLocalImmediateCompletionExpiresDuringResponseResolution() async throws {
+        let fixture = try makeFixture(id: 61_246)
+        let admission = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        let testClock = try XCTUnwrap(clock)
+        let deadline = fixture.request.admissionDeadline
+        testClock.setDate(deadline.addingTimeInterval(-0.01))
+        let writer = ExtensionBridge(store: ExtensionRequestFileStore(
+            rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
+                clock: { testClock.date }, fileIO: approvalStoreIO(directoryBoundary: rootURL),
+                resolveImmediate: { resolution, request in
+                    testClock.setDate(deadline)
+                    return resolution.response(for: request)
+                }
+            )
+        ))
+
+        let result = await writer.completeImmediate(handle: admission.handle, resolution: .failure(.internalError))
+        XCTAssertEqual(result, .ownershipLost)
+        let delivered = try responseJSON(await bridge.prepareResponseDelivery(
+            id: admission.handle.id, configurationKey: fixture.request.configurationKey,
+            requestToken: admission.handle.requestToken, profileIdentifier: nil, access: .worker
+        ))
+        XCTAssertEqual((delivered["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
+        XCTAssertNil(delivered["result"])
+    }
+
+    @MainActor
+    func testSlowImmediateCompletionCannotOverwriteANewClaim() async throws {
+        let host = "completion-claim.example"
+        let switching = try sameChainFixture(id: 61_240, chainId: "0xa", address: "", host: host)
+        let entered = expectation(description: "Unclaimed completion resolver entered")
+        let gate = ImmediateCompletionGate(entered: entered)
+        defer { gate.open() }
+        let completionBridge = makeCompletionBridge(gate: gate)
+        let handle = try accepted(await completionBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil)).handle
+        let pending = Task { await completionBridge.completeImmediate(handle: handle, resolution: .ethereumChain("0xa")) }
+        await fulfillment(of: [entered], timeout: 2)
+        let claimed = expectation(description: "Request claimed during immediate resolution")
+        let claiming = Task {
+            let result = await completionBridge.claim(handle: handle)
+            claimed.fulfill()
+            return result
+        }
+        await fulfillment(of: [claimed], timeout: 2)
+        gate.open()
+        let claim = try approvalClaim(await claiming.value)
+        defer { claim.releaseUnapproved() }
+        let result = await pending.value
+        XCTAssertEqual(result, .ownershipLost)
+        guard case .found(let snapshot) = await completionBridge.load(handle: handle) else {
+            return XCTFail("Expected the claimed request to remain")
+        }
+        XCTAssertEqual(snapshot.phase, .approving)
+        let unchanged = try await removalSnapshot(host: host)
+        XCTAssertEqual(unchanged.ethereumChainId, "0x1")
+        XCTAssertTrue(claim.adoptForExecution())
+        let rejected = await completionBridge.complete(claim: claim, resolution: .failure(.userRejected))
+        XCTAssertEqual(rejected, .persisted)
+        XCTAssertEqual(gate.calls, 1)
+    }
+
+    @MainActor
+    func testSlowImmediateCompletionRechecksNativeReceiptOwnership() async throws {
+        for (index, nativeAtStart) in [false, true].enumerated() {
+            let host = "completion-receipt-\(index).example"
+            let switching = try sameChainFixture(id: 61_250 + index, chainId: "0xa", address: "", host: host)
+            let entered = expectation(description: "Receipt-bound completion resolver entered")
+            let gate = ImmediateCompletionGate(entered: entered)
+            defer { gate.open() }
+            let completionBridge = makeCompletionBridge(gate: gate)
+            let admission = try accepted(await completionBridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
+            let firstOwner = storedRequestNativeOwner()
+            let nextOwner = storedRequestNativeOwner()
+            if nativeAtStart {
+                let recorded = await completionBridge.recordNativeDeliveryReceipt(
+                    handle: admission.handle, nativeDeliveryNonce: admission.nativeDeliveryNonce, owner: firstOwner
+                )
+                XCTAssertEqual(recorded, .persisted)
+            }
+            let pending = Task {
+                if nativeAtStart {
+                    return await completionBridge.completeNativeImmediate(
+                        handle: admission.handle, nativeDeliveryNonce: admission.nativeDeliveryNonce,
+                        runtimeInstanceIdentifier: firstOwner.runtimeInstanceIdentifier, resolution: .ethereumChain("0xa")
+                    )
+                }
+                return await completionBridge.completeImmediate(handle: admission.handle, resolution: .ethereumChain("0xa"))
+            }
+            await fulfillment(of: [entered], timeout: 2)
+            let adopted = expectation(description: "Native receipt changed during immediate resolution")
+            let adoption = Task {
+                if nativeAtStart {
+                    let cleared = await completionBridge.clearNativeDeliveryReceipt(
+                        handle: admission.handle, nativeDeliveryNonce: admission.nativeDeliveryNonce,
+                        runtimeInstanceIdentifier: firstOwner.runtimeInstanceIdentifier
+                    )
+                    XCTAssertEqual(cleared, .persisted)
+                }
+                let recorded = await completionBridge.recordNativeDeliveryReceipt(
+                    handle: admission.handle, nativeDeliveryNonce: admission.nativeDeliveryNonce, owner: nextOwner
+                )
+                XCTAssertEqual(recorded, .persisted)
+                adopted.fulfill()
+            }
+            await fulfillment(of: [adopted], timeout: 2)
+            gate.open()
+            await adoption.value
+            let result = await pending.value
+            XCTAssertEqual(result, .ownershipLost)
+            let unchanged = try await removalSnapshot(host: host)
+            XCTAssertEqual(unchanged.ethereumChainId, "0x1")
+            guard case .found(let snapshot) = await completionBridge.load(handle: admission.handle) else {
+                return XCTFail("Expected the new native receipt to remain")
+            }
+            XCTAssertEqual(snapshot.nativeDeliveryReceipt?.owner, nextOwner)
+            let retried = await completionBridge.completeNativeImmediate(
+                handle: admission.handle, nativeDeliveryNonce: admission.nativeDeliveryNonce,
+                runtimeInstanceIdentifier: nextOwner.runtimeInstanceIdentifier, resolution: .ethereumChain("0xa")
+            )
+            XCTAssertEqual(retried, .persisted)
+            let selected = try await removalSnapshot(host: host)
+            XCTAssertEqual(selected.ethereumChainId, "0xa")
+            XCTAssertEqual(gate.calls, 2)
+        }
+    }
+
+    @MainActor
+    func testSwitchCannotTreatDappChainAsNativeSameChainContext() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 60_110)
+        let original = try await removalSnapshot()
+        let template = try makeFixture(id: 60_111, name: "switchEthereumChain")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        raw["body"] = ["address": account.normalizedAddress, "chainId": "0xa", "object": ["chainId": "0xa"]]
+        let switching = try authorityFixture(raw)
+        XCTAssertNil(switching.request.authorizedEthereumChainId)
+        let enqueued = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
+        let profile = try PropertyListDecoder().decode(
+            ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL)
+        )
+        let record = try XCTUnwrap(profile.records.first { $0.handle == enqueued.handle })
+        XCTAssertNil(record.state.request?.request(for: record).authorizedEthereumChainId)
+        let hydrated = try XCTUnwrap(ExtensionRequestProfile(state: profile).request(for: record))
+        XCTAssertEqual(hydrated.authorizedEthereumChainId, "0x1")
+        var catalogReads = 0
+        let admission = DappRequestAdmission(store: bridge, requestProcessor: requestProcessorForTesting(), reviewCatalog: {
+            catalogReads += 1
+            return nil
+        })
+        let disposition = await admission.materialize(handle: enqueued.handle)
+        XCTAssertEqual(disposition, .approvalRequired)
+        XCTAssertEqual(catalogReads, 1)
+        let emptyCatalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [])
+        let deniedAdmission = DappRequestAdmission(
+            store: bridge, requestProcessor: requestProcessorForTesting(), reviewCatalog: { emptyCatalog }
+        )
+        let denied = await deniedAdmission.materialize(handle: enqueued.handle)
+        XCTAssertEqual(denied, .responseReady)
+        let delivery = try await deliveredAuthority(enqueued.handle)
+        XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int, 4100)
+        XCTAssertNil(delivery.response["result"])
+        let current = try await removalSnapshot()
+        XCTAssertEqual(current.version, original.version)
+        XCTAssertEqual(current.ethereumChainId, original.ethereumChainId)
     }
 
     func testUnpinnedConnectionsSurviveUnrelatedPermissionChanges() async throws {
@@ -3372,11 +4282,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             enqueueAttempt: attempt(for: 902),
             latestConfigurations: []
         )
-        let ordinaryHandle = try accepted(store.enqueue(
+        let ordinaryHandle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: ordinary.ingress,
             profileIdentifier: nil
         )).handle
-        let manualHandle = try accepted(store.enqueue(
+        let manualHandle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: manual.ingress,
             profileIdentifier: nil
         )).handle
@@ -3407,7 +4317,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             enqueueAttempt: attempt(for: 903),
             latestConfigurations: []
         )
-        let admission = try accepted(store.enqueue(
+        let admission = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: coalescing.ingress,
             profileIdentifier: nil
         ))
@@ -3415,7 +4325,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(admission.admissionKind, .coalesced)
     }
 
-    func testStoredPayloadObservesChangesFromAnotherStore() throws {
+    func testStoredPayloadObservesChangesFromAnotherStore() async throws {
         let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
             clock: { [clock = clock!] in clock.date }
         ))
@@ -3423,7 +4333,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             clock: { [clock = clock!] in clock.date }
         ))
         let first = try makeFixture(id: 904)
-        let handle = try accepted(store.enqueue(
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: first.ingress,
             profileIdentifier: nil
         )).handle
@@ -3435,11 +4345,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
 
         let second = try makeFixture(id: 905)
-        _ = try accepted(otherStore.enqueue(ingress: second.ingress, profileIdentifier: nil))
-        XCTAssertEqual(otherStore.completeImmediate(
+        _ = try accepted(otherStore.enqueueWithoutNetworkLookupForTesting(ingress: second.ingress, profileIdentifier: nil))
+        let completion = await ExtensionBridge(store: otherStore).completeImmediate(
             handle: handle,
             resolution: immediateResolution(for: first.request)
-        ), .persisted)
+        )
+        XCTAssertEqual(completion, .persisted)
         guard case .found(let completed) = store.load(handle: handle) else {
             return XCTFail("Expected the other store's completion")
         }
@@ -3521,7 +4432,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             replayOnly: false,
             responseOwner: fixture.ingress.responseOwner
         )
-        let handle = try accepted(store.enqueue(ingress: ingress, profileIdentifier: nil)).handle
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil)).handle
         let initialClaim = try approvalClaim(store.claim(handle: handle))
         XCTAssertEqual(try firstStoredBody("claimed"), try bodyData(for: fixture.ingress))
         XCTAssertEqual(store.abandon(claim: initialClaim), .persisted)
@@ -3551,7 +4462,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         ))
         for (index, state) in ["pending", "claimed", "broadcastPrepared"].enumerated() {
             let fixture = try makeTransactionFixture(id: 907 + index)
-            let handle = try accepted(store.enqueue(
+            let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
                 ingress: fixture.ingress,
                 profileIdentifier: nil
             )).handle
@@ -3582,7 +4493,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
     }
 
-    func testStoredPayloadSurvivesFailedAndAmbiguousWrites() throws {
+    func testStoredPayloadSurvivesFailedAndAmbiguousWrites() async throws {
         let failBeforeWrite = LockedTestValue(false)
         let failAfterWrite = LockedTestValue(false)
         let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
@@ -3597,7 +4508,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
         ))
         let fixture = try makeFixture(id: 910)
-        let handle = try accepted(store.enqueue(
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: fixture.ingress,
             profileIdentifier: nil
         )).handle
@@ -3611,10 +4522,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(pending.request?.id, fixture.request.id)
 
         failAfterWrite.value = true
-        XCTAssertEqual(store.completeImmediate(
+        let completion = await ExtensionBridge(store: store).completeImmediate(
             handle: handle,
             resolution: immediateResolution(for: fixture.request)
-        ), .persisted)
+        )
+        XCTAssertEqual(completion, .persisted)
         failAfterWrite.value = false
         guard case .found(let completed) = store.load(handle: handle) else {
             return XCTFail("Expected completion after exact read-back recovery")
@@ -4280,6 +5192,33 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             profileIdentifier: nil
         ) else { return XCTFail("Expected available profile") }
         XCTAssertTrue(snapshots.isEmpty)
+    }
+
+    func testPendingAdmissionExpiresWhenProfileReadCrossesDeadline() async throws {
+        let fixture = try makeFixture(id: 91, admissionDeadline: clock.date.addingTimeInterval(1))
+        let deadline = fixture.request.admissionDeadline
+        let testClock = try XCTUnwrap(clock)
+        let reads = LockedTestValue(0)
+        let target = defaultProfileURL
+        let originalProfile = try Data(contentsOf: target)
+        let testBridge = makeBridge(clock: { testClock.date }, configureIO: { io in
+            let readSnapshot = io.readSnapshot
+            io.readSnapshot = { url, maximumBytes in
+                let data = readSnapshot(url, maximumBytes)
+                if url == target {
+                    reads.increment()
+                    testClock.setDate(deadline)
+                }
+                return data
+            }
+        })
+
+        let result = await testBridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)
+        XCTAssertGreaterThan(reads.value, 0)
+        guard case .expired = result else {
+            return XCTFail("A pending request expiring during its profile read must not be admitted")
+        }
+        XCTAssertEqual(try Data(contentsOf: target), originalProfile)
     }
 
     func testAdmissionDeadlineDispositionUsesOneBoundedWindow() {
@@ -6172,11 +7111,68 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             for resolution in [ImmediateResolution.existingEthereumAccounts, .ethereumRecoveredAddress("0xsigned"), .ethereumChain("0x1")] {
                 let result = await bridge.complete(claim: claim, resolution: resolution)
                 XCTAssertEqual(result, .ownershipLost)
+                let competingLock = AuthorityFileLock(fileURL: operationLockURL(handle))
+                XCTAssertFalse(try competingLock.tryAcquireExisting())
+                competingLock.release()
             }
             let authority = try await removalSnapshot(host: signing ? "signing-boundary.example" : "grant-boundary.example")
             if !signing { XCTAssertNil(authority.ethereumAccount) }
             let abandoned = await bridge.abandon(claim: claim)
             XCTAssertEqual(abandoned, .persisted)
+        }
+    }
+
+    @MainActor
+    func testInvalidCompletionPreservesUnapprovedClaimForValidRetry() async throws {
+        let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
+            clock: { [clock = clock!] in clock.date },
+            fileIO: approvalStoreIO(directoryBoundary: rootURL)
+        ))
+        let fixture = try makeTransactionFixture(id: 76_002, host: "direct-completion-boundary.example")
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(store.claim(handle: handle))
+        XCTAssertTrue(claim.adoptForExecution())
+        for resolution in [ImmediateResolution.existingEthereumAccounts, .ethereumRecoveredAddress("0xsigned"), .ethereumChain("0x1")] {
+            let completion = await ExtensionBridge(store: store).complete(claim: claim, resolution: resolution)
+            XCTAssertEqual(completion, .ownershipLost)
+            let competingLock = AuthorityFileLock(fileURL: operationLockURL(handle))
+            XCTAssertFalse(try competingLock.tryAcquireExisting())
+            competingLock.release()
+        }
+        let completion = await ExtensionBridge(store: store).complete(claim: claim, resolution: .failure(.userRejected))
+        XCTAssertEqual(completion, .persisted)
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
+    }
+
+    @MainActor
+    func testCanceledClaimCompletionReleasesOnlyAValidResolvedAttempt() async throws {
+        for (index, valid) in [false, true].enumerated() {
+            let fixture = try sameChainFixture(
+                id: 76_003 + index, chainId: "0xa", address: "", host: "canceled-claim-\(index).example"
+            )
+            let entered = expectation(description: "Claim completion resolver entered")
+            let gate = ImmediateCompletionGate(entered: entered)
+            defer { gate.open() }
+            let completionBridge = makeCompletionBridge(gate: gate)
+            let handle = try accepted(await completionBridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await completionBridge.claim(handle: handle))
+            XCTAssertTrue(claim.adoptForExecution())
+            let pending = Task {
+                await completionBridge.complete(claim: claim, resolution: .ethereumChain(valid ? "0xa" : "0x1"))
+            }
+            await fulfillment(of: [entered], timeout: 2)
+            pending.cancel()
+            gate.open()
+            let result = await pending.value
+            XCTAssertEqual(result, .ownershipLost)
+            let competingLock = AuthorityFileLock(fileURL: operationLockURL(handle))
+            XCTAssertEqual(try competingLock.tryAcquireExisting(), valid)
+            competingLock.release()
+            let abandoned = await completionBridge.abandon(claim: claim)
+            XCTAssertEqual(abandoned, valid ? .ownershipLost : .persisted)
+            let authority = try await removalSnapshot(host: fixture.request.host)
+            XCTAssertEqual(authority.ethereumChainId, "0x1")
         }
     }
 
@@ -6228,7 +7224,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
             clock: { [clock = clock!] in clock.date },
             fileIO: approvalStoreIO(directoryBoundary: rootURL),
-            completeChainAddition: { _ in additions.withValue { $0 += 1 }; return true }
+            completeChainAddition: { _ in additions.withValue { $0 += 1 }; return .completed }
         ))
         let permit = try authorizeChainAddition(in: store)
         guard case .snapshot(let authority) = store.configurationSnapshot(
@@ -6239,7 +7235,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         ), case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
             return XCTFail("Expected revocation between authorization and execution")
         }
-        XCTAssertEqual(store.complete(permit: permit, result: completion), .persisted)
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
         XCTAssertEqual(additions.value, 0)
         let delivery = try await deliveredAuthority(permit.handle)
         XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int, 4100)
@@ -6257,7 +7253,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 XCTAssertTrue(permit.isExecuting)
                 XCTAssertEqual(try? competingLock.tryAcquireExisting(), false)
                 additions.withValue { $0 += 1 }
-                return true
+                return .completed
             }
         ))
         let permit = try authorizeChainAddition(in: store)
@@ -6265,14 +7261,184 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return XCTFail("Expected deferred chain addition")
         }
         XCTAssertEqual(additions.value, 0)
-        XCTAssertEqual(store.complete(permit: permit, result: completion), .persisted)
-        XCTAssertEqual(store.complete(permit: permit, result: completion), .persisted)
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
         XCTAssertEqual(additions.value, 1)
         XCTAssertTrue(try competingLock.tryAcquireExisting())
         competingLock.release()
         let delivery = try await deliveredAuthority(permit.handle)
         XCTAssertTrue(delivery.response["result"] is NSNull)
         XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], "0x7ffffffffffffffe")
+    }
+
+    @MainActor
+    func testChainAdditionRetriesContentionWithSameApprovalWithoutBlockingBridge() async throws {
+        let suiteName = "org.lil.wallet.tests.chain-addition-contention.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let networkLockURL = rootURL.appendingPathComponent("custom-networks.lock")
+        let holder = AuthorityFileLock(fileURL: networkLockURL)
+        let contender = AuthorityFileLock(fileURL: networkLockURL)
+        let attempts = LockedTestValue(0)
+        let additions = LockedTestValue(0)
+        let executionIDs = LockedTestValue([UUID]())
+        let entered = expectation(description: "Approved chain addition encountered storage contention")
+        let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
+            clock: { [clock = clock!] in clock.date },
+            fileIO: approvalStoreIO(directoryBoundary: rootURL),
+            completeChainAddition: { permit in
+                XCTAssertTrue(permit.isExecuting)
+                executionIDs.withValue { $0.append(permit.executionID) }
+                let attempt = attempts.increment()
+                return EthereumDappRequestProcessor.completeApprovedChainAddition(
+                    permit: permit, catalogResolution: { _ in .unknown },
+                    insertNetwork: { network in
+                        let result = SharedDefaults.insertNetwork(network, to: defaults, crossProcessLock: contender)
+                        if result == .busy, attempt == 1 { entered.fulfill() }
+                        if result == .inserted { additions.increment() }
+                        return result
+                    }
+                )
+            }
+        ))
+        let completionBridge = ExtensionBridge(store: store)
+        bridge = completionBridge
+        let permit = try authorizeChainAddition(in: store)
+        guard case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
+            return XCTFail("Expected deferred chain addition")
+        }
+        XCTAssertTrue(try holder.tryAcquire())
+        let finished = LockedTestValue(false)
+        let pending = Task {
+            let result = await completionBridge.complete(permit: permit, result: completion)
+            finished.value = true
+            return result
+        }
+        defer { holder.release(); pending.cancel() }
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertTrue(permit.isExecuting)
+        XCTAssertFalse(finished.value)
+        XCTAssertEqual(additions.value, 0)
+
+        var progressedBeforeRelease = true
+        for pass in 0..<2 {
+            if pass > 0 { try await Task.sleep(for: .milliseconds(1_100)) }
+            let progressed = expectation(description: "Unrelated bridge operations progress during chain-addition contention, pass \(pass)")
+            let progressFinished = LockedTestValue(false)
+            let progress = Task {
+                let origin = "https://unrelated-chain-addition.example"
+                guard case .snapshot(let authority) = await completionBridge.configurationSnapshot(
+                    configurationKey: origin, profileIdentifier: nil
+                ), case .revoked = await completionBridge.revoke(
+                    configurationKey: origin, provider: .ethereum, attempt: attempt(for: 77_045 + pass),
+                    expected: authority.version, profileIdentifier: nil
+                ), case .found(let snapshot) = await completionBridge.load(handle: permit.handle) else {
+                    return XCTFail("Contention must release the bridge actor and authority store lock")
+                }
+                XCTAssertTrue(snapshot.hasActiveExecution)
+                progressFinished.value = true
+                progressed.fulfill()
+            }
+            await fulfillment(of: [progressed], timeout: 2)
+            let didProgress = progressFinished.value
+            progressedBeforeRelease = progressedBeforeRelease && didProgress
+            XCTAssertTrue(permit.isExecuting)
+            XCTAssertFalse(finished.value)
+            XCTAssertEqual(additions.value, 0)
+            if !didProgress { holder.release() }
+            await progress.value
+            if !didProgress { break }
+        }
+        holder.release()
+        let result = await pending.value
+
+        XCTAssertTrue(progressedBeforeRelease)
+        XCTAssertEqual(result, .persisted)
+        XCTAssertGreaterThanOrEqual(attempts.value, 2)
+        XCTAssertEqual(Set(executionIDs.value), [permit.executionID])
+        XCTAssertEqual(additions.value, 1)
+        XCTAssertFalse(permit.isExecuting)
+        let repeated = await completionBridge.complete(permit: permit, result: completion)
+        XCTAssertEqual(repeated, .persisted)
+        XCTAssertEqual(additions.value, 1)
+        let delivery = try await deliveredAuthority(permit.handle)
+        XCTAssertTrue(delivery.response["result"] is NSNull)
+        XCTAssertNil(delivery.response["error"])
+        XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], "0x7ffffffffffffffe")
+        let archive = try XCTUnwrap(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey))
+        let networks = try JSONDecoder().decode([EthereumNetworkFromDapp].self, from: archive)
+        XCTAssertEqual(networks.map(\.chainId), ["0x7ffffffffffffffe"])
+    }
+
+    @MainActor
+    func testChainAdditionStopsRetryingContentionAfterCancellationRevocationOrExpiry() async throws {
+        enum Interruption: CaseIterable { case cancellation, revocation, expiry }
+        for (index, interruption) in Interruption.allCases.enumerated() {
+            let directory = rootURL.appendingPathComponent("interrupted-chain-addition-\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let busy = LockedTestValue(true)
+            let attempts = LockedTestValue(0)
+            let additions = LockedTestValue(0)
+            let entered = expectation(description: "Chain addition waits before \(interruption)")
+            let store = ExtensionRequestFileStore(rootURL: directory, directoryBoundary: directory, dependencies: storeDependenciesForTesting(
+                clock: { [clock = clock!] in clock.date },
+                fileIO: approvalStoreIO(directoryBoundary: directory),
+                completeChainAddition: { _ in
+                    let attempt = attempts.increment()
+                    if busy.value {
+                        if attempt == 1 { entered.fulfill() }
+                        return .busy
+                    }
+                    additions.increment()
+                    return .completed
+                }
+            ))
+            let completionBridge = ExtensionBridge(store: store)
+            bridge = completionBridge
+            let permit = try authorizeChainAddition(in: store)
+            guard case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
+                return XCTFail("Expected deferred chain addition")
+            }
+            let stopped = expectation(description: "Chain addition stops retrying after \(interruption)")
+            let finished = LockedTestValue(false)
+            let pending = Task {
+                let result = await completionBridge.complete(permit: permit, result: completion)
+                finished.value = true
+                stopped.fulfill()
+                return result
+            }
+            defer { busy.value = false; pending.cancel() }
+            await fulfillment(of: [entered], timeout: 2)
+            XCTAssertTrue(permit.isExecuting)
+            switch interruption {
+            case .cancellation:
+                pending.cancel()
+            case .revocation:
+                guard case .snapshot(let authority) = await completionBridge.configurationSnapshot(
+                    configurationKey: permit.request.configurationKey, profileIdentifier: nil
+                ), case .revoked = await completionBridge.revoke(
+                    configurationKey: permit.request.configurationKey, provider: .ethereum,
+                    attempt: attempt(for: 77_046), expected: authority.version, profileIdentifier: nil
+                ) else { return XCTFail("Expected revocation during storage contention") }
+            case .expiry:
+                clock.setDate(permit.executionDeadline.addingTimeInterval(1))
+            }
+            await fulfillment(of: [stopped], timeout: 2)
+            let stoppedBeforeRelease = finished.value
+            busy.value = false
+            pending.cancel()
+            _ = await pending.value
+
+            XCTAssertTrue(stoppedBeforeRelease)
+            XCTAssertFalse(permit.isExecuting)
+            XCTAssertEqual(additions.value, 0)
+            _ = await completionBridge.complete(permit: permit, result: completion)
+            XCTAssertEqual(additions.value, 0)
+            guard case .snapshot(let authority) = await completionBridge.configurationSnapshot(
+                configurationKey: permit.request.configurationKey, profileIdentifier: nil
+            ) else { return XCTFail("Expected unchanged selected network") }
+            XCTAssertEqual(authority.ethereumChainId, "0x1")
+        }
     }
 
     @MainActor
@@ -6304,7 +7470,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 completeChainAddition: { permit in
                     XCTAssertTrue(permit.isExecuting)
                     additions.withValue { $0 += 1 }
-                    return true
+                    return .completed
                 }
             ))
             let permit = try authorizeChainAddition(in: store)
@@ -6312,11 +7478,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 return XCTFail("Expected approved chain addition")
             }
             failWrite.value = true
-            XCTAssertEqual(store.complete(permit: permit, result: completion), .retryablePersistenceFailure)
-            XCTAssertEqual(store.complete(permit: permit, result: completion),
+            XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .retryablePersistenceFailure)
+            XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion),
                 writesBeforeFailing ? .retryablePersistenceFailure : .ownershipLost)
             failSynchronization.value = false
-            XCTAssertEqual(store.complete(permit: permit, result: completion),
+            XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion),
                 writesBeforeFailing ? .persisted : .ownershipLost)
             XCTAssertEqual(additions.value, 1)
             XCTAssertEqual(publications.value, 1)
@@ -6385,21 +7551,298 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     @MainActor
+    func testChainAdditionCompletionValidatesCustomStorageWithoutLoadingNetworkCache() async throws {
+        let scenarios: [(String?, CustomNetworkInsertionResult)] = [
+            (nil, .inserted), ("https://rpc.example", .matching), ("https://conflicting.example", .conflict),
+        ]
+        for (index, scenario) in scenarios.enumerated() {
+            let suiteName = "org.lil.wallet.tests.chain-addition.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let container = rootURL.appendingPathComponent("cold-network-cache-\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+            let storeRoot = container.appendingPathComponent("Library/Application Support/BigWalletExtensionBridge", isDirectory: true)
+            let competingLock = AuthorityFileLock(fileURL: storeRoot.appendingPathComponent("bridge-v9.lock"))
+            let networkLock = AuthorityFileLock(fileURL: container.appendingPathComponent("custom-networks.lock"))
+            let insertions = LockedTestValue([CustomNetworkInsertionResult]())
+            var dependencies = AuthorityComposition.Dependencies()
+            dependencies.clock = { [clock = clock!] in clock.date }
+            dependencies.fileIO = approvalStoreIO(directoryBoundary: container)
+            dependencies.customSnapshot = {
+                XCTFail("Chain addition completion must not load the custom-network cache")
+                return .empty
+            }
+            dependencies.routingCustomSnapshot = {
+                XCTFail("Chain addition completion must validate storage through insertion")
+                return nil
+            }
+            dependencies.freshCustomSnapshot = {
+                XCTFail("Chain addition completion must validate storage through insertion")
+                return .unavailable
+            }
+            dependencies.definitionResult = { _ in
+                XCTFail("Chain addition completion must not consult a cached definition")
+                return .unavailable
+            }
+            dependencies.insertNetwork = { requested in
+                XCTAssertEqual(try? competingLock.tryAcquireExisting(), false)
+                let result = SharedDefaults.insertNetwork(requested, to: defaults, crossProcessLock: networkLock)
+                insertions.withValue { $0.append(result) }
+                return result
+            }
+            let composition = AuthorityComposition(configuration: .init(
+                catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+                storage: .init(containerURL: container), messages: .testingEnglish
+            ), dependencies: dependencies)
+            let store = composition.store
+            bridge = composition.requests
+            let permit = try authorizeChainAddition(in: store)
+            guard case .addEthereumChain(let action) = permit.approval.kind,
+                  case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
+                return XCTFail("Expected an approved chain addition")
+            }
+            if let rpcURL = scenario.0 {
+                var saved = action.chainToAdd
+                saved.rpcUrls = [rpcURL]
+                defaults.set(try JSONEncoder().encode([saved]), forKey: SharedDefaults.customEthereumNetworksKey)
+            }
+            let originalArchive = defaults.data(forKey: SharedDefaults.customEthereumNetworksKey)
+
+            XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+            XCTAssertEqual(insertions.value, [scenario.1])
+            XCTAssertTrue(try competingLock.tryAcquireExisting())
+            competingLock.release()
+            let delivery = try await deliveredAuthority(permit.handle)
+            if scenario.1.succeeded {
+                XCTAssertTrue(delivery.response["result"] is NSNull)
+                XCTAssertNil(delivery.response["error"])
+                XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], action.chainToAdd.chainId)
+            } else {
+                let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
+                XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.somethingWentWrong])
+                XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
+                XCTAssertNil(delivery.response["result"])
+                XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], "0x1")
+            }
+            if let originalArchive {
+                XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), originalArchive)
+            } else {
+                let data = try XCTUnwrap(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey))
+                let saved = try JSONDecoder().decode([EthereumNetworkFromDapp].self, from: data)
+                XCTAssertEqual(saved.map(\.chainId), [action.chainToAdd.chainId])
+            }
+            XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+            XCTAssertEqual(insertions.value, [scenario.1])
+        }
+    }
+
+    @MainActor
+    func testChainAdditionPreservesRepairGuidanceWhenStorageCorruptsAfterFinalApproval() async throws {
+        let suiteName = "org.lil.wallet.tests.chain-addition.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let saved = EthereumNetworkFromDapp(
+            chainId: "0xfaf0", rpcUrls: ["https://saved.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Saved Ether", symbol: "SETH"), chainName: "Saved Network"
+        )
+        let healthyArchive = try JSONEncoder().encode([saved])
+        let corruptArchive = try JSONSerialization.data(withJSONObject: [
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)),
+            ["chainId": "0xfaf1", "chainName": "Incomplete"],
+        ])
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_240)
+        defaults.set(healthyArchive, forKey: SharedDefaults.customEthereumNetworksKey)
+        defaults.set("https://saved-override.example", forKey: overrideKey)
+        let cache = CustomNetworkCache(loader: { SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) })
+        let resolver = NetworkResolver(
+            catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+        )
+        let additions = LockedTestValue(0)
+        let networkLock = AuthorityFileLock(fileURL: rootURL.appendingPathComponent("custom-networks.lock"))
+        let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
+            clock: { [clock = clock!] in clock.date },
+            fileIO: approvalStoreIO(directoryBoundary: rootURL),
+            completeChainAddition: { permit in
+                EthereumDappRequestProcessor.completeApprovedChainAddition(
+                    permit: permit, catalogResolution: resolver.catalogResolution,
+                    insertNetwork: { network in
+                        additions.withValue { $0 += 1 }
+                        defaults.set(corruptArchive, forKey: SharedDefaults.customEthereumNetworksKey)
+                        return SharedDefaults.insertNetwork(network, to: defaults, crossProcessLock: networkLock)
+                    }
+                )
+            }
+        ))
+        let template = try makeFixture(id: 76_041, name: "addEthereumChain")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        guard case .snapshot(let originalAuthority) = store.configurationSnapshot(
+            configurationKey: template.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected original authority") }
+        raw["authority"] = originalAuthority.version.json
+        raw["body"] = ["address": "", "chainId": "0x1", "object": [
+            "chainId": "0xfaf2", "chainName": "New Network", "rpcUrls": ["https://new.example"],
+            "blockExplorerUrls": [], "nativeCurrency": ["decimals": 18, "name": "New Ether", "symbol": "NETH"],
+        ]]
+        let fixture = try authorityFixture(raw)
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(store.claim(handle: handle))
+        guard case .found(let snapshot) = store.load(handle: handle) else { return XCTFail("Expected the pending addition") }
+        let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date)
+        guard case .approved(let approval) = await resolveApprovalForTesting(
+            consent,
+            refreshWalletCatalog: { XCTFail("Chain addition must not read wallets"); return nil },
+            networkResolver: { resolver.approvalResolution(chainId: $0) }
+        ), claim.adoptForExecution(),
+              case .authorized(let permit) = store.authorize(claim: claim, approval: approval),
+              case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
+            return XCTFail("Expected final approval while storage is healthy")
+        }
+        XCTAssertEqual(additions.value, 0)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), healthyArchive)
+
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+
+        XCTAssertEqual(additions.value, 1)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), corruptArchive)
+        XCTAssertEqual(defaults.string(forKey: overrideKey), "https://saved-override.example")
+        let delivery = try await deliveredAuthority(handle)
+        let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
+        XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.customNetworkRepairRequired])
+        XCTAssertNil(delivery.response["result"])
+        XCTAssertEqual(delivery.response["approvalCommitted"] as? Bool, true)
+        guard case .snapshot(let currentAuthority) = store.configurationSnapshot(
+            configurationKey: fixture.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected unchanged authority") }
+        XCTAssertEqual(currentAuthority.version, originalAuthority.version)
+        XCTAssertEqual(currentAuthority.ethereumChainId, originalAuthority.ethereumChainId)
+        XCTAssertEqual(currentAuthority.ethereumAccount, originalAuthority.ethereumAccount)
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+        let replay = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.admissionKind, .replay)
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertFalse(replay.approvalRequired)
+        let repeatedDelivery = try await deliveredAuthority(replay.handle)
+        XCTAssertEqual(repeatedDelivery.response as NSDictionary, delivery.response as NSDictionary)
+        XCTAssertEqual(additions.value, 1)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), corruptArchive)
+    }
+
+    @MainActor
+    func testChainAdditionAcceptsMatchingNetworkDiscoveredInCorruptArchiveAfterFinalApproval() async throws {
+        let suiteName = "org.lil.wallet.tests.chain-addition.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let network = EthereumNetworkFromDapp(
+            chainId: "0xfaf2", rpcUrls: ["https://effective.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "New Ether", symbol: "NETH"), chainName: "New Network"
+        )
+        var saved = network
+        saved.rpcUrls = ["https://archived.example"]
+        let healthyArchive = Data("[]".utf8)
+        let corruptArchive = try JSONSerialization.data(withJSONObject: [
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)),
+            ["chainId": "0xfaf1", "chainName": "Incomplete"],
+        ], options: [.prettyPrinted, .sortedKeys])
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_242)
+        defaults.set(healthyArchive, forKey: SharedDefaults.customEthereumNetworksKey)
+        defaults.set("https://effective.example", forKey: overrideKey)
+        let cache = CustomNetworkCache(loader: { SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) })
+        let resolver = NetworkResolver(
+            catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+        )
+        let additions = LockedTestValue(0)
+        let networkLock = AuthorityFileLock(fileURL: rootURL.appendingPathComponent("custom-networks.lock"))
+        let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
+            clock: { [clock = clock!] in clock.date },
+            fileIO: approvalStoreIO(directoryBoundary: rootURL),
+            completeChainAddition: { permit in
+                EthereumDappRequestProcessor.completeApprovedChainAddition(
+                    permit: permit, catalogResolution: resolver.catalogResolution,
+                    insertNetwork: { requested in
+                        additions.withValue { $0 += 1 }
+                        defaults.set(corruptArchive, forKey: SharedDefaults.customEthereumNetworksKey)
+                        let result = SharedDefaults.insertNetwork(requested, to: defaults, crossProcessLock: networkLock)
+                        XCTAssertEqual(result, .matching)
+                        if result.succeeded { cache.invalidate() }
+                        return result
+                    }
+                )
+            }
+        ))
+        let template = try makeFixture(id: 76_042, name: "addEthereumChain")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        guard case .snapshot(let originalAuthority) = store.configurationSnapshot(
+            configurationKey: template.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected original authority") }
+        raw["authority"] = originalAuthority.version.json
+        raw["body"] = ["address": "", "chainId": originalAuthority.ethereumChainId,
+                       "object": try JSONSerialization.jsonObject(with: JSONEncoder().encode(network))]
+        let fixture = try authorityFixture(raw)
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(store.claim(handle: handle))
+        guard case .found(let snapshot) = store.load(handle: handle) else { return XCTFail("Expected the pending addition") }
+        let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date)
+        guard case .approved(let approval) = await resolveApprovalForTesting(
+            consent,
+            refreshWalletCatalog: { XCTFail("Chain addition must not read wallets"); return nil },
+            networkResolver: { resolver.approvalResolution(chainId: $0) }
+        ), claim.adoptForExecution(),
+              case .authorized(let permit) = store.authorize(claim: claim, approval: approval),
+              case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
+            return XCTFail("Expected final approval while the network is missing")
+        }
+        XCTAssertEqual(additions.value, 0)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), healthyArchive)
+
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+
+        XCTAssertEqual(additions.value, 1)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), corruptArchive)
+        XCTAssertEqual(defaults.string(forKey: overrideKey), "https://effective.example")
+        XCTAssertEqual(resolver.rpcURL(chainId: 64_242)?.absoluteString, "https://effective.example")
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertTrue(delivery.response["result"] is NSNull)
+        XCTAssertNil(delivery.response["error"])
+        XCTAssertEqual(delivery.response["approvalCommitted"] as? Bool, true)
+        guard case .snapshot(let currentAuthority) = store.configurationSnapshot(
+            configurationKey: fixture.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected the selected network") }
+        XCTAssertEqual(currentAuthority.ethereumChainId, "0xfaf2")
+        XCTAssertNotEqual(currentAuthority.version, originalAuthority.version)
+        XCTAssertEqual(currentAuthority.ethereumAccount, originalAuthority.ethereumAccount)
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+        let replay = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.admissionKind, .replay)
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertFalse(replay.approvalRequired)
+        let repeatedDelivery = try await deliveredAuthority(replay.handle)
+        XCTAssertEqual(repeatedDelivery.response as NSDictionary, delivery.response as NSDictionary)
+        XCTAssertEqual(additions.value, 1)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), corruptArchive)
+        XCTAssertEqual(defaults.string(forKey: overrideKey), "https://effective.example")
+    }
+
+    @MainActor
     func testFailedChainAdditionDoesNotChangeSelectedNetwork() async throws {
         let additions = LockedTestValue(0)
         let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
             clock: { [clock = clock!] in clock.date },
             fileIO: approvalStoreIO(directoryBoundary: rootURL),
-            completeChainAddition: { _ in additions.withValue { $0 += 1 }; return false }
+            completeChainAddition: { _ in additions.withValue { $0 += 1 }; return .failed(.init(messageKey: .somethingWentWrong)) }
         ))
         let permit = try authorizeChainAddition(in: store)
         guard case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
             return XCTFail("Expected deferred chain addition")
         }
-        XCTAssertEqual(store.complete(permit: permit, result: completion), .persisted)
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
         XCTAssertEqual(additions.value, 1)
         let delivery = try await deliveredAuthority(permit.handle)
-        XCTAssertNotNil(delivery.response["error"])
+        let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
+        XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.somethingWentWrong])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
         XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], "0x1")
     }
 
@@ -6408,12 +7851,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
             clock: { [clock = clock!] in clock.date },
             fileIO: approvalStoreIO(directoryBoundary: rootURL),
-            completeChainAddition: { _ in XCTFail("Failed approvals must not insert networks"); return true }
+            completeChainAddition: { _ in XCTFail("Failed approvals must not insert networks"); return .completed }
         ))
         let permit = try authorizeChainAddition(in: store)
         XCTAssertTrue(permit.consumeExecution())
         let completion = try XCTUnwrap(ApprovedCompletion.failure(.internalError, permit: permit))
-        XCTAssertEqual(store.complete(permit: permit, result: completion), .persisted)
+        XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
         let delivery = try await deliveredAuthority(permit.handle)
         XCTAssertNotNil(delivery.response["error"])
         XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], "0x1")
@@ -6435,7 +7878,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             "nativeCurrency": ["decimals": 18, "name": "Test Ether", "symbol": "TETH"],
         ]]
         let fixture = try authorityFixture(raw)
-        let handle = try accepted(store.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil)).handle
         let claim = try approvalClaim(store.claim(handle: handle))
         guard case .found(let snapshot) = store.load(handle: handle) else { throw Failure.expectedValue }
         let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date)
@@ -6712,7 +8155,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 guard case .ownershipLost = prepared else { return XCTFail("Expired execution must not checkpoint") }
             default:
                 let completion = try XCTUnwrap(broadcast?.recoveryCompletion(for: permit))
-                XCTAssertEqual(store.complete(permit: permit, result: completion), .ownershipLost)
+                XCTAssertEqual(store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .ownershipLost)
             }
             XCTAssertGreaterThan(reads.value, 0, boundary)
         }
@@ -7103,7 +8546,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
     }
 
-    func testContainerStoreSynchronizesEveryCreatedAncestorAndRetriesResponseBarrier() throws {
+    func testContainerStoreSynchronizesEveryCreatedAncestorAndRetriesResponseBarrier() async throws {
         let container = rootURL.standardizedFileURL
         let library = container.appendingPathComponent("Library", isDirectory: true)
         let support = library.appendingPathComponent("Application Support", isDirectory: true)
@@ -7155,14 +8598,15 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
         raw["authority"] = snapshot.version.json
         let fixture = try authorityFixture(raw)
-        let handle = try accepted(store.enqueue(
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: fixture.ingress,
             profileIdentifier: nil
         )).handle
         XCTAssertEqual(synchronizedPaths.value, expectedPaths)
 
         let expectedResponse = response(for: fixture.request)
-        XCTAssertEqual(store.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request)), .persisted)
+        let completion = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
+        XCTAssertEqual(completion, .persisted)
         synchronizedPaths.withValue { $0.removeAll() }
         failBoundarySynchronization.value = true
         guard case .unavailable = store.prepareResponseDelivery(
@@ -10109,14 +11553,89 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private func makeBridge(
         clock: @escaping @Sendable () -> Date = { Date() },
+        ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution,
         configureIO: (inout ExtensionRequestStoreFiles.IO) -> Void = { _ in }
     ) -> ExtensionBridge {
         ExtensionBridge(store: ExtensionRequestFileStore(
             rootURL: rootURL,
             directoryBoundary: rootURL,
             dependencies: storeDependenciesForTesting(
-                clock: clock, fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO))
+                clock: clock, fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO),
+                ethereumNetworkResolver: ethereumNetworkResolver)
         ))
+    }
+
+    private func makeCompletionBridge(gate: ImmediateCompletionGate) -> ExtensionBridge {
+        ExtensionBridge(store: ExtensionRequestFileStore(
+            rootURL: rootURL, directoryBoundary: rootURL,
+            dependencies: storeDependenciesForTesting(
+                clock: { [clock = clock!] in clock.date },
+                fileIO: approvalStoreIO(directoryBoundary: rootURL),
+                resolveImmediate: gate.resolve
+            )
+        ))
+    }
+
+    private final class ImmediateCompletionGate: Sendable {
+        private let entered: XCTestExpectation
+        private let released = DispatchGroup()
+        private let isOpen = LockedTestValue(false)
+        private let callCount = LockedTestValue(0)
+
+        init(entered: XCTestExpectation) {
+            self.entered = entered
+            released.enter()
+        }
+
+        var calls: Int { callCount.value }
+
+        func resolve(_ resolution: ImmediateResolution, _ request: SafariRequest) -> ResponseToExtension? {
+            if case .ethereumChain = resolution {
+                if callCount.increment() == 1 { entered.fulfill() }
+                released.wait()
+            }
+            return resolution.response(for: request, networkResolver: AuthorityTestNetworks.resolver.resolution)
+        }
+
+        func open() {
+            let shouldRelease = isOpen.withValue { value in
+                guard !value else { return false }
+                value = true
+                return true
+            }
+            if shouldRelease { released.leave() }
+        }
+    }
+
+    private final class SameChainLookupGate: Sendable {
+        private let entered: XCTestExpectation
+        private let expectedCalls: Int
+        private let released = DispatchGroup()
+        private let isOpen = LockedTestValue(false)
+        private let callCount = LockedTestValue(0)
+
+        init(entered: XCTestExpectation, expectedCalls: Int = 1) {
+            self.entered = entered
+            self.expectedCalls = expectedCalls
+            released.enter()
+        }
+
+        var calls: Int { callCount.value }
+
+        func resolve(_ chainId: Int) -> ApprovalNetworkResolution {
+            if callCount.increment() <= expectedCalls { entered.fulfill() }
+            released.wait()
+            return AuthorityTestNetworks.resolver.approvalResolution(chainId: chainId)
+        }
+
+        func open() {
+            let shouldRelease = isOpen.withValue { value in
+                guard !value else { return false }
+                value = true
+                return true
+            }
+            if shouldRelease { released.leave() }
+        }
     }
 
     #if os(macOS)
@@ -10274,6 +11793,15 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         raw["body"] = provider == .ethereum
             ? ["address": "", "chainId": "0x1"]
             : ["publicKey": "", "object": [String: Any]()]
+        return try authorityFixture(raw)
+    }
+
+    private func sameChainFixture(
+        id: Int, chainId: String = "0x1", address: String, host: String = "wallet.example"
+    ) throws -> Fixture {
+        let template = try makeFixture(id: id, name: "switchEthereumChain", host: host)
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        raw["body"] = ["address": address, "chainId": chainId, "object": ["chainId": chainId]]
         return try authorityFixture(raw)
     }
 
@@ -10559,7 +12087,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         result: ApprovedCompletion? = nil,
         in writer: ExtensionRequestFileStore
     ) -> ExtensionBridge.StoreMutationResult {
-        writer.complete(permit: execution.permit, result: result ?? execution.completion)
+        writer.completeWithoutNetworkContentionForTesting(permit: execution.permit, result: result ?? execution.completion)
     }
 
     private func completeReviewedExecution(

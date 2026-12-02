@@ -395,7 +395,8 @@ public final class NativeApprovalAuthority {
         guard isCurrent(revision, access: access, deadline: deadline), environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
         let receipt = NativeDeliveryReceipt(nativeDeliveryNonce: nativeDeliveryNonce, owner: owner)
         switch preparation {
-        case .needsCatalog, .unavailable: return .unavailable
+        case .needsCatalog: return .unavailable
+        case .unavailable: return .retry
         case .approval(let intent):
             guard intent.binding == binding else { return .unavailable }
             let review = NativeApprovalReview(intent: intent, authorityID: environment.authorityID,

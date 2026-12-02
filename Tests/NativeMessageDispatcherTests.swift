@@ -129,6 +129,201 @@ final class NativeMessageDispatcherTests: XCTestCase {
         }
     }
 
+    func testUnavailableSameChainAdmissionRetriesWithoutMaterializingOrReconciling() async throws {
+        let network = ResolvedEthereumNetwork(network: EthereumNetwork(
+            chainId: 1, name: "Custom", symbol: "ETH", nativeCurrencyDecimals: 18,
+            rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
+            isTestnet: true, mightShowPrice: false, explorer: nil
+        ), source: .custom)
+        for policy in [NativeMessageDispatcher.ApprovalPolicy.native, .popup] {
+            let available = LockedTestValue(false)
+            let lookups = LockedTestValue(0)
+            try await withFixture(ethereumNetworkResolver: { chainId in
+                lookups.withValue { $0 += 1 }
+                XCTAssertEqual(chainId, network.network.chainId)
+                return available.value ? .resolved(network) : .unavailable
+            }) { fixture in
+                var message = try await fixture.connectionMessage()
+                message["name"] = "switchEthereumChain"
+                message["body"] = ["address": "", "chainId": "0x1", "object": ["chainId": "0x1"]]
+
+                await assertFailure(.bridgeUnavailable) { try await fixture.dispatch(message, policy: policy) }
+
+                XCTAssertEqual(lookups.value, 1)
+                XCTAssertTrue(fixture.calls.value.isEmpty)
+                XCTAssertEqual(fixture.bridgeCalls.value, ["enqueue"])
+                guard case .available(let requests) = await fixture.bridge.list(profileIdentifier: nil) else {
+                    return XCTFail("Expected readable admission storage")
+                }
+                XCTAssertTrue(requests.isEmpty)
+
+                available.value = true
+                let retried = try await fixture.dispatch(message, policy: policy)
+                XCTAssertEqual(retried["admissionKind"] as? String, "new")
+                XCTAssertEqual(retried["approvalRequired"] as? Bool, false)
+                XCTAssertEqual(lookups.value, 2)
+                XCTAssertTrue(fixture.calls.value.isEmpty)
+                let replay = try await fixture.dispatch(message, policy: policy)
+                XCTAssertEqual(replay["admissionKind"] as? String, "replay")
+                XCTAssertEqual(replay["requestToken"] as? String, retried["requestToken"] as? String)
+                XCTAssertEqual(replay["approvalRequired"] as? Bool, false)
+                XCTAssertEqual(lookups.value, 2)
+                XCTAssertTrue(fixture.calls.value.isEmpty)
+
+                let response = try await fixture.dispatch(fixture.command("pollResponse", fields: [
+                    "configurationKey": fixture.origin, "requestToken": try XCTUnwrap(retried["requestToken"]),
+                    "maintenance": "none",
+                ]), policy: policy)
+                let terminal = try XCTUnwrap(response["response"] as? [String: Any])
+                XCTAssertTrue(terminal["result"] is NSNull)
+            }
+        }
+    }
+
+    func testUnavailableBundledChainSwitchesPersistTerminalErrorsWithoutOpeningApproval() async throws {
+        let resolver = NetworkResolver(catalog: nil, catalogOwnedChainIds: [1, 10], customSnapshot: {
+            XCTFail("Unavailable bundled routes must not read custom networks")
+            return .empty
+        }, freshCustomSnapshot: {
+            XCTFail("Unavailable bundled routes must not refresh custom networks")
+            return .unavailable
+        })
+        for policy in [NativeMessageDispatcher.ApprovalPolicy.native, .popup] {
+            for targetChain in ["0x1", "0xa"] {
+                try await withFixture(ethereumNetworkResolver: resolver.approvalResolution,
+                    resolveImmediate: { $0.response(for: $1, networkResolver: resolver.resolution) }) { fixture in
+                    fixture.admission = DappRequestAdmission(store: fixture.bridge,
+                        requestProcessor: requestProcessorForTesting(ethereumNetworkResolver: resolver.approvalResolution),
+                        reviewCatalog: {
+                            XCTFail("An unavailable bundled route must fail without reading wallets")
+                            return nil
+                        })
+                    var message = try await fixture.connectionMessage()
+                    message["name"] = "switchEthereumChain"
+                    message["body"] = ["address": "", "chainId": "0x1", "object": ["chainId": targetChain]]
+
+                    let admitted = try await fixture.dispatch(message, policy: policy)
+                    XCTAssertEqual(admitted["admissionKind"] as? String, "new")
+                    XCTAssertEqual(admitted["approvalRequired"] as? Bool, false)
+                    let token = try XCTUnwrap(RequestToken(rawValue: admitted["requestToken"] as? String ?? ""))
+                    let handle = RequestHandle(id: 1, token: token, profileIdentifier: nil)
+                    guard case .found(let stored) = await fixture.bridge.load(handle: handle) else {
+                        return XCTFail("The terminal failure must be stored for delivery")
+                    }
+                    XCTAssertEqual(stored.phase, .responded)
+                    let expectedCalls = targetChain == "0x1" ? [] : ["materialize"]
+                    XCTAssertEqual(fixture.calls.value, expectedCalls)
+
+                    let poll = fixture.command("pollResponse", fields: [
+                        "configurationKey": fixture.origin, "requestToken": token.rawValue, "maintenance": "none",
+                    ])
+                    let delivery = try await fixture.dispatch(poll, policy: policy)
+                    let terminal = try XCTUnwrap(delivery["response"] as? [String: Any])
+                    let error = try XCTUnwrap(terminal["error"] as? [String: Any])
+                    XCTAssertEqual(error["code"] as? Int, -32_603)
+                    XCTAssertNil(terminal["result"])
+                    let state = try XCTUnwrap(delivery["state"] as? [String: Any])
+                    let ethereum = try XCTUnwrap(state["ethereum"] as? [String: String])
+                    XCTAssertEqual(ethereum["chainId"], "0x1")
+
+                    let replay = try await fixture.dispatch(message, policy: policy)
+                    XCTAssertEqual(replay["admissionKind"] as? String, "replay")
+                    XCTAssertEqual(replay["requestToken"] as? String, token.rawValue)
+                    XCTAssertEqual(replay["approvalRequired"] as? Bool, false)
+                    let redelivery = try await fixture.dispatch(poll, policy: policy)
+                    XCTAssertEqual(try canonical(redelivery["response"]), try canonical(terminal))
+                    XCTAssertEqual(fixture.calls.value, expectedCalls)
+                }
+            }
+        }
+    }
+
+    func testContendedCustomNetworkPreparationRetriesAdmissionWithoutOpeningApproval() async throws {
+        for policy in [NativeMessageDispatcher.ApprovalPolicy.native, .popup] {
+            let networks = CustomNetworkSnapshot(records: ["0x1", "0xa"].map { chainId in
+                EthereumNetworkFromDapp(
+                    chainId: chainId, rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
+                    nativeCurrency: .init(decimals: 18, name: "Custom Coin", symbol: "CUS"), chainName: "Custom"
+                )
+            })
+            let reads = LockedTestValue(0)
+            let entered = expectation(description: "Same-chain admission is refreshing custom networks")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let cache = CustomNetworkCache(loader: {
+                if reads.increment() == 2 {
+                    entered.fulfill()
+                    XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+                }
+                return .loaded(networks)
+            })
+            XCTAssertEqual(cache.snapshot().entriesByChainId.count, 2)
+            let resolver = NetworkResolver(
+                catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+                customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+            )
+            try await withFixture(ethereumNetworkResolver: resolver.approvalResolution,
+                resolveImmediate: { $0.response(for: $1, networkResolver: resolver.resolution) }) { fixture in
+                fixture.admission = DappRequestAdmission(store: fixture.bridge,
+                    requestProcessor: requestProcessorForTesting(ethereumNetworkResolver: resolver.approvalResolution),
+                    reviewCatalog: {
+                        XCTFail("A disconnected chain switch must not read wallets")
+                        return nil
+                    })
+                let otherOrigin = "https://other.example"
+                var otherMessage = try await fixture.connectionMessage(origin: otherOrigin)
+                otherMessage["id"] = 2
+                otherMessage["name"] = "switchEthereumChain"
+                otherMessage["body"] = ["address": "", "chainId": "0x1", "object": ["chainId": "0x1"]]
+                let otherDocument = NativeRequestContext.DocumentIdentity(tabID: 2, frameID: 0,
+                    documentID: nil, documentSession: String(repeating: "b", count: 32))
+                let refreshing = Task {
+                    let response = try await fixture.dispatch(otherMessage, policy: policy,
+                        siteOrigin: otherOrigin, document: otherDocument)
+                    return try XCTUnwrap(WireProtocol.JSONObject(response))
+                }
+                await fulfillment(of: [entered], timeout: 2)
+
+                var message = try await fixture.connectionMessage()
+                message["name"] = "switchEthereumChain"
+                message["body"] = ["address": "", "chainId": "0x1", "object": ["chainId": "0xa"]]
+                await assertFailure(.bridgeUnavailable) { try await fixture.dispatch(message, policy: policy) }
+
+                XCTAssertEqual(reads.value, 2)
+                XCTAssertEqual(fixture.calls.value, ["materialize"])
+                guard case .available(let requests) = await fixture.bridge.list(profileIdentifier: nil) else {
+                    return XCTFail("Expected the retryable request to remain stored")
+                }
+                let pending = try XCTUnwrap(requests.values.first)
+                XCTAssertEqual(requests.count, 1)
+                XCTAssertEqual(pending.phase, .queued)
+                XCTAssertEqual(pending.configurationKey, fixture.origin)
+
+                release.signal()
+                let otherAdmission = try await refreshing.value
+                XCTAssertEqual(otherAdmission["approvalRequired"] as? Bool, false)
+                let replay = try await fixture.dispatch(message, policy: policy)
+                XCTAssertEqual(replay["admissionKind"] as? String, "replay")
+                XCTAssertEqual(replay["requestToken"] as? String, pending.handle.requestToken)
+                XCTAssertEqual(replay["approvalRequired"] as? Bool, false)
+                XCTAssertEqual(reads.value, 3)
+                XCTAssertEqual(fixture.calls.value, ["materialize", "materialize"])
+
+                let delivery = try await fixture.dispatch(fixture.command("pollResponse", fields: [
+                    "configurationKey": fixture.origin, "requestToken": pending.handle.requestToken,
+                    "maintenance": "none",
+                ]), policy: policy)
+                let terminal = try XCTUnwrap(delivery["response"] as? [String: Any])
+                XCTAssertTrue(terminal["result"] is NSNull)
+                XCTAssertNil(terminal["error"])
+                let state = try XCTUnwrap(delivery["state"] as? [String: Any])
+                let ethereum = try XCTUnwrap(state["ethereum"] as? [String: String])
+                XCTAssertEqual(ethereum["chainId"], "0xa")
+                XCTAssertEqual(ethereum["address"], "")
+            }
+        }
+    }
+
     func testDocumentOwnershipRejectsForeignReplayFocusPollAndAcknowledgement() async throws {
         try await withFixture { fixture in
             let original = NativeRequestContext.DocumentIdentity(tabID: 1, frameID: 0,
@@ -691,12 +886,15 @@ final class NativeMessageDispatcherTests: XCTestCase {
     private func withFixture(
         rpcLimits: SafariRPCLimits = .live,
         rpcOperation: SafariRPCService.Operation? = nil,
+        ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = { _ in .unavailable },
+        resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate = { $0.response(for: $1) },
         _ operation: (Fixture) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("dispatcher-test-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        try await operation(Fixture(root: root, rpcLimits: rpcLimits, rpcOperation: rpcOperation))
+        try await operation(Fixture(root: root, rpcLimits: rpcLimits, rpcOperation: rpcOperation,
+            ethereumNetworkResolver: ethereumNetworkResolver, resolveImmediate: resolveImmediate))
     }
 
     private final class Fixture {
@@ -709,9 +907,14 @@ final class NativeMessageDispatcherTests: XCTestCase {
         var rpcNetworkAvailable = true
         let rpcService: SafariRPCService
         let rpcOperation: SafariRPCService.Operation?
+        var admission: DappRequestAdmission?
 
-        init(root: URL, rpcLimits: SafariRPCLimits, rpcOperation: SafariRPCService.Operation?) {
-            bridge = ExtensionBridge(store: ExtensionRequestFileStore(rootURL: root, directoryBoundary: root, dependencies: .init(messages: .testingEnglish)))
+        init(root: URL, rpcLimits: SafariRPCLimits, rpcOperation: SafariRPCService.Operation?,
+             ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution,
+             resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate) {
+            bridge = ExtensionBridge(store: ExtensionRequestFileStore(rootURL: root, directoryBoundary: root,
+                dependencies: .init(messages: .testingEnglish, ethereumNetworkResolver: ethereumNetworkResolver,
+                    resolveImmediate: resolveImmediate)))
             rpcService = SafariRPCService(limits: rpcLimits)
             self.rpcOperation = rpcOperation
         }
@@ -745,6 +948,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             let rpcNetworkCalls = rpcNetworkCalls
             let rpcNetworkAvailable = rpcNetworkAvailable
             let rpcOperation = rpcOperation
+            let admission = admission
             let popup: @Sendable () -> PopupResponse = {
                 .queue(.init(requests: [], completedResponses: [], strings: Strings.popup, layoutDirection: .ltr))
             }
@@ -769,7 +973,11 @@ final class NativeMessageDispatcherTests: XCTestCase {
             )
             let dispatcher = NativeMessageDispatcher(policy: policy, dependencies: .init(
                 bridge: TrackingBridge(bridge: bridge, calls: bridgeCalls),
-                materialize: { _ in calls.withValue { $0.append("materialize") }; return .approvalRequired },
+                materialize: { handle in
+                    calls.withValue { $0.append("materialize") }
+                    if let admission { return await admission.materialize(handle: handle) }
+                    return .approvalRequired
+                },
                 reconcile: { _, _ in calls.withValue { $0.append("reconcile") }; return .opened },
                 pollResponse: { handle, origin, _, access in
                     bridgeCalls.withValue { $0.append("poll") }

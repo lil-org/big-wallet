@@ -1,6 +1,7 @@
 import WalletDomain
 // ∅ 2026 lil org
 
+import CoreFoundation
 import Foundation
 import Synchronization
 import XCTest
@@ -37,7 +38,10 @@ final class CustomNetworkStorageTests: XCTestCase {
             XCTAssertEqual(CustomNetworkSnapshot(records: [valid, invalid]).orderedEntries.map(\.chainId), [64_240])
             let archive = try JSONEncoder().encode([valid, invalid])
             defaults.set(archive, forKey: SharedDefaults.customEthereumNetworksKey)
-            XCTAssertEqual(try loadedSnapshot(from: defaults).orderedEntries.map(\.chainId), [64_240])
+            guard case .corrupt(let recovered) = SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) else {
+                return XCTFail("Invalid records must preserve the archive's repair status")
+            }
+            XCTAssertEqual(recovered.orderedEntries.map(\.chainId), [64_240])
             XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
             defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
         }
@@ -61,7 +65,7 @@ final class CustomNetworkStorageTests: XCTestCase {
                 customNetwork(chainId: 64_240, rpcURLs: ["https://rpc.example"]),
                 to: defaults
             ),
-            .unavailable
+            .repairRequired
         )
         XCTAssertEqual(
             defaults.data(forKey: SharedDefaults.customEthereumNetworksKey),
@@ -99,8 +103,8 @@ final class CustomNetworkStorageTests: XCTestCase {
 
             try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})
 
-            XCTAssertTrue(NSDictionary(dictionary: ["value": try XCTUnwrap(defaults.object(forKey: recovery.backupKey))])
-                .isEqual(to: ["value": original]))
+            try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original,
+                overrides: [overrideKey: "https://old.example"])
             XCTAssertTrue(try storedNetworks(in: defaults).isEmpty)
             XCTAssertEqual(defaults.string(forKey: overrideKey), "https://old.example")
             XCTAssertEqual(defaults.string(forKey: "otherPreference"), "unchanged")
@@ -108,6 +112,9 @@ final class CustomNetworkStorageTests: XCTestCase {
             XCTAssertEqual(SharedDefaults.insertNetwork(network, to: defaults), .inserted)
             XCTAssertEqual(try loadedSnapshot(from: defaults).entriesByChainId[64_240]?.rpcURL.absoluteString,
                 "https://new.example")
+            XCTAssertNil(defaults.object(forKey: overrideKey))
+            try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original,
+                overrides: [overrideKey: "https://old.example"])
         }
     }
 
@@ -140,6 +147,132 @@ final class CustomNetworkStorageTests: XCTestCase {
         }
     }
 
+    func testRecoveryRejectsOverrideChangesSinceConfirmationWasPrepared() throws {
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_240)
+        let orphanKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_242)
+        let invalidChainKey = "customEthereumNetworkNode_unparseable"
+        let originalOverrides: [String: Any] = [overrideKey: "https://old.example", invalidChainKey: Data([1, 2, 3])]
+        let replacements: [[String: Any]] = [
+            [overrideKey: "https://changed.example", invalidChainKey: Data([1, 2, 3])],
+            [invalidChainKey: Data([1, 2, 3])],
+            [overrideKey: "https://old.example", invalidChainKey: Data([1, 2, 3]), orphanKey: "https://orphan.example"],
+            [overrideKey: "https://old.example", invalidChainKey: Data([4, 5, 6])],
+        ]
+        for replacement in replacements {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let original = try archiveWithMalformedNetwork(includingValidNetwork: true)
+            defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+            for (key, value) in originalOverrides { defaults.set(value, forKey: key) }
+            let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+            for key in originalOverrides.keys { defaults.removeObject(forKey: key) }
+            for (key, value) in replacement { defaults.set(value, forKey: key) }
+
+            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})) {
+                guard case CustomNetworkRecoveryError.changed = $0 else { return XCTFail("Unexpected error: \($0)") }
+            }
+
+            XCTAssertNil(defaults.object(forKey: recovery.backupKey))
+            XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
+            let currentOverrides = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("customEthereumNetworkNode_") }
+            XCTAssertTrue(NSDictionary(dictionary: currentOverrides).isEqual(to: replacement))
+        }
+    }
+
+    func testRecoveryRejectsNestedNumericTypeChangesInArchiveAndOverrides() throws {
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_240)
+        let numbers = [NSNumber(value: 1), NSNumber(value: 1.0), NSNumber(value: true)]
+        for key in [SharedDefaults.customEthereumNetworksKey, overrideKey] {
+            for (originalIndex, original) in numbers.enumerated() {
+                for (replacementIndex, replacement) in numbers.enumerated() where originalIndex != replacementIndex {
+                    let (defaults, suiteName) = makeDefaults()
+                    defer { defaults.removePersistentDomain(forName: suiteName) }
+                    let archive = Data([0x7b])
+                    defaults.set(archive, forKey: SharedDefaults.customEthereumNetworksKey)
+                    defaults.set(["nested": [["value": original]]], forKey: key)
+                    let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+                    defaults.removeObject(forKey: key)
+                    defaults.set(["nested": [["value": replacement]]], forKey: key)
+                    XCTAssertTrue(defaults.synchronize())
+
+                    XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})) {
+                        guard case CustomNetworkRecoveryError.changed = $0 else { return XCTFail("Unexpected error: \($0)") }
+                    }
+
+                    XCTAssertNil(defaults.object(forKey: recovery.backupKey))
+                    let current = try XCTUnwrap(defaults.object(forKey: key) as? [String: [[String: NSNumber]]])
+                    let number = try XCTUnwrap(current["nested"]?.first?["value"])
+                    XCTAssertEqual(CFGetTypeID(number), CFGetTypeID(replacement))
+                    XCTAssertEqual(["f", "d"].contains(String(cString: number.objCType)),
+                        ["f", "d"].contains(String(cString: replacement.objCType)))
+                    if key == overrideKey {
+                        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
+                    }
+                }
+            }
+        }
+    }
+
+    func testRecoveryAcceptsEquivalentReorderedPropertyLists() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_240)
+        let date = Date(timeIntervalSinceReferenceDate: 12_345.678901234)
+        let original: [String: Any] = [
+            "integer": NSNumber(value: Int8(7)), "real": NSNumber(value: Float(1.5)),
+            "nested": [Data([1, 2, 3]), "unchanged", date, NSNumber(value: true), NSNumber(value: Double.nan)],
+        ]
+        let reordered = NSMutableDictionary()
+        reordered["nested"] = original["nested"]
+        reordered["real"] = NSNumber(value: Double(1.5))
+        reordered["integer"] = NSNumber(value: Int64(7))
+        defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        defaults.set(original, forKey: overrideKey)
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        defaults.set(reordered, forKey: SharedDefaults.customEthereumNetworksKey)
+        defaults.set(reordered, forKey: overrideKey)
+
+        try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})
+
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), Data("[]".utf8))
+        try assertRecoveryBackup(in: defaults, recovery: recovery, archive: reordered, overrides: [overrideKey: reordered])
+    }
+
+    func testRecoveryBackupPreservesLivePropertyListTypes() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_240)
+        let numbers = [NSNumber(value: 1), NSNumber(value: 1.0), NSNumber(value: true)]
+        let date = Date(timeIntervalSinceReferenceDate: 12_345.678901234)
+        let original: [String: Any] = ["numbers": numbers, "data": Data([0, 1, 255]), "string": "unchanged", "date": date]
+        defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        defaults.set(original, forKey: overrideKey)
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+
+        try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})
+
+        let backup = try XCTUnwrap(defaults.data(forKey: recovery.backupKey))
+        let snapshot = try XCTUnwrap(PropertyListSerialization.propertyList(from: backup, format: nil) as? [String: Any])
+        let archive = try XCTUnwrap(snapshot["archive"] as? [String: Any])
+        let overrides = try XCTUnwrap(snapshot["nodeOverrides"] as? [String: Any])
+        let restoredOverride = try XCTUnwrap(overrides[overrideKey] as? [String: Any])
+        for value in [archive, restoredOverride] {
+            let restored = try XCTUnwrap(value["numbers"] as? [NSNumber])
+            XCTAssertEqual(restored.count, 3)
+            XCTAssertEqual(CFGetTypeID(restored[0]), CFNumberGetTypeID())
+            XCTAssertFalse(["f", "d"].contains(String(cString: restored[0].objCType)))
+            XCTAssertEqual(restored[0].intValue, 1)
+            XCTAssertEqual(CFGetTypeID(restored[1]), CFNumberGetTypeID())
+            XCTAssertTrue(["f", "d"].contains(String(cString: restored[1].objCType)))
+            XCTAssertEqual(restored[1].doubleValue, 1.0)
+            XCTAssertEqual(CFGetTypeID(restored[2]), CFBooleanGetTypeID())
+            XCTAssertTrue(restored[2].boolValue)
+            XCTAssertEqual(value["data"] as? Data, original["data"] as? Data)
+            XCTAssertEqual(value["string"] as? String, "unchanged")
+            XCTAssertEqual(value["date"] as? Date, date)
+        }
+    }
+
     func testRecoveryRequiresAccessBeforePreparingAndBeforeReplacingArchive() throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -159,31 +292,38 @@ final class CustomNetworkStorageTests: XCTestCase {
             }
             XCTAssertEqual(validations, deniedValidation)
             XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
-            XCTAssertEqual(defaults.data(forKey: recovery.backupKey), deniedValidation == 2 ? original : nil)
+            if deniedValidation == 2 {
+                try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original)
+            } else {
+                XCTAssertNil(defaults.object(forKey: recovery.backupKey))
+            }
         }
     }
 
     func testRecoveryPreservesArchiveAcrossSynchronizationFailures() throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let original = Data([0x7b])
-        defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
-        XCTAssertThrowsError(try SharedDefaults.prepareCustomNetworkRecovery(from: defaults,
-            synchronizeDefaults: { _ in false }, validateAccess: {}))
-        for failedSynchronization in 1...3 {
-            let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
-            var synchronizations = 0
-            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(recovery, in: defaults,
-                synchronizeDefaults: { storage in
-                    synchronizations += 1
-                    if synchronizations == failedSynchronization { return false }
-                    return storage.synchronize()
-                }, validateAccess: {})) {
-                guard case CustomNetworkRecoveryError.unavailable = $0 else { return XCTFail("Unexpected error: \($0)") }
-            }
-            XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
-            if failedSynchronization > 1 {
-                XCTAssertEqual(defaults.data(forKey: recovery.backupKey), original)
+        let originals = [Data([0x7b]), try archiveWithMalformedNetwork(includingValidNetwork: true),
+                         try archiveWithMalformedNetwork(includingValidNetwork: false)]
+        for original in originals {
+            defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+            XCTAssertThrowsError(try SharedDefaults.prepareCustomNetworkRecovery(from: defaults,
+                synchronizeDefaults: { _ in false }, validateAccess: {}))
+            for failedSynchronization in 1...3 {
+                let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+                var synchronizations = 0
+                XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(recovery, in: defaults,
+                    synchronizeDefaults: { storage in
+                        synchronizations += 1
+                        if synchronizations == failedSynchronization { return false }
+                        return storage.synchronize()
+                    }, validateAccess: {})) {
+                    guard case CustomNetworkRecoveryError.unavailable = $0 else { return XCTFail("Unexpected error: \($0)") }
+                }
+                XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
+                if failedSynchronization > 1 {
+                    try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original)
+                }
             }
         }
     }
@@ -200,8 +340,8 @@ final class CustomNetworkStorageTests: XCTestCase {
         let next = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
         try SharedDefaults.recoverCustomNetworks(next, in: defaults, validateAccess: {})
         XCTAssertNotEqual(initial.backupKey, next.backupKey)
-        XCTAssertEqual(defaults.data(forKey: initial.backupKey), first)
-        XCTAssertEqual(defaults.data(forKey: next.backupKey), second)
+        try assertRecoveryBackup(in: defaults, recovery: initial, archive: first)
+        try assertRecoveryBackup(in: defaults, recovery: next, archive: second)
     }
 
     func testRecoveryCancelledDuringCredentialValidationDoesNotResetArchive() async throws {
@@ -228,38 +368,136 @@ final class CustomNetworkStorageTests: XCTestCase {
         let cancelled = await task.value
         XCTAssertTrue(cancelled)
         XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
-        XCTAssertEqual(defaults.data(forKey: recovery.backupKey), original)
+        try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original)
     }
 
-    func testPartiallyCorruptArchiveSalvagesValidRecordsAndRepairsOnInsertion() throws {
+    func testPartiallyCorruptArchiveSalvagesValidRecordsAndRequiresExplicitRecovery() throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let valid = try JSONSerialization.jsonObject(
-            with: JSONEncoder().encode(
-                customNetwork(chainId: 64_240, rpcURLs: ["https://rpc.example"])
-            )
-        )
-        let archive = try JSONSerialization.data(withJSONObject: [
-            valid,
-            ["chainId": "0xfaf1", "chainName": "Incomplete"],
-        ])
+        let archive = try archiveWithMalformedNetwork(includingValidNetwork: true)
         defaults.set(archive, forKey: SharedDefaults.customEthereumNetworksKey)
 
-        let initialSnapshot = try loadedSnapshot(from: defaults)
+        guard case .corrupt(let initialSnapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) else {
+            return XCTFail("A partially corrupt archive must retain its repair status")
+        }
         XCTAssertEqual(initialSnapshot.orderedEntries.map(\.chainId), [64_240])
         XCTAssertEqual(
             initialSnapshot.entriesByChainId[64_240]?.rpcURL.absoluteString,
             "https://rpc.example"
         )
         XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
+        let added = customNetwork(chainId: 64_242, rpcURLs: ["https://second.example"])
+        XCTAssertEqual(SharedDefaults.insertNetwork(added, to: defaults), .repairRequired)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
         XCTAssertEqual(
-            SharedDefaults.insertNetwork(
-                customNetwork(chainId: 64_242, rpcURLs: ["https://second.example"]),
-                to: defaults
-            ),
-            .inserted
+            Set(defaults.persistentDomain(forName: suiteName)?.keys.map { $0 } ?? []),
+            [SharedDefaults.customEthereumNetworksKey]
         )
-        XCTAssertEqual(try storedNetworks(in: defaults).map(\.chainId), ["0xfaf0", "0xfaf2"])
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        XCTAssertNil(defaults.object(forKey: recovery.backupKey))
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
+
+        try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})
+
+        try assertRecoveryBackup(in: defaults, recovery: recovery, archive: archive)
+        XCTAssertTrue(try storedNetworks(in: defaults).isEmpty)
+        XCTAssertEqual(SharedDefaults.insertNetwork(added, to: defaults), .inserted)
+        XCTAssertEqual(try storedNetworks(in: defaults).map(\.chainId), ["0xfaf2"])
+        try assertRecoveryBackup(in: defaults, recovery: recovery, archive: archive)
+    }
+
+    func testInsertionChecksExistingNetworksBeforeRequiringRepair() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let saved = customNetwork(chainId: 64_240, rpcURLs: ["https://archived.example"])
+        let archive = try JSONSerialization.data(withJSONObject: [
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)),
+            ["chainId": "0xfaf1", "chainName": "Incomplete"],
+        ], options: [.prettyPrinted, .sortedKeys])
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_240)
+        let orphanKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_242)
+        let overrides: [String: Any] = [
+            overrideKey: "https://legacy.example", orphanKey: "https://orphan.example",
+            "customEthereumNetworkNode_unparseable": Data([1, 2, 3]),
+        ]
+        defaults.set(archive, forKey: SharedDefaults.customEthereumNetworksKey)
+        for (key, value) in overrides { defaults.set(value, forKey: key) }
+        let requests: [(EthereumNetworkFromDapp, CustomNetworkInsertionResult)] = [
+            (customNetwork(chainId: 64_240, rpcURLs: ["https://legacy.example"]), .matching),
+            (saved, .conflict),
+            (customNetwork(chainId: 64_242, rpcURLs: ["https://new.example"]), .repairRequired),
+        ]
+
+        for (network, expected) in requests {
+            XCTAssertEqual(SharedDefaults.insertNetwork(network, to: defaults), expected)
+            XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
+            let currentOverrides = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("customEthereumNetworkNode_") }
+            XCTAssertTrue(NSDictionary(dictionary: currentOverrides).isEqual(to: overrides))
+            guard case .corrupt(let snapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) else {
+                return XCTFail("Read-only insertion checks must preserve the archive's repair status")
+            }
+            XCTAssertEqual(snapshot.orderedEntries.map(\.chainId), [64_240])
+            XCTAssertEqual(snapshot.entriesByChainId[64_240]?.rpcURL.absoluteString, "https://legacy.example")
+        }
+    }
+
+    func testRecoveryBackupPreservesAllLegacyOverridesAfterSameChainReaddition() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let rescued = customNetwork(chainId: 64_240, rpcURLs: [])
+        let record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(rescued))
+        let original = try JSONSerialization.data(withJSONObject: [record, ["chainId": "0xfaf1", "chainName": "Incomplete"]])
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_240)
+        let orphanKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 64_242)
+        let invalidChainKey = "customEthereumNetworkNode_unparseable"
+        let originalOverrides: [String: Any] = [
+            overrideKey: "https://old.example", orphanKey: "https://orphan.example",
+            invalidChainKey: Data([1, 2, 3]),
+        ]
+        defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        for (key, value) in originalOverrides { defaults.set(value, forKey: key) }
+        defaults.set("unchanged", forKey: "otherPreference")
+        guard case .corrupt(let snapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) else {
+            return XCTFail("Expected a partially corrupt archive")
+        }
+        XCTAssertEqual(snapshot.entriesByChainId[64_240]?.rpcURL.absoluteString, "https://old.example")
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+
+        try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})
+
+        try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original, overrides: originalOverrides)
+        XCTAssertEqual(defaults.string(forKey: overrideKey), "https://old.example")
+        XCTAssertEqual(SharedDefaults.insertNetwork(
+            customNetwork(chainId: 64_240, rpcURLs: ["https://new.example"]), to: defaults), .inserted)
+
+        XCTAssertEqual(try loadedSnapshot(from: defaults).entriesByChainId[64_240]?.rpcURL.absoluteString, "https://new.example")
+        XCTAssertNil(defaults.object(forKey: overrideKey))
+        XCTAssertEqual(defaults.string(forKey: orphanKey), "https://orphan.example")
+        XCTAssertEqual(defaults.data(forKey: invalidChainKey), Data([1, 2, 3]))
+        XCTAssertEqual(defaults.string(forKey: "otherPreference"), "unchanged")
+        try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original, overrides: originalOverrides)
+    }
+
+    func testAllInvalidNetworkArraysRequireExplicitRecovery() throws {
+        let originals = [try archiveWithMalformedNetwork(includingValidNetwork: false), Data("[null, 1, \"invalid\"]".utf8)]
+        for original in originals {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+            guard case .corrupt = SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) else {
+                return XCTFail("An array with no decodable records must report corruption")
+            }
+            XCTAssertEqual(SharedDefaults.insertNetwork(
+                customNetwork(chainId: 64_240, rpcURLs: ["https://new.example"]), to: defaults), .repairRequired)
+            XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
+            let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+
+            try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})
+
+            try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original)
+            XCTAssertTrue(try loadedSnapshot(from: defaults).orderedEntries.isEmpty)
+            XCTAssertNil(try SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        }
     }
 
     func testMixedValidAndInvalidArchiveRetainsValidCustomNetworks() throws {
@@ -289,7 +527,7 @@ final class CustomNetworkStorageTests: XCTestCase {
         cache.invalidate()
 
         XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
-        guard case .loaded(let snapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(
+        guard case .corrupt(let snapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(
             from: defaults
         ) else {
             return XCTFail("Expected valid records to be salvaged")
@@ -311,7 +549,12 @@ final class CustomNetworkStorageTests: XCTestCase {
         }
         XCTAssertNotNil(cache.snapshot().entriesByChainId[64_240])
 
-        result.withLock { $0 = .corrupt }
+        result.withLock { $0 = .corrupt(recovered: snapshot) }
+        guard case .corrupt(let salvaged) = cache.refreshSnapshot() else { return XCTFail("Expected partial corruption") }
+        XCTAssertNotNil(salvaged.entriesByChainId[64_240])
+        XCTAssertNotNil(cache.snapshot().entriesByChainId[64_240])
+
+        result.withLock { $0 = .corrupt(recovered: .empty) }
         guard case .corrupt = cache.refreshSnapshot() else { return XCTFail("Expected corrupt storage status") }
         XCTAssertTrue(cache.snapshot().orderedEntries.isEmpty)
 
@@ -319,6 +562,283 @@ final class CustomNetworkStorageTests: XCTestCase {
         guard case .loaded(let recovered) = cache.refreshSnapshot() else { return XCTFail("Expected a fresh recovered snapshot") }
         XCTAssertNotNil(recovered.entriesByChainId[64_240])
         XCTAssertNotNil(cache.snapshot().entriesByChainId[64_240])
+    }
+
+    func testSlowRefreshKeepsDisplayResponsiveWhileRoutingWaitsForFreshSnapshot() {
+        let initial = cacheSnapshot(chainId: 64_240)
+        let updated = cacheSnapshot(chainId: 64_241)
+        for nextResult in [CustomNetworkSnapshotLoadResult.loaded(updated), .corrupt(recovered: .empty), .unavailable] {
+            let reads = Mutex(0)
+            let entered = expectation(description: "Refresh loader entered")
+            let refreshed = expectation(description: "Refresh completed")
+            let displayed = expectation(description: "Cached display read completed")
+            let routingEntered = expectation(description: "Routing read started")
+            let routed = expectation(description: "Routing read completed")
+            let release = DispatchGroup()
+            release.enter()
+            let released = Mutex(false)
+            let open: @Sendable () -> Void = {
+                let shouldRelease = released.withLock { value in
+                    guard !value else { return false }
+                    value = true
+                    return true
+                }
+                if shouldRelease { release.leave() }
+            }
+            defer { open() }
+            let cache = CustomNetworkCache(loader: {
+                let read = reads.withLock { $0 += 1; return $0 }
+                if read == 1 { return .loaded(initial) }
+                if read == 2 {
+                    entered.fulfill()
+                    release.wait()
+                }
+                return nextResult
+            })
+            XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
+            let refreshResult = Mutex<CustomNetworkSnapshotLoadResult?>(nil)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = cache.refreshSnapshot()
+                refreshResult.withLock { $0 = result }
+                refreshed.fulfill()
+            }
+            wait(for: [entered], timeout: 2)
+            let routingResult = Mutex<CustomNetworkSnapshot?>(nil)
+            let routedBeforeRelease = Mutex(false)
+            DispatchQueue.global(qos: .userInitiated).async {
+                routingEntered.fulfill()
+                let result = cache.routingSnapshot()
+                routedBeforeRelease.withLock { $0 = !released.withLock { $0 } }
+                routingResult.withLock { $0 = result }
+                routed.fulfill()
+            }
+            let displayResult = Mutex<CustomNetworkSnapshot?>(nil)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = cache.snapshot()
+                displayResult.withLock { $0 = result }
+                displayed.fulfill()
+            }
+            wait(for: [routingEntered, displayed], timeout: 2)
+            XCTAssertEqual(displayResult.withLock { $0?.orderedEntries.map(\.chainId) }, [64_240])
+            XCTAssertEqual(reads.withLock { $0 }, 2)
+            open()
+            wait(for: [refreshed, routed], timeout: 2)
+            XCTAssertFalse(routedBeforeRelease.withLock { $0 })
+            switch (nextResult, refreshResult.withLock { $0 }) {
+            case (.loaded, .loaded(let result)?):
+                XCTAssertEqual(result.orderedEntries.map(\.chainId), [64_241])
+                XCTAssertEqual(routingResult.withLock { $0?.orderedEntries.map(\.chainId) }, [64_241])
+                XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_241])
+                XCTAssertEqual(reads.withLock { $0 }, 2)
+            case (.corrupt, .corrupt(let result)?):
+                XCTAssertTrue(result.orderedEntries.isEmpty)
+                XCTAssertEqual(routingResult.withLock { $0?.orderedEntries.map(\.chainId) }, [])
+                XCTAssertTrue(cache.snapshot().orderedEntries.isEmpty)
+                XCTAssertEqual(reads.withLock { $0 }, 2)
+            case (.unavailable, .unavailable?):
+                XCTAssertNil(routingResult.withLock { $0 })
+                XCTAssertEqual(reads.withLock { $0 }, 3)
+                XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
+            default:
+                XCTFail("Routing must observe the completed refresh outcome")
+            }
+        }
+    }
+
+    func testContendedFreshSnapshotIsRetryableWithoutStartingAnotherLoad() {
+        for refresh in [false, true] {
+            let initial = cacheSnapshot(chainId: 64_240)
+            let updated = cacheSnapshot(chainId: 64_241)
+            let reads = Mutex(0)
+            let entered = expectation(description: "Cold load entered")
+            let loaded = expectation(description: "Cold load completed")
+            let contended = expectation(description: "Contended refresh returned before the load completed")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let cache = CustomNetworkCache(loader: {
+                if reads.withLock({ $0 += 1; return $0 }) == 1 {
+                    entered.fulfill()
+                    _ = release.wait(timeout: .now() + 10)
+                    return .loaded(initial)
+                }
+                return .loaded(updated)
+            })
+            let first = Mutex<CustomNetworkSnapshotLoadResult?>(nil)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = refresh ? cache.refreshSnapshot() : .loaded(cache.snapshot())
+                first.withLock { $0 = result }
+                loaded.fulfill()
+            }
+            wait(for: [entered], timeout: 2)
+            let second = Mutex<CustomNetworkSnapshotLoadResult?>(nil)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = cache.refreshSnapshot()
+                second.withLock { $0 = result }
+                contended.fulfill()
+            }
+            wait(for: [contended], timeout: 2)
+            guard case .unavailable? = second.withLock({ $0 }) else {
+                return XCTFail("A contended refresh must return a retryable result")
+            }
+            XCTAssertEqual(reads.withLock { $0 }, 1)
+            release.signal()
+            wait(for: [loaded], timeout: 2)
+            guard case .loaded(let available)? = first.withLock({ $0 }) else {
+                return XCTFail("Contention must not discard the active load")
+            }
+            XCTAssertEqual(available.orderedEntries.map(\.chainId), [64_240])
+            XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
+            XCTAssertEqual(reads.withLock { $0 }, 1)
+            guard case .loaded(let latest) = cache.refreshSnapshot() else {
+                return XCTFail("A refresh must succeed after the active load finishes")
+            }
+            XCTAssertEqual(latest.orderedEntries.map(\.chainId), [64_241])
+            XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_241])
+            XCTAssertEqual(reads.withLock { $0 }, 2)
+        }
+    }
+
+    func testConcurrentInvalidatedSnapshotsShareOneDisplayReload() {
+        let initial = cacheSnapshot(chainId: 64_240)
+        let updated = cacheSnapshot(chainId: 64_241)
+        let reads = Mutex(0)
+        let readerCount = 16
+        let entered = expectation(description: "Display reload entered")
+        let started = expectation(description: "Concurrent display readers started")
+        started.expectedFulfillmentCount = readerCount
+        let finished = expectation(description: "Concurrent display readers completed")
+        finished.expectedFulfillmentCount = readerCount
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let cache = CustomNetworkCache(loader: {
+            let read = reads.withLock { $0 += 1; return $0 }
+            if read == 1 { return .loaded(initial) }
+            if read == 2 {
+                entered.fulfill()
+                _ = release.wait(timeout: .now() + 10)
+            }
+            return .loaded(updated)
+        })
+        XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
+        cache.invalidate()
+        let observed = Mutex([[Int]]())
+        for _ in 0..<readerCount {
+            DispatchQueue.global(qos: .userInitiated).async {
+                started.fulfill()
+                let result = cache.snapshot()
+                observed.withLock { $0.append(result.orderedEntries.map(\.chainId)) }
+                finished.fulfill()
+            }
+        }
+        wait(for: [started, entered], timeout: 2)
+        XCTAssertEqual(reads.withLock { $0 }, 2)
+        release.signal()
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(observed.withLock { $0 }, Array(repeating: [64_241], count: readerCount))
+        XCTAssertEqual(reads.withLock { $0 }, 2)
+    }
+
+    func testInvalidationDuringLoadPreventsPublishingItsSnapshot() {
+        for refresh in [false, true] {
+            let initial = cacheSnapshot(chainId: 64_240)
+            let stale = cacheSnapshot(chainId: 64_241)
+            let current = cacheSnapshot(chainId: 64_242)
+            let reads = Mutex(0)
+            let entered = expectation(description: "Load entered")
+            let invalidated = expectation(description: "Cache invalidated during load")
+            let finished = expectation(description: "Invalidated load finished")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let cache = CustomNetworkCache(loader: {
+                switch reads.withLock({ $0 += 1; return $0 }) {
+                case 1:
+                    return .loaded(initial)
+                case 2:
+                    entered.fulfill()
+                    _ = release.wait(timeout: .now() + 10)
+                    return .loaded(stale)
+                default:
+                    return .loaded(current)
+                }
+            })
+            XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
+            if !refresh { cache.invalidate() }
+            let outcome = Mutex<CustomNetworkSnapshotLoadResult?>(nil)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = refresh ? cache.refreshSnapshot() : .loaded(cache.snapshot())
+                outcome.withLock { $0 = result }
+                finished.fulfill()
+            }
+            wait(for: [entered], timeout: 2)
+            DispatchQueue.global(qos: .userInitiated).async {
+                cache.invalidate()
+                invalidated.fulfill()
+            }
+            wait(for: [invalidated], timeout: 2)
+            release.signal()
+            wait(for: [finished], timeout: 2)
+            if refresh {
+                guard case .unavailable? = outcome.withLock({ $0 }) else {
+                    return XCTFail("An invalidated fresh load must not authorize a request")
+                }
+                XCTAssertEqual(reads.withLock { $0 }, 2)
+            } else {
+                guard case .loaded(let result)? = outcome.withLock({ $0 }) else {
+                    return XCTFail("Expected the current snapshot after retrying the invalidated load")
+                }
+                XCTAssertEqual(result.orderedEntries.map(\.chainId), [64_242])
+                XCTAssertEqual(reads.withLock { $0 }, 3)
+            }
+            XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_242])
+            XCTAssertEqual(reads.withLock { $0 }, 3)
+        }
+    }
+
+    func testSnapshotFailsClosedWhenItsRetryIsAlsoInvalidated() {
+        let initial = cacheSnapshot(chainId: 64_240)
+        let superseded = cacheSnapshot(chainId: 64_241)
+        let current = cacheSnapshot(chainId: 64_242)
+        let reads = Mutex(0)
+        let entered = [
+            expectation(description: "Reload entered"),
+            expectation(description: "Retry entered"),
+        ]
+        let finished = expectation(description: "Snapshot stopped retrying")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let cache = CustomNetworkCache(loader: {
+            let read = reads.withLock { $0 += 1; return $0 }
+            if read == 1 { return .loaded(initial) }
+            if read <= 3 {
+                entered[read - 2].fulfill()
+                _ = release.wait(timeout: .now() + 10)
+                return .loaded(superseded)
+            }
+            return .loaded(current)
+        })
+        XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
+        cache.invalidate()
+        let outcome = Mutex<CustomNetworkSnapshot?>(nil)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = cache.snapshot()
+            outcome.withLock { $0 = result }
+            finished.fulfill()
+        }
+        for loadEntered in entered {
+            wait(for: [loadEntered], timeout: 2)
+            cache.invalidate()
+            release.signal()
+        }
+        wait(for: [finished], timeout: 2)
+
+        XCTAssertEqual(outcome.withLock { $0?.orderedEntries.isEmpty }, true)
+        XCTAssertEqual(reads.withLock { $0 }, 3)
+        XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_242])
+        XCTAssertEqual(reads.withLock { $0 }, 4)
+    }
+
+    private func cacheSnapshot(chainId: Int) -> CustomNetworkSnapshot {
+        CustomNetworkSnapshot(records: [customNetwork(chainId: chainId, rpcURLs: ["https://rpc.example"])])
     }
 
     func testLastValidDuplicateWins() throws {
@@ -358,7 +878,7 @@ final class CustomNetworkStorageTests: XCTestCase {
             cache.snapshot().entriesByChainId[64_240]?.rpcURL.absoluteString,
             "https://second.example"
         )
-        guard case .loaded(let snapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(
+        guard case .corrupt(let snapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(
             from: defaults
         ) else {
             return XCTFail("Expected the duplicate archive to remain readable")
@@ -868,6 +1388,29 @@ final class CustomNetworkStorageTests: XCTestCase {
         let defaults = UserDefaultsPreferenceStorage(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
         return (defaults, suiteName)
+    }
+
+    private func assertRecoveryBackup(
+        in defaults: UserDefaultsPreferenceStorage,
+        recovery: CustomNetworkRecovery,
+        archive: Any,
+        overrides: [String: Any] = [:],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let data = try XCTUnwrap(defaults.data(forKey: recovery.backupKey), file: file, line: line)
+        let snapshot = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any], file: file, line: line)
+        XCTAssertTrue(NSDictionary(dictionary: snapshot).isEqual(to: ["archive": archive, "nodeOverrides": overrides]), file: file, line: line)
+    }
+
+    private func archiveWithMalformedNetwork(includingValidNetwork: Bool) throws -> Data {
+        var records: [Any] = [["chainId": "0xfaf1", "chainName": "Incomplete"]]
+        if includingValidNetwork {
+            records.insert(try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+                customNetwork(chainId: 64_240, rpcURLs: ["https://rpc.example"])
+            )), at: 0)
+        }
+        return try JSONSerialization.data(withJSONObject: records, options: [.prettyPrinted, .sortedKeys])
     }
 
     private func loadedSnapshot(

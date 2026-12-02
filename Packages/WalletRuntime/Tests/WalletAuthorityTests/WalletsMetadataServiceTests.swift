@@ -281,6 +281,7 @@ final class MetadataPreferenceStorage: SharedPreferenceStorage, @unchecked Senda
         return value
     }
     func string(forKey key: String) -> String? { object(forKey: key) as? String }
+    func dictionaryRepresentation() -> [String: Any] { withState { $0.values } }
     func bool(forKey key: String) -> Bool { object(forKey: key) as? Bool ?? false }
     func integer(forKey key: String) -> Int { object(forKey: key) as? Int ?? 0 }
     func set(_ value: Any?, forKey key: String) { withState { $0.values[key] = value } }

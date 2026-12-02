@@ -1217,6 +1217,9 @@ public final class PopupApprovalAuthority {
                 guard reason == .authenticationCancelled else { return false }
                 discardSession(handle: session.handle)
                 return true
+            case .repairRequired, .catalogOwnedButUnavailable:
+                discardSession(handle: session.handle)
+                return true
             case .unavailable:
                 return false
             }

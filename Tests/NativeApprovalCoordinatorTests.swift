@@ -1449,9 +1449,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             wait: { _ in try? await TestDeferred<Void>().value() },
             prepare: { binding, _ in
                 preparations += 1
-                if preparations == 1 { return .unavailable }
+                if preparations == 1 { return .needsCatalog { _ in .needsCatalog { _ in .unavailable } } }
                 return self.approvalPreparation(binding)
-            }
+            },
+            reloadWallets: { true },
+            currentReviewCatalog: { reviewCatalogForTesting(action: self.accountSelectionAction()) }
         ))
         fixture.store.rejectHandler = { _, _, _ in .persisted }
         let credentials = authenticationCredentials(accessClock: { accessClock.instant })

@@ -320,7 +320,7 @@ public final class PopupApprovalStatePresenter {
         case .idle, .preparing, .editing, .reserved, .preflighting:
             canBackOffRefresh = false
         }
-        return PopupTransactionReview(
+        var review = PopupTransactionReview(
             account: accountModel(walletId: action.walletId, account: action.account),
             networkName: ApprovalTextSanitizer.inline(chain.name),
             destination: transaction.to,
@@ -337,6 +337,8 @@ public final class PopupApprovalStatePresenter {
             editor: editorModel(transaction: transaction, suggestedFee: snapshot.latestWalletSuggestedFee),
             notice: snapshot.notice.map(environment.transactionNotice)
         )
+        review.rawTransactionData = transaction.data
+        return review
     }
 
     private func editorModel(

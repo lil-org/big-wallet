@@ -35,6 +35,34 @@ extension LockedTestValue where Value == Int {
 }
 
 extension ExtensionRequestFileStore {
+    func completeWithoutNetworkContentionForTesting(
+        permit: ExtensionBridge.ApprovedExecutionPermit,
+        result: ApprovedCompletion,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> ExtensionBridge.StoreMutationResult {
+        switch attemptCompletion(permit: permit, result: result) {
+        case .finished(let completed): return completed
+        case .networkBusy:
+            XCTFail("This fixture requires asynchronous completion through ExtensionBridge", file: file, line: line)
+            permit.releaseLease()
+            return .retryablePersistenceFailure
+        }
+    }
+
+    func enqueueWithoutNetworkLookupForTesting(
+        ingress: ExtensionBridge.Ingress,
+        profileIdentifier: UUID?,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> ExtensionBridge.EnqueueResult {
+        guard case .completed(let result) = beginAdmission(ingress: ingress, profileIdentifier: profileIdentifier) else {
+            XCTFail("This fixture requires asynchronous admission through ExtensionBridge", file: file, line: line)
+            return .unavailable
+        }
+        return result
+    }
+
     func withRevokedWalletAuthority<Result>(
         matching removal: WalletAuthorityRemoval,
         sourceMutation: () throws -> Result
@@ -428,7 +456,7 @@ final class ApprovedExecutionTestFixture {
             throw CocoaError(.coderInvalidValue)
         }
         identifiers.next = handle?.token.value
-        guard case .accepted(let admitted, _, _, _, _) = store.enqueue(
+        guard case .accepted(let admitted, _, _, _, _) = store.enqueueWithoutNetworkLookupForTesting(
             ingress: ingress, profileIdentifier: profileIdentifier
         ), case .found(let snapshot) = store.load(handle: admitted) else {
             throw CocoaError(.fileWriteUnknown)
@@ -485,7 +513,7 @@ final class ApprovedExecutionTestFixture {
         )
         XCTAssertTrue(permit.consumeExecution())
         let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
-        guard store.complete(permit: permit, result: completion) == .persisted else {
+        guard store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion) == .persisted else {
             throw CocoaError(.fileWriteUnknown)
         }
         _ = store.acknowledgeResponse(handle: snapshot.handle, configurationKey: configurationKey, access: .worker)
@@ -532,7 +560,7 @@ extension XCTestCase {
         ]
         let request = try XCTUnwrap(SafariRequest(json: raw))
         guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(request: request, rawObject: raw, responseOwner: testDocumentResponseOwner),
-            case .accepted(let admitted, _, _, _, _) = store.enqueue(
+            case .accepted(let admitted, _, _, _, _) = store.enqueueWithoutNetworkLookupForTesting(
                 ingress: ingress, profileIdentifier: handle.profileIdentifier
             ), admitted == handle,
             case .claimed(let claim) = store.claim(handle: admitted)

@@ -299,13 +299,17 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertEqual(error.code, 4100)
         XCTAssertEqual(events, ["catalog", "network"])
 
-        for lookup in [ApprovalNetworkResolution.unavailable, .missing] {
+        for lookup in [ApprovalNetworkResolution.unavailable, .repairRequired, .missing, .catalogOwnedButUnavailable] {
             let resolved = await resolveApprovalForTesting(consent, refreshWalletCatalog: {
                 processorCatalog(accounts: [action.account])
             }, networkResolver: { _ in lookup })
             switch (lookup, resolved) {
             case (.unavailable, .reviewRequired): break
-            case (.missing, .immediate(.failure(let error))):
+            case (.repairRequired, .immediate(.failure(let error))):
+                XCTAssertEqual(error.message, .localized(.customNetworkRepairRequired))
+                XCTAssertEqual(error.code, ProviderResponseError.internalErrorCode)
+            case (.missing, .immediate(.failure(let error))),
+                 (.catalogOwnedButUnavailable, .immediate(.failure(let error))):
                 XCTAssertEqual(error.code, ProviderResponseError.internalErrorCode)
             default: XCTFail("Missing routes and unavailable storage need distinct outcomes")
             }
@@ -384,7 +388,7 @@ final class DappRequestProcessorTests: XCTestCase {
             catalog: nil
         ) else { return XCTFail("Expected wallet-independent chain addition") }
         let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAddEthereumChain(approvedAt: fixture.now))
-        for networkState in [ApprovalNetworkResolution.missing, .unavailable] {
+        for networkState in [ApprovalNetworkResolution.missing, .repairRequired, .unavailable, .catalogOwnedButUnavailable] {
             let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: {
                 XCTFail("Chain addition must not read or authenticate wallets")
                 return nil
@@ -392,10 +396,98 @@ final class DappRequestProcessorTests: XCTestCase {
             switch (networkState, result) {
             case (.missing, .approved(let resolved)):
                 guard case .addEthereumChain = resolved.kind else { return XCTFail("Expected chain addition") }
+            case (.repairRequired, .immediate(.failure(let error))):
+                XCTAssertEqual(error.message, .localized(.customNetworkRepairRequired))
+                XCTAssertEqual(error.code, ProviderResponseError.internalErrorCode)
             case (.unavailable, .reviewRequired): break
+            case (.catalogOwnedButUnavailable, .immediate(.failure(let error))):
+                XCTAssertEqual(error, .internalError)
             default: XCTFail("Expected approval or fresh review according to network availability")
             }
         }
+    }
+
+    func testChainAdditionReadLockContentionRequiresReviewBeforeAuthorization() async throws {
+        let fixture = try ApprovedExecutionTestFixture()
+        let network = approvedEthereumNetwork()
+        let definition = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(network)) as? [String: Any])
+        let snapshot = try fixture.enqueue(id: 49, name: "addEthereumChain", provider: .ethereum,
+            body: ["address": "", "chainId": "0x1", "object": definition])
+        let suite = "org.lil.wallet.tests.chain-addition-read-lock.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lockURL = root.appendingPathComponent("custom-networks.lock")
+        let holder = AuthorityFileLock(fileURL: lockURL)
+        let reader = AuthorityFileLock(fileURL: lockURL)
+        let cache = CustomNetworkCache(loader: {
+            SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults, crossProcessLock: reader)
+        })
+        let resolver = NetworkResolver(catalog: nil, catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() })
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: resolver.approvalResolution)
+        guard case .approval(let intent) = await processor.prepare(try XCTUnwrap(snapshot.requestBinding), catalog: nil) else {
+            return XCTFail("Expected a new chain review before contention")
+        }
+        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAddEthereumChain(approvedAt: fixture.now))
+        XCTAssertTrue(try holder.tryAcquire())
+        defer { holder.release() }
+        let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: {
+            XCTFail("Chain addition must not read wallets")
+            return nil
+        }, networkResolver: resolver.approvalResolution)
+        guard case .reviewRequired = result else {
+            return XCTFail("A locked network read must not authorize insertion")
+        }
+        XCTAssertNil(defaults.object(forKey: SharedDefaults.customEthereumNetworksKey))
+        holder.release()
+        XCTAssertEqual(resolver.approvalResolution(chainId: 64_240), .missing)
+        XCTAssertNil(defaults.object(forKey: SharedDefaults.customEthereumNetworksKey))
+    }
+
+    func testApprovalResolverKeepsUnavailableCustomDefinitionsRetryable() async throws {
+        let fixture = try ApprovedExecutionTestFixture()
+        let network = approvedEthereumNetwork()
+        let resolvedNetwork = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
+        let definition = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(network)) as? [String: Any])
+        let snapshot = try fixture.enqueue(
+            id: 48, name: "addEthereumChain", provider: .ethereum,
+            body: ["address": "", "chainId": "0x1", "object": definition]
+        )
+        guard case .approval(let intent) = await requestProcessorForTesting(ethereumNetworkResolver: { _ in .missing }).prepare(
+            try XCTUnwrap(snapshot.requestBinding), catalog: nil
+        ) else { return XCTFail("Expected chain addition review") }
+        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAddEthereumChain(approvedAt: fixture.now))
+        for definitionState in [CustomNetworkInsertionResult.unavailable, .busy, .matching, .conflict, .repairRequired] {
+            let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: {
+                XCTFail("Chain addition must not read wallets")
+                return nil
+            }, networkResolver: { _ in .resolved(resolvedNetwork) }, customDefinitionResult: { _ in definitionState })
+            switch (definitionState, result) {
+            case (.unavailable, .reviewRequired), (.busy, .reviewRequired):
+                XCTAssertTrue(consent.authorizationIsAvailable)
+            case (.matching, .immediate(.ethereumChain(let chainID))):
+                XCTAssertEqual(chainID, network.chainId)
+            case (.conflict, .immediate(.failure(let error))):
+                XCTAssertEqual(error.message, .localized(.somethingWentWrong))
+            case (.repairRequired, .immediate(.failure(let error))):
+                XCTAssertEqual(error.message, .localized(.customNetworkRepairRequired))
+            default:
+                XCTFail("Definition availability must remain distinct from a terminal conflict")
+            }
+        }
+        let catalogNetwork = try XCTUnwrap(resolvedEthereumNetworkResolution(source: .alchemy).resolvedNetwork)
+        let bundled = await resolveApprovalForTesting(consent, refreshWalletCatalog: { nil },
+            networkResolver: { _ in .resolved(catalogNetwork) }, customDefinitionResult: { _ in
+                XCTFail("Bundled chains must not read custom definitions")
+                return .unavailable
+            })
+        guard case .immediate(.ethereumChain(let chainID)) = bundled else {
+            return XCTFail("Expected the existing bundled chain")
+        }
+        XCTAssertEqual(chainID, network.chainId)
     }
 
     func testTransactionConsentUsesAcceptedExecutionFields() throws {
@@ -627,7 +719,7 @@ final class DappRequestProcessorTests: XCTestCase {
             ]
             let unowned = try XCTUnwrap(SafariRequest(json: raw))
             guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(request: unowned, rawObject: raw, responseOwner: testDocumentResponseOwner),
-                  case .unauthorized = disconnected.store.enqueue(ingress: ingress, profileIdentifier: nil) else {
+                  case .unauthorized = disconnected.store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil) else {
                 return XCTFail("An address match must not substitute for a native grant")
             }
         }
@@ -2220,6 +2312,25 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertNil(notSubmitted.json(messages: .testingEnglish)["result"])
     }
 
+    func testSolanaBroadcastPreservesAuthorizationRejectionWithoutAnUncertainSignature() throws {
+        let request = try solanaRequest(method: "signAndSendTransaction", publicKey: "public-key")
+        let signature = "expected-signature"
+        let recovery = SolanaDappRequestProcessor.transactionSubmissionUnknownResponse(to: request, signature: signature)
+        for code in [401, -32_600] {
+            let response = SolanaDappRequestProcessor.transactionBroadcastResponse(
+                to: request,
+                expectedSignature: signature,
+                recoveryResponse: recovery,
+                result: .rejected(.solana(.authorizationRejected(message: "unauthorized", code: code)))
+            ).json(messages: .testingEnglish)
+            let error = try XCTUnwrap(response["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? Int, code)
+            XCTAssertEqual(error["message"] as? String, "unauthorized")
+            XCTAssertNil(error["data"])
+            XCTAssertNil(response["result"])
+        }
+    }
+
     func testSolanaBroadcastKeepsCheckpointForAlreadyProcessedRPCError() throws {
         let request = try solanaRequest(
             method: "signAndSendTransaction",
@@ -2421,7 +2532,7 @@ final class DappRequestProcessorTests: XCTestCase {
     }
 
     func testSwitchAccountTreatsAccountlessEthereumAsDisconnectedButKeepsNetwork() async throws {
-        let binding = try switchAccountBinding(chainID: "0xa")
+        let binding = try await switchAccountBinding(chainID: "0xa")
         guard case .approval(let actionIntent) = await requestProcessorForTesting().prepare(binding, catalog: processorCatalog(accounts: [])),
               case .switchAccount(let action) = actionIntent.action else {
             return XCTFail("Expected switch-account action")
@@ -2529,7 +2640,8 @@ final class DappRequestProcessorTests: XCTestCase {
         let fixture = try ApprovedExecutionTestFixture()
         let chainSwitch = try fixture.enqueue(id: 1, name: "switchEthereumChain", provider: .ethereum,
             body: ["address": "", "chainId": "0x1", "object": ["chainId": "0xa"]])
-        XCTAssertEqual(fixture.store.completeImmediate(handle: chainSwitch.handle, resolution: .ethereumChain("0xa")), .persisted)
+        let completion = await ExtensionBridge(store: fixture.store).completeImmediate(handle: chainSwitch.handle, resolution: .ethereumChain("0xa"))
+        XCTAssertEqual(completion, .persisted)
         let connection = try fixture.enqueue(id: 2, name: "requestAccounts", provider: .ethereum,
             body: ["address": "", "chainId": "0x1", "object": [:]])
         let binding = try XCTUnwrap(connection.requestBinding)
@@ -2700,6 +2812,95 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertEqual(catalogReads, 1)
     }
 
+    func testCustomNetworkRepairStatusStopsAdditionBeforeApprovalAndKeepsSavedRoutes() async throws {
+        let suiteName = "org.lil.wallet.tests.network-approval.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let savedNetwork = approvedEthereumNetwork()
+        defaults.set(try JSONEncoder().encode([savedNetwork]), forKey: SharedDefaults.customEthereumNetworksKey)
+        let cache = CustomNetworkCache(loader: { SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults) })
+        let resolver = NetworkResolver(
+            catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() }
+        )
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: { resolver.approvalResolution(chainId: $0) })
+        let request = try addEthereumChainRequest(chainId: "0xfaf2").request
+        let binding = try requestBindingForTesting(request)
+        let missingSwitch = try ethereumRequest(method: "switchEthereumChain", address: "", parameters: ["chainId": "0xfaf2"])
+        let switchBinding = try requestBindingForTesting(missingSwitch)
+        guard case .immediate(.failure(let missingError)) = await processor.prepare(switchBinding, catalog: nil) else {
+            return XCTFail("A missing network in healthy storage must return an unknown-chain error")
+        }
+        XCTAssertEqual(missingError.code, 4902)
+        guard case .approval(let healthyIntent) = await processor.prepare(binding, catalog: nil),
+              case .addEthereumChain = healthyIntent.action else {
+            return XCTFail("A missing network in healthy storage must remain addable")
+        }
+        let consent = try XCTUnwrap(ApprovalReview(intent: healthyIntent).acceptAddEthereumChain(approvedAt: Date()))
+        let savedObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(savedNetwork))
+        let mixedArchive = try JSONSerialization.data(withJSONObject: [
+            savedObject, ["chainId": "0xfaf1", "chainName": "Incomplete"],
+        ])
+        defaults.set(mixedArchive, forKey: SharedDefaults.customEthereumNetworksKey)
+
+        guard case .immediate(.failure(let error)) = await processor.prepare(binding, catalog: nil) else {
+            return XCTFail("A new chain must report repair guidance before asking for approval")
+        }
+        XCTAssertEqual(error.message, .localized(.customNetworkRepairRequired))
+        XCTAssertEqual(error.code, ProviderResponseError.internalErrorCode)
+        guard case .immediate(.failure(let switchError)) = await processor.prepare(switchBinding, catalog: nil) else {
+            return XCTFail("Switching to a missing network must report repair guidance instead of retrying")
+        }
+        XCTAssertEqual(switchError, error)
+        let response = try XCTUnwrap(ImmediateResolution.failure(error).response(for: request))
+        let wireError = try XCTUnwrap(response.json(messages: .testingEnglish)["error"] as? [String: Any])
+        XCTAssertEqual(wireError["message"] as? String, AuthorityMessages.testingEnglish[.customNetworkRepairRequired])
+        XCTAssertNil(response.json(messages: .testingEnglish)["result"])
+        XCTAssertEqual(cache.snapshot().orderedEntries.map(\.chainId), [64_240])
+        guard case .resolved(let savedRoute) = resolver.approvalResolution(chainId: 64_240) else {
+            return XCTFail("A valid saved network must remain usable")
+        }
+        XCTAssertEqual(savedRoute.rpcURL, savedNetwork.defaultRpcURL)
+        let switchRequest = try ethereumRequest(method: "switchEthereumChain", address: "", parameters: ["chainId": "0xfaf0"])
+        guard case .immediate(.ethereumChain("0xfaf0")) = await processor.prepare(
+            try requestBindingForTesting(switchRequest), catalog: nil
+        ) else { return XCTFail("Switching to a salvaged network must remain available") }
+        let existingAddition = try ethereumRequest(
+            method: "addEthereumChain", address: "", parameters: try XCTUnwrap(savedObject as? [String: Any])
+        )
+        let matchingProcessor = requestProcessorForTesting(
+            ethereumNetworkResolver: { resolver.approvalResolution(chainId: $0) },
+            customDefinitionResult: { definition in
+                XCTAssertEqual(definition.chainId, savedNetwork.chainId)
+                return .matching
+            }
+        )
+        guard case .immediate(.ethereumChain("0xfaf0")) = await matchingProcessor.prepare(
+            try requestBindingForTesting(existingAddition), catalog: nil
+        ) else { return XCTFail("An already saved matching network must not require repair or another approval") }
+
+        let revalidated = await resolveApprovalForTesting(consent, refreshWalletCatalog: {
+            XCTFail("Chain addition must not read or authenticate wallets")
+            return nil
+        }, networkResolver: { resolver.approvalResolution(chainId: $0) })
+        guard case .immediate(.failure(let changedError)) = revalidated else {
+            return XCTFail("Corruption after review must stop execution with repair guidance")
+        }
+        XCTAssertEqual(changedError, error)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), mixedArchive)
+
+        defaults.set(Data("{".utf8), forKey: SharedDefaults.customEthereumNetworksKey)
+        guard case .immediate(.failure(let unreadableError)) = await processor.prepare(binding, catalog: nil) else {
+            return XCTFail("Unreadable archives must also provide repair guidance before approval")
+        }
+        XCTAssertEqual(unreadableError, error)
+        guard case .immediate(.failure(let unreadableSwitchError)) = await processor.prepare(switchBinding, catalog: nil) else {
+            return XCTFail("Unreadable archives must also provide repair guidance when switching")
+        }
+        XCTAssertEqual(unreadableSwitchError, error)
+        XCTAssertTrue(cache.snapshot().orderedEntries.isEmpty)
+    }
+
     func testEthereumPreparationPreservesUnavailableNetworkStatus() async throws {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
@@ -2717,6 +2918,23 @@ final class DappRequestProcessorTests: XCTestCase {
             guard case .unavailable = await processor.prepare(binding, catalog: nil),
                   case .unavailable = await processor.prepare(binding, catalog: catalog) else {
                 return XCTFail("Unavailable networks must not produce terminal responses")
+            }
+        }
+        let repairRequired = requestProcessorForTesting(ethereumNetworkResolver: { _ in .repairRequired })
+        for request in requests {
+            guard case .immediate(.failure(let error)) = await repairRequired.prepare(
+                try requestBindingForTesting(request), catalog: nil
+            ) else { return XCTFail("Damaged network storage must return repair guidance without retrying") }
+            XCTAssertEqual(error.message, .localized(.customNetworkRepairRequired))
+            XCTAssertEqual(error.code, ProviderResponseError.internalErrorCode)
+        }
+        let brokenCatalog = requestProcessorForTesting(ethereumNetworkResolver: { _ in .catalogOwnedButUnavailable })
+        for request in requests {
+            for walletCatalog in [nil, catalog] {
+                guard case .immediate(.failure(let error)) = await brokenCatalog.prepare(
+                    try requestBindingForTesting(request), catalog: walletCatalog
+                ) else { return XCTFail("An unusable bundled route must fail without retrying or requesting approval") }
+                XCTAssertEqual(error, .internalError)
             }
         }
         let missing = requestProcessorForTesting(ethereumNetworkResolver: { _ in .missing })
@@ -2795,6 +3013,73 @@ final class DappRequestProcessorTests: XCTestCase {
             try encoder.encode(withWallets.chainToAdd),
             try encoder.encode(withoutWallets.chainToAdd)
         )
+    }
+
+    func testExistingCustomChainAdditionRejectsUnusableRPCURLsWithoutRetrying() async throws {
+        let custom = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
+        let bundled = try XCTUnwrap(resolvedEthereumNetworkResolution(source: .alchemy).resolvedNetwork)
+        for urls in [[], ["ws://rpc.example"], ["not a URL", "https://"]] {
+            var definition = approvedEthereumNetwork()
+            definition.rpcUrls = urls
+            let parameters = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(definition)) as? [String: Any])
+            let request = try ethereumRequest(method: "addEthereumChain", address: "", parameters: parameters)
+            let binding = try requestBindingForTesting(request)
+            let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(custom) },
+                customDefinitionResult: { _ in
+                    XCTFail("Invalid URLs must be rejected before reading custom definitions")
+                    return .unavailable
+                })
+            guard case .immediate(.failure(let error)) = await processor.prepare(binding, catalog: nil) else {
+                return XCTFail("Unusable RPC URLs must produce a terminal error")
+            }
+            XCTAssertEqual(error.message, .localized(.somethingWentWrong))
+            let bundledProcessor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(bundled) },
+                customDefinitionResult: { _ in
+                    XCTFail("Bundled chains must not read custom definitions")
+                    return .unavailable
+                })
+            guard case .immediate(.ethereumChain(let chainID)) = await bundledProcessor.prepare(binding, catalog: nil) else {
+                return XCTFail("Bundled chain handling must remain unchanged")
+            }
+            XCTAssertEqual(chainID, definition.chainId)
+        }
+    }
+
+    func testExistingCustomChainAdditionPreparationRetriesUnavailableDefinitions() async throws {
+        let network = approvedEthereumNetwork()
+        let request = try addEthereumChainRequest(chainId: network.chainId).request
+        let binding = try requestBindingForTesting(request)
+        let resolvedNetwork = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
+        var definitionState = CustomNetworkInsertionResult.unavailable
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(resolvedNetwork) },
+            customDefinitionResult: { _ in definitionState })
+        for transient in [CustomNetworkInsertionResult.unavailable, .busy] {
+            definitionState = transient
+            guard case .unavailable = await processor.prepare(binding, catalog: nil) else {
+                return XCTFail("Temporary definition failures must leave admission retryable")
+            }
+        }
+        definitionState = .matching
+        guard case .immediate(.ethereumChain(let chainID)) = await processor.prepare(binding, catalog: nil) else {
+            return XCTFail("A recovered definition must complete the same request")
+        }
+        XCTAssertEqual(chainID, network.chainId)
+        definitionState = .conflict
+        guard case .immediate(.failure(let error)) = await processor.prepare(binding, catalog: nil) else {
+            return XCTFail("A conflicting definition remains terminal")
+        }
+        XCTAssertEqual(error.message, .localized(.somethingWentWrong))
+
+        let catalogNetwork = try XCTUnwrap(resolvedEthereumNetworkResolution(source: .alchemy).resolvedNetwork)
+        let bundled = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(catalogNetwork) },
+            customDefinitionResult: { _ in
+                XCTFail("Bundled chains must not read custom definitions")
+                return .unavailable
+            })
+        guard case .immediate(.ethereumChain(let bundledChainID)) = await bundled.prepare(binding, catalog: nil) else {
+            return XCTFail("Expected the existing bundled chain")
+        }
+        XCTAssertEqual(bundledChainID, network.chainId)
     }
 
     func testResponseToExtensionPreservesEncodedRPCErrorData() throws {
@@ -3624,7 +3909,7 @@ final class DappRequestProcessorTests: XCTestCase {
             let account = processorAccount(privateKey: key, coin: coin)
             let first = SpecificWalletAccount(walletId: "first", account: account)
             let granted = SpecificWalletAccount(walletId: "second", account: account)
-            let binding = try switchAccountBinding(accounts: [WalletAccountDescriptor(walletID: granted.walletId, account: account)])
+            let binding = try await switchAccountBinding(accounts: [WalletAccountDescriptor(walletID: granted.walletId, account: account)])
             let catalog = WalletReviewCatalog(
                 identity: WalletCatalogIdentity(generation: nil, catalogData: Data()),
                 orderedAccounts: [first, granted]
@@ -3641,7 +3926,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         for coin in [WalletCoin.ethereum, .solana] {
             let account = processorAccount(privateKey: key, coin: coin)
-            let binding = try switchAccountBinding(accounts: [WalletAccountDescriptor(walletID: "removed", account: account)])
+            let binding = try await switchAccountBinding(accounts: [WalletAccountDescriptor(walletID: "removed", account: account)])
             guard case .approval(let actionIntent) = await requestProcessorForTesting().prepare(
                 binding, catalog: processorCatalog(accounts: [account])
             ),
@@ -3655,7 +3940,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
         guard case .approval(let actionIntent) = await requestProcessorForTesting().prepare(
-            try switchAccountBinding(), catalog: processorCatalog(accounts: [account])
+            try await switchAccountBinding(), catalog: processorCatalog(accounts: [account])
         ),
               case .switchAccount(let action) = actionIntent.action else { return XCTFail("Expected manual account selection") }
         XCTAssertEqual(action.selectedAccounts, [SpecificWalletAccount(walletId: "wallet", account: account)])
@@ -3665,7 +3950,7 @@ final class DappRequestProcessorTests: XCTestCase {
     private func switchAccountBinding(
         accounts: [WalletAccountDescriptor] = [],
         chainID: String = "0x1"
-    ) throws -> ExtensionBridge.RequestBinding {
+    ) async throws -> ExtensionBridge.RequestBinding {
         let fixture = try ApprovedExecutionTestFixture()
         let network = try XCTUnwrap(AuthorityTestNetworks.withChainIdHex(chainID))
         for account in accounts {
@@ -3676,9 +3961,10 @@ final class DappRequestProcessorTests: XCTestCase {
                 id: 2, name: "switchEthereumChain", provider: .ethereum,
                 body: ["address": "", "chainId": "0x1", "object": ["chainId": chainID]]
             )
-            XCTAssertEqual(fixture.store.completeImmediate(
+            let completion = await ExtensionBridge(store: fixture.store).completeImmediate(
                 handle: chainSwitch.handle, resolution: .ethereumChain(chainID)
-            ), .persisted)
+            )
+            XCTAssertEqual(completion, .persisted)
         }
         let snapshot = try fixture.enqueue(id: 1, name: "switchAccount", provider: .unknown, body: [:])
         return try XCTUnwrap(snapshot.requestBinding)

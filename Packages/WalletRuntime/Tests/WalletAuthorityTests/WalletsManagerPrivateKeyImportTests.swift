@@ -243,6 +243,7 @@ private final class ConditionalPreferenceStorage: SharedPreferenceStorage {
     }
 
     func object(forKey key: String) -> Any? { storage.object(forKey: key) }
+    func dictionaryRepresentation() -> [String: Any] { storage.dictionaryRepresentation() }
     func string(forKey key: String) -> String? { storage.string(forKey: key) }
     func bool(forKey key: String) -> Bool { storage.bool(forKey: key) }
     func integer(forKey key: String) -> Int { storage.integer(forKey: key) }
@@ -1814,7 +1815,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         ]
         let request = try XCTUnwrap(SafariRequest(json: raw))
         guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(request: request, rawObject: raw, responseOwner: testDocumentResponseOwner),
-              case .accepted(let handle, _, _, _, _) = store.enqueue(ingress: ingress, profileIdentifier: nil),
+              case .accepted(let handle, _, _, _, _) = store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil),
               case .found(let snapshot) = store.load(handle: handle) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -1844,7 +1845,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             throw CocoaError(.fileWriteUnknown)
         }
         return {
-            guard store.complete(permit: permit, result: completion) == .persisted else {
+            guard store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion) == .persisted else {
                 throw CocoaError(.fileWriteUnknown)
             }
         }

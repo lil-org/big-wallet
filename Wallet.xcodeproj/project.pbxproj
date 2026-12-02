@@ -3182,7 +3182,7 @@
 				"$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
 				"$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
 				"$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
-				"$(SRCROOT)/Safari Shared/Protocol/WireProtocol.generated.swift",
+				"$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
 				"$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
 			);
 			name = "Check Wire Protocol";
@@ -3204,7 +3204,7 @@
 				"$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
 				"$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
 				"$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
-				"$(SRCROOT)/Safari Shared/Protocol/WireProtocol.generated.swift",
+				"$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
 				"$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
 			);
 			name = "Check Wire Protocol";
@@ -3226,7 +3226,7 @@
 				"$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
 				"$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
 				"$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
-				"$(SRCROOT)/Safari Shared/Protocol/WireProtocol.generated.swift",
+				"$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
 				"$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
 			);
 			name = "Check Wire Protocol";
@@ -3248,7 +3248,7 @@
 				"$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
 				"$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
 				"$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
-				"$(SRCROOT)/Safari Shared/Protocol/WireProtocol.generated.swift",
+				"$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
 				"$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
 			);
 			name = "Check Wire Protocol";
@@ -3270,7 +3270,7 @@
 				"$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
 				"$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
 				"$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
-				"$(SRCROOT)/Safari Shared/Protocol/WireProtocol.generated.swift",
+				"$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
 				"$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
 			);
 			name = "Check Wire Protocol";
@@ -3292,7 +3292,7 @@
 				"$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
 				"$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
 				"$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
-				"$(SRCROOT)/Safari Shared/Protocol/WireProtocol.generated.swift",
+				"$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
 				"$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
 			);
 			name = "Check Wire Protocol";
@@ -3314,7 +3314,7 @@
 				"$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
 				"$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
 				"$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
-				"$(SRCROOT)/Safari Shared/Protocol/WireProtocol.generated.swift",
+				"$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
 				"$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
 			);
 			name = "Check Wire Protocol";

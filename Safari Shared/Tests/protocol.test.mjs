@@ -115,6 +115,22 @@ test("response polls exclude bare readiness without narrowing other native statu
     assert.equal(protocol.maximumJSONDepth("NativeResponsePollReply"), 64);
 });
 
+test("generated RPC read policy preserves exact names and matches the definition", async () => {
+    const definition = JSON.parse(await readFile(join(root, definitionPath), "utf8"));
+    const methods = protocol.constants.RPC_POLICY.knownReadMethods;
+    assert.deepEqual(normalize(methods), definition.constants.RPC_POLICY.knownReadMethods);
+    assert.equal(Object.isFrozen(methods), true);
+    for (const method of ["eth_call", "eth_getBalance", "eth_estimateUserOperationGas", "debug_traceTransaction"]) {
+        assert.equal(methods.includes(method), true);
+        assert.equal(methods.includes(method.toUpperCase()), false);
+        assert.equal(methods.includes(` ${method} `), false);
+    }
+    for (const method of ["eth_sendPrivateTransaction", "eth_sendBundle", "vendor_futureMethod", "eth_getVendorMutation"]) {
+        assert.equal(methods.includes(method), false);
+    }
+    assert.throws(() => methods.push("eth_sendPrivateTransaction"), TypeError);
+});
+
 test("generator is deterministic, detects stale output without writes, and validates definitions first", async () => {
     const directory = await mkdtemp(join(tmpdir(), "big-wallet-protocol-"));
     try {
@@ -148,6 +164,14 @@ test("generator is deterministic, detects stale output without writes, and valid
             value => { value.constants.WORKFLOW_POLICY.maximumRequests = -1; },
             value => { value.constants.RPC_POLICY.maximumRequestBytes = -1; },
             value => { delete value.constants.RPC_POLICY.maximumLifetimeMilliseconds; },
+            value => { delete value.constants.RPC_POLICY.knownReadMethods; },
+            value => { value.constants.RPC_POLICY.knownReadMethods = []; },
+            value => { value.constants.RPC_POLICY.knownReadMethods = "eth_call"; },
+            value => { value.constants.RPC_POLICY.knownReadMethods = [42]; },
+            value => { value.constants.RPC_POLICY.knownReadMethods = [""]; },
+            value => { value.constants.RPC_POLICY.knownReadMethods = ["eth_call", "eth_call"]; },
+            value => { value.constants.RPC_POLICY.knownReadMethods = [" eth_call "]; },
+            value => { value.constants.RPC_POLICY.knownReadMethods = ["eth_call\n"]; },
             value => { value.constants.RPC_POLICY.unexpected = 1; },
             value => { value.constants.unexpected = true; },
             value => { value.depthReservations.UnknownMessage = 1; },

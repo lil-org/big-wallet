@@ -101,13 +101,17 @@ final class FixtureStorage: Sendable {
     func preferences(domain: String) -> FixturePreferences { FixturePreferences(storage: self, domain: domain) }
 
     fileprivate func object(domain: String, key: String) -> Any? {
+        dictionary(domain: domain)[key]
+    }
+
+    fileprivate func dictionary(domain: String) -> [String: Any] {
         state.withLock { state in
             do {
                 let root = try Self.preferenceRoot(state.preferences)
-                return ((root["domains"] as? [String: Any])?[domain] as? [String: Any])?[key]
+                return (root["domains"] as? [String: Any])?[domain] as? [String: Any] ?? [:]
             } catch {
                 state.issue = "Cannot decode preference fixture"
-                return nil
+                return [:]
             }
         }
     }
@@ -279,6 +283,7 @@ final class FixturePreferences: SharedPreferenceStorage, Sendable {
 
     init(storage: FixtureStorage, domain: String) { self.storage = storage; self.domain = domain }
     func object(forKey key: String) -> Any? { storage.object(domain: domain, key: key) }
+    func dictionaryRepresentation() -> [String: Any] { storage.dictionary(domain: domain) }
     func string(forKey key: String) -> String? { object(forKey: key) as? String }
     func bool(forKey key: String) -> Bool { (object(forKey: key) as? NSNumber)?.boolValue ?? false }
     func integer(forKey key: String) -> Int { (object(forKey: key) as? NSNumber)?.intValue ?? 0 }

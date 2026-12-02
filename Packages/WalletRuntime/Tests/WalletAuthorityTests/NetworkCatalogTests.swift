@@ -892,6 +892,113 @@ final class NetworkCatalogTests: XCTestCase {
         XCTAssertEqual(loadCount.value, 2)
     }
 
+    func testInvalidatedReloadCannotRouteOrCompleteRemovedCustomChain() async throws {
+        let chainID = 64_240
+        let chainHex = String.hex(chainID, withPrefix: true)
+        let request = try XCTUnwrap(SafariRequest(json: [
+            "id": 1, "name": "switchEthereumChain", "provider": "ethereum",
+            "body": ["address": "", "chainId": "0x1", "object": ["chainId": chainHex]],
+            "host": "wallet.example", "configurationKey": "https://wallet.example",
+            "enqueueAttempt": String(repeating: "1", count: 32),
+            "admissionDeadline": 1_800_000_000_000, "workflowVersion": WireProtocol.workflowVersion,
+        ]))
+        for completion in [false, true] {
+            let snapshot = CustomNetworkSnapshot(records: [
+                RuntimeTestCatalog.customRecord(chainId: chainID, name: "Removed", rpcURL: "https://removed.example"),
+            ])
+            let reads = Mutex(0)
+            let entered = expectation(description: "Reload reads the reset archive")
+            let finished = expectation(description: "Network consumer finished")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let cache = CustomNetworkCache(loader: {
+                switch reads.withLock({ $0 += 1; return $0 }) {
+                case 1: return .loaded(snapshot)
+                case 2:
+                    entered.fulfill()
+                    _ = release.wait(timeout: .now() + 5)
+                    return .loaded(.empty)
+                default: return .loaded(.empty)
+                }
+            })
+            let resolver = NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { cache.snapshot() })
+            XCTAssertNotNil(resolver.rpcURL(chainId: chainID))
+            cache.invalidate()
+            let succeeded = Mutex<Bool?>(nil)
+            DispatchQueue.global().async {
+                let result = completion
+                    ? ImmediateResolution.ethereumChain(chainHex).response(for: request, networkResolver: resolver.resolution) != nil
+                    : resolver.rpcURL(chainId: chainID) != nil
+                succeeded.withLock { $0 = result }
+                finished.fulfill()
+            }
+            await fulfillment(of: [entered], timeout: 2)
+            cache.invalidate()
+            release.signal()
+            await fulfillment(of: [finished], timeout: 2)
+
+            XCTAssertEqual(succeeded.withLock { $0 }, false)
+            XCTAssertEqual(reads.withLock { $0 }, 3)
+            XCTAssertNil(resolver.rpcURL(chainId: chainID))
+            XCTAssertEqual(reads.withLock { $0 }, 3)
+        }
+    }
+
+    func testUnrelatedInvalidationPreservesCustomChainRoutingAndCompletion() async throws {
+        let chainID = 64_240
+        let chainHex = String.hex(chainID, withPrefix: true)
+        let request = try XCTUnwrap(SafariRequest(json: [
+            "id": 1, "name": "switchEthereumChain", "provider": "ethereum",
+            "body": ["address": "", "chainId": "0x1", "object": ["chainId": chainHex]],
+            "host": "wallet.example", "configurationKey": "https://wallet.example",
+            "enqueueAttempt": String(repeating: "1", count: 32),
+            "admissionDeadline": 1_800_000_000_000, "workflowVersion": WireProtocol.workflowVersion,
+        ]))
+        let unchanged = RuntimeTestCatalog.customRecord(chainId: chainID, name: "Unchanged", rpcURL: "https://unchanged.example")
+        let initial = CustomNetworkSnapshot(records: [unchanged])
+        let current = CustomNetworkSnapshot(records: [unchanged,
+            RuntimeTestCatalog.customRecord(chainId: 64_241, name: "Added", rpcURL: "https://added.example"),
+        ])
+        for completion in [false, true] {
+            let reads = Mutex(0)
+            let entered = expectation(description: "Reload reads before the unrelated change")
+            let finished = expectation(description: "Network consumer finished")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let cache = CustomNetworkCache(loader: {
+                switch reads.withLock({ $0 += 1; return $0 }) {
+                case 1: return .loaded(initial)
+                case 2:
+                    entered.fulfill()
+                    _ = release.wait(timeout: .now() + 5)
+                    return .loaded(initial)
+                default: return .loaded(current)
+                }
+            })
+            let resolver = NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { cache.snapshot() })
+            XCTAssertEqual(resolver.rpcURL(chainId: chainID)?.absoluteString, "https://unchanged.example")
+            cache.invalidate()
+            let succeeded = Mutex<Bool?>(nil)
+            DispatchQueue.global().async {
+                let result = completion
+                    ? ImmediateResolution.ethereumChain(chainHex).response(for: request, networkResolver: resolver.resolution) != nil
+                    : resolver.rpcURL(chainId: chainID)?.absoluteString == "https://unchanged.example"
+                succeeded.withLock { $0 = result }
+                finished.fulfill()
+            }
+            await fulfillment(of: [entered], timeout: 2)
+            cache.invalidate()
+            release.signal()
+            await fulfillment(of: [finished], timeout: 2)
+
+            XCTAssertEqual(succeeded.withLock { $0 }, true)
+            XCTAssertEqual(reads.withLock { $0 }, 3)
+            XCTAssertEqual(resolver.rpcURL(chainId: chainID)?.absoluteString, "https://unchanged.example")
+            XCTAssertEqual(resolver.rpcURL(chainId: 64_241)?.absoluteString, "https://added.example")
+            XCTAssertEqual(reads.withLock { $0 }, 3)
+        }
+    }
+
     func testApprovalNetworkResolutionUsesFreshStatusInsteadOfCachedCustomRoutes() throws {
         let snapshot = CustomNetworkSnapshot(records: [
             RuntimeTestCatalog.customRecord(chainId: 64_240, name: "Reviewed", rpcURL: "https://reviewed.example"),
@@ -904,10 +1011,26 @@ final class NetworkCatalogTests: XCTestCase {
             }
         )
         XCTAssertEqual(resolver.approvalResolution(chainId: 64_240, freshCustomSnapshot: { .unavailable }), .unavailable)
-        XCTAssertEqual(resolver.approvalResolution(chainId: 64_240, freshCustomSnapshot: { .corrupt }), .unavailable)
+        XCTAssertEqual(resolver.approvalResolution(chainId: 64_240, freshCustomSnapshot: { .corrupt(recovered: .empty) }), .repairRequired)
         XCTAssertEqual(resolver.approvalResolution(chainId: 64_240, freshCustomSnapshot: { .loaded(.empty) }), .missing)
         let expected = try XCTUnwrap(snapshot.entriesByChainId[64_240]?.resolvedNetwork)
         XCTAssertEqual(resolver.approvalResolution(chainId: 64_240, freshCustomSnapshot: { .loaded(snapshot) }), .resolved(expected))
+        XCTAssertEqual(resolver.approvalResolution(chainId: 64_240, freshCustomSnapshot: { .corrupt(recovered: snapshot) }), .resolved(expected))
+        XCTAssertEqual(resolver.approvalResolution(chainId: 64_241, freshCustomSnapshot: { .corrupt(recovered: snapshot) }), .repairRequired)
+    }
+
+    func testCatalogResolutionNeverConsultsCustomStorage() throws {
+        let catalog = try NetworkCatalog(records: [RuntimeTestCatalog.record(chainId: 1, alchemyNetwork: "eth-mainnet")])
+        let resolver = NetworkResolver(catalog: catalog, catalogOwnedChainIds: [1], decodedChainIds: [40], customSnapshot: {
+            XCTFail("Catalog resolution must not load custom storage")
+            return .empty
+        })
+        guard case .resolved(let network) = resolver.catalogResolution(chainId: 1) else {
+            return XCTFail("Expected the bundled route")
+        }
+        XCTAssertEqual(network.network.chainId, 1)
+        XCTAssertEqual(resolver.catalogResolution(chainId: 40), .catalogOwnedButUnavailable)
+        XCTAssertEqual(resolver.catalogResolution(chainId: 64_240), .unknown)
     }
 
     func testApprovalNetworkResolutionKeepsBundledRoutesIndependentOfCustomStorage() throws {
@@ -915,7 +1038,7 @@ final class NetworkCatalogTests: XCTestCase {
         let resolver = NetworkResolver(catalog: catalog, catalogOwnedChainIds: [1], customSnapshot: { .empty })
         let result = resolver.approvalResolution(chainId: 1, freshCustomSnapshot: {
             XCTFail("A bundled network must not depend on custom storage")
-            return .unavailable
+            return .corrupt(recovered: .empty)
         })
         guard case .resolved(let network) = result else { return XCTFail("Expected the bundled route") }
         XCTAssertEqual(network.network.chainId, 1)
@@ -923,7 +1046,37 @@ final class NetworkCatalogTests: XCTestCase {
         XCTAssertEqual(unavailable.approvalResolution(chainId: 1, freshCustomSnapshot: {
             XCTFail("Missing bundled configuration must not fall back to a custom route")
             return .loaded(.empty)
-        }), .unavailable)
+        }), .catalogOwnedButUnavailable)
+    }
+
+    func testUnavailableBundledApprovalRoutesArePermanentWithoutReadingCustomStorage() throws {
+        let catalog = try NetworkCatalog(records: [RuntimeTestCatalog.record(chainId: 1, alchemyNetwork: "eth-mainnet")])
+        let customReads = LockedTestValue(0)
+        let customSnapshot: @Sendable () -> CustomNetworkSnapshot = {
+            _ = customReads.increment()
+            return .empty
+        }
+        let freshCustomSnapshot: @Sendable () -> CustomNetworkSnapshotLoadResult = {
+            _ = customReads.increment()
+            return .unavailable
+        }
+        let cases: [(String, NetworkResolver, [Int])] = [
+            ("missing catalog", NetworkResolver(catalog: nil, catalogOwnedChainIds: [1], decodedChainIds: [40],
+                customSnapshot: customSnapshot, freshCustomSnapshot: freshCustomSnapshot), [1, 40]),
+            ("ownership mismatch", NetworkResolver(catalog: catalog, catalogOwnedChainIds: [1, 40],
+                customSnapshot: customSnapshot, freshCustomSnapshot: freshCustomSnapshot), [1, 40]),
+            ("missing endpoint", NetworkResolver(catalog: catalog, catalogOwnedChainIds: [1],
+                catalogURLBuilder: { _ in nil }, customSnapshot: customSnapshot,
+                freshCustomSnapshot: freshCustomSnapshot), [1]),
+        ]
+        for (name, resolver, chainIDs) in cases {
+            for chainID in chainIDs {
+                XCTAssertEqual(resolver.approvalResolution(chainId: chainID), .catalogOwnedButUnavailable, name)
+                XCTAssertEqual(resolver.approvalResolution(chainId: chainID,
+                    freshCustomSnapshot: freshCustomSnapshot), .catalogOwnedButUnavailable, name)
+            }
+        }
+        XCTAssertEqual(customReads.value, 0)
     }
 
     func testCustomNetworkCacheRetainsLastGoodSnapshotAfterReloadFailure() async throws {
@@ -935,7 +1088,9 @@ final class NetworkCatalogTests: XCTestCase {
             ),
         ])
         let shouldFail = Mutex(false)
+        let reads = Mutex(0)
         let cache = CustomNetworkCache(loader: {
+            reads.withLock { $0 += 1 }
             return shouldFail.withLock { $0 } ? .unavailable : .loaded(snapshot)
         })
 
@@ -949,6 +1104,7 @@ final class NetworkCatalogTests: XCTestCase {
             cache.snapshot().entriesByChainId[64_240]?.rpcURL.absoluteString,
             "https://custom-64240.example"
         )
+        XCTAssertEqual(reads.withLock { $0 }, 2)
     }
 
     func testCustomNetworkCacheRetriesUnavailableInitialLoad() async {
@@ -982,7 +1138,7 @@ final class NetworkCatalogTests: XCTestCase {
         let isCorrupt = Mutex(false)
         let cache = CustomNetworkCache(loader: {
             _ = loadCount.increment()
-            return isCorrupt.withLock { $0 } ? .corrupt : .loaded(snapshot)
+            return isCorrupt.withLock { $0 } ? .corrupt(recovered: .empty) : .loaded(snapshot)
         })
 
         XCTAssertNotNil(cache.snapshot().entriesByChainId[64_240])

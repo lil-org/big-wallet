@@ -11,10 +11,15 @@ struct ExtensionRequestProfile: Sendable {
     func request(for record: Record) -> SafariRequest? {
         guard let payload = record.state.request else { return nil }
         var request = payload.request(for: record)
-        if request.usesAccountSelectionContext {
+        if request.usesAccountSelectionContext || request.provider == .ethereum {
             let authority = Self.authoritySnapshot(state, configurationKey: record.configurationKey)
             if Self.authorityMatches(record.authority, current: authority.version, provider: request.provider) {
-                request.accountSelectionContext = .init(authority: authority)
+                if request.usesAccountSelectionContext {
+                    request.accountSelectionContext = .init(authority: authority)
+                }
+                if request.provider == .ethereum {
+                    request.authorizedEthereumChainId = authority.ethereumChainId
+                }
             }
         }
         return request

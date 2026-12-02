@@ -5,13 +5,15 @@ public enum CustomNetworkInsertionResult: Equatable, Hashable, Sendable {
     case inserted
     case matching
     case conflict
+    case repairRequired
+    case busy
     case unavailable
 
     public var succeeded: Bool {
         switch self {
         case .inserted, .matching:
             return true
-        case .conflict, .unavailable:
+        case .conflict, .repairRequired, .busy, .unavailable:
             return false
         }
     }
@@ -80,7 +82,7 @@ public enum CustomNetworkDefinition {
 public enum CustomNetworkSnapshotLoadResult: Sendable {
     case loaded(CustomNetworkSnapshot)
     case unavailable
-    case corrupt
+    case corrupt(recovered: CustomNetworkSnapshot)
 }
 
 

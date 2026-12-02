@@ -120,6 +120,369 @@ final class RuntimeCompositionTests: XCTestCase {
         XCTAssertEqual(snapshot.phase, .queued)
     }
 
+    func testSlowAdmissionPreferenceSynchronizationReleasesActorAndBridgeLock() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+        let storage = fixture.preferences
+        let savedNetwork = EthereumNetworkFromDapp(
+            chainId: "0x1", rpcUrls: ["https://saved.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Custom Coin", symbol: "CUSTOM"), chainName: "Custom"
+        )
+        storage.set(try JSONEncoder().encode([savedNetwork]), forKey: SharedDefaults.customEthereumNetworksKey)
+        let reads = Mutex(0)
+        let entered = expectation(description: "Fresh preference synchronization entered")
+        let release = DispatchGroup()
+        release.enter()
+        let released = Mutex(false)
+        let open: @Sendable () -> Void = {
+            let shouldRelease = released.withLock { value in
+                guard !value else { return false }
+                value = true
+                return true
+            }
+            if shouldRelease { release.leave() }
+        }
+        defer { open() }
+        let cache = CustomNetworkCache(loader: {
+            SharedDefaults.loadCustomNetworkSnapshotResult(from: storage, synchronizeDefaults: { _ in
+                let read = reads.withLock { $0 += 1; return $0 }
+                if read == 2 {
+                    entered.fulfill()
+                    release.wait()
+                }
+                return true
+            })
+        })
+        XCTAssertNotNil(cache.snapshot().entriesByChainId[1])
+        var dependencies = fixture.composition.dependencies
+        dependencies.customSnapshot = { cache.snapshot() }
+        dependencies.routingCustomSnapshot = { cache.routingSnapshot() }
+        dependencies.freshCustomSnapshot = { cache.refreshSnapshot() }
+        let composition = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: dependencies)
+        let runtime = NativeTransportRuntime(composition: composition, solanaEndpoints: AuthorityTestSolanaEndpoints())
+        let otherRuntime = NativeTransportRuntime(composition: fixture.composition, solanaEndpoints: AuthorityTestSolanaEndpoints())
+        let origin = "https://runtime.example"
+        let unrelatedOrigin = "https://unrelated.example"
+        guard case .snapshot(let authority) = await runtime.requests.configurationSnapshot(
+            configurationKey: origin, profileIdentifier: nil
+        ), case .snapshot(let unrelated) = await runtime.requests.configurationSnapshot(
+            configurationKey: unrelatedOrigin, profileIdentifier: nil
+        ) else { return XCTFail("Expected initial authority") }
+        let raw: [String: Any] = [
+            "id": 10, "name": "switchEthereumChain", "provider": "ethereum",
+            "body": ["address": "", "chainId": "0x1", "object": ["chainId": "0x1"]],
+            "host": "runtime.example", "configurationKey": origin,
+            "enqueueAttempt": "00000000000000000000000000000010",
+            "admissionDeadline": Int(Date().addingTimeInterval(150).timeIntervalSince1970 * 1_000),
+            "workflowVersion": ExtensionBridge.workflowVersion, "authority": authority.version.json,
+        ]
+        let request = try XCTUnwrap(SafariRequest(json: raw))
+        guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+            request: request, rawObject: raw, responseOwner: testDocumentResponseOwner
+        ) else { return XCTFail("Expected ingress") }
+        storage.set(Data("[]".utf8), forKey: SharedDefaults.customEthereumNetworksKey)
+        let pending = Task { await runtime.requests.enqueue(ingress: ingress, profileIdentifier: nil) }
+        await fulfillment(of: [entered], timeout: 2)
+        let progressed = expectation(description: "Bridge operations completed during preference synchronization")
+        let completed = Mutex(false)
+        let progress = Task {
+            guard case .snapshot(let current) = await runtime.requests.configurationSnapshot(
+                configurationKey: origin, profileIdentifier: nil
+            ) else { return XCTFail("The same actor must remain responsive") }
+            XCTAssertEqual(current.version, authority.version)
+            guard case .revoked = await runtime.requests.revoke(
+                configurationKey: unrelatedOrigin, provider: .ethereum,
+                attempt: "00000000000000000000000000000011", expected: unrelated.version, profileIdentifier: nil
+            ) else { return XCTFail("Unrelated revocation must proceed during synchronization") }
+            guard case .snapshot = await otherRuntime.requests.configurationSnapshot(
+                configurationKey: origin, profileIdentifier: nil
+            ) else { return XCTFail("Independent stores must retain access to the bridge lock") }
+            completed.withLock { $0 = true }
+            progressed.fulfill()
+        }
+        await fulfillment(of: [progressed], timeout: 2)
+        let completedBeforeRelease = completed.withLock { $0 }
+        open()
+        await progress.value
+        XCTAssertTrue(completedBeforeRelease)
+        guard case .accepted(let handle, false, _, _, _) = await pending.value else {
+            return XCTFail("Fresh storage must produce the unknown-chain response")
+        }
+        XCTAssertEqual(reads.withLock { $0 }, 2)
+        guard case .response(let delivered) = await runtime.requests.prepareResponseDelivery(
+            id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
+            profileIdentifier: nil, access: .worker
+        ) else { return XCTFail("Expected persisted unknown-chain response") }
+        let response = try XCTUnwrap(delivered.json["response"] as? [String: Any])
+        XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, 4902)
+        guard case .snapshot(let current) = await runtime.requests.configurationSnapshot(
+            configurationKey: origin, profileIdentifier: nil
+        ) else { return XCTFail("Expected retained authority") }
+        XCTAssertEqual(current.version, authority.version)
+    }
+
+    func testSlowAdmissionRefreshDefersCustomRoutingAndCompletionWithoutBlockingRevocation() async throws {
+        for (invalidateBeforeCompletion, removeTarget) in [(false, false), (true, false), (false, true)] {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+            let storage = fixture.preferences
+            let networks = [1, 10].map { chainId in
+                EthereumNetworkFromDapp(
+                    chainId: String.hex(chainId, withPrefix: true), rpcUrls: ["https://custom.example/\(chainId)"],
+                    blockExplorerUrls: [], nativeCurrency: .init(decimals: 18, name: "Custom Coin", symbol: "CUSTOM"),
+                    chainName: "Custom \(chainId)"
+                )
+            }
+            storage.set(try JSONEncoder().encode(networks), forKey: SharedDefaults.customEthereumNetworksKey)
+            let reads = Mutex(0)
+            let refreshEntered = expectation(description: "Admission refresh holds storage during synchronization")
+            let routingLookupsEntered = expectation(description: "Completion and RPC routing lookups begin")
+            routingLookupsEntered.expectedFulfillmentCount = 2
+            let routingFinished = expectation(description: "RPC routing lookup completed")
+            let release = DispatchGroup()
+            release.enter()
+            let released = Mutex(false)
+            let open: @Sendable () -> Void = {
+                let shouldRelease = released.withLock { value in
+                    guard !value else { return false }
+                    value = true
+                    return true
+                }
+                if shouldRelease { release.leave() }
+            }
+            defer { open() }
+            let cache = CustomNetworkCache(loader: {
+                let read = reads.withLock { $0 += 1; return $0 }
+                return SharedDefaults.loadCustomNetworkSnapshotResult(from: storage, synchronizeDefaults: { preferences in
+                    if read == (removeTarget ? 3 : 2) {
+                        refreshEntered.fulfill()
+                        release.wait()
+                    }
+                    return preferences.synchronize()
+                })
+            })
+            XCTAssertEqual(cache.snapshot().orderedEntries.count, 2)
+            var dependencies = fixture.composition.dependencies
+            dependencies.customSnapshot = { cache.snapshot() }
+            dependencies.routingCustomSnapshot = {
+                routingLookupsEntered.fulfill()
+                return cache.routingSnapshot()
+            }
+            dependencies.freshCustomSnapshot = { cache.refreshSnapshot() }
+            let composition = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: dependencies)
+            let runtime = NativeTransportRuntime(composition: composition, solanaEndpoints: AuthorityTestSolanaEndpoints())
+            let unrelatedRuntime = NativeTransportRuntime(composition: fixture.composition, solanaEndpoints: AuthorityTestSolanaEndpoints())
+            func ingress(id: Int, host: String, chainId: String) async throws -> ExtensionBridge.Ingress {
+                let origin = "https://\(host)"
+                guard case .snapshot(let authority) = await runtime.requests.configurationSnapshot(
+                    configurationKey: origin, profileIdentifier: nil
+                ) else { throw CocoaError(.coderInvalidValue) }
+                let raw: [String: Any] = [
+                    "id": id, "name": "switchEthereumChain", "provider": "ethereum",
+                    "body": ["address": "", "chainId": "0x1", "object": ["chainId": chainId]],
+                    "host": host, "configurationKey": origin,
+                    "enqueueAttempt": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                    "admissionDeadline": Int(Date().addingTimeInterval(150).timeIntervalSince1970 * 1_000),
+                    "workflowVersion": ExtensionBridge.workflowVersion, "authority": authority.version.json,
+                ]
+                let request = try XCTUnwrap(SafariRequest(json: raw))
+                guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+                    request: request, rawObject: raw, responseOwner: testDocumentResponseOwner
+                ) else { throw CocoaError(.coderInvalidValue) }
+                return ingress
+            }
+            let changing = try await ingress(id: 30, host: "completion.example", chainId: "0xa")
+            guard case .accepted(let handle, true, _, _, _) = await runtime.requests.enqueue(
+                ingress: changing, profileIdentifier: nil
+            ) else { return XCTFail("Expected a pending different-chain request") }
+            let completionResolution: ImmediateResolution
+            if removeTarget {
+                guard case .found(let snapshot) = await runtime.requests.load(handle: handle),
+                      let binding = snapshot.requestBinding else { return XCTFail("Expected switch binding") }
+                let processor = composition.makeRequestProcessor(solanaEndpoints: AuthorityTestSolanaEndpoints())
+                guard case .immediate(let resolution) = await processor.prepare(binding, catalog: nil) else {
+                    return XCTFail("Expected preparation to find the custom target before its removal")
+                }
+                completionResolution = resolution
+                XCTAssertEqual(reads.withLock { $0 }, 2)
+                storage.set(try JSONEncoder().encode([networks[0]]), forKey: SharedDefaults.customEthereumNetworksKey)
+            } else {
+                completionResolution = .ethereumChain("0xa")
+            }
+            let sameChain = try await ingress(id: 31, host: "admission.example", chainId: "0x1")
+            let unrelatedOrigin = "https://unrelated.example"
+            guard case .snapshot(let unrelated) = await runtime.requests.configurationSnapshot(
+                configurationKey: unrelatedOrigin, profileIdentifier: nil
+            ) else { return XCTFail("Expected unrelated authority") }
+            let admission = Task { await runtime.requests.enqueue(ingress: sameChain, profileIdentifier: nil) }
+            await fulfillment(of: [refreshEntered], timeout: 2)
+            if invalidateBeforeCompletion {
+                let invalidated = expectation(description: "Cache invalidation does not wait for storage")
+                let invalidationFinished = Mutex(false)
+                DispatchQueue.global().async {
+                    cache.invalidate()
+                    invalidationFinished.withLock { $0 = true }
+                    invalidated.fulfill()
+                }
+                await fulfillment(of: [invalidated], timeout: 2)
+                if !invalidationFinished.withLock({ $0 }) { open() }
+            }
+            let completionFinished = expectation(description: "Custom-chain completion returned")
+            let completedBeforeRelease = Mutex(false)
+            let completion = Task {
+                let result = await runtime.requests.completeImmediate(handle: handle, resolution: completionResolution)
+                completedBeforeRelease.withLock { $0 = !released.withLock { $0 } }
+                completionFinished.fulfill()
+                return result
+            }
+            let resolver = composition.networks
+            let routingResult = Mutex<EthereumNetworkResolution?>(nil)
+            let routedBeforeRelease = Mutex(false)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = resolver.resolve(chainId: 10)
+                routedBeforeRelease.withLock { $0 = !released.withLock { $0 } }
+                routingResult.withLock { $0 = result }
+                routingFinished.fulfill()
+            }
+            await fulfillment(of: [routingLookupsEntered], timeout: 2)
+            let progressed = expectation(description: "Revocation proceeds while network storage is held")
+            let progress = Task {
+                guard case .snapshot = await runtime.requests.configurationSnapshot(
+                    configurationKey: "https://completion.example", profileIdentifier: nil
+                ), case .revoked = await runtime.requests.revoke(
+                    configurationKey: unrelatedOrigin, provider: .ethereum,
+                    attempt: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                    expected: unrelated.version, profileIdentifier: nil
+                ), case .snapshot = await unrelatedRuntime.requests.configurationSnapshot(
+                    configurationKey: unrelatedOrigin, profileIdentifier: nil
+                ) else { return XCTFail("Network reads must not retain the bridge actor or store lock") }
+                progressed.fulfill()
+            }
+            await fulfillment(of: [progressed], timeout: 2)
+            open()
+            await progress.value
+            let completionResult = await completion.value
+            XCTAssertEqual(completionResult, removeTarget ? .ownershipLost : .persisted)
+            await fulfillment(of: [completionFinished, routingFinished], timeout: 2)
+            XCTAssertFalse(completedBeforeRelease.withLock { $0 })
+            XCTAssertFalse(routedBeforeRelease.withLock { $0 })
+            XCTAssertEqual(routingResult.withLock { $0?.resolvedNetwork?.network.chainId }, removeTarget ? nil : 10)
+            let admissionResult = await admission.value
+            if invalidateBeforeCompletion {
+                guard case .unavailable = admissionResult else { return XCTFail("A superseded refresh must remain retryable") }
+            } else {
+                guard case .accepted(_, false, _, _, _) = admissionResult else { return XCTFail("Expected completed same-chain admission") }
+            }
+            guard case .snapshot(let selected) = await runtime.requests.configurationSnapshot(
+                configurationKey: "https://completion.example", profileIdentifier: nil
+            ) else { return XCTFail("Expected selected custom chain") }
+            XCTAssertEqual(selected.ethereumChainId, removeTarget ? "0x1" : "0xa")
+            XCTAssertEqual(reads.withLock { $0 }, invalidateBeforeCompletion || removeTarget ? 3 : 2)
+            if removeTarget {
+                guard case .found(let pending) = await runtime.requests.load(handle: handle) else {
+                    return XCTFail("Removed custom target must leave the request pending")
+                }
+                XCTAssertEqual(pending.phase, .queued)
+                guard case .pending = await runtime.requests.prepareResponseDelivery(
+                    id: handle.id, configurationKey: "https://completion.example", requestToken: handle.requestToken,
+                    profileIdentifier: nil, access: .worker
+                ) else { return XCTFail("Removed custom target must not publish a success response") }
+            }
+        }
+    }
+
+    func testNativeChainCompletionRetriesUnavailableRoutingWithoutLosingReceipt() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let network = EthereumNetworkFromDapp(
+            chainId: "0xa", rpcUrls: ["https://custom.example/10"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Ether", symbol: "ETH"), chainName: "Custom"
+        )
+        let snapshot = CustomNetworkSnapshot(records: [network])
+        let available = Mutex(true)
+        let cache = CustomNetworkCache(loader: {
+            available.withLock { $0 } ? .loaded(snapshot) : .unavailable
+        })
+        XCTAssertNotNil(cache.snapshot().entriesByChainId[10])
+        var dependencies = fixture.composition.dependencies
+        dependencies.customSnapshot = { cache.snapshot() }
+        dependencies.routingCustomSnapshot = { cache.routingSnapshot() }
+        dependencies.freshCustomSnapshot = { cache.refreshSnapshot() }
+        let composition = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: dependencies)
+        let bridge = composition.requests
+        let origin = "https://completion.example"
+        guard case .snapshot(let authority) = await bridge.configurationSnapshot(
+            configurationKey: origin, profileIdentifier: nil
+        ) else { return XCTFail("Expected initial authority") }
+        let raw: [String: Any] = [
+            "id": 32, "name": "switchEthereumChain", "provider": "ethereum",
+            "body": ["address": "", "chainId": "0x1", "object": ["chainId": "0xa"]],
+            "host": "completion.example", "configurationKey": origin,
+            "enqueueAttempt": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            "admissionDeadline": Int(Date().addingTimeInterval(150).timeIntervalSince1970 * 1_000),
+            "workflowVersion": ExtensionBridge.workflowVersion, "authority": authority.version.json,
+        ]
+        let request = try XCTUnwrap(SafariRequest(json: raw))
+        guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+            request: request, rawObject: raw, responseOwner: testDocumentResponseOwner
+        ), case .accepted(let handle, true, _, _, let nonce) = await bridge.enqueue(
+            ingress: ingress, profileIdentifier: nil
+        ) else { return XCTFail("Expected pending chain switch") }
+        let owner = try XCTUnwrap(NativeDeliveryOwner(
+            runtimeInstanceIdentifier: UUID(), processIdentifier: 42,
+            processStartDate: Date(timeIntervalSince1970: 1_800_000_000),
+            bundleURL: URL(fileURLWithPath: "/tmp/Big Wallet.app"),
+            marketingVersion: "1.0.99", buildVersion: "148"
+        ))
+        let recorded = await bridge.recordNativeDeliveryReceipt(handle: handle, nativeDeliveryNonce: nonce, owner: owner)
+        XCTAssertEqual(recorded, .persisted)
+        guard case .found(let delivered) = await bridge.load(handle: handle),
+              let binding = delivered.requestBinding else { return XCTFail("Expected native request binding") }
+        let processor = composition.makeRequestProcessor(solanaEndpoints: AuthorityTestSolanaEndpoints())
+        guard case .immediate(let resolution) = await processor.prepare(binding, catalog: nil),
+              case .ethereumChain("0xa") = resolution else { return XCTFail("Expected prepared chain switch") }
+
+        available.withLock { $0 = false }
+        cache.invalidate()
+        let unavailable = await bridge.completeNativeImmediate(
+            handle: handle, nativeDeliveryNonce: nonce,
+            runtimeInstanceIdentifier: owner.runtimeInstanceIdentifier, resolution: resolution
+        )
+        XCTAssertEqual(unavailable, .retryablePersistenceFailure)
+        guard case .found(let pending) = await bridge.load(handle: handle),
+              case .snapshot(let unchanged) = await bridge.configurationSnapshot(
+                configurationKey: origin, profileIdentifier: nil
+              ) else { return XCTFail("Routing failure must leave native delivery readable") }
+        XCTAssertEqual(pending.phase, .queued)
+        XCTAssertEqual(pending.nativeDeliveryReceipt, delivered.nativeDeliveryReceipt)
+        XCTAssertEqual(pending.requestBinding, binding)
+        XCTAssertEqual(unchanged.version, authority.version)
+        XCTAssertEqual(unchanged.ethereumChainId, "0x1")
+        guard case .pending = await bridge.prepareResponseDelivery(
+            id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
+            profileIdentifier: nil, access: .worker
+        ) else { return XCTFail("Unavailable routing must not publish a terminal response") }
+
+        available.withLock { $0 = true }
+        let recovered = await bridge.completeNativeImmediate(
+            handle: handle, nativeDeliveryNonce: nonce,
+            runtimeInstanceIdentifier: owner.runtimeInstanceIdentifier, resolution: resolution
+        )
+        XCTAssertEqual(recovered, .persisted)
+        guard case .response(let delivery) = await bridge.prepareResponseDelivery(
+            id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
+            profileIdentifier: nil, access: .worker
+        ), case .snapshot(let selected) = await bridge.configurationSnapshot(
+            configurationKey: origin, profileIdentifier: nil
+        ) else { return XCTFail("Recovered routing must complete the original request") }
+        let response = try XCTUnwrap(delivery.json["response"] as? [String: Any])
+        XCTAssertTrue(response["result"] is NSNull)
+        XCTAssertNil(response["error"])
+        XCTAssertEqual(selected.ethereumChainId, "0xa")
+    }
+
     func testPopupConstructsOneVaultAndMetadataReaderWithoutManagement() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -291,7 +654,10 @@ final class RuntimeCompositionTests: XCTestCase {
         let prepared = try await runtime.prepareCustomNetworkRecovery(access: access)
         let recovery = try XCTUnwrap(prepared)
         try await runtime.recoverCustomNetworks(recovery, access: access)
-        XCTAssertEqual(storage.data(forKey: recovery.backupKey), original)
+        let backup = try XCTUnwrap(storage.data(forKey: recovery.backupKey))
+        let recovered = try XCTUnwrap(PropertyListSerialization.propertyList(from: backup, format: nil) as? [String: Any])
+        XCTAssertEqual(recovered["archive"] as? Data, original)
+        XCTAssertEqual((recovered["nodeOverrides"] as? [String: Any])?.count, 0)
         XCTAssertEqual(storage.data(forKey: SharedDefaults.customEthereumNetworksKey), Data("[]".utf8))
         XCTAssertEqual(calls.withLock { $0 }, ["prepare", "recover", "invalidate"])
 
@@ -322,6 +688,7 @@ final class RuntimeCompositionTests: XCTestCase {
             preferences = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))
             var dependencies = AuthorityComposition.Dependencies()
             dependencies.customSnapshot = { .empty }
+            dependencies.routingCustomSnapshot = { .empty }
             dependencies.freshCustomSnapshot = { .loaded(.empty) }
             dependencies.definitionResult = { _ in .unavailable }
             dependencies.insertNetwork = { _ in .unavailable }

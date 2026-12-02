@@ -1691,7 +1691,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     }
 
 
-    func testUnavailableReviewPreparationRequiresExplicitRetry() async throws {
+    func testUnavailableReviewPreparationRequiresExplicitRetryAfterRecoveryDeadline() async throws {
         let clock = TestClock(uptimeNanoseconds: 0)
         let waits = ScheduledWaits()
         let available = LockedTestValue(false)
@@ -1708,12 +1708,20 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
         fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        await waitForScheduledWait(waits, count: 1)
+        XCTAssertEqual(fixture.coordinator.phase, .loading)
+        XCTAssertFalse(fixture.coordinator.requiresExplicitReviewRetry)
+        clock.advanceUptime(by: UInt64(NativeApprovalTiming.recoveryTimeout * 1_000_000_000))
+        waits.resume(0)
         await waitForState(fixture.coordinator, .paused)
         XCTAssertTrue(fixture.coordinator.requiresExplicitReviewRetry)
         XCTAssertEqual(preparations, 1)
         XCTAssertEqual(completions, 0)
 
         fixture.coordinator.retryRecovery()
+        await waitForScheduledWait(waits, count: 2)
+        clock.advanceUptime(by: UInt64(NativeApprovalTiming.recoveryTimeout * 1_000_000_000))
+        waits.resume(1)
         await waitForState(fixture.coordinator, .paused)
         XCTAssertEqual(preparations, 2)
         XCTAssertEqual(completions, 0)
@@ -1723,6 +1731,121 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         await waitForState(fixture.coordinator, .reviewing)
         XCTAssertEqual(preparations, 3)
         XCTAssertEqual(completions, 0)
+    }
+
+
+    func testContendedCustomNetworkRefreshRetriesNativeReviewWithoutUserAction() async throws {
+        let snapshot = CustomNetworkSnapshot(records: [EthereumNetworkFromDapp(
+            chainId: "0x1", rpcUrls: ["https://custom.example/rpc"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Ether", symbol: "ETH"), chainName: "Custom Ethereum"
+        )])
+        let network = try XCTUnwrap(snapshot.entriesByChainId[1]?.resolvedNetwork)
+        let account = WalletAccount(
+            address: "0x0000000000000000000000000000000000000001", coin: .ethereum,
+            derivation: .custom, derivationPath: "m/44'/60'/0'/0/7", publicKey: "", extendedPublicKey: ""
+        )
+        let action = DappRequestAction.approveTransaction(SendTransactionAction(
+            transaction: Transaction(from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
+                value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)),
+            resolvedNetwork: network, walletId: "wallet", account: account
+        ))
+        let reads = LockedTestValue(0)
+        let entered = expectation(description: "Background custom network reload entered")
+        let loaded = expectation(description: "Background custom network reload completed")
+        let release = DispatchSemaphore(value: 0)
+        let cache = CustomNetworkCache(loader: {
+            if reads.increment() == 1 {
+                entered.fulfill()
+                _ = release.wait(timeout: .now() + 10)
+            }
+            return .loaded(snapshot)
+        })
+        let resolver = NetworkResolver(catalog: nil, catalogOwnedChainIds: [],
+            customSnapshot: { cache.snapshot() }, freshCustomSnapshot: { cache.refreshSnapshot() })
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: resolver.approvalResolution)
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let waits = ScheduledWaits()
+        var preparations = 0
+        var decisions = 0
+        let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+            now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 }, wait: waits.wait,
+            prepare: { binding, catalog in
+                preparations += 1
+                return await processor.prepare(binding, catalog: catalog)
+            },
+            reloadWallets: { true },
+            currentReviewCatalog: { reviewCatalogForTesting(action: action) },
+            attemptNativeDecision: { _ in decisions += 1; return .responseReady }
+        ), requestAction: action)
+        defer { release.signal(); waits.resumeAll() }
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = cache.snapshot()
+            loaded.fulfill()
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        start(fixture)
+        await waitForState(fixture.coordinator, .awaitingAuthentication)
+        fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        await waitForScheduledWait(waits, count: 1)
+        XCTAssertEqual(fixture.coordinator.phase, .loading)
+        XCTAssertFalse(fixture.coordinator.requiresExplicitReviewRetry)
+        XCTAssertEqual(preparations, 1)
+        XCTAssertEqual(reads.value, 1)
+        XCTAssertEqual(waits.delays, [NativeApprovalTiming.recoveryRetryNanoseconds])
+
+        release.signal()
+        await fulfillment(of: [loaded], timeout: 2)
+        clock.advanceUptime(by: NativeApprovalTiming.recoveryRetryNanoseconds)
+        waits.resume(0)
+        await waitForState(fixture.coordinator, .reviewing)
+        let review = try presentedReview(fixture.coordinator)
+        guard case .approveTransaction(let transaction) = review.action else {
+            return XCTFail("Expected the custom network transaction review")
+        }
+        XCTAssertEqual(transaction.resolvedNetwork, network)
+        XCTAssertEqual(preparations, 2)
+        XCTAssertEqual(fixture.events.authenticationCount, 1)
+        XCTAssertEqual(fixture.store.recordCount, 1)
+        XCTAssertEqual(decisions, 0)
+        XCTAssertFalse(fixture.events.presentations.contains { if case .retryRequired = $0 { return true }; return false })
+    }
+
+
+    func testUnavailableReviewPreparationStopsAtAdmissionDeadlineOrInvalidAccess() async throws {
+        enum Interruption: CaseIterable, Equatable { case admissionExpiry, accessExpiry, accessInvalidation }
+        for interruption in Interruption.allCases {
+            let clock = TestClock(uptimeNanoseconds: 0)
+            let accessClock = LockedTestValue(ContinuousClock.now)
+            let access = NativeApprovalTestAuthorization.accessSession(accessClock: { accessClock.value })
+            let waits = ScheduledWaits()
+            var preparations = 0
+            let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 }, wait: waits.wait,
+                prepare: { _, _ in preparations += 1; return .unavailable },
+                attemptNativeDecision: { _ in
+                    XCTFail("Unavailable preparation must not execute")
+                    return .responseReady
+                }
+            ))
+            defer { waits.resumeAll() }
+            start(fixture)
+            await waitForState(fixture.coordinator, .awaitingAuthentication)
+            fixture.coordinator.resumeAfterAuthentication(authorization: access)
+            await waitForScheduledWait(waits, count: 1)
+            switch interruption {
+            case .admissionExpiry: clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.requestTTL))
+            case .accessExpiry: accessClock.value = accessClock.value + .seconds(900)
+            case .accessInvalidation: access.invalidate()
+            }
+            waits.resume(0)
+            await waitForState(fixture.coordinator, interruption == .admissionExpiry ? .finished : .paused)
+            XCTAssertEqual(preparations, 1)
+            XCTAssertEqual(waits.delays.count, 1)
+            XCTAssertFalse(fixture.coordinator.requiresExplicitReviewRetry)
+            XCTAssertFalse(fixture.events.presentations.contains { if case .approval = $0 { return true }; return false })
+        }
     }
 
 

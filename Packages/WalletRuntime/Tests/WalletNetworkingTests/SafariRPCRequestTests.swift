@@ -74,6 +74,7 @@ final class SafariRPCRequestTests: XCTestCase {
     func testPreservesPermissiveCallsAndOpaqueParameters() throws {
         let methods = [
             "eth_sendRawTransaction", "eth_sendRawTransactionSync", "eth_sendUserOperation",
+            "eth_sendPrivateTransaction", "eth_sendBundle", "mev_sendBundle", "eth_getVendorMutation",
             "vendor_futureMethod", "vendor_exportToFile", "debug_traceTransaction", "trace_call", "alchemy_simulateAssetChanges",
             "eth_getFilterChanges", "eth_getFilterLogs", "eth_getLogs", " Vendor_FutureMethod ",
             "parity_pendingTransactions", "debug_executionWitness", "debug_getRawBlock",
@@ -278,9 +279,19 @@ final class SafariRPCRequestTests: XCTestCase {
         }
         for method in [
             "eth_sendRawTransaction", "eth_sendRawTransactionSync", "eth_sendUserOperation", "vendor_getSomething", "ETH_GETLOGS", " eth_call ",
+            "eth_sendPrivateTransaction", "eth_sendBundle", "mev_sendBundle",
             "eth_getVendorMutation", "alchemy_getUnknown", "alchemy_simulateUnknown", "debug_traceUnknown", "trace_unknown",
         ] {
             XCTAssertFalse(try ValidatedRPCRequest(body: body(method: method), id: 1).allowsUnauthorizedReplay, method)
+        }
+    }
+
+    func testSharedReadPolicyPreservesExactNativeReplayClassification() throws {
+        for method in WireProtocol.rpcKnownReadMethods {
+            XCTAssertTrue(try ValidatedRPCRequest(body: body(method: method), id: 1).allowsUnauthorizedReplay, method)
+            for variant in [method.uppercased(), " " + method + " ", method + "VendorMutation"] {
+                XCTAssertFalse(try ValidatedRPCRequest(body: body(method: variant), id: 1).allowsUnauthorizedReplay, variant)
+            }
         }
     }
 

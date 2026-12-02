@@ -510,11 +510,17 @@ export class LifecycleSession {
                 this.coverage.add("store-unavailable");
                 continue;
             }
-            if (!state || !Array.isArray(state.requests)) { throw new LifecycleFailure("protocol", "Native inspect omitted requests", {state}); }
-            if (state.durableObservationAvailable !== true) { this.lastInspectionAvailable = false; }
+            if (!state || !Array.isArray(state.requests) || typeof state.durableObservationAvailable !== "boolean") {
+                throw new LifecycleFailure("protocol", "Native inspect omitted requests or durable observation status", {state});
+            }
+            if (!state.durableObservationAvailable) { this.lastInspectionAvailable = false; }
             if (this.mode === "native") {
                 try {
                     const nativeState = await this.child("approval").command("inspect", {profileIdentifier});
+                    if (!nativeState || !Array.isArray(nativeState.requests) || typeof nativeState.durableObservationAvailable !== "boolean") {
+                        throw new LifecycleFailure("protocol", "Native inspect omitted requests or durable observation status", {state: nativeState});
+                    }
+                    if (!nativeState.durableObservationAvailable) { this.lastInspectionAvailable = false; }
                     state.requests = state.requests.map(request => ({...request,
                         ...nativeState.requests.find(value => handleKey(value.handle) === handleKey(request.handle))}));
                 } catch (error) {

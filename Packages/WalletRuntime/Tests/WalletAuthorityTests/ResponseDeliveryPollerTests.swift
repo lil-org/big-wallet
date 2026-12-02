@@ -309,7 +309,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             }
         }
         let handle = try enqueue(store: store, now: now)
-        XCTAssertEqual(store.completeImmediate(handle: handle, resolution: .failure(.userRejected)), .persisted)
+        let completion = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
+        XCTAssertEqual(completion, .persisted)
         let poller = storePoller(store)
         synchronizations.value = 0
         failSynchronization.value = true
@@ -343,11 +344,12 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         assertResult(replay, equals: delivered)
     }
 
-    func testCompletedDocumentOwnerSurvivesRestartAcknowledgementAndPermissionRepair() throws {
+    func testCompletedDocumentOwnerSurvivesRestartAcknowledgementAndPermissionRepair() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let (root, store) = try makeStore(clock: { now })
         let handle = try enqueue(store: store, now: now)
-        XCTAssertEqual(store.completeImmediate(handle: handle, resolution: .failure(.userRejected)), .persisted)
+        let completion = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
+        XCTAssertEqual(completion, .persisted)
         let profileURL = root.appendingPathComponent("profiles-v9/default.state")
         var profile = try XCTUnwrap(PropertyListSerialization.propertyList(
             from: Data(contentsOf: profileURL), format: nil
@@ -383,22 +385,23 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let now = LockedTestValue(Date(timeIntervalSince1970: 1_800_000_000))
         let (root, store) = try makeStore(clock: { now.value })
         let ingress = try makeIngress(store: store, now: now.value)
-        guard case .accepted = store.enqueue(ingress: ingress, profileIdentifier: nil) else { return XCTFail("Expected admission") }
+        guard case .accepted = store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil) else { return XCTFail("Expected admission") }
         now.withValue { $0.addTimeInterval(151) }
         let profileURL = root.appendingPathComponent("profiles-v9/default.state")
         let before = try Data(contentsOf: profileURL)
         let foreign = ExtensionBridge.Ingress(request: ingress.request, canonicalData: ingress.canonicalData,
             fingerprint: ingress.fingerprint, authority: ingress.authority, replayOnly: ingress.replayOnly,
             responseOwner: .document(.init(tabID: 1, frameID: 0, documentID: nil, documentSession: String(repeating: "f", count: 32))))
-        guard case .rejected = store.enqueue(ingress: foreign, profileIdentifier: nil) else { return XCTFail("Foreign replay must be rejected") }
+        guard case .rejected = store.enqueueWithoutNetworkLookupForTesting(ingress: foreign, profileIdentifier: nil) else { return XCTFail("Foreign replay must be rejected") }
         XCTAssertEqual(try Data(contentsOf: profileURL), before)
     }
 
-    func testMissingResponseOwnerCannotBecomeTrustedDuringRecovery() throws {
+    func testMissingResponseOwnerCannotBecomeTrustedDuringRecovery() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let (root, store) = try makeStore(clock: { now })
         let handle = try enqueue(store: store, now: now)
-        XCTAssertEqual(store.completeImmediate(handle: handle, resolution: .failure(.userRejected)), .persisted)
+        let completion = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
+        XCTAssertEqual(completion, .persisted)
         let profileURL = root.appendingPathComponent("profiles-v9/default.state")
         var profile = try XCTUnwrap(PropertyListSerialization.propertyList(
             from: Data(contentsOf: profileURL), format: nil
@@ -437,7 +440,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         )
         XCTAssertTrue(permit.consumeExecution())
         let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
-        XCTAssertEqual(fixture.store.complete(permit: permit, result: completion), .persisted)
+        XCTAssertEqual(fixture.store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
         let revokedRevision = LockedTestValue<Int?>(nil)
         let poller = ResponseDeliveryPoller(
             authorize: { fixture.store.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
@@ -537,7 +540,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
 
     private func enqueue(store: ExtensionRequestFileStore, now: Date) throws -> RequestHandle {
         let ingress = try makeIngress(store: store, now: now)
-        guard case .accepted(let handle, _, _, _, _) = store.enqueue(ingress: ingress, profileIdentifier: nil) else {
+        guard case .accepted(let handle, _, _, _, _) = store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
         return handle

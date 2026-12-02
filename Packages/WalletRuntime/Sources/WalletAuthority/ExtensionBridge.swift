@@ -301,6 +301,8 @@ public actor ExtensionBridge {
 
     private let store: ExtensionRequestFileStore
     private let hooks: AuthorityExecutionHooks
+    private var admissionLookupsInFlight = 0
+    private var completionLookupsInFlight = 0
     init(store: ExtensionRequestFileStore, hooks: AuthorityExecutionHooks = .none) {
         self.store = store
         self.hooks = hooks
@@ -433,13 +435,25 @@ public actor ExtensionBridge {
         ingress: Ingress,
         profileIdentifier: UUID?,
         privateBrowsing: Bool = false
-    ) -> EnqueueResult {
+    ) async -> EnqueueResult {
         guard !privateBrowsing else { return .rejected }
         if let context = ingress.transportContext {
             guard !context.privateBrowsing, context.profileIdentifier == profileIdentifier,
                   context.responseOwner == ingress.responseOwner else { return .rejected }
         }
-        let result = store.enqueue(ingress: ingress, profileIdentifier: profileIdentifier)
+        guard !Task.isCancelled else { return .unavailable }
+        let result: EnqueueResult
+        switch store.beginAdmission(ingress: ingress, profileIdentifier: profileIdentifier) {
+        case .completed(let completed):
+            result = completed
+        case .needsNetwork(let admission):
+            guard admissionLookupsInFlight < Self.maximumRequests else { return .unavailable }
+            admissionLookupsInFlight += 1
+            let resolved = await store.resolveAdmission(admission)
+            admissionLookupsInFlight -= 1
+            guard let resolved, !Task.isCancelled else { return .unavailable }
+            result = store.completeAdmission(resolved)
+        }
         if case .accepted(let handle, _, _, _, _) = result {
             hooks.event(.init(.requestAdmitted, handle: handle))
         }
@@ -542,13 +556,13 @@ public actor ExtensionBridge {
         nativeDeliveryNonce: NativeDeliveryNonce,
         runtimeInstanceIdentifier: UUID,
         resolution: ImmediateResolution
-    ) -> StoreMutationResult {
-        store.completeNativeImmediate(
+    ) async -> StoreMutationResult {
+        await completeImmediate(store.beginNativeImmediateCompletion(
             handle: handle,
             nativeDeliveryNonce: nativeDeliveryNonce,
             runtimeInstanceIdentifier: runtimeInstanceIdentifier,
             resolution: resolution
-        )
+        ))
     }
 
     public func rejectNativeDelivery(
@@ -569,8 +583,26 @@ public actor ExtensionBridge {
         store.returnToReview(claim: claim, consent: consent)
     }
 
-    func completeImmediate(handle: RequestHandle, resolution: ImmediateResolution) -> StoreMutationResult {
-        store.completeImmediate(handle: handle, resolution: resolution)
+    func completeImmediate(handle: RequestHandle, resolution: ImmediateResolution) async -> StoreMutationResult {
+        await completeImmediate(store.beginImmediateCompletion(handle: handle, resolution: resolution))
+    }
+
+    private func completeImmediate(_ step: ExtensionRequestFileStore.ImmediateCompletionStep) async -> StoreMutationResult {
+        switch step {
+        case .completed(let result): return result
+        case .needsResolution(let completion):
+            guard completion.requiresNetworkResolution else { return store.completeImmediate(completion) }
+            guard !Task.isCancelled else { return .ownershipLost }
+            guard completionLookupsInFlight < Self.maximumRequests else { return .retryablePersistenceFailure }
+            completionLookupsInFlight += 1
+            defer { completionLookupsInFlight -= 1 }
+            do {
+                guard let resolved = try await store.resolveImmediateCompletion(completion) else { return .ownershipLost }
+                return store.commitImmediateCompletion(resolved)
+            } catch {
+                return Task.isCancelled ? .ownershipLost : .retryablePersistenceFailure
+            }
+        }
     }
 
     public func reject(handle: RequestHandle) -> StoreMutationResult {
@@ -584,8 +616,8 @@ public actor ExtensionBridge {
         store.authorize(claim: claim, approval: approval)
     }
 
-    func complete(claim: ApprovalClaim, resolution: ImmediateResolution) -> StoreMutationResult {
-        store.complete(claim: claim, resolution: resolution)
+    func complete(claim: ApprovalClaim, resolution: ImmediateResolution) async -> StoreMutationResult {
+        await completeImmediate(store.beginImmediateCompletion(claim: claim, resolution: resolution))
     }
 
     func prepareBroadcast(
@@ -595,8 +627,24 @@ public actor ExtensionBridge {
         store.prepareBroadcast(permit: permit, broadcast: broadcast)
     }
 
-    func complete(permit: ApprovedExecutionPermit, result: ApprovedCompletion) -> StoreMutationResult {
-        store.complete(permit: permit, result: result)
+    func complete(permit: ApprovedExecutionPermit, result: ApprovedCompletion) async -> StoreMutationResult {
+        let retryDeadline = ContinuousClock.now.advanced(by: .seconds(Self.executionLifetime))
+        var retryDelay = Duration.milliseconds(10)
+        var waitingForNetwork = false
+        defer { if waitingForNetwork { permit.releaseLease() } }
+        while true {
+            if waitingForNetwork && (Task.isCancelled || !permit.isExecuting || ContinuousClock.now >= retryDeadline) {
+                return .ownershipLost
+            }
+            switch store.attemptCompletion(permit: permit, result: result) {
+            case .finished(let completed): return completed
+            case .networkBusy:
+                waitingForNetwork = true
+                do { try await Task.sleep(for: retryDelay) }
+                catch { return .ownershipLost }
+                retryDelay = min(retryDelay * 2, .milliseconds(250))
+            }
+        }
     }
 
     func abandon(permit: ApprovedExecutionPermit) -> StoreMutationResult {

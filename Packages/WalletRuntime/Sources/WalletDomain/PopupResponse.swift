@@ -36,6 +36,18 @@ public enum PopupResponse: Encodable, Sendable {
         state.content = .review(review, actions: actions, feedback: feedback)
         return .command(command.replacingApprovalState(state))
     }
+
+    package func usingRawTransactionData(label: String) -> Self? {
+        guard case .command(let command) = self,
+              var state = command.approvalState,
+              case .review(var review, let actions, let feedback) = state.content,
+              case .sendTransaction(var transaction) = review.content,
+              let rawData = transaction.rawTransactionData else { return nil }
+        transaction.dataInterpretation = "\(label): \(rawData)"
+        review.content = .sendTransaction(transaction)
+        state.content = .review(review, actions: actions, feedback: feedback)
+        return .command(command.replacingApprovalState(state))
+    }
 }
 
 public enum PopupCommandStatus: Sendable {
@@ -405,11 +417,17 @@ public struct PopupTransactionReview: Encodable, Sendable {
     public let balance: String?
     public let valueLine: String?
     public let feeLines: [String]
-    public let dataInterpretation: String?
+    public internal(set) var dataInterpretation: String?
+    package var rawTransactionData: String?
     public let canBackOffRefresh: Bool
     public let slider: PopupTransactionSlider
     public let editor: PopupTransactionEditor
     public let notice: PopupTransactionNotice?
+
+    private enum CodingKeys: String, CodingKey, Sendable {
+        case account, networkName, destination, balance, valueLine, feeLines, dataInterpretation
+        case canBackOffRefresh, slider, editor, notice
+    }
 
     public init(account: PopupDisplayAccount, networkName: String, destination: String, balance: String?, valueLine: String?, feeLines: [String], dataInterpretation: String?, canBackOffRefresh: Bool, slider: PopupTransactionSlider, editor: PopupTransactionEditor, notice: PopupTransactionNotice?) {
         self.account = account

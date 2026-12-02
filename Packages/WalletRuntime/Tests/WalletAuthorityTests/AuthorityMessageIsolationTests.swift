@@ -208,6 +208,7 @@ final class AuthorityMessageIsolationTests: XCTestCase {
             AuthorityMessages.Key.allCases.map { ($0, "\(label).\($0.rawValue)") }))
         var dependencies = AuthorityComposition.Dependencies()
         dependencies.customSnapshot = { .empty }
+        dependencies.routingCustomSnapshot = { .empty }
         dependencies.freshCustomSnapshot = { .loaded(.empty) }
         dependencies.definitionResult = { _ in .unavailable }
         dependencies.insertNetwork = { _ in .unavailable }

@@ -64,10 +64,15 @@ public final class DappRequestAdmission {
             preparation = result
         }
         switch preparation {
-        case .needsCatalog, .approval, .unavailable:
+        case .needsCatalog, .approval:
             return await currentAdmissionDisposition(
                 handle: handle,
                 queued: .approvalRequired
+            )
+        case .unavailable:
+            return await currentAdmissionDisposition(
+                handle: handle,
+                queued: .unavailable
             )
         case .immediate(let response):
             switch await store.completeImmediate(handle: handle, resolution: response) {

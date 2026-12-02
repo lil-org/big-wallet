@@ -1,4 +1,5 @@
 import WalletDomain
+import WalletNetworking
 @testable import WalletAuthority
 @testable import WalletFlows
 // ∅ 2026 lil org
@@ -618,6 +619,83 @@ final class PopupStringsTests: XCTestCase {
                 (originalReview["accounts"] as? [[String: Any]])?.first
             XCTAssertEqual(originalAccount?["icon"] as? String, icon)
         }
+    }
+
+    @MainActor
+    func testExpandedTransactionInterpretationFallsBackToCompleteCalldata() async throws {
+        let length = 90_000
+        let word: (Int) -> String = { value in
+            let hex = String(value, radix: 16)
+            return String(repeating: "0", count: 64 - hex.count) + hex
+        }
+        let calldata = "0xc47f0027" + word(32) + word(length) + String(repeating: "00", count: (length + 31) / 32 * 32)
+        let interpretation = try XCTUnwrap(TransactionInspector().decode(data: calldata,
+            nameHex: "c47f0027", signature: "setName(string)"))
+        XCTAssertEqual(interpretation, "setName(string)\n\n" + String(repeating: "\u{0000}", count: length))
+        let response = try await preparedTransactionResponse(data: calldata, interpretation: interpretation)
+        XCTAssertGreaterThan(try JSONEncoder().encode(response).count, PopupResponseEncoder.maximumResponseBytes)
+
+        let bounded = try boundedResponse(response, for: approvalStateRequest())
+        var expected = popupApprovalJSON(response)
+        var review = try XCTUnwrap(expected["review"] as? [String: Any])
+        review["dataInterpretation"] = "\(messages[.data]): \(calldata)"
+        expected["review"] = review
+        XCTAssertEqual(bounded as NSDictionary, expected as NSDictionary)
+        XCTAssertEqual(bounded["state"] as? String, "review")
+        XCTAssertTrue((bounded["actions"] as? [String])?.contains("approve") == true)
+        XCTAssertEqual((popupApprovalJSON(response)["review"] as? [String: Any])?["dataInterpretation"] as? String,
+            interpretation)
+
+        let localizedMessages = AuthorityMessages(values: Dictionary(uniqueKeysWithValues:
+            AuthorityMessages.Key.allCases.map { ($0, $0 == .data ? "Données" : messages[$0]) }))
+        let localized = try PopupResponseEncoder.encode(response, for: approvalStateRequest(), messages: localizedMessages)
+        review["dataInterpretation"] = "Données: \(calldata)"
+        expected["review"] = review
+        XCTAssertEqual(try XCTUnwrap(localized.json["approval"] as? [String: Any]) as NSDictionary, expected as NSDictionary)
+    }
+
+    @MainActor
+    func testTransactionInterpretationThatFitsRemainsUnchanged() async throws {
+        let calldata = "0x" + String(repeating: "abcd", count: 60_000)
+        let response = try await preparedTransactionResponse(data: calldata, interpretation: "Transfer 1 token")
+        XCTAssertLessThan(try JSONEncoder().encode(response).count, calldata.utf8.count)
+        let bounded = try boundedResponse(response, for: approvalStateRequest())
+        XCTAssertEqual(bounded as NSDictionary, popupApprovalJSON(response) as NSDictionary)
+        XCTAssertEqual((bounded["review"] as? [String: Any])?["dataInterpretation"] as? String, "Transfer 1 token")
+    }
+
+    @MainActor
+    private func preparedTransactionResponse(data: String, interpretation: String) async throws -> PopupResponse {
+        let definition = EthereumNetworkFromDapp(chainId: "0x1234", rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Ether", symbol: "ETH"), chainName: "Custom")
+        let network = try XCTUnwrap(CustomNetworkSnapshot(records: [definition]).orderedEntries.first?.resolvedNetwork)
+        let account = WalletAccount(address: "0x" + String(repeating: "1", count: 40), coin: .ethereum,
+            derivation: .custom, derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
+        let transaction = Transaction(from: account.address, to: account.address,
+            nonce: "0x0", gasPrice: "0x1", gas: "0x100000", value: "0x0", data: data, interpretation: interpretation)
+        let request: [String: Any] = ["id": 91, "provider": "ethereum", "name": "signTransaction", "body": [
+            "address": account.address, "chainId": "0x1234", "object": [
+                "from": account.address, "to": account.address, "nonce": "0x0", "gasPrice": "0x1",
+                "gas": "0x100000", "value": "0x0", "data": data,
+            ],
+        ]]
+        XCTAssertNotNil(WireProtocol.object(.providerRequest, value: request))
+        XCTAssertLessThan(try JSONSerialization.data(withJSONObject: request).count, WireProtocol.maximumPayloadBytes)
+        let coordinator = TransactionApprovalCoordinator(transaction: transaction, network: network.network,
+            operations: .init(prepare: { _, _, _ in
+                AsyncThrowingStream { continuation in
+                    continuation.yield(.ready)
+                    continuation.finish()
+                }
+            }, preflight: { _, _ in .unavailable(.init(info: nil, nextBaseFee: nil)) }))
+        coordinator.startPreparation(forceGasCheck: false)
+        await expectEventually { coordinator.snapshot.canApprove }
+        let review = PopupReviewSnapshot(reviewToken: UUID(uuidString: reviewToken)!, content: .approveTransaction(
+            action: .init(transaction: transaction, resolvedNetwork: network, walletId: "wallet", account: account),
+            transaction: .init(snapshot: coordinator.snapshot, balance: "1 ETH")), reviewCatalog: nil, feedback: nil)
+        let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
+        return .command(.init(status: .ok(), approvalState: presenter.state(
+            id: 91, host: "wallet.example", presentation: .review(review), transactionMutationAllowed: true)))
     }
 
     func testOversizedPopupResponseBecomesRejectOnlyErrorWithoutTruncation() throws {

@@ -1,102 +1,3082 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Custom network data needs repair. Open Big Wallet and choose Repair Custom Networks in preferences. After repair, re-add the required network from the website, then retry." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تحتاج بيانات الشبكات المخصصة إلى إصلاح. افتح Big Wallet واختر «إصلاح الشبكات المخصصة» من التفضيلات. بعد الإصلاح، أضف الشبكة المطلوبة مجددًا من الموقع الإلكتروني، ثم أعد المحاولة."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কাস্টম নেটওয়ার্কের ডেটা মেরামত করা প্রয়োজন। Big Wallet খুলুন এবং পছন্দসমূহ থেকে “কাস্টম নেটওয়ার্ক মেরামত করুন” বেছে নিন। মেরামতের পরে ওয়েবসাইট থেকে প্রয়োজনীয় নেটওয়ার্কটি আবার যোগ করুন, তারপর আবার চেষ্টা করুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cal reparar les dades de les xarxes personalitzades. Obriu Big Wallet i trieu «Reparar xarxes personalitzades» a les preferències. Després de la reparació, torneu a afegir la xarxa necessària des del lloc web i torneu-ho a provar."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data vlastních sítí je potřeba opravit. Otevřete Big Wallet a v předvolbách vyberte „Opravit vlastní sítě“. Po opravě znovu přidejte požadovanou síť z webu a zkuste to znovu."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dataene for brugerdefinerede netværk skal repareres. Åbn Big Wallet, og vælg »Reparer brugerdefinerede netværk« i indstillingerne. Efter reparationen skal du tilføje det ønskede netværk igen fra webstedet og derefter prøve igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Daten der benutzerdefinierten Netzwerke müssen repariert werden. Öffne Big Wallet und wähle in den Einstellungen „Benutzerdefinierte Netzwerke reparieren“. Füge nach der Reparatur das benötigte Netzwerk über die Website erneut hinzu und versuche es dann noch einmal."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Τα δεδομένα των προσαρμοσμένων δικτύων χρειάζονται επιδιόρθωση. Ανοίξτε το Big Wallet και επιλέξτε «Επιδιόρθωση προσαρμοσμένων δικτύων» στις προτιμήσεις. Μετά την επιδιόρθωση, προσθέστε ξανά το απαιτούμενο δίκτυο από τον ιστότοπο και δοκιμάστε ξανά."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom network data needs repair. Open Big Wallet and choose Repair Custom Networks in preferences. After repair, re-add the required network from the website, then retry."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es necesario reparar los datos de las redes personalizadas. Abre Big Wallet y selecciona «Reparar redes personalizadas» en las preferencias. Después de la reparación, vuelve a añadir la red necesaria desde el sitio web y, a continuación, inténtalo de nuevo."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es necesario reparar los datos de las redes personalizadas. Abre Big Wallet y selecciona «Reparar redes personalizadas» en las preferencias. Después de la reparación, vuelve a agregar la red necesaria desde el sitio web y luego vuelve a intentarlo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mukautettujen verkkojen tiedot on korjattava. Avaa Big Wallet ja valitse asetuksista ”Korjaa mukautetut verkot”. Lisää korjauksen jälkeen tarvittava verkko uudelleen verkkosivustolta ja yritä sitten uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les données des réseaux personnalisés doivent être réparées. Ouvrez Big Wallet et sélectionnez « Réparer les réseaux personnalisés » dans les préférences. Après la réparation, ajoutez à nouveau le réseau nécessaire depuis le site web, puis réessayez."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "કસ્ટમ નેટવર્ક્સનો ડેટા સુધારવાની જરૂર છે. Big Wallet ખોલો અને પસંદગીઓમાં “કસ્ટમ નેટવર્ક્સ સુધારો” પસંદ કરો. સુધાર્યા પછી, વેબસાઇટ પરથી જરૂરી નેટવર્ક ફરી ઉમેરો અને પછી ફરી પ્રયાસ કરો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "יש לתקן את נתוני הרשתות המותאמות אישית. יש לפתוח את Big Wallet ולבחור באפשרות ״תיקון רשתות מותאמות אישית״ בהעדפות. לאחר התיקון, יש להוסיף שוב את הרשת הנדרשת דרך אתר האינטרנט ולנסות שוב."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क का डेटा ठीक करने की ज़रूरत है। Big Wallet खोलें और प्राथमिकताओं में “कस्टम नेटवर्क ठीक करें” चुनें। ठीक करने के बाद, वेबसाइट से ज़रूरी नेटवर्क दोबारा जोड़ें, फिर दोबारा कोशिश करें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Podatke prilagođenih mreža potrebno je popraviti. Otvorite Big Wallet i u postavkama odaberite „Popravi prilagođene mreže”. Nakon popravka ponovno dodajte potrebnu mrežu s web-mjesta, a zatim pokušajte ponovno."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az egyéni hálózatok adatai javításra szorulnak. Nyissa meg a Big Wallet alkalmazást, és válassza a beállításokban az „Egyéni hálózatok javítása” menüpontot. A javítás után adja hozzá újra a szükséges hálózatot a webhelyről, majd próbálkozzon újra."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data jaringan kustom perlu diperbaiki. Buka Big Wallet dan pilih “Perbaiki Jaringan Kustom” di pengaturan. Setelah diperbaiki, tambahkan kembali jaringan yang diperlukan dari situs web, lalu coba lagi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I dati delle reti personalizzate devono essere riparati. Apri Big Wallet e seleziona “Ripara reti personalizzate” nelle preferenze. Dopo la riparazione, aggiungi nuovamente la rete necessaria dal sito web, quindi riprova."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カスタムネットワークのデータを修復する必要があります。Big Walletを開き、設定で「カスタムネットワークを修復」を選択してください。修復後、必要なネットワークをウェブサイトから再追加して、もう一度お試しください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳ ಡೇಟಾವನ್ನು ಸರಿಪಡಿಸಬೇಕಾಗಿದೆ. Big Wallet ತೆರೆಯಿರಿ ಮತ್ತು ಸೆಟ್ಟಿಂಗ್‌ಗಳಲ್ಲಿ “ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಸರಿಪಡಿಸಿ” ಆಯ್ಕೆಮಾಡಿ. ಸರಿಪಡಿಸಿದ ನಂತರ, ಅಗತ್ಯವಿರುವ ನೆಟ್‌ವರ್ಕ್ ಅನ್ನು ವೆಬ್‌ಸೈಟ್‌ನಿಂದ ಮತ್ತೆ ಸೇರಿಸಿ, ಬಳಿಕ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자 지정 네트워크 데이터를 복구해야 합니다. Big Wallet을 열고 설정에서 “사용자 지정 네트워크 복구”를 선택하세요. 복구 후 필요한 네트워크를 웹사이트에서 다시 추가한 다음 재시도하세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "കസ്റ്റം നെറ്റ്‌വർക്ക് ഡാറ്റ നന്നാക്കേണ്ടതുണ്ട്. Big Wallet തുറന്ന് ക്രമീകരണങ്ങളിൽ “കസ്റ്റം നെറ്റ്‌വർക്കുകൾ നന്നാക്കുക” തിരഞ്ഞെടുക്കുക. നന്നാക്കിയ ശേഷം, ആവശ്യമായ നെറ്റ്‌വർക്ക് വെബ്‌സൈറ്റിൽനിന്ന് വീണ്ടും ചേർക്കുക. തുടർന്ന് വീണ്ടും ശ്രമിക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क्सचा डेटा दुरुस्त करण्याची गरज आहे. Big Wallet उघडा आणि सेटिंग्जमध्ये “कस्टम नेटवर्क्स दुरुस्त करा” निवडा. दुरुस्तीनंतर, आवश्यक नेटवर्क वेबसाइटवरून पुन्हा जोडा, त्यानंतर पुन्हा प्रयत्न करा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data rangkaian tersuai perlu dibaiki. Buka Big Wallet dan pilih “Baiki Rangkaian Tersuai” dalam tetapan. Selepas pembaikan, tambah semula rangkaian yang diperlukan daripada laman web, kemudian cuba lagi."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dataene for egendefinerte nettverk må repareres. Åpne Big Wallet og velg «Reparer egendefinerte nettverk» i innstillingene. Etter reparasjonen legger du til det nødvendige nettverket på nytt fra nettstedet og prøver igjen."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De gegevens van aangepaste netwerken moeten worden hersteld. Open Big Wallet en kies ‘Aangepaste netwerken herstellen’ in de voorkeuren. Voeg na het herstel het benodigde netwerk opnieuw toe via de website en probeer het opnieuw."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "କଷ୍ଟମ ନେଟୱର୍କ ଡାଟା ମରାମତି କରିବା ଆବଶ୍ୟକ। Big Wallet ଖୋଲନ୍ତୁ ଏବଂ ସେଟିଂସ୍‌ରେ “କଷ୍ଟମ ନେଟୱର୍କ ମରାମତି କରନ୍ତୁ” ବାଛନ୍ତୁ। ମରାମତି ପରେ, ୱେବସାଇଟ୍‌ରୁ ଆବଶ୍ୟକ ନେଟୱର୍କ ପୁଣି ଯୋଡ଼ନ୍ତୁ, ତାପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਕਸਟਮ ਨੈੱਟਵਰਕ ਡਾਟਾ ਠੀਕ ਕਰਨ ਦੀ ਲੋੜ ਹੈ। Big Wallet ਖੋਲ੍ਹੋ ਅਤੇ ਸੈਟਿੰਗਾਂ ਵਿੱਚ “ਕਸਟਮ ਨੈੱਟਵਰਕ ਠੀਕ ਕਰੋ” ਚੁਣੋ। ਠੀਕ ਕਰਨ ਤੋਂ ਬਾਅਦ, ਲੋੜੀਂਦਾ ਨੈੱਟਵਰਕ ਵੈੱਬਸਾਈਟ ਤੋਂ ਦੁਬਾਰਾ ਜੋੜੋ, ਫਿਰ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dane sieci niestandardowych wymagają naprawy. Otwórz Big Wallet i wybierz „Napraw sieci niestandardowe” w ustawieniach. Po naprawie ponownie dodaj potrzebną sieć z witryny internetowej, a następnie spróbuj jeszcze raz."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os dados das redes personalizadas precisam de reparo. Abra o Big Wallet e selecione “Reparar redes personalizadas” nas preferências. Após o reparo, adicione novamente a rede necessária pelo site e tente outra vez."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os dados das redes personalizadas precisam de ser reparados. Abra o Big Wallet e selecione «Reparar redes personalizadas» nas preferências. Após a reparação, volte a adicionar a rede necessária a partir do site e tente novamente."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datele rețelelor personalizate necesită reparare. Deschideți Big Wallet și selectați „Repară rețelele personalizate” în preferințe. După reparare, adăugați din nou rețeaua necesară de pe site, apoi încercați din nou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Данные кастомных сетей требуют исправления. Откройте Big Wallet и выберите «Исправить кастомные сети» в настройках. После исправления заново добавьте нужную сеть с сайта, затем повторите попытку."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Údaje vlastných sietí je potrebné opraviť. Otvorte Big Wallet a v nastaveniach vyberte „Opraviť vlastné siete“. Po oprave znova pridajte požadovanú sieť z webovej stránky a potom to skúste znova."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Podatke omrežij po meri je treba popraviti. Odprite Big Wallet in v nastavitvah izberite »Popravi omrežja po meri«. Po popravilu znova dodajte želeno omrežje s spletnega mesta in nato poskusite znova."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data för anpassade nätverk behöver repareras. Öppna Big Wallet och välj ”Reparera anpassade nätverk” i inställningarna. Efter reparationen lägger du till det nätverk som behövs igen från webbplatsen och försöker sedan igen."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தனிப்பயன் நெட்வொர்க் தரவைச் சரிசெய்ய வேண்டும். Big Wallet-ஐத் திறந்து, விருப்பத்தேர்வுகளில் “தனிப்பயன் நெட்வொர்க்குகளைச் சரிசெய்” என்பதைத் தேர்ந்தெடுக்கவும். சரிசெய்த பிறகு, தேவையான நெட்வொர்க்கை இணையதளத்திலிருந்து மீண்டும் சேர்த்து, மீண்டும் முயற்சிக்கவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "కస్టమ్ నెట్‌వర్క్‌ల డేటాను సరిచేయాలి. Big Wallet తెరిచి, ప్రాధాన్యతల్లో “కస్టమ్ నెట్‌వర్క్‌లను సరిచేయండి” ఎంచుకోండి. సరిచేసిన తర్వాత, అవసరమైన నెట్‌వర్క్‌ను వెబ్‌సైట్ నుంచి మళ్లీ జోడించి, తిరిగి ప్రయత్నించండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ข้อมูลเครือข่ายที่กำหนดเองจำเป็นต้องได้รับการซ่อมแซม เปิด Big Wallet แล้วเลือก “ซ่อมแซมเครือข่ายที่กำหนดเอง” ในการตั้งค่า หลังจากซ่อมแซมแล้ว ให้เพิ่มเครือข่ายที่ต้องการจากเว็บไซต์อีกครั้ง แล้วลองใหม่"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özel ağ verilerinin onarılması gerekiyor. Big Wallet’ı açın ve tercihlerden “Özel Ağları Onar” seçeneğini seçin. Onarımdan sonra gereken ağı web sitesinden yeniden ekleyip tekrar deneyin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дані власних мереж потребують виправлення. Відкрийте Big Wallet і виберіть «Виправити власні мережі» в налаштуваннях. Після виправлення знову додайте потрібну мережу з вебсайту, а потім повторіть спробу."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کسٹم نیٹ ورکس کے ڈیٹا کی مرمت درکار ہے۔ Big Wallet کھولیں اور ترجیحات میں «کسٹم نیٹ ورکس کی مرمت کریں» منتخب کریں۔ مرمت کے بعد مطلوبہ نیٹ ورک ویب سائٹ سے دوبارہ شامل کریں، پھر دوبارہ کوشش کریں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dữ liệu mạng tùy chỉnh cần được sửa chữa. Mở Big Wallet rồi chọn “Sửa chữa mạng tùy chỉnh” trong phần tùy chọn. Sau khi sửa chữa, hãy thêm lại mạng cần dùng từ trang web rồi thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义网络数据需要修复。请打开 Big Wallet，在偏好设置中选择“修复自定义网络”。修复后，请从网站重新添加所需的网络，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自訂網路資料需要修復。請開啟 Big Wallet，在偏好設定中選擇「修復自訂網路」。修復後，請從網站重新新增所需的網路，然後再試一次。"
+          }
+        }
+      }
+    },
     "Repair Custom Networks" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إصلاح الشبكات المخصصة"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কাস্টম নেটওয়ার্ক মেরামত করুন"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar xarxes personalitzades"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opravit vlastní sítě"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparer brugerdefinerede netværk"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzerdefinierte Netzwerke reparieren"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Επιδιόρθωση προσαρμοσμένων δικτύων"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Repair Custom Networks"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar redes personalizadas"
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar redes personalizadas"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Korjaa mukautetut verkot"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réparer les réseaux personnalisés"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "કસ્ટમ નેટવર્ક્સ સુધારો"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "תיקון רשתות מותאמות אישית"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क ठीक करें"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Popravi prilagođene mreže"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Egyéni hálózatok javítása"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perbaiki Jaringan Kustom"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ripara reti personalizzate"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カスタムネットワークを修復"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಸರಿಪಡಿಸಿ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자 지정 네트워크 복구"
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "കസ്റ്റം നെറ്റ്‌വർക്കുകൾ നന്നാക്കുക"
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क्स दुरुस्त करा"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Baiki Rangkaian Tersuai"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparer egendefinerte nettverk"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aangepaste netwerken herstellen"
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "କଷ୍ଟମ ନେଟୱର୍କ ମରାମତି କରନ୍ତୁ"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਕਸਟਮ ਨੈੱਟਵਰਕ ਠੀਕ ਕਰੋ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Napraw sieci niestandardowe"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar redes personalizadas"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar redes personalizadas"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repară rețelele personalizate"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправить кастомные сети"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opraviť vlastné siete"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Popravi omrežja po meri"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparera anpassade nätverk"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தனிப்பயன் நெட்வொர்க்குகளைச் சரிசெய்"
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "కస్టమ్ నెట్‌వర్క్‌లను సరిచేయండి"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ซ่อมแซมเครือข่ายที่กำหนดเอง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özel Ağları Onar"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виправити власні мережі"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کسٹم نیٹ ورکس کی مرمت کریں"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa chữa mạng tùy chỉnh"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复自定义网络"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修復自訂網路"
           }
         }
       }
     },
     "Reset Custom Networks?" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة تعيين الشبكات المخصصة؟"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কাস্টম নেটওয়ার্ক রিসেট করবেন?"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voleu restablir les xarxes personalitzades?"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resetovat vlastní sítě?"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nulstil brugerdefinerede netværk?"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzerdefinierte Netzwerke zurücksetzen?"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Επαναφορά προσαρμοσμένων δικτύων;"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reset Custom Networks?"
           }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Restablecer las redes personalizadas?"
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Restablecer las redes personalizadas?"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nollataanko mukautetut verkot?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réinitialiser les réseaux personnalisés ?"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "કસ્ટમ નેટવર્ક્સ રીસેટ કરવા છે?"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לאפס את הרשתות המותאמות אישית?"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क रीसेट करें?"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vratiti prilagođene mreže na početne postavke?"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Egyéni hálózatok visszaállítása?"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atur Ulang Jaringan Kustom?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ripristinare le reti personalizzate?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カスタムネットワークをリセットしますか？"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಮರುಹೊಂದಿಸುವುದೇ?"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자 지정 네트워크를 재설정할까요?"
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "കസ്റ്റം നെറ്റ്‌വർക്കുകൾ റീസെറ്റ് ചെയ്യണോ?"
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क्स रीसेट करायचे?"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tetapkan Semula Rangkaian Tersuai?"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tilbakestille egendefinerte nettverk?"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aangepaste netwerken resetten?"
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "କଷ୍ଟମ ନେଟୱର୍କ ରିସେଟ୍ କରିବେ?"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਕਸਟਮ ਨੈੱਟਵਰਕ ਰੀਸੈੱਟ ਕਰਨੇ ਹਨ?"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zresetować sieci niestandardowe?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redefinir redes personalizadas?"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redefinir redes personalizadas?"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resetați rețelele personalizate?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сбросить кастомные сети?"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obnoviť vlastné siete?"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ponastavi omrežja po meri?"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Återställa anpassade nätverk?"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தனிப்பயன் நெட்வொர்க்குகளை மீட்டமைக்கவா?"
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "కస్టమ్ నెట్‌వర్క్‌లను రీసెట్ చేయాలా?"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "รีเซ็ตเครือข่ายที่กำหนดเองหรือไม่?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özel Ağlar Sıfırlansın mı?"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скинути власні мережі?"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کسٹم نیٹ ورکس ری سیٹ کریں؟"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đặt lại mạng tùy chỉnh?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置自定义网络？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重設自訂網路？"
+          }
         }
       }
     },
-    "Saved custom networks could not be loaded. Reset them so you can add networks again. A backup of the original data will be kept." : {
+    "Saved custom network data is damaged. Resetting will remove all custom networks, including any that still work. A backup of the original data will be kept, and you can add networks again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بيانات الشبكات المخصصة المحفوظة تالفة. ستؤدي إعادة التعيين إلى إزالة جميع الشبكات المخصصة، بما فيها الشبكات التي لا تزال تعمل. سيتم الاحتفاظ بنسخة احتياطية من البيانات الأصلية، ويمكنك إضافة الشبكات مجددًا."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "সংরক্ষিত কাস্টম নেটওয়ার্কের ডেটা ক্ষতিগ্রস্ত হয়েছে। রিসেট করলে সব কাস্টম নেটওয়ার্ক মুছে যাবে, এমনকি যেগুলো এখনও কাজ করছে সেগুলোও। মূল ডেটার একটি ব্যাকআপ রাখা হবে এবং আপনি আবার নেটওয়ার্ক যোগ করতে পারবেন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les dades desades de les xarxes personalitzades estan malmeses. En restablir-les, s'eliminaran totes les xarxes personalitzades, incloses les que encara funcionen. Es conservarà una còpia de seguretat de les dades originals i podreu tornar a afegir xarxes."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uložená data vlastních sítí jsou poškozená. Resetováním se odstraní všechny vlastní sítě, včetně těch, které stále fungují. Záloha původních dat se zachová a sítě budete moci znovu přidat."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De gemte data for brugerdefinerede netværk er beskadigede. Nulstilling fjerner alle brugerdefinerede netværk, også dem, der stadig fungerer. En sikkerhedskopi af de oprindelige data bevares, og du kan tilføje netværk igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die gespeicherten Daten der benutzerdefinierten Netzwerke sind beschädigt. Beim Zurücksetzen werden alle benutzerdefinierten Netzwerke entfernt, auch diejenigen, die noch funktionieren. Eine Sicherungskopie der ursprünglichen Daten wird aufbewahrt, und du kannst Netzwerke erneut hinzufügen."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Τα αποθηκευμένα δεδομένα των προσαρμοσμένων δικτύων είναι κατεστραμμένα. Η επαναφορά θα αφαιρέσει όλα τα προσαρμοσμένα δίκτυα, συμπεριλαμβανομένων όσων εξακολουθούν να λειτουργούν. Θα διατηρηθεί ένα αντίγραφο ασφαλείας των αρχικών δεδομένων και θα μπορείτε να προσθέσετε ξανά δίκτυα."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saved custom networks could not be loaded. Reset them so you can add networks again. A backup of the original data will be kept."
+            "value" : "Saved custom network data is damaged. Resetting will remove all custom networks, including any that still work. A backup of the original data will be kept, and you can add networks again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los datos guardados de las redes personalizadas están dañados. Al restablecerlas, se eliminarán todas las redes personalizadas, incluidas las que aún funcionan. Se conservará una copia de seguridad de los datos originales y podrás volver a añadir redes."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los datos guardados de las redes personalizadas están dañados. Al restablecerlas, se eliminarán todas las redes personalizadas, incluidas las que todavía funcionan. Se conservará una copia de seguridad de los datos originales y podrás volver a agregar redes."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallennetut mukautettujen verkkojen tiedot ovat vioittuneet. Nollaus poistaa kaikki mukautetut verkot, myös ne, jotka toimivat yhä. Alkuperäisistä tiedoista säilytetään varmuuskopio, ja voit lisätä verkkoja uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les données enregistrées des réseaux personnalisés sont endommagées. La réinitialisation supprimera tous les réseaux personnalisés, y compris ceux qui fonctionnent encore. Une sauvegarde des données d'origine sera conservée et vous pourrez ajouter à nouveau des réseaux."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "સાચવેલા કસ્ટમ નેટવર્ક્સનો ડેટા બગડી ગયો છે. રીસેટ કરવાથી હજી પણ કામ કરતા નેટવર્ક્સ સહિત તમામ કસ્ટમ નેટવર્ક્સ દૂર થઈ જશે. મૂળ ડેટાનો બૅકઅપ રાખવામાં આવશે અને તમે નેટવર્ક્સ ફરી ઉમેરી શકશો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "נתוני הרשתות המותאמות אישית שנשמרו פגומים. האיפוס יסיר את כל הרשתות המותאמות אישית, כולל אלו שעדיין פועלות. יישמר גיבוי של הנתונים המקוריים, ויהיה אפשר להוסיף רשתות שוב."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सहेजे गए कस्टम नेटवर्क का डेटा खराब हो गया है। रीसेट करने से सभी कस्टम नेटवर्क हट जाएँगे, जिनमें अभी भी काम कर रहे नेटवर्क भी शामिल हैं। मूल डेटा का बैकअप रखा जाएगा और आप नेटवर्क दोबारा जोड़ सकेंगे।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spremljeni podaci prilagođenih mreža su oštećeni. Vraćanjem na početne postavke uklonit će se sve prilagođene mreže, uključujući one koje još rade. Sačuvat će se sigurnosna kopija izvornih podataka i moći ćete ponovno dodavati mreže."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mentett egyéni hálózatok adatai sérültek. A visszaállítás eltávolítja az összes egyéni hálózatot, azokat is, amelyek még működnek. Az eredeti adatokról biztonsági másolatot őrzünk meg, és a hálózatokat újra hozzáadhatja."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data jaringan kustom yang tersimpan rusak. Pengaturan ulang akan menghapus semua jaringan kustom, termasuk yang masih berfungsi. Cadangan data asli akan disimpan, dan Anda dapat menambahkan jaringan lagi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I dati salvati delle reti personalizzate sono danneggiati. Il ripristino rimuoverà tutte le reti personalizzate, comprese quelle ancora funzionanti. Verrà conservata una copia di backup dei dati originali e potrai aggiungere nuovamente le reti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存されているカスタムネットワークのデータが破損しています。リセットすると、現在も正常に動作しているものを含め、すべてのカスタムネットワークが削除されます。元のデータのバックアップは保持され、ネットワークは再び追加できます。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಉಳಿಸಲಾಗಿರುವ ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳ ಡೇಟಾ ಹಾನಿಗೊಂಡಿದೆ. ಮರುಹೊಂದಿಸಿದರೆ, ಇನ್ನೂ ಕಾರ್ಯನಿರ್ವಹಿಸುತ್ತಿರುವ ನೆಟ್‌ವರ್ಕ್‌ಗಳೂ ಸೇರಿದಂತೆ ಎಲ್ಲ ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳು ತೆಗೆದುಹಾಕಲ್ಪಡುತ್ತವೆ. ಮೂಲ ಡೇಟಾದ ಬ್ಯಾಕಪ್ ಉಳಿಸಿಕೊಳ್ಳಲಾಗುತ್ತದೆ ಮತ್ತು ನೀವು ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಮತ್ತೆ ಸೇರಿಸಬಹುದು."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "저장된 사용자 지정 네트워크 데이터가 손상되었습니다. 재설정하면 현재 정상 작동하는 네트워크를 포함한 모든 사용자 지정 네트워크가 제거됩니다. 원본 데이터의 백업은 보관되며, 네트워크를 다시 추가할 수 있습니다."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "സംരക്ഷിച്ച കസ്റ്റം നെറ്റ്‌വർക്കുകളുടെ ഡാറ്റ കേടായിരിക്കുന്നു. റീസെറ്റ് ചെയ്യുന്നത് ഇപ്പോഴും പ്രവർത്തിക്കുന്നവ ഉൾപ്പെടെ എല്ലാ കസ്റ്റം നെറ്റ്‌വർക്കുകളും നീക്കം ചെയ്യും. മൂല ഡാറ്റയുടെ ബാക്കപ്പ് സൂക്ഷിക്കും, നിങ്ങൾക്ക് നെറ്റ്‌വർക്കുകൾ വീണ്ടും ചേർക്കാം."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "जतन केलेल्या कस्टम नेटवर्क्सचा डेटा खराब झाला आहे. रीसेट केल्याने सध्या कार्यरत असलेल्यांसह सर्व कस्टम नेटवर्क्स काढून टाकले जातील. मूळ डेटाची बॅकअप प्रत ठेवली जाईल आणि तुम्ही नेटवर्क्स पुन्हा जोडू शकाल."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data rangkaian tersuai yang disimpan telah rosak. Penetapan semula akan membuang semua rangkaian tersuai, termasuk yang masih berfungsi. Salinan sandaran data asal akan disimpan, dan anda boleh menambah rangkaian semula."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lagrede data for egendefinerte nettverk er skadet. Tilbakestilling fjerner alle egendefinerte nettverk, også de som fortsatt fungerer. En sikkerhetskopi av de opprinnelige dataene blir bevart, og du kan legge til nettverk igjen."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De opgeslagen gegevens van aangepaste netwerken zijn beschadigd. Door te resetten worden alle aangepaste netwerken verwijderd, ook de netwerken die nog werken. Er wordt een reservekopie van de oorspronkelijke gegevens bewaard en je kunt opnieuw netwerken toevoegen."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ସଞ୍ଚିତ କଷ୍ଟମ ନେଟୱର୍କ ଡାଟା କ୍ଷତିଗ୍ରସ୍ତ ହୋଇଛି। ରିସେଟ୍ କଲେ, ଏବେ ବି କାମ କରୁଥିବା ନେଟୱର୍କ ସମେତ ସମସ୍ତ କଷ୍ଟମ ନେଟୱର୍କ ହଟିଯିବ। ମୂଳ ଡାଟାର ଏକ ବ୍ୟାକଅପ୍ ରଖାଯିବ ଏବଂ ଆପଣ ପୁଣି ନେଟୱର୍କ ଯୋଡ଼ିପାରିବେ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਸੰਭਾਲਿਆ ਹੋਇਆ ਕਸਟਮ ਨੈੱਟਵਰਕ ਡਾਟਾ ਖ਼ਰਾਬ ਹੈ। ਰੀਸੈੱਟ ਕਰਨ ਨਾਲ ਸਾਰੇ ਕਸਟਮ ਨੈੱਟਵਰਕ ਹਟ ਜਾਣਗੇ, ਉਹ ਵੀ ਜੋ ਅਜੇ ਕੰਮ ਕਰ ਰਹੇ ਹਨ। ਮੂਲ ਡਾਟਾ ਦਾ ਬੈਕਅੱਪ ਰੱਖਿਆ ਜਾਵੇਗਾ ਅਤੇ ਤੁਸੀਂ ਨੈੱਟਵਰਕ ਦੁਬਾਰਾ ਜੋੜ ਸਕੋਗੇ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zapisane dane sieci niestandardowych są uszkodzone. Zresetowanie usunie wszystkie sieci niestandardowe, również te, które nadal działają. Kopia zapasowa oryginalnych danych zostanie zachowana, a sieci będzie można dodać ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os dados salvos das redes personalizadas estão danificados. A redefinição removerá todas as redes personalizadas, inclusive as que ainda funcionam. Um backup dos dados originais será mantido, e você poderá adicionar redes novamente."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os dados guardados das redes personalizadas estão danificados. A redefinição irá remover todas as redes personalizadas, incluindo as que ainda funcionam. Será mantida uma cópia de segurança dos dados originais e poderá voltar a adicionar redes."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datele salvate ale rețelelor personalizate sunt deteriorate. Resetarea va elimina toate rețelele personalizate, inclusiv pe cele care încă funcționează. Se va păstra o copie de rezervă a datelor originale și veți putea adăuga din nou rețele."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранённые данные кастомных сетей повреждены. При сбросе будут удалены все кастомные сети, включая те, которые ещё работают. Резервная копия исходных данных будет сохранена, и вы сможете добавлять сети снова."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uložené údaje vlastných sietí sú poškodené. Obnovením sa odstránia všetky vlastné siete vrátane tých, ktoré stále fungujú. Záložná kópia pôvodných údajov sa zachová a siete budete môcť znova pridávať."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shranjeni podatki omrežij po meri so poškodovani. Ponastavitev bo odstranila vsa omrežja po meri, vključno s tistimi, ki še delujejo. Varnostna kopija izvirnih podatkov bo ohranjena, omrežja pa boste lahko znova dodajali."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sparade data för anpassade nätverk är skadade. Återställningen tar bort alla anpassade nätverk, även de som fortfarande fungerar. En säkerhetskopia av ursprungliga data sparas, och du kan lägga till nätverk igen."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "சேமிக்கப்பட்ட தனிப்பயன் நெட்வொர்க் தரவு சேதமடைந்துள்ளது. மீட்டமைத்தால், இன்னும் செயல்படும் நெட்வொர்க்குகள் உட்பட அனைத்துத் தனிப்பயன் நெட்வொர்க்குகளும் அகற்றப்படும். அசல் தரவின் காப்புப்பிரதி பாதுகாக்கப்படும். நீங்கள் நெட்வொர்க்குகளை மீண்டும் சேர்க்கலாம்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "సేవ్ చేసిన కస్టమ్ నెట్‌వర్క్‌ల డేటా దెబ్బతింది. రీసెట్ చేస్తే ఇంకా పనిచేస్తున్న వాటితో సహా అన్ని కస్టమ్ నెట్‌వర్క్‌లు తొలగించబడతాయి. అసలు డేటా బ్యాకప్ భద్రపరచబడుతుంది. మీరు నెట్‌వర్క్‌లను మళ్లీ జోడించవచ్చు."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ข้อมูลเครือข่ายที่กำหนดเองที่บันทึกไว้เสียหาย การรีเซ็ตจะลบเครือข่ายที่กำหนดเองทั้งหมด รวมถึงเครือข่ายที่ยังใช้งานได้ โดยจะเก็บสำเนาสำรองของข้อมูลเดิมไว้ และคุณจะสามารถเพิ่มเครือข่ายได้อีกครั้ง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydedilmiş özel ağ verileri hasarlı. Sıfırlama, hâlâ çalışanlar da dâhil olmak üzere tüm özel ağları kaldırır. Özgün verilerin bir yedeği saklanır ve ağları yeniden ekleyebilirsiniz."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Збережені дані власних мереж пошкоджено. Скидання видалить усі власні мережі, включно з тими, що ще працюють. Резервну копію початкових даних буде збережено, і ви зможете додавати мережі знову."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کسٹم نیٹ ورکس کا محفوظ کردہ ڈیٹا خراب ہے۔ ری سیٹ کرنے سے تمام کسٹم نیٹ ورکس ہٹ جائیں گے، بشمول وہ جو اب بھی کام کر رہے ہیں۔ اصل ڈیٹا کی ایک بیک اپ کاپی محفوظ رکھی جائے گی اور آپ نیٹ ورکس دوبارہ شامل کر سکیں گے۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dữ liệu mạng tùy chỉnh đã lưu bị hỏng. Việc đặt lại sẽ xóa tất cả mạng tùy chỉnh, kể cả những mạng vẫn đang hoạt động. Một bản sao lưu của dữ liệu gốc sẽ được giữ lại và bạn có thể thêm mạng trở lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存的自定义网络数据已损坏。重置将移除所有自定义网络，包括仍可正常使用的网络。系统将保留原始数据的备份，之后您可以重新添加网络。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存的自訂網路資料已損壞。重設將移除所有自訂網路，包括仍可正常使用的網路。系統將保留原始資料的備份，之後您可以重新新增網路。"
           }
         }
       }
     },
     "Custom Networks Are Ready" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الشبكات المخصصة جاهزة"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কাস্টম নেটওয়ার্ক প্রস্তুত"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les xarxes personalitzades estan a punt"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastní sítě jsou připravené"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brugerdefinerede netværk er klar"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzerdefinierte Netzwerke sind bereit"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Τα προσαρμοσμένα δίκτυα είναι έτοιμα"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Custom Networks Are Ready"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las redes personalizadas están listas"
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las redes personalizadas están listas"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mukautetut verkot ovat valmiina"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les réseaux personnalisés sont prêts"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "કસ્ટમ નેટવર્ક્સ તૈયાર છે"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הרשתות המותאמות אישית מוכנות"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क तैयार हैं"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prilagođene mreže su spremne"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az egyéni hálózatok használatra készek"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan Kustom Siap Digunakan"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reti personalizzate pronte"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カスタムネットワークを使用できます"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳು ಸಿದ್ಧವಾಗಿವೆ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자 지정 네트워크가 준비되었습니다"
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "കസ്റ്റം നെറ്റ്‌വർക്കുകൾ തയ്യാറാണ്"
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क्स तयार आहेत"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rangkaian Tersuai Sedia Digunakan"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Egendefinerte nettverk er klare"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aangepaste netwerken zijn klaar voor gebruik"
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "କଷ୍ଟମ ନେଟୱର୍କଗୁଡ଼ିକ ପ୍ରସ୍ତୁତ"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਕਸਟਮ ਨੈੱਟਵਰਕ ਤਿਆਰ ਹਨ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sieci niestandardowe są gotowe"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redes personalizadas prontas"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As redes personalizadas estão prontas"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rețelele personalizate sunt pregătite"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кастомные сети готовы"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastné siete sú pripravené"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omrežja po meri so pripravljena"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anpassade nätverk är redo"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தனிப்பயன் நெட்வொர்க்குகள் தயார்"
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "కస్టమ్ నెట్‌వర్క్‌లు సిద్ధంగా ఉన్నాయి"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "เครือข่ายที่กำหนดเองพร้อมใช้งานแล้ว"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özel Ağlar Hazır"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Власні мережі готові"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کسٹم نیٹ ورکس تیار ہیں"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mạng tùy chỉnh đã sẵn sàng"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义网络已就绪"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自訂網路已就緒"
           }
         }
       }
     },
     "Your saved custom networks loaded successfully. No repair is needed." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم تحميل شبكاتك المخصصة المحفوظة بنجاح. لا حاجة إلى إصلاحها."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আপনার সংরক্ষিত কাস্টম নেটওয়ার্কগুলো সফলভাবে লোড হয়েছে। কোনো মেরামতের প্রয়োজন নেই।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les xarxes personalitzades desades s'han carregat correctament. No cal reparar-les."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaše uložené vlastní sítě se úspěšně načetly. Oprava není potřeba."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dine gemte brugerdefinerede netværk blev indlæst korrekt. Ingen reparation er nødvendig."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine gespeicherten benutzerdefinierten Netzwerke wurden erfolgreich geladen. Eine Reparatur ist nicht erforderlich."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Τα αποθηκευμένα προσαρμοσμένα δίκτυά σας φορτώθηκαν επιτυχώς. Δεν απαιτείται επιδιόρθωση."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Your saved custom networks loaded successfully. No repair is needed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tus redes personalizadas guardadas se han cargado correctamente. No es necesario repararlas."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tus redes personalizadas guardadas se cargaron correctamente. No es necesario repararlas."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallentamasi mukautetut verkot ladattiin onnistuneesti. Korjausta ei tarvita."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos réseaux personnalisés enregistrés ont été chargés correctement. Aucune réparation n'est nécessaire."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "તમારા સાચવેલા કસ્ટમ નેટવર્ક્સ સફળતાપૂર્વક લોડ થઈ ગયા છે. તેમને સુધારવાની જરૂર નથી."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הרשתות המותאמות אישית שנשמרו נטענו בהצלחה. אין צורך בתיקון."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके सहेजे गए कस्टम नेटवर्क सफलतापूर्वक लोड हो गए हैं। इन्हें ठीक करने की ज़रूरत नहीं है।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaše spremljene prilagođene mreže uspješno su učitane. Popravak nije potreban."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mentett egyéni hálózatok sikeresen betöltődtek. Nincs szükség javításra."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan kustom yang Anda simpan berhasil dimuat. Tidak diperlukan perbaikan."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le reti personalizzate salvate sono state caricate correttamente. Non è necessaria alcuna riparazione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存されているカスタムネットワークを正常に読み込みました。修復は必要ありません。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ನೀವು ಉಳಿಸಿರುವ ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಯಶಸ್ವಿಯಾಗಿ ಲೋಡ್ ಮಾಡಲಾಗಿದೆ. ಸರಿಪಡಿಸುವ ಅಗತ್ಯವಿಲ್ಲ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "저장된 사용자 지정 네트워크를 성공적으로 불러왔습니다. 복구가 필요하지 않습니다."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "നിങ്ങൾ സംരക്ഷിച്ച കസ്റ്റം നെറ്റ്‌വർക്കുകൾ വിജയകരമായി ലോഡ് ചെയ്തു. നന്നാക്കേണ്ട ആവശ്യമില്ല."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "तुमचे जतन केलेले कस्टम नेटवर्क्स यशस्वीपणे लोड झाले आहेत. दुरुस्तीची गरज नाही."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rangkaian tersuai yang anda simpan berjaya dimuatkan. Tiada pembaikan diperlukan."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De lagrede egendefinerte nettverkene ble lastet inn uten problemer. Ingen reparasjon er nødvendig."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Je opgeslagen aangepaste netwerken zijn geladen. Herstel is niet nodig."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଆପଣଙ୍କ ସଞ୍ଚିତ କଷ୍ଟମ ନେଟୱର୍କଗୁଡ଼ିକ ସଫଳତାର ସହ ଲୋଡ୍ ହୋଇଛି। ମରାମତିର ଆବଶ୍ୟକତା ନାହିଁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਤੁਹਾਡੇ ਸੰਭਾਲੇ ਹੋਏ ਕਸਟਮ ਨੈੱਟਵਰਕ ਸਫਲਤਾਪੂਰਵਕ ਲੋਡ ਹੋ ਗਏ ਹਨ। ਇਨ੍ਹਾਂ ਨੂੰ ਠੀਕ ਕਰਨ ਦੀ ਲੋੜ ਨਹੀਂ ਹੈ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zapisane sieci niestandardowe zostały poprawnie wczytane. Naprawa nie jest potrzebna."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas redes personalizadas salvas foram carregadas com sucesso. Nenhum reparo é necessário."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As suas redes personalizadas guardadas foram carregadas com êxito. Não é necessária nenhuma reparação."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rețelele personalizate salvate au fost încărcate cu succes. Nu este necesară nicio reparare."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранённые кастомные сети успешно загружены. Исправление не требуется."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaše uložené vlastné siete sa úspešne načítali. Oprava nie je potrebná."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaša shranjena omrežja po meri so bila uspešno naložena. Popravilo ni potrebno."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dina sparade anpassade nätverk har lästs in. Ingen reparation behövs."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "உங்கள் சேமிக்கப்பட்ட தனிப்பயன் நெட்வொர்க்குகள் வெற்றிகரமாக ஏற்றப்பட்டன. சரிசெய்ய வேண்டிய அவசியமில்லை."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "మీరు సేవ్ చేసిన కస్టమ్ నెట్‌వర్క్‌లు విజయవంతంగా లోడ్ అయ్యాయి. సరిచేయాల్సిన అవసరం లేదు."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "โหลดเครือข่ายที่กำหนดเองที่คุณบันทึกไว้สำเร็จแล้ว ไม่จำเป็นต้องซ่อมแซม"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydedilmiş özel ağlarınız başarıyla yüklendi. Onarım gerekmiyor."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваші збережені власні мережі успішно завантажено. Виправлення не потрібне."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "آپ کے محفوظ کردہ کسٹم نیٹ ورکس کامیابی سے لوڈ ہو گئے ہیں۔ مرمت کی ضرورت نہیں ہے۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mạng tùy chỉnh đã lưu của bạn đã được tải thành công. Không cần sửa chữa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已成功加载您保存的自定义网络，无需修复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已成功載入您儲存的自訂網路，無須修復。"
           }
         }
       }
     },
     "Custom Networks Reset" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تمت إعادة تعيين الشبكات المخصصة"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কাস্টম নেটওয়ার্ক রিসেট হয়েছে"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S'han restablert les xarxes personalitzades"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastní sítě byly resetovány"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brugerdefinerede netværk er nulstillet"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzerdefinierte Netzwerke wurden zurückgesetzt"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Έγινε επαναφορά των προσαρμοσμένων δικτύων"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Custom Networks Reset"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redes personalizadas restablecidas"
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redes personalizadas restablecidas"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mukautetut verkot on nollattu"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réseaux personnalisés réinitialisés"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "કસ્ટમ નેટવર્ક્સ રીસેટ થઈ ગયા છે"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הרשתות המותאמות אישית אופסו"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क रीसेट हो गए हैं"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prilagođene mreže vraćene su na početne postavke"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az egyéni hálózatok visszaállítva"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan Kustom Telah Diatur Ulang"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reti personalizzate ripristinate"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カスタムネットワークのリセット完了"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಮರುಹೊಂದಿಸಲಾಗಿದೆ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자 지정 네트워크 재설정 완료"
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "കസ്റ്റം നെറ്റ്‌വർക്കുകൾ റീസെറ്റ് ചെയ്തു"
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क्स रीसेट केले आहेत"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rangkaian Tersuai Telah Ditetapkan Semula"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Egendefinerte nettverk er tilbakestilt"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aangepaste netwerken zijn gereset"
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "କଷ୍ଟମ ନେଟୱର୍କଗୁଡ଼ିକ ରିସେଟ୍ ହୋଇଛି"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਕਸਟਮ ਨੈੱਟਵਰਕ ਰੀਸੈੱਟ ਹੋ ਗਏ ਹਨ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sieci niestandardowe zostały zresetowane"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redes personalizadas redefinidas"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redes personalizadas redefinidas"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rețelele personalizate au fost resetate"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кастомные сети сброшены"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastné siete boli obnovené"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omrežja po meri so ponastavljena"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anpassade nätverk har återställts"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தனிப்பயன் நெட்வொர்க்குகள் மீட்டமைக்கப்பட்டன"
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "కస్టమ్ నెట్‌వర్క్‌లు రీసెట్ చేయబడ్డాయి"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "รีเซ็ตเครือข่ายที่กำหนดเองแล้ว"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özel Ağlar Sıfırlandı"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Власні мережі скинуто"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کسٹم نیٹ ورکس ری سیٹ ہو گئے"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã đặt lại mạng tùy chỉnh"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义网络已重置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自訂網路已重設"
           }
         }
       }
     },
     "You can add custom networks again from a website." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكنك إضافة الشبكات المخصصة مجددًا من موقع إلكتروني."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আপনি কোনো ওয়েবসাইট থেকে আবার কাস্টম নেটওয়ার্ক যোগ করতে পারবেন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Podeu tornar a afegir xarxes personalitzades des d'un lloc web."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastní sítě můžete znovu přidat z webu."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kan tilføje brugerdefinerede netværk igen fra et websted."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kannst benutzerdefinierte Netzwerke erneut über eine Website hinzufügen."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Μπορείτε να προσθέσετε ξανά προσαρμοσμένα δίκτυα από έναν ιστότοπο."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "You can add custom networks again from a website."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puedes volver a añadir redes personalizadas desde un sitio web."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puedes volver a agregar redes personalizadas desde un sitio web."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voit lisätä mukautettuja verkkoja uudelleen verkkosivustolta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous pouvez ajouter à nouveau des réseaux personnalisés depuis un site web."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "તમે વેબસાઇટ પરથી કસ્ટમ નેટવર્ક્સ ફરી ઉમેરી શકો છો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "אפשר להוסיף שוב רשתות מותאמות אישית דרך אתר אינטרנט."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आप किसी वेबसाइट से कस्टम नेटवर्क दोबारा जोड़ सकते हैं।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prilagođene mreže možete ponovno dodati s web-mjesta."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Újra hozzáadhat egyéni hálózatokat egy webhelyről."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anda dapat menambahkan jaringan kustom lagi dari situs web."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puoi aggiungere nuovamente reti personalizzate da un sito web."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ウェブサイトからカスタムネットワークを再び追加できます。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ನೀವು ವೆಬ್‌ಸೈಟ್‌ನಿಂದ ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಮತ್ತೆ ಸೇರಿಸಬಹುದು."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "웹사이트에서 사용자 지정 네트워크를 다시 추가할 수 있습니다."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "നിങ്ങൾക്ക് വെബ്‌സൈറ്റിൽനിന്ന് കസ്റ്റം നെറ്റ്‌വർക്കുകൾ വീണ്ടും ചേർക്കാം."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "तुम्ही वेबसाइटवरून कस्टम नेटवर्क्स पुन्हा जोडू शकता."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anda boleh menambah rangkaian tersuai semula daripada laman web."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kan legge til egendefinerte nettverk igjen fra et nettsted."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Je kunt opnieuw aangepaste netwerken toevoegen via een website."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଆପଣ ୱେବସାଇଟ୍‌ରୁ କଷ୍ଟମ ନେଟୱର୍କ ପୁଣି ଯୋଡ଼ିପାରିବେ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਤੁਸੀਂ ਵੈੱਬਸਾਈਟ ਤੋਂ ਕਸਟਮ ਨੈੱਟਵਰਕ ਦੁਬਾਰਾ ਜੋੜ ਸਕਦੇ ਹੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Możesz ponownie dodawać sieci niestandardowe z witryny internetowej."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você pode adicionar redes personalizadas novamente por meio de um site."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pode voltar a adicionar redes personalizadas a partir de um site."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puteți adăuga din nou rețele personalizate de pe un site."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы можете снова добавлять кастомные сети с сайта."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastné siete môžete znova pridávať z webovej stránky."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omrežja po meri lahko znova dodajate s spletnega mesta."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kan lägga till anpassade nätverk igen från en webbplats."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "இணையதளத்திலிருந்து தனிப்பயன் நெட்வொர்க்குகளை மீண்டும் சேர்க்கலாம்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "మీరు వెబ్‌సైట్ నుంచి కస్టమ్ నెట్‌వర్క్‌లను మళ్లీ జోడించవచ్చు."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "คุณสามารถเพิ่มเครือข่ายที่กำหนดเองจากเว็บไซต์ได้อีกครั้ง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir web sitesinden yeniden özel ağ ekleyebilirsiniz."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ви можете знову додавати власні мережі з вебсайту."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "آپ کسی ویب سائٹ سے کسٹم نیٹ ورکس دوبارہ شامل کر سکتے ہیں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn có thể thêm lại mạng tùy chỉnh từ một trang web."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "您可以再次从网站添加自定义网络。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "您可以再次從網站新增自訂網路。"
           }
         }
       }
     },
     "Could Not Repair Custom Networks" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّر إصلاح الشبكات المخصصة"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কাস্টম নেটওয়ার্ক মেরামত করা যায়নি"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No s'han pogut reparar les xarxes personalitzades"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastní sítě se nepodařilo opravit"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kunne ikke reparere brugerdefinerede netværk"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzerdefinierte Netzwerke konnten nicht repariert werden"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Δεν ήταν δυνατή η επιδιόρθωση των προσαρμοσμένων δικτύων"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Could Not Repair Custom Networks"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se han podido reparar las redes personalizadas"
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron reparar las redes personalizadas"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mukautettujen verkkojen korjaaminen epäonnistui"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de réparer les réseaux personnalisés"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "કસ્ટમ નેટવર્ક્સ સુધારી શકાયાં નહીં"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לא ניתן היה לתקן את הרשתות המותאמות אישית"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क ठीक नहीं किए जा सके"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nije bilo moguće popraviti prilagođene mreže"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nem sikerült javítani az egyéni hálózatokat"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak Dapat Memperbaiki Jaringan Kustom"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile riparare le reti personalizzate"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カスタムネットワークを修復できませんでした"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಸರಿಪಡಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자 지정 네트워크를 복구하지 못했습니다"
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "കസ്റ്റം നെറ്റ്‌വർക്കുകൾ നന്നാക്കാനായില്ല"
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कस्टम नेटवर्क्स दुरुस्त करता आले नाहीत"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rangkaian Tersuai Tidak Dapat Dibaiki"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kunne ikke reparere egendefinerte nettverk"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aangepaste netwerken konden niet worden hersteld"
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "କଷ୍ଟମ ନେଟୱର୍କ ମରାମତି ହୋଇପାରିଲା ନାହିଁ"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਕਸਟਮ ਨੈੱਟਵਰਕ ਠੀਕ ਨਹੀਂ ਕੀਤੇ ਜਾ ਸਕੇ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie udało się naprawić sieci niestandardowych"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível reparar as redes personalizadas"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível reparar as redes personalizadas"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rețelele personalizate nu au putut fi reparate"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось исправить кастомные сети"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vlastné siete sa nepodarilo opraviť"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omrežij po meri ni bilo mogoče popraviti"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det gick inte att reparera anpassade nätverk"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தனிப்பயன் நெட்வொர்க்குகளைச் சரிசெய்ய முடியவில்லை"
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "కస్టమ్ నెట్‌వర్క్‌లను సరిచేయలేకపోయాము"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ไม่สามารถซ่อมแซมเครือข่ายที่กำหนดเองได้"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özel Ağlar Onarılamadı"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося виправити власні мережі"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کسٹم نیٹ ورکس کی مرمت نہیں ہو سکی"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể sửa chữa mạng tùy chỉnh"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法修复自定义网络"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法修復自訂網路"
           }
         }
       }
     },
     "Open Repair Custom Networks in preferences to try again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "افتح «إصلاح الشبكات المخصصة» من التفضيلات لإعادة المحاولة."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আবার চেষ্টা করতে পছন্দসমূহ থেকে “কাস্টম নেটওয়ার্ক মেরামত করুন” খুলুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obriu «Reparar xarxes personalitzades» a les preferències per tornar-ho a provar."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otevřete v předvolbách „Opravit vlastní sítě“ a zkuste to znovu."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Åbn »Reparer brugerdefinerede netværk« i indstillingerne for at prøve igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne in den Einstellungen „Benutzerdefinierte Netzwerke reparieren“, um es erneut zu versuchen."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ανοίξτε την επιλογή «Επιδιόρθωση προσαρμοσμένων δικτύων» στις προτιμήσεις για να δοκιμάσετε ξανά."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Open Repair Custom Networks in preferences to try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre «Reparar redes personalizadas» en las preferencias para intentarlo de nuevo."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre «Reparar redes personalizadas» en las preferencias para volver a intentarlo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avaa asetuksista ”Korjaa mukautetut verkot” ja yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrez « Réparer les réseaux personnalisés » dans les préférences pour réessayer."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ફરી પ્રયાસ કરવા માટે પસંદગીઓમાં “કસ્ટમ નેટવર્ક્સ સુધારો” ખોલો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "כדי לנסות שוב, יש לפתוח את האפשרות ״תיקון רשתות מותאמות אישית״ בהעדפות."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "दोबारा कोशिश करने के लिए प्राथमिकताओं में “कस्टम नेटवर्क ठीक करें” खोलें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "U postavkama otvorite „Popravi prilagođene mreže” da biste pokušali ponovno."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az újrapróbálkozáshoz nyissa meg a beállításokban az „Egyéni hálózatok javítása” menüpontot."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buka “Perbaiki Jaringan Kustom” di pengaturan untuk mencoba lagi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri “Ripara reti personalizzate” nelle preferenze per riprovare."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再試行するには、設定で「カスタムネットワークを修復」を開いてください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು, ಸೆಟ್ಟಿಂಗ್‌ಗಳಲ್ಲಿ “ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಸರಿಪಡಿಸಿ” ತೆರೆಯಿರಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다시 시도하려면 설정에서 “사용자 지정 네트워크 복구”를 여세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "വീണ്ടും ശ്രമിക്കാൻ ക്രമീകരണങ്ങളിൽ “കസ്റ്റം നെറ്റ്‌വർക്കുകൾ നന്നാക്കുക” തുറക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पुन्हा प्रयत्न करण्यासाठी सेटिंग्जमध्ये “कस्टम नेटवर्क्स दुरुस्त करा” उघडा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buka “Baiki Rangkaian Tersuai” dalam tetapan untuk mencuba lagi."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Åpne «Reparer egendefinerte nettverk» i innstillingene for å prøve igjen."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open ‘Aangepaste netwerken herstellen’ in de voorkeuren om het opnieuw te proberen."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ପୁଣି ଚେଷ୍ଟା କରିବାକୁ ସେଟିଂସ୍‌ରେ “କଷ୍ଟମ ନେଟୱର୍କ ମରାମତି କରନ୍ତୁ” ଖୋଲନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਨ ਲਈ ਸੈਟਿੰਗਾਂ ਵਿੱਚ “ਕਸਟਮ ਨੈੱਟਵਰਕ ਠੀਕ ਕਰੋ” ਖੋਲ੍ਹੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz „Napraw sieci niestandardowe” w ustawieniach, aby spróbować ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abra “Reparar redes personalizadas” nas preferências para tentar novamente."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abra «Reparar redes personalizadas» nas preferências para tentar novamente."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deschideți „Repară rețelele personalizate” în preferințe pentru a încerca din nou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откройте «Исправить кастомные сети» в настройках, чтобы повторить попытку."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ak to chcete skúsiť znova, otvorte v nastaveniach „Opraviť vlastné siete“."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Za ponovni poskus v nastavitvah odprite »Popravi omrežja po meri«."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna ”Reparera anpassade nätverk” i inställningarna för att försöka igen."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "மீண்டும் முயற்சிக்க, விருப்பத்தேர்வுகளில் “தனிப்பயன் நெட்வொர்க்குகளைச் சரிசெய்” என்பதைத் திறக்கவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "మళ్లీ ప్రయత్నించడానికి, ప్రాధాన్యతల్లో “కస్టమ్ నెట్‌వర్క్‌లను సరిచేయండి” తెరవండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "เปิด “ซ่อมแซมเครือข่ายที่กำหนดเอง” ในการตั้งค่าเพื่อลองอีกครั้ง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tekrar denemek için tercihlerden “Özel Ağları Onar” seçeneğini açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкрийте «Виправити власні мережі» в налаштуваннях, щоб повторити спробу."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "دوبارہ کوشش کرنے کے لیے ترجیحات میں «کسٹم نیٹ ورکس کی مرمت کریں» کھولیں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở “Sửa chữa mạng tùy chỉnh” trong phần tùy chọn để thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在偏好设置中打开“修复自定义网络”以重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在偏好設定中開啟「修復自訂網路」以再試一次。"
           }
         }
       }
     },
     "Your saved custom networks changed. Open Repair Custom Networks in preferences to review them again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تغيّرت شبكاتك المخصصة المحفوظة. افتح «إصلاح الشبكات المخصصة» من التفضيلات لمراجعتها مجددًا."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আপনার সংরক্ষিত কাস্টম নেটওয়ার্কগুলো পরিবর্তিত হয়েছে। সেগুলো আবার পর্যালোচনা করতে পছন্দসমূহ থেকে “কাস্টম নেটওয়ার্ক মেরামত করুন” খুলুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les xarxes personalitzades desades han canviat. Obriu «Reparar xarxes personalitzades» a les preferències per tornar-les a revisar."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaše uložené vlastní sítě se změnily. Otevřete v předvolbách „Opravit vlastní sítě“ a znovu je zkontrolujte."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dine gemte brugerdefinerede netværk er ændret. Åbn »Reparer brugerdefinerede netværk« i indstillingerne for at gennemgå dem igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine gespeicherten benutzerdefinierten Netzwerke haben sich geändert. Öffne in den Einstellungen „Benutzerdefinierte Netzwerke reparieren“, um sie erneut zu überprüfen."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Τα αποθηκευμένα προσαρμοσμένα δίκτυά σας άλλαξαν. Ανοίξτε την επιλογή «Επιδιόρθωση προσαρμοσμένων δικτύων» στις προτιμήσεις για να τα ελέγξετε ξανά."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Your saved custom networks changed. Open Repair Custom Networks in preferences to review them again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tus redes personalizadas guardadas han cambiado. Abre «Reparar redes personalizadas» en las preferencias para revisarlas de nuevo."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tus redes personalizadas guardadas cambiaron. Abre «Reparar redes personalizadas» en las preferencias para revisarlas de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallentamasi mukautetut verkot ovat muuttuneet. Avaa asetuksista ”Korjaa mukautetut verkot” ja tarkista ne uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos réseaux personnalisés enregistrés ont changé. Ouvrez « Réparer les réseaux personnalisés » dans les préférences pour les examiner à nouveau."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "તમારા સાચવેલા કસ્ટમ નેટવર્ક્સ બદલાઈ ગયા છે. તેમની ફરી સમીક્ષા કરવા માટે પસંદગીઓમાં “કસ્ટમ નેટવર્ક્સ સુધારો” ખોલો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הרשתות המותאמות אישית שנשמרו השתנו. יש לפתוח את האפשרות ״תיקון רשתות מותאמות אישית״ בהעדפות כדי לבדוק אותן שוב."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके सहेजे गए कस्टम नेटवर्क बदल गए हैं। उनकी दोबारा समीक्षा करने के लिए प्राथमिकताओं में “कस्टम नेटवर्क ठीक करें” खोलें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaše spremljene prilagođene mreže promijenile su se. U postavkama otvorite „Popravi prilagođene mreže” da biste ih ponovno pregledali."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mentett egyéni hálózatok megváltoztak. Az újbóli ellenőrzésükhöz nyissa meg a beállításokban az „Egyéni hálózatok javítása” menüpontot."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan kustom yang Anda simpan telah berubah. Buka “Perbaiki Jaringan Kustom” di pengaturan untuk meninjaunya kembali."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le reti personalizzate salvate sono cambiate. Apri “Ripara reti personalizzate” nelle preferenze per controllarle nuovamente."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存されているカスタムネットワークが変更されました。もう一度確認するには、設定で「カスタムネットワークを修復」を開いてください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ನೀವು ಉಳಿಸಿರುವ ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳು ಬದಲಾಗಿವೆ. ಅವುಗಳನ್ನು ಮತ್ತೆ ಪರಿಶೀಲಿಸಲು, ಸೆಟ್ಟಿಂಗ್‌ಗಳಲ್ಲಿ “ಕಸ್ಟಮ್ ನೆಟ್‌ವರ್ಕ್‌ಗಳನ್ನು ಸರಿಪಡಿಸಿ” ತೆರೆಯಿರಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "저장된 사용자 지정 네트워크가 변경되었습니다. 다시 확인하려면 설정에서 “사용자 지정 네트워크 복구”를 여세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "നിങ്ങൾ സംരക്ഷിച്ച കസ്റ്റം നെറ്റ്‌വർക്കുകൾ മാറിയിരിക്കുന്നു. അവ വീണ്ടും പരിശോധിക്കാൻ ക്രമീകരണങ്ങളിൽ “കസ്റ്റം നെറ്റ്‌വർക്കുകൾ നന്നാക്കുക” തുറക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "तुमचे जतन केलेले कस्टम नेटवर्क्स बदलले आहेत. त्यांची पुन्हा तपासणी करण्यासाठी सेटिंग्जमध्ये “कस्टम नेटवर्क्स दुरुस्त करा” उघडा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rangkaian tersuai yang anda simpan telah berubah. Buka “Baiki Rangkaian Tersuai” dalam tetapan untuk menyemaknya semula."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De lagrede egendefinerte nettverkene har endret seg. Åpne «Reparer egendefinerte nettverk» i innstillingene for å se gjennom dem på nytt."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Je opgeslagen aangepaste netwerken zijn gewijzigd. Open ‘Aangepaste netwerken herstellen’ in de voorkeuren om ze opnieuw te controleren."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଆପଣଙ୍କ ସଞ୍ଚିତ କଷ୍ଟମ ନେଟୱର୍କଗୁଡ଼ିକ ବଦଳିଯାଇଛି। ସେଗୁଡ଼ିକୁ ପୁଣି ଯାଞ୍ଚ କରିବାକୁ ସେଟିଂସ୍‌ରେ “କଷ୍ଟମ ନେଟୱର୍କ ମରାମତି କରନ୍ତୁ” ଖୋଲନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਤੁਹਾਡੇ ਸੰਭਾਲੇ ਹੋਏ ਕਸਟਮ ਨੈੱਟਵਰਕ ਬਦਲ ਗਏ ਹਨ। ਇਨ੍ਹਾਂ ਨੂੰ ਦੁਬਾਰਾ ਜਾਂਚਣ ਲਈ ਸੈਟਿੰਗਾਂ ਵਿੱਚ “ਕਸਟਮ ਨੈੱਟਵਰਕ ਠੀਕ ਕਰੋ” ਖੋਲ੍ਹੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zapisane sieci niestandardowe uległy zmianie. Otwórz „Napraw sieci niestandardowe” w ustawieniach, aby ponownie je sprawdzić."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas redes personalizadas salvas foram alteradas. Abra “Reparar redes personalizadas” nas preferências para revisá-las novamente."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As suas redes personalizadas guardadas foram alteradas. Abra «Reparar redes personalizadas» nas preferências para as rever novamente."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rețelele personalizate salvate s-au modificat. Deschideți „Repară rețelele personalizate” în preferințe pentru a le verifica din nou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранённые кастомные сети изменились. Откройте «Исправить кастомные сети» в настройках, чтобы проверить их снова."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaše uložené vlastné siete sa zmenili. Ak ich chcete znova skontrolovať, otvorte v nastaveniach „Opraviť vlastné siete“."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaša shranjena omrežja po meri so se spremenila. Za ponovni pregled v nastavitvah odprite »Popravi omrežja po meri«."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dina sparade anpassade nätverk har ändrats. Öppna ”Reparera anpassade nätverk” i inställningarna för att granska dem igen."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "உங்கள் சேமிக்கப்பட்ட தனிப்பயன் நெட்வொர்க்குகள் மாறியுள்ளன. அவற்றை மீண்டும் சரிபார்க்க, விருப்பத்தேர்வுகளில் “தனிப்பயன் நெட்வொர்க்குகளைச் சரிசெய்” என்பதைத் திறக்கவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "మీరు సేవ్ చేసిన కస్టమ్ నెట్‌వర్క్‌లు మారాయి. వాటిని మళ్లీ సమీక్షించడానికి, ప్రాధాన్యతల్లో “కస్టమ్ నెట్‌వర్క్‌లను సరిచేయండి” తెరవండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "เครือข่ายที่กำหนดเองที่คุณบันทึกไว้มีการเปลี่ยนแปลง เปิด “ซ่อมแซมเครือข่ายที่กำหนดเอง” ในการตั้งค่าเพื่อตรวจสอบอีกครั้ง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydedilmiş özel ağlarınız değişti. Bunları yeniden gözden geçirmek için tercihlerden “Özel Ağları Onar” seçeneğini açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваші збережені власні мережі змінилися. Відкрийте «Виправити власні мережі» в налаштуваннях, щоб переглянути їх знову."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "آپ کے محفوظ کردہ کسٹم نیٹ ورکس بدل گئے ہیں۔ ان کا دوبارہ جائزہ لینے کے لیے ترجیحات میں «کسٹم نیٹ ورکس کی مرمت کریں» کھولیں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mạng tùy chỉnh đã lưu của bạn đã thay đổi. Mở “Sửa chữa mạng tùy chỉnh” trong phần tùy chọn để xem lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "您保存的自定义网络已发生变化。请在偏好设置中打开“修复自定义网络”以重新查看。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "您儲存的自訂網路已變更。請在偏好設定中開啟「修復自訂網路」以重新檢視。"
           }
         }
       }

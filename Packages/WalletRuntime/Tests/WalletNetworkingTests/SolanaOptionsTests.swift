@@ -754,7 +754,7 @@ final class SolanaOptionsTests: XCTestCase {
         XCTAssertTrue(Thread.isMainThread)
         XCTAssertEqual(
             result,
-            .failure(.rpcError(message: "unauthorized", code: 401))
+            .failure(.authorizationRejected(message: "unauthorized", code: 401))
         )
 
         XCTAssertEqual(requestCount.value, 2)
@@ -819,7 +819,7 @@ final class SolanaOptionsTests: XCTestCase {
         XCTAssertTrue(Thread.isMainThread)
         XCTAssertEqual(
             result,
-            .failure(.rpcError(message: "unauthorized", code: 401))
+            .failure(.authorizationRejected(message: "unauthorized", code: 401))
         )
 
         XCTAssertEqual(recorder.snapshot().count, 1)

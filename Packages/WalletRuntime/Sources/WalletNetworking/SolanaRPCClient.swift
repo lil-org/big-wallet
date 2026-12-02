@@ -10,7 +10,7 @@ public final class SolanaRPCClient: Sendable {
     }
 
     private enum RPCRequestOutcome<Response: Sendable>: Sendable {
-        case response(Response)
+        case response(Response, statusCode: Int?)
         case retryableFailure
         case terminalPolicyFailure
         case authorizationAcquisitionFailed
@@ -34,6 +34,11 @@ public final class SolanaRPCClient: Sendable {
 
         var isAuthorizationRejection: Bool {
             result == nil && (error?.code == 401 || error?.code == -32_600)
+        }
+
+        func authorizationFailure(fallbackMessage: String) -> Solana.SendTransactionError? {
+            guard isAuthorizationRejection, let error, let code = error.code else { return nil }
+            return .authorizationRejected(message: error.displayMessage ?? fallbackMessage, code: code)
         }
 
         func failure(fallbackMessage: String) -> Solana.SendTransactionError? {
@@ -384,10 +389,13 @@ public final class SolanaRPCClient: Sendable {
             throw Solana.SendTransactionError.unknown
         case .authorizationAcquisitionFailed:
             throw Solana.SendTransactionError.notSubmitted
-        case .authorizationRecoveryFailed(let statusCode, let response),
-             .authorizationRejectedAfterRecovery(let statusCode, let response):
-            throw response?.failure(fallbackMessage: messages.failedToSend) ?? .rpcError(message: messages.failedToSend, code: statusCode)
-        case .response(let response):
+        case .authorizationRecoveryFailed(_, let response),
+             .authorizationRejectedAfterRecovery(_, let response):
+            throw response?.authorizationFailure(fallbackMessage: messages.failedToSend) ?? .unknown
+        case .response(let response, let statusCode):
+            if statusCode == 401, let failure = response.authorizationFailure(fallbackMessage: messages.failedToSend) {
+                throw failure
+            }
             let signature: String
             if let returnedSignature = response.result {
                 guard returnedSignature == expectedSignature else { throw Solana.SendTransactionError.unknown }
@@ -451,7 +459,7 @@ public final class SolanaRPCClient: Sendable {
                 )
                 lastFailure = failure
                 guard freshAuthorizationPoll.claim() else { throw failure }
-            case .response(let response):
+            case .response(let response, _):
                 if let failure = response.failure(fallbackMessage: messages.failedToSend) {
                     lastFailure = confirmationFailure(signature: signature, failure: failure)
                 } else if let status = response.status {
@@ -479,6 +487,8 @@ public final class SolanaRPCClient: Sendable {
             return .confirmationFailed(signature: signature,
                                        message: message,
                                        code: code)
+        case .authorizationRejected(let message, let code):
+            return .confirmationFailed(signature: signature, message: message, code: code)
         case .confirmationFailed, .confirmationTimedOut:
             return failure
         case .blockhashNotFound:
@@ -547,7 +557,7 @@ public final class SolanaRPCClient: Sendable {
                 await requestAuthorization.invalidate(afterUnauthorized: authorization)
                 try Task.checkCancellation()
                 guard let decodedResponse else { return .retryableFailure }
-                return .response(decodedResponse)
+                return .response(decodedResponse, statusCode: httpResponse?.statusCode)
             }
             guard requestAuthorization.reserveUnauthorizedRecovery() else {
                 await requestAuthorization.invalidate(afterUnauthorized: authorization)
@@ -573,7 +583,7 @@ public final class SolanaRPCClient: Sendable {
             )
         }
         guard let decodedResponse else { return .retryableFailure }
-        return .response(decodedResponse)
+        return .response(decodedResponse, statusCode: httpResponse?.statusCode)
     }
 
 }

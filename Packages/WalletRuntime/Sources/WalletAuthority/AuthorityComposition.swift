@@ -23,6 +23,7 @@ struct AuthorityComposition {
     struct Dependencies: Sendable {
         var catalogURLBuilder: @Sendable (NetworkCatalogRecord) -> URL? = { $0.rpcURL() }
         var customSnapshot: @Sendable () -> CustomNetworkSnapshot = { CustomNetworkCache.shared.snapshot() }
+        var routingCustomSnapshot: @Sendable () -> CustomNetworkSnapshot? = { CustomNetworkCache.shared.routingSnapshot() }
         var freshCustomSnapshot: @Sendable () -> CustomNetworkSnapshotLoadResult = { CustomNetworkCache.shared.refreshSnapshot() }
         var definitionResult: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = Self.customDefinitionResult
         var insertNetwork: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = SharedDefaults.insertNetwork
@@ -34,8 +35,14 @@ struct AuthorityComposition {
         var hooks: AuthorityExecutionHooks = .none
 
         private static func customDefinitionResult(_ network: EthereumNetworkFromDapp) -> CustomNetworkInsertionResult {
+            customDefinitionResult(network, in: CustomNetworkCache.shared.routingSnapshot())
+        }
+
+        fileprivate static func customDefinitionResult(
+            _ network: EthereumNetworkFromDapp, in snapshot: CustomNetworkSnapshot?
+        ) -> CustomNetworkInsertionResult {
             guard let chainID = Int(hexString: network.chainId),
-                  let entry = CustomNetworkCache.shared.snapshot().entriesByChainId[chainID] else { return .unavailable }
+                  let entry = snapshot?.entriesByChainId[chainID] else { return .unavailable }
             let urls = CustomNetworkDefinition.requestedRPCURLs(for: network)
             guard !urls.isEmpty else { return .unavailable }
             return urls.contains {
@@ -56,21 +63,33 @@ struct AuthorityComposition {
         let networks = NetworkResolver(
             catalog: configuration.catalog, catalogOwnedChainIds: configuration.catalogOwnedChainIds,
             decodedChainIds: configuration.decodedChainIds, catalogURLBuilder: dependencies.catalogURLBuilder,
-            customSnapshot: dependencies.customSnapshot, freshCustomSnapshot: dependencies.freshCustomSnapshot
+            customSnapshot: dependencies.customSnapshot, routingCustomSnapshot: dependencies.routingCustomSnapshot,
+            freshCustomSnapshot: dependencies.freshCustomSnapshot
         )
         self.networks = networks
         let definitionResult = dependencies.definitionResult
+        let routingSnapshot = dependencies.routingCustomSnapshot
         let insertNetwork = dependencies.insertNetwork
         let store = ExtensionRequestFileStore(containerURL: configuration.storage.containerURL, dependencies: .init(
             messages: configuration.messages, clock: dependencies.clock, fileIO: dependencies.fileIO,
+            ethereumNetworkResolver: networks.approvalResolution,
             completeChainAddition: { permit in
                 EthereumDappRequestProcessor.completeApprovedChainAddition(
-                    permit: permit, networkResolver: networks.resolution,
-                    customDefinitionResult: definitionResult, insertNetwork: insertNetwork
+                    permit: permit, catalogResolution: networks.catalogResolution,
+                    insertNetwork: insertNetwork
                 )
             },
             resolveImmediate: { resolution, request in
-                resolution.response(for: request, networkResolver: networks.resolution, customDefinitionResult: definitionResult)
+                if case .ethereumChain(let chainID) = resolution, let target = Int(hexString: chainID),
+                   case .unknown = networks.catalogResolution(chainId: target) {
+                    guard let snapshot = routingSnapshot() else {
+                        throw ExtensionRequestFileStore.ImmediateResolutionError.unavailable
+                    }
+                    return resolution.response(for: request, networkResolver: { chainID in
+                        snapshot.entriesByChainId[chainID].map { .resolved($0.resolvedNetwork) } ?? .unknown
+                    }, customDefinitionResult: { Dependencies.customDefinitionResult($0, in: snapshot) })
+                }
+                return resolution.response(for: request, networkResolver: networks.resolution, customDefinitionResult: definitionResult)
             }
         ))
         self.store = store

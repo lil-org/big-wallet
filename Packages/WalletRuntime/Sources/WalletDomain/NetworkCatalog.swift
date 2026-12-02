@@ -299,6 +299,8 @@ public enum EthereumNetworkResolution: Equatable, Sendable {
 public enum ApprovalNetworkResolution: Equatable, Sendable {
     case resolved(ResolvedEthereumNetwork)
     case missing
+    case catalogOwnedButUnavailable
+    case repairRequired
     case unavailable
 }
 

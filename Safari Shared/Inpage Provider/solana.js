@@ -249,7 +249,16 @@ function commitPublicKey(state, publicKeyString, publicKey = publicKeyString ===
 }
 
 function authorizationSnapshot(state) {
-    return {revision: state.nativeRevision, publicKey: state.publicKeyString};
+    return {
+        revision: state.nativeRevision,
+        publicKey: state.publicKeyString,
+        hasKnownAuthorization: state.hasKnownAuthorization,
+    };
+}
+
+function requestAuthorization(state) {
+    return state.nativeRevision === null
+        ? state.bootstrapRequestAuthorization : authorizationSnapshot(state);
 }
 
 function authorizationMatches(state, authorization) {
@@ -272,13 +281,13 @@ function requireAuthorization(provider, authorization) {
 }
 
 async function bootstrapAuthorization(provider, expected) {
-    await registerOperation(provider, "connect", undefined, undefined, true);
+    await registerOperation(provider, "connect", undefined, undefined, null, true);
     const state = getProviderState(provider);
-    if (state.publicKeyString !== expected.publicKey ||
+    if (!authorizationMatches(state, expected) ||
         state.runtime.phase === "retired" || state.transport.isCurrent() !== true) {
         throw new ProviderRpcError(4100, providerNotReadyMessage);
     }
-    return authorizationSnapshot(state);
+    return expected;
 }
 
 function rejectOperation(provider, record, error) {
@@ -815,7 +824,8 @@ function dispatchOperation(provider, record) {
 function dispatchDisconnect(state, record) {
     const previousAuthorization = record.metadata.authorization;
     if (previousAuthorization && (
-        previousAuthorization.publicKey !== null && previousAuthorization.publicKey !== state.publicKeyString ||
+        (previousAuthorization.hasKnownAuthorization || previousAuthorization.publicKey !== null) &&
+            previousAuthorization.publicKey !== state.publicKeyString ||
         previousAuthorization.revision !== null && previousAuthorization.revision !== state.nativeRevision
     )) {
         return state.runtime.reject(record, new ProviderRpcError(4100, providerNotReadyMessage));
@@ -838,12 +848,57 @@ function dispatchDisconnect(state, record) {
     return posted;
 }
 
-function registerOperation(provider, method, params, originalId, configurationOnly = false) {
+function disconnectOperation(provider, authorization) {
+    const state = getProviderState(provider);
+    if (state.runtime.phase === "retired") {
+        return Promise.resolve(true);
+    }
+    if (!authorizationMatches(state, authorization)) {
+        return Promise.reject(new ProviderRpcError(4100, providerNotReadyMessage));
+    }
+    if (state.activeDisconnect &&
+        state.runtime.owns(state.activeDisconnect) &&
+        authorizationMatches(
+            state,
+            state.activeDisconnect.metadata.authorization
+        )) {
+        return state.activeDisconnect.promise;
+    }
+    const metadata = createMetadata("disconnect");
+    let record;
+    try {
+        record = state.runtime.register({
+            metadata,
+            payload: {method: "disconnect"},
+        });
+    } catch (error) {
+        return Promise.reject(error);
+    }
+    state.activeDisconnect = record;
+    record.promise.then(
+        () => {
+            if (state.activeDisconnect === record) {
+                state.activeDisconnect = null;
+            }
+        },
+        () => {
+            if (state.activeDisconnect === record) {
+                state.activeDisconnect = null;
+            }
+        }
+    );
+    metadata.authorization = authorization;
+    if (state.runtime.phase === "ready") {
+        dispatchOperation(provider, record);
+    } else if (!state.runtime.enqueue(record)) {
+        state.runtime.reject(record, providerReplacementError());
+    }
+    return record.promise;
+}
+
+function registerOperation(provider, method, params, originalId, authorization, configurationOnly = false) {
     const state = getProviderState(provider);
     const connectionEpoch = state.connectionEpoch;
-    const authorization = method !== "connect" && state.publicKeyString
-        ? authorizationSnapshot(state)
-        : null;
     if (state.runtime.phase === "retired") {
         return Promise.reject(providerReplacementError());
     }
@@ -852,7 +907,7 @@ function registerOperation(provider, method, params, originalId, configurationOn
         return Promise.reject(providerReplacementError());
     }
     const normalized = normalizeRequest(method, params);
-    normalized.metadata.authorization = authorization;
+    normalized.metadata.authorization = method === "connect" ? null : authorization;
     normalized.metadata.configurationOnly = configurationOnly;
     normalized.metadata.connectionEpoch = connectionEpoch;
     if (state.runtime.phase === "retired" ||
@@ -995,12 +1050,21 @@ function commitConfiguration(provider, prepared) {
     }
     const previousKey = state.publicKeyString;
     const wasConnected = state.isConnected;
+    if (state.nativeRevision === null) {
+        const authorization = state.bootstrapRequestAuthorization;
+        if (!authorization.hasKnownAuthorization && authorization.publicKey === null) {
+            authorization.publicKey = prepared.publicKey;
+        }
+        authorization.revision = prepared.revision;
+        authorization.hasKnownAuthorization = true;
+    }
     state.publicKeyString = prepared.publicKey;
     state.publicKey = prepared.wrapper;
     state.isConnected = prepared.publicKey !== null;
     if (!wasConnected && state.isConnected) { state.connectionEpoch += 1; }
     if (state.nativeRevision !== prepared.revision) { state.notificationEpoch += 1; }
     state.nativeRevision = prepared.revision;
+    state.hasKnownAuthorization = true;
     state.runtime.activate();
     return {
         epoch: state.notificationEpoch,
@@ -1185,6 +1249,7 @@ function snapshot(provider) {
     if (publicKey !== null && !validPublicKeyString(publicKey)) { return null; }
     return freezeObjectNormally({
         nativeRevision: state.nativeRevision,
+        hasKnownAuthorization: state.hasKnownAuthorization,
         isConnected: state.isConnected === true && publicKey !== null,
         publicKey,
     });
@@ -1195,7 +1260,7 @@ function isReady(provider) {
 }
 
 function initialAuthorization(initialState) {
-    let initial = {};
+    let initial = createObjectNormally(null);
     if (initialState && typeof initialState === "object") {
         try {
             initial = outboundDataSnapshot(initialState);
@@ -1205,6 +1270,7 @@ function initialAuthorization(initialState) {
     const publicKeyString = validPublicKeyString(initial.publicKey) ? initial.publicKey : null;
     return {
         nativeRevision: null,
+        hasKnownAuthorization: getOwnPropertyDescriptorNormally(initial, "hasKnownAuthorization")?.value === true,
         isConnected: publicKeyString !== null && initial.isConnected === true,
         publicKey: publicKeyString === null ? null : new PublicKey(publicKeyString),
         publicKeyString,
@@ -1221,6 +1287,7 @@ class BigWalletSolana {
         const authorization = initialAuthorization(initialState);
         setProviderState(this, {
             activeDisconnect: null,
+            bootstrapRequestAuthorization: authorizationSnapshot(authorization),
             connectionEpoch: 0,
             notificationEpoch: 0,
             generation: providerGeneration,
@@ -1293,18 +1360,20 @@ class BigWalletSolana {
 
     request(payload) {
         try {
+            const authorization = requestAuthorization(getProviderState(this));
             const shell = outboundDataSnapshot({
                 id: payload?.id,
                 method: payload?.method,
             });
             if (shell.method === "disconnect") {
-                return this.disconnect();
+                return disconnectOperation(this, authorization);
             }
             return registerOperation(
                 this,
                 shell.method,
                 payload?.params,
-                shell.id
+                shell.id,
+                authorization
             );
         } catch (error) {
             return Promise.reject(error);
@@ -1312,48 +1381,7 @@ class BigWalletSolana {
     }
 
     disconnect() {
-        const state = getProviderState(this);
-        if (state.runtime.phase === "retired") {
-            return Promise.resolve(true);
-        }
-        if (state.activeDisconnect &&
-            state.runtime.owns(state.activeDisconnect) &&
-            authorizationMatches(
-                state,
-                state.activeDisconnect.metadata.authorization
-            )) {
-            return state.activeDisconnect.promise;
-        }
-        const metadata = createMetadata("disconnect");
-        let record;
-        try {
-            record = state.runtime.register({
-                metadata,
-                payload: {method: "disconnect"},
-            });
-        } catch (error) {
-            return Promise.reject(error);
-        }
-        state.activeDisconnect = record;
-        record.promise.then(
-            () => {
-                if (state.activeDisconnect === record) {
-                    state.activeDisconnect = null;
-                }
-            },
-            () => {
-                if (state.activeDisconnect === record) {
-                    state.activeDisconnect = null;
-                }
-            }
-        );
-        metadata.authorization = authorizationSnapshot(state);
-        if (state.runtime.phase === "ready") {
-            dispatchOperation(this, record);
-        } else if (!state.runtime.enqueue(record)) {
-            state.runtime.reject(record, providerReplacementError());
-        }
-        return record.promise;
+        return disconnectOperation(this, requestAuthorization(getProviderState(this)));
     }
 
     externalDisconnect() {
@@ -1365,7 +1393,7 @@ class BigWalletSolana {
     }
 
     signMessage(message, display) {
-        const params = {message};
+        const params = {__proto__: null, message};
         if (typeof display !== "undefined") { params.display = display; }
         return this.request({method: "signMessage", params});
     }
@@ -1389,7 +1417,7 @@ class BigWalletSolana {
     }
 
     signAndSendTransaction(transaction, options) {
-        const params = {transaction};
+        const params = {__proto__: null, transaction};
         if (typeof options !== "undefined") { params.options = options; }
         return this.request({method: "signAndSendTransaction", params});
     }
@@ -1524,7 +1552,7 @@ class BigWalletSolana {
         if (inputs.length > maximumTransactionBatchSize) {
             throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
         }
-        let authorization = authorizationSnapshot(getProviderState(this));
+        let authorization = requestAuthorization(getProviderState(this));
         const prepared = [];
         for (let index = 0; index < inputs.length; index += 1) {
             const input = inputs[index];
@@ -1556,7 +1584,7 @@ class BigWalletSolana {
         if (inputs.length > maximumTransactionBatchSize) {
             throw new ProviderRpcError(4200, invalidSolanaTransactionBatchRequest);
         }
-        let authorization = authorizationSnapshot(getProviderState(this));
+        let authorization = requestAuthorization(getProviderState(this));
         const prepared = [];
         for (let index = 0; index < inputs.length; index += 1) {
             const input = inputs[index];
@@ -1573,11 +1601,11 @@ class BigWalletSolana {
         for (let index = 0; index < prepared.length; index += 1) {
             const transaction = prepared[index];
             requireAuthorization(this, authorization);
-            const response = await this.request(
-                this.signTransactionPayload(requireBase58String(
-                    Base58.encode(transaction.messageBytes)
-                ))
-            );
+            const payload = this.signTransactionPayload(requireBase58String(
+                Base58.encode(transaction.messageBytes)
+            ));
+            requireAuthorization(this, authorization);
+            const response = await this.request(payload);
             const signature = this.standardBase58Signature(response.signature);
             const signedTransaction = new Uint8Array(
                 transaction.transactionBytes
@@ -1592,7 +1620,7 @@ class BigWalletSolana {
         if (inputs.length > maximumTransactionBatchSize) {
             throw new ProviderRpcError(4200, invalidSolanaTransactionBatchRequest);
         }
-        let authorization = authorizationSnapshot(getProviderState(this));
+        let authorization = requestAuthorization(getProviderState(this));
         const prepared = [];
         for (let index = 0; index < inputs.length; index += 1) {
             const input = inputs[index];

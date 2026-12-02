@@ -96,7 +96,8 @@ func storeDependenciesForTesting(
     crossProcessLockTimeoutNanoseconds: UInt64 = 1_000_000_000,
     crossProcessLockPollNanoseconds: UInt64 = 10_000_000,
     fileIO: ExtensionRequestStoreFiles.IO? = nil,
-    completeChainAddition: @escaping ExtensionRequestFileStore.CompleteChainAddition = { _ in false },
+    ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution,
+    completeChainAddition: @escaping ExtensionRequestFileStore.CompleteChainAddition = { _ in .failed(.init(messageKey: .somethingWentWrong)) },
     resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate = {
         $0.response(for: $1, networkResolver: AuthorityTestNetworks.resolver.resolution)
     }
@@ -105,6 +106,7 @@ func storeDependenciesForTesting(
         crossProcessLock: crossProcessLock,
         crossProcessLockTimeoutNanoseconds: crossProcessLockTimeoutNanoseconds,
         crossProcessLockPollNanoseconds: crossProcessLockPollNanoseconds, fileIO: fileIO,
+        ethereumNetworkResolver: ethereumNetworkResolver,
         completeChainAddition: completeChainAddition, resolveImmediate: resolveImmediate)
 }
 

@@ -8,7 +8,10 @@ enum PopupResponseEncoder: Sendable {
     static func encode(_ response: PopupResponse, for request: InternalSafariRequest, messages: AuthorityMessages) throws -> WireProtocol.ValidatedObject {
         let encoder = JSONEncoder()
         if let object = bounded(response, using: encoder) { return object }
-        if let object = bounded(response.removingDecorativeImages, using: encoder) { return object }
+        let withoutImages = response.removingDecorativeImages
+        if let object = bounded(withoutImages, using: encoder) { return object }
+        if let rawTransaction = withoutImages.usingRawTransactionData(label: messages[.data]),
+           let object = bounded(rawTransaction, using: encoder) { return object }
         guard case .popup(let command) = request.command,
               returnsApprovalState(command) else {
             return try validated(PopupResponse.queueUnavailable, using: encoder)

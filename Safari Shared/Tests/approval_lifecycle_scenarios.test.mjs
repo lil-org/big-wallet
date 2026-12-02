@@ -193,7 +193,7 @@ test("Mandatory crash corpus covers both providers and every broadcast persisten
 test("Mandatory corpus contains success, process competition, capability replay, authentication and revocation recovery", () => {
     for (const mode of ["native", "popup"]) {
         const cases = mandatoryScenarios(mode);
-        for (const kind of ["success", "competition", "consentReplay", "revocationCrash", "authenticationCancellation", "revocationBeforeSigning"]) {
+        for (const kind of ["success", "competition", "networkInsertionContention", "consentReplay", "revocationCrash", "authenticationCancellation", "revocationBeforeSigning"]) {
             assert.ok(cases.some(({mandatory}) => mandatory.kind === kind));
         }
         assert.equal(cases.some(({mandatory}) => mandatory.kind === "retryRequiredFocus"), mode === "native");

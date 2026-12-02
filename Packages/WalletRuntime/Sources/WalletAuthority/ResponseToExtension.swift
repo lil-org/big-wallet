@@ -135,11 +135,12 @@ public struct ResponseToExtension: Sendable {
     public let id: Int
     public let name: String
     public let provider: InpageProvider
-    public let payload: Payload
+    public private(set) var payload: Payload
     let mutation: ConfigurationMutation?
     let approvedAccounts: [WalletAccountDescriptor]
     public private(set) var approvalCommitted = false
     public let authorizationFailure: Bool
+    private var oversizedErrorFallback: ProviderResponseError?
 
     public init(for request: SafariRequest, error: ProviderResponseError) {
         self.init(for: request, payload: .error(error))
@@ -149,13 +150,15 @@ public struct ResponseToExtension: Sendable {
         for request: SafariRequest,
         payload: Payload,
         mutation: ConfigurationMutation? = nil,
-        approvedAccounts: [WalletAccountDescriptor] = []
+        approvedAccounts: [WalletAccountDescriptor] = [],
+        oversizedErrorFallback: ProviderResponseError? = nil
     ) {
         id = request.id
         name = request.name
         provider = request.provider == .unknown ? .multiple : request.provider
         self.payload = payload
         self.approvedAccounts = approvedAccounts
+        self.oversizedErrorFallback = oversizedErrorFallback
         if case .error(let error) = payload,
            case .unauthorizedPublicKey(let publicKey) = error.context,
            provider == .solana, error.code == 4100,
@@ -171,6 +174,14 @@ public struct ResponseToExtension: Sendable {
     func markingApprovalCommitted() -> ResponseToExtension {
         var response = self
         response.approvalCommitted = true
+        return response
+    }
+
+    var usingOversizedErrorFallback: ResponseToExtension? {
+        guard case .error = payload, let oversizedErrorFallback else { return nil }
+        var response = self
+        response.payload = .error(oversizedErrorFallback)
+        response.oversizedErrorFallback = nil
         return response
     }
 

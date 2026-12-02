@@ -6,6 +6,7 @@ public struct NetworkResolver: AuthorityNetworkCatalog {
     private let catalogOwnedChainIds: Set<Int>
     private let resolvedCatalogByChainId: [Int: ResolvedEthereumNetwork]
     private let customSnapshot: @Sendable () -> CustomNetworkSnapshot
+    private let routingCustomSnapshot: @Sendable () -> CustomNetworkSnapshot?
     private let freshCustomSnapshot: @Sendable () -> CustomNetworkSnapshotLoadResult
 
     public init(catalog: NetworkCatalog?,
@@ -16,6 +17,7 @@ public struct NetworkResolver: AuthorityNetworkCatalog {
              return record.rpcURL()
          },
         customSnapshot: @escaping @Sendable () -> CustomNetworkSnapshot,
+        routingCustomSnapshot: (@Sendable () -> CustomNetworkSnapshot?)? = nil,
         freshCustomSnapshot: (@Sendable () -> CustomNetworkSnapshotLoadResult)? = nil
     ) {
         let catalogMatchesOwnership = catalog?.records.count == catalogOwnedChainIds.count
@@ -29,6 +31,7 @@ public struct NetworkResolver: AuthorityNetworkCatalog {
         }
         self.catalogOwnedChainIds = runtimeOwnedChainIds
         self.customSnapshot = customSnapshot
+        self.routingCustomSnapshot = routingCustomSnapshot ?? { customSnapshot() }
         self.freshCustomSnapshot = freshCustomSnapshot ?? { .loaded(customSnapshot()) }
 
         guard let catalog, catalogMatchesOwnership else {
@@ -64,18 +67,23 @@ public struct NetworkResolver: AuthorityNetworkCatalog {
     }
 
     public func resolve(chainId: Int) -> EthereumNetworkResolution {
-        if let resolvedNetwork = resolvedCatalogByChainId[chainId] {
-            return .resolved(resolvedNetwork)
+        switch catalogResolution(chainId: chainId) {
+        case .resolved(let network): return .resolved(network)
+        case .catalogOwnedButUnavailable: return .catalogOwnedButUnavailable
+        case .unknown: break
         }
 
-        if catalogOwnedChainIds.contains(chainId) {
-            return .catalogOwnedButUnavailable
-        }
-
-        guard let resolvedNetwork = customSnapshot().entriesByChainId[chainId]?.resolvedNetwork else {
+        guard let resolvedNetwork = routingCustomSnapshot()?.entriesByChainId[chainId]?.resolvedNetwork else {
             return .unknown
         }
         return .resolved(resolvedNetwork)
+    }
+
+    package func catalogResolution(chainId: Int) -> EthereumNetworkResolution {
+        if let resolvedNetwork = resolvedCatalogByChainId[chainId] {
+            return .resolved(resolvedNetwork)
+        }
+        return catalogOwnedChainIds.contains(chainId) ? .catalogOwnedButUnavailable : .unknown
     }
 
     public func approvalResolution(
@@ -85,12 +93,15 @@ public struct NetworkResolver: AuthorityNetworkCatalog {
         if let network = resolvedCatalogByChainId[chainId] {
             return .resolved(network)
         }
-        if catalogOwnedChainIds.contains(chainId) { return .unavailable }
+        if catalogOwnedChainIds.contains(chainId) { return .catalogOwnedButUnavailable }
         switch freshCustomSnapshot() {
         case .loaded(let snapshot):
             guard let network = snapshot.entriesByChainId[chainId]?.resolvedNetwork else { return .missing }
             return .resolved(network)
-        case .unavailable, .corrupt:
+        case .corrupt(let recovered):
+            guard let network = recovered.entriesByChainId[chainId]?.resolvedNetwork else { return .repairRequired }
+            return .resolved(network)
+        case .unavailable:
             return .unavailable
         }
     }

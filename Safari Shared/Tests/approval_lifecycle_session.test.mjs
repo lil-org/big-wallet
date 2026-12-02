@@ -16,6 +16,36 @@ const base58Module = require("bs58");
 const base58 = base58Module.default || base58Module;
 const consentProcess = {epoch: "approval-1", role: "approval"};
 
+test("inspection retries only explicit durable unavailability from either native process", async () => {
+    for (const unavailableRole of ["bridge", "approval"]) {
+        const session = new LifecycleSession({seed: 1, mode: "native"});
+        let available = false;
+        for (const role of ["bridge", "approval"]) {
+            session.children.set(role, {command: async () => ({requests: [],
+                durableObservationAvailable: role !== unavailableRole || available})});
+        }
+        assert.deepEqual(await session.inspect(), []);
+        assert.equal(session.lastInspectionAvailable, false);
+        available = true;
+        assert.deepEqual(await session.inspect(), []);
+        assert.equal(session.lastInspectionAvailable, true);
+    }
+});
+
+test("inspection rejects malformed replies instead of treating them as transient contention", async () => {
+    for (const malformedRole of ["bridge", "approval"]) {
+        for (const reply of [null, {}, {requests: []}, {requests: [], durableObservationAvailable: "false"},
+            {requests: null, durableObservationAvailable: false}]) {
+            const session = new LifecycleSession({seed: 1, mode: "native"});
+            for (const role of ["bridge", "approval"]) {
+                session.children.set(role, {command: async () => role === malformedRole ? reply :
+                    {requests: [], durableObservationAvailable: true}});
+            }
+            await assert.rejects(session.inspect(), error => error.invariant === "protocol");
+        }
+    }
+});
+
 test("authority observations retain module events without substituting signing checkpoints", async () => {
     const session = new LifecycleSession({seed: 1, mode: "popup"});
     const observed = [];
@@ -1220,7 +1250,7 @@ test("generated connection calls cannot return an account while native and brows
             return {id: message.id, state: disconnected, response: {id: message.id, name: message.name, provider,
                 kind: "result", result: provider === "ethereum" ? [account] : {publicKey: account}, approvalCommitted: true}};
         }});
-        session.children.set("approval", {command: async () => ({requests: []})});
+        session.children.set("approval", {command: async () => ({requests: [], durableObservationAvailable: true})});
         session.browser = new BrowserLifecycle({scheduler: session.scheduler,
             native: (message, profileIdentifier) => session.sendNative(message, profileIdentifier),
             onNative: event => session.observeNativeMessage(event), onSettlement: operation => session.observeSettlement(operation)});
