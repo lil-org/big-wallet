@@ -150,7 +150,7 @@ final class PopupMessagePaginationTests: XCTestCase {
 
     private func presenter() -> PopupApprovalStatePresenter {
         PopupApprovalStatePresenter(environment: .init(
-            networks: { [] }, customNetworks: { [] }, price: { _ in nil },
+            price: { _ in nil },
             accountName: { _, _ in "Account" }, icon: { _ in nil },
             transactionValue: { _, _, _ in nil }, transactionFeeLines: { _, _, _ in [] },
             transactionDataInterpretation: { _ in nil }, solanaClusterDescription: { _, _ in "" },

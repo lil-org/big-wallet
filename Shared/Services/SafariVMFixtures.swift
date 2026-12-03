@@ -902,6 +902,7 @@ struct SafariVMRuntimeEnvironment {
         dependencies.customSnapshot = { cache.snapshot() }
         dependencies.routingCustomSnapshot = { cache.routingSnapshot() }
         dependencies.freshCustomSnapshot = { cache.refreshSnapshot() }
+        dependencies.freshCustomSnapshotAsync = { await cache.refreshSnapshotWhenAvailable() }
         dependencies.definitionResult = { network in
             guard let chainID = Int(hexString: network.chainId), let entry = cache.routingSnapshot()?.entriesByChainId[chainID] else { return .unavailable }
             let urls = CustomNetworkDefinition.requestedRPCURLs(for: network)

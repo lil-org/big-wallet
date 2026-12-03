@@ -131,7 +131,7 @@ final class PopupStringsTests: XCTestCase {
     private func presentationEnvironment(
         accountName: @escaping @MainActor @Sendable (String, WalletAccount) -> String = { _, account in account.croppedAddress }
     ) -> PopupApprovalStatePresenter.Environment {
-        .init(networks: { [] }, customNetworks: { [] }, price: { _ in nil },
+        .init(price: { _ in nil },
             accountName: accountName, icon: { _ in nil },
             transactionValue: { $0.valueWithSymbol(network: $1, price: $2, withLabel: true) },
             transactionFeeLines: { $0.feeSummaryLines(network: $1, price: $2) },
@@ -470,6 +470,9 @@ final class PopupStringsTests: XCTestCase {
 
     @MainActor
     func testAccountPagingKeepsNetworkSelectionWhenEthereumIsOnAnotherPage() throws {
+        let network = EthereumNetwork(chainId: 1_000_001, name: "Custom", symbol: "ETH",
+            nativeCurrencyDecimals: 18, rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
+            isTestnet: false, mightShowPrice: false, explorer: nil)
         let accounts = (0..<33).map { index in
             SpecificWalletAccount(walletId: "wallet", account: WalletAccount(
                 address: index == 0 ? "0x" + String(repeating: "1", count: 40) : String(repeating: "1", count: 32),
@@ -479,16 +482,21 @@ final class PopupStringsTests: XCTestCase {
         }
         let review = PopupReviewSnapshot(
             reviewToken: UUID(), content: .switchAccount(action: .init(
-                coinType: nil, selectedAccounts: [], initiallyConnectedProviders: [], network: nil
-            ), draft: .init(selectedAccounts: [], network: nil)),
+                coinType: nil, selectedAccounts: [], initiallyConnectedProviders: [], network: network
+            ), draft: .init(selectedAccounts: [], network: network)),
             reviewCatalog: .init(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: accounts),
-            feedback: nil
+            feedback: nil, networkCatalog: .init(networks: [network], customNetworkIDs: [network.chainId])
         )
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
         let state = popupApprovalJSON(presenter.state(id: 91, host: "wallet.example", presentation: .review(review), accountPage: 1))
         let rendered = try XCTUnwrap(state["review"] as? [String: Any])
         XCTAssertEqual(rendered["canSelectNetwork"] as? Bool, true)
         XCTAssertEqual((rendered["accounts"] as? [[String: Any]])?.count, 1)
+        let networks = try XCTUnwrap(rendered["networks"] as? [[String: Any]])
+        XCTAssertEqual(networks.count, 1)
+        XCTAssertEqual(networks.first?["chainId"] as? String, network.chainIdHexString)
+        XCTAssertEqual(networks.first?["isSelected"] as? Bool, true)
+        XCTAssertEqual(networks.first?["isCustom"] as? Bool, true)
     }
 
     func testNonFiniteTransactionJSONUsesGenericFallback() throws {

@@ -91,8 +91,14 @@ test("fixture popup diagnostics preserve queue responses without extra calls or 
     for (const incognito of [false, true]) {
         const query = () => Promise.resolve([{id: 3, windowId: 9, incognito, url: "https://fixture.invalid"}]);
         const original = harness(source, query), diagnostic = harness(instrumented, query);
-        assert.deepEqual(normalized(await diagnostic.call("fetchPendingResponse()")),
-            normalized(await original.call("fetchPendingResponse()")));
+        const captureQueue = "globalThis.capturedTabs = []; fetchPendingResponse(tab => capturedTabs.push(tab))";
+        assert.deepEqual(normalized(await diagnostic.call(captureQueue)),
+            normalized(await original.call(captureQueue)));
+        const captured = normalized(diagnostic.call("capturedTabs"));
+        assert.deepEqual(captured, normalized(original.call("capturedTabs")));
+        assert.equal(captured.length, 1);
+        assert.equal(captured[0].privateBrowsing, incognito);
+        if (!incognito) { assert.equal(captured[0].activeTab.configurationKey, "https://fixture.invalid"); }
         assert.deepEqual(diagnostic.queries, original.queries);
         assert.equal(diagnostic.messages.length, 1);
         assert.equal(diagnostic.messages[0].message.__bwContext.privateBrowsing, incognito);
@@ -134,7 +140,8 @@ test("popup instrumentation rejects source drift and ordinary restoration remove
     await built.run("ordinary");
     assert.equal(await readFile(built.output, "utf8"), source);
     for (const changed of [source.replace("async function readActiveTab()", "async function changedReadActiveTab()"),
-        source.replace("async function captureNativeContext()", "async function changedCaptureNativeContext()")]) {
+        source.replace("async function captureNativeContext(captureTab)", "async function changedCaptureNativeContext(captureTab)"),
+        source.replace("    captureTab?.(tabSnapshot(tab, privateContext));\n", "")]) {
         await writeFile(built.input, changed);
         await assert.rejects(built.run("fixture"), error => /source anchor changed/.test(error.stderr));
         assert.equal(await readFile(built.output, "utf8"), source);

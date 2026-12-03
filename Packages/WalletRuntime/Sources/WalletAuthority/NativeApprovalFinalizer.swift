@@ -11,8 +11,8 @@ final class NativeApprovalFinalizer {
     private let store: NativeApprovalStore
     private let refreshWalletCatalog: @MainActor () async -> WalletReviewCatalog?
     private let makeSigningPreparation: SigningPreparationFactory
-    private let networkResolver: (Int) -> ApprovalNetworkResolution
-    private let customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
+    private let networkResolver: @MainActor (Int) async -> ApprovalNetworkResolution
+    private let customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult
     private let executor: DurableApprovalExecutor
 
     init(
@@ -20,8 +20,8 @@ final class NativeApprovalFinalizer {
         executionEnvironment: DurableApprovalExecutor.Environment,
         refreshWalletCatalog: @escaping @MainActor () async -> WalletReviewCatalog?,
         makeSigningPreparation: @escaping SigningPreparationFactory,
-        networkResolver: @escaping (Int) -> ApprovalNetworkResolution,
-        customDefinitionResult: @escaping @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
+        networkResolver: @escaping @MainActor (Int) async -> ApprovalNetworkResolution,
+        customDefinitionResult: @escaping @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult
     ) {
         self.store = store
         self.refreshWalletCatalog = refreshWalletCatalog

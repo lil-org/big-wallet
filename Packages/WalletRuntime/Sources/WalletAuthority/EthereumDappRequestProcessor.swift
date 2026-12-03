@@ -18,19 +18,39 @@ struct EthereumDappRequestProcessor {
         case unavailable
     }
 
-    @MainActor
+    static func preparationChainID(
+        for body: SafariRequest.Ethereum,
+        transactionParsingResult: Result<Transaction, TransactionParsingError>?
+    ) -> Int? {
+        switch body.method {
+        case .signTransaction:
+            guard case .success? = transactionParsingResult else { return nil }
+            return body.currentChainId
+        case .switchEthereumChain:
+            return body.switchToChainId
+        case .addEthereumChain:
+            guard let network = EthereumNetworkFromDapp.from(body.parameters),
+                  let chainID = Int(hexString: network.chainId), chainID > 0 else { return nil }
+            return chainID
+        case .requestAccounts, .signTypedMessage, .signPersonalMessage, .ecRecover:
+            return nil
+        }
+    }
+
     static func prepare(
         request: SafariRequest,
         body: SafariRequest.Ethereum,
         signingContent: SigningReviewContent?,
+        transactionParsingResult: Result<Transaction, TransactionParsingError>?,
         catalog: WalletReviewCatalog?,
         selectionNetwork: EthereumNetwork?,
-        networkResolver: @MainActor (Int) -> ApprovalNetworkResolution,
-        customDefinitionResult: @MainActor (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
+        networkResolver: (Int) -> ApprovalNetworkResolution,
+        customDefinitionResult: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     ) -> UnboundDappRequestPreparation {
         lazy var walletAndAccount = request.authorizedAccount.flatMap { descriptor in
             guard descriptor.coin == .ethereum,
-                  descriptor.normalizedAddress == WalletCoin.ethereum.normalizedAddress(body.address)
+                  (body.method == .switchEthereumChain && body.address.isEmpty) ||
+                    descriptor.normalizedAddress == WalletCoin.ethereum.normalizedAddress(body.address)
             else { return nil as SpecificWalletAccount? }
             return catalog?.specificAccount(descriptor: descriptor)
         }.map { ($0.walletId, $0.account) }
@@ -70,8 +90,9 @@ struct EthereumDappRequestProcessor {
                 payload: content.payload
             )))
         case .signTransaction:
+            guard let transactionParsingResult else { return .unavailable }
             let transaction: Transaction
-            switch body.transactionParsingResult {
+            switch transactionParsingResult {
             case .success(let value):
                 transaction = value
             case .failure(let error):
@@ -135,7 +156,7 @@ struct EthereumDappRequestProcessor {
             if request.authorizedEthereumChainId == String.hex(chainId, withPrefix: true) {
                 return .immediate(.ethereumChain(String.hex(chainId, withPrefix: true)))
             }
-            if !body.address.isEmpty {
+            if request.authorizedAccount != nil || !body.address.isEmpty {
                 guard catalog != nil else { return .needsCatalog }
                 guard walletAndAccount != nil else {
                     return .immediate(immediateFailure(
@@ -257,12 +278,11 @@ struct EthereumDappRequestProcessor {
         }
     }
 
-    @MainActor
     private static func prepareAddChain(
         request: SafariRequest,
         body: SafariRequest.Ethereum,
-        networkResolver: @MainActor (Int) -> ApprovalNetworkResolution,
-        customDefinitionResult: @MainActor (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
+        networkResolver: (Int) -> ApprovalNetworkResolution,
+        customDefinitionResult: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     ) -> UnboundDappRequestPreparation {
         guard let chainToAdd = EthereumNetworkFromDapp.from(body.parameters),
               let chainId = Int(hexString: chainToAdd.chainId),
@@ -290,11 +310,10 @@ struct EthereumDappRequestProcessor {
         }
     }
 
-    @MainActor
     static func chainAdditionResolution(
         _ chainToAdd: EthereumNetworkFromDapp,
-        networkResolver: @MainActor (Int) -> EthereumNetworkResolution,
-        customDefinitionResult: @MainActor (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
+        networkResolver: (Int) -> EthereumNetworkResolution,
+        customDefinitionResult: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     ) -> ChainAdditionResolution {
         guard let chainId = Int(hexString: chainToAdd.chainId), chainId > 0 else {
             return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
@@ -372,7 +391,12 @@ struct EthereumDappRequestProcessor {
             )
         case .rejected(.ethereum(let failure)):
             guard case .rpc(.serverError) = failure else { return recoveryResponse }
-            return response(to: request, error: providerError(for: failure))
+            let error = providerError(for: failure)
+            return ResponseToExtension(
+                for: request,
+                payload: .error(error),
+                oversizedErrorFallback: .init(messageKey: .failedToSend, code: error.code)
+            )
         case .notSubmitted(.ethereum(.rpc(.notSubmitted))):
             return response(to: request, error: providerError(for: .rpc(.notSubmitted)))
         case .submissionUnknown(.ethereum(.rpc(.serverError(let code, let message, let dataJSON)))):

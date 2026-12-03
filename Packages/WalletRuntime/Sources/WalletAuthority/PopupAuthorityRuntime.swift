@@ -19,7 +19,9 @@ public final class PopupAuthorityRuntime {
     private let metadata: WalletsMetadataService
     private let executionEnvironment: DurableApprovalExecutor.Environment
     private let preparation: TransactionApprovalOperations
-    private let definitionResult: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
+    private let approvalNetworkResolver: @MainActor (Int) async -> ApprovalNetworkResolution
+    private let loadNetworkCatalog: @MainActor @Sendable () async -> PopupNetworkCatalog?
+    private let definitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult
     private nonisolated let invalidateCache: @Sendable () -> Void
 
     public static func live(configuration: AuthorityRuntimeConfiguration,
@@ -36,13 +38,16 @@ public final class PopupAuthorityRuntime {
         requests = composition.requests
         networks = composition.networks
         messages = composition.configuration.messages
-        definitionResult = composition.dependencies.definitionResult
+        approvalNetworkResolver = composition.resolveApprovalNetwork
+        loadNetworkCatalog = composition.loadPopupNetworkCatalog
+        definitionResult = composition.compareCustomNetwork
         invalidateCache = composition.dependencies.invalidateCache
         self.preparation = preparation
         let metadata = dependencies.makeMetadata()
         self.metadata = metadata
         let vault = dependencies.makeVault(composition.configuration, composition.dependencies)
         self.vault = vault
+        composition.accountAvailability.bind(WalletAccountAvailability.vault(vault))
         let processor = composition.makeRequestProcessor(solanaEndpoints: solanaEndpoints)
         executionEnvironment = .init(requestProcessor: processor, broadcaster: broadcaster,
             hooks: composition.dependencies.hooks, clock: composition.dependencies.clock)
@@ -68,8 +73,8 @@ public final class PopupAuthorityRuntime {
                 refreshAccountNames: { [metadata] in await metadata.refreshIfNeeded().value }),
             loadsTransactionContext: true, transactionApprovalOperations: preparation,
             invalidateNetworkCache: invalidateCache,
-            selectionNetworkResolver: { [networks] in networks.network(chainIdHex: $0) },
-            approvalNetworkResolver: networks.approvalResolution,
+            loadNetworkCatalog: loadNetworkCatalog,
+            approvalNetworkResolver: approvalNetworkResolver,
             executionEnvironment: executionEnvironment, approvalSubjectTitle: approvalSubjectTitle,
             customDefinitionResult: definitionResult, messages: messages, loadTransactionContext: loadTransactionContext)
     }

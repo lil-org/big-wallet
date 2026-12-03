@@ -35,17 +35,20 @@ struct AuthorityTestSolanaEndpoints: SolanaEndpointResolving {
 
 @MainActor
 func requestProcessorForTesting(
-    ethereumNetworkResolver: @escaping @MainActor @Sendable (Int) -> ApprovalNetworkResolution = {
+    ethereumNetworkResolver: @escaping @Sendable (Int) async -> ApprovalNetworkResolution = {
         AuthorityTestNetworks.resolver.approvalResolution(chainId: $0)
     },
     selectionNetworkResolver: @escaping @Sendable (String?) -> EthereumNetwork? = {
         AuthorityTestNetworks.withChainIdHex($0)
     },
-    customDefinitionResult: @escaping @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = { _ in .unavailable },
+    customDefinitionResult: @escaping @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = { _ in .unavailable },
     solanaEndpoints: any SolanaEndpointResolving = AuthorityTestSolanaEndpoints(),
     solana: SolanaSigner? = nil,
     ethereumSigningContent: @escaping @Sendable (SafariRequest.Ethereum) -> SigningReviewContent? = {
         EthereumDappRequestProcessor.signingReviewContent(for: $0)
+    },
+    ethereumTransactionParsing: @escaping @Sendable (SafariRequest.Ethereum) -> Result<Transaction, TransactionParsingError> = {
+        $0.transactionParsingResult
     }
 ) -> DappRequestProcessor {
     DappRequestProcessor(
@@ -55,7 +58,8 @@ func requestProcessorForTesting(
         solanaEndpoints: solanaEndpoints,
         solanaSummaryLabels: .english,
         solana: solana ?? SolanaSigner(),
-        ethereumSigningContent: ethereumSigningContent
+        ethereumSigningContent: ethereumSigningContent,
+        ethereumTransactionParsing: ethereumTransactionParsing
     )
 }
 
@@ -63,24 +67,30 @@ func requestProcessorForTesting(
 func prepareRequestSynchronouslyForTesting(
     _ processor: DappRequestProcessor,
     binding: ExtensionBridge.RequestBinding,
-    catalog: WalletReviewCatalog?
+    catalog: WalletReviewCatalog?,
+    ethereumNetworkResolver: (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution
 ) -> DappRequestPreparation {
     let content: SigningReviewContent?
+    let transactionParsingResult: Result<Transaction, TransactionParsingError>?
     if case .ethereum(let body) = binding.request.body {
         content = EthereumDappRequestProcessor.signingReviewContent(for: body)
+        transactionParsingResult = body.method == .signTransaction ? body.transactionParsingResult : nil
     } else {
         content = nil
+        transactionParsingResult = nil
     }
     return processor.resolvePreparation(binding, catalog: catalog, ethereumSigningContent: content,
-        selectionNetwork: processor.initialSelectionNetwork(for: binding.request))
+        ethereumTransactionParsingResult: transactionParsingResult,
+        selectionNetwork: processor.initialSelectionNetwork(for: binding.request),
+        ethereumNetworkResolver: ethereumNetworkResolver)
 }
 
 @MainActor
 func resolveApprovalForTesting(
     _ consent: ReviewConsent,
     refreshWalletCatalog: @MainActor () async -> WalletReviewCatalog?,
-    networkResolver: (Int) -> ApprovalNetworkResolution = { AuthorityTestNetworks.resolver.approvalResolution(chainId: $0) },
-    customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = { _ in .unavailable },
+    networkResolver: @MainActor (Int) async -> ApprovalNetworkResolution = { AuthorityTestNetworks.resolver.approvalResolution(chainId: $0) },
+    customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult = { _ in .unavailable },
     isCurrent: @MainActor () -> Bool = { true }
 ) async -> DurableApprovalExecutor.Resolution {
     await DappApprovalResolver.resolve(consent, refreshWalletCatalog: refreshWalletCatalog,
@@ -96,6 +106,7 @@ func storeDependenciesForTesting(
     crossProcessLockTimeoutNanoseconds: UInt64 = 1_000_000_000,
     crossProcessLockPollNanoseconds: UInt64 = 10_000_000,
     fileIO: ExtensionRequestStoreFiles.IO? = nil,
+    accountAvailability: @escaping WalletAccountAvailability.Acquire = { _ in .init(validate: { true }) },
     ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution,
     completeChainAddition: @escaping ExtensionRequestFileStore.CompleteChainAddition = { _ in .failed(.init(messageKey: .somethingWentWrong)) },
     resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate = {
@@ -106,6 +117,7 @@ func storeDependenciesForTesting(
         crossProcessLock: crossProcessLock,
         crossProcessLockTimeoutNanoseconds: crossProcessLockTimeoutNanoseconds,
         crossProcessLockPollNanoseconds: crossProcessLockPollNanoseconds, fileIO: fileIO,
+        accountAvailability: accountAvailability,
         ethereumNetworkResolver: ethereumNetworkResolver,
         completeChainAddition: completeChainAddition, resolveImmediate: resolveImmediate)
 }

@@ -7,8 +7,6 @@ import Foundation
 @MainActor
 public final class PopupApprovalStatePresenter {
     public struct Environment: Sendable {
-        let networks: @MainActor @Sendable () -> [EthereumNetwork]
-        let customNetworks: @MainActor @Sendable () -> [EthereumNetwork]
         let price: @MainActor @Sendable (EthereumNetwork) -> Double?
         let accountName: @MainActor @Sendable (String, WalletAccount) -> String
         let icon: @MainActor @Sendable (WalletAccount) -> String?
@@ -22,8 +20,6 @@ public final class PopupApprovalStatePresenter {
         let layoutDirection: PopupQueueResponse.LayoutDirection
 
         public init(
-            networks: @escaping @MainActor @Sendable () -> [EthereumNetwork],
-            customNetworks: @escaping @MainActor @Sendable () -> [EthereumNetwork],
             price: @escaping @MainActor @Sendable (EthereumNetwork) -> Double?,
             accountName: @escaping @MainActor @Sendable (String, WalletAccount) -> String,
             icon: @escaping @MainActor @Sendable (WalletAccount) -> String?,
@@ -36,8 +32,6 @@ public final class PopupApprovalStatePresenter {
             popupStrings: [String: String],
             layoutDirection: PopupQueueResponse.LayoutDirection
         ) {
-            self.networks = networks
-            self.customNetworks = customNetworks
             self.price = price
             self.accountName = accountName
             self.icon = icon
@@ -170,7 +164,9 @@ public final class PopupApprovalStatePresenter {
         switch review.content {
         case .selectAccount(let action, let draft), .switchAccount(let action, let draft):
             content = .accountSelection(selectionReview(action: action, draft: draft,
-                reviewCatalog: review.reviewCatalog, requestedPage: accountPage, requestedNetworkPage: networkPage))
+                reviewCatalog: review.reviewCatalog, networkCatalog: review.networkCatalog,
+                canSelectNetwork: review.canSelectEthereumNetwork,
+                requestedPage: accountPage, requestedNetworkPage: networkPage))
         case .approveMessage(let action):
             content = .signMessage(messageReview(action: action, reviewToken: review.reviewToken,
                 requestedPage: messagePage))
@@ -223,6 +219,8 @@ public final class PopupApprovalStatePresenter {
         action: SelectAccountAction,
         draft: PopupReviewSnapshot.Selection,
         reviewCatalog: WalletReviewCatalog?,
+        networkCatalog: PopupNetworkCatalog?,
+        canSelectNetwork: Bool,
         requestedPage: Int,
         requestedNetworkPage: Int
     ) -> PopupSelectionReview {
@@ -246,12 +244,7 @@ public final class PopupApprovalStatePresenter {
                 isSelected: draft.selectedAccounts.contains(specific)
             ))
         }
-        let canSelectNetwork = action.coinType.map { $0 == .ethereum } ?? (
-            action.initiallyConnectedProviders.contains(.ethereum) ||
-                draft.selectedAccounts.contains { $0.account.coin == .ethereum } ||
-                candidates.contains { $0.account.coin == .ethereum }
-        )
-        let networks = canSelectNetwork ? networksList(selected: draft.network, requestedPage: requestedNetworkPage) : nil
+        let networks = canSelectNetwork ? networksList(catalog: networkCatalog, selected: draft.network, requestedPage: requestedNetworkPage) : nil
         return PopupSelectionReview(
             accounts: accounts,
             accountPage: page,
@@ -374,10 +367,10 @@ public final class PopupApprovalStatePresenter {
         )
     }
 
-    private func networksList(selected: EthereumNetwork?, requestedPage: Int) -> (options: [PopupNetworkOption], page: Int, pageCount: Int) {
+    private func networksList(catalog: PopupNetworkCatalog?, selected: EthereumNetwork?, requestedPage: Int) -> (options: [PopupNetworkOption], page: Int, pageCount: Int) {
         var seen = Set<Int>()
-        var networks = environment.networks().filter { seen.insert($0.chainId).inserted }
-        let customChainIds = Set(environment.customNetworks().map(\.chainId)).intersection(seen)
+        var networks = (catalog?.networks ?? []).filter { seen.insert($0.chainId).inserted }
+        let customChainIds = (catalog?.customNetworkIDs ?? []).intersection(seen)
         if networks != networkCatalog || customChainIds != customNetworkIDs {
             networkCatalog = networks
             customNetworkIDs = customChainIds

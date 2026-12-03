@@ -64,11 +64,15 @@ class PopupQueueController {
             activeTab: null,
             privateBrowsing: null,
             recoveryTab: null,
+            recoveryChecked: false,
         };
         this.revision = 0;
         this.snapshot = {kind: "unknown", revision: -1};
         this.presentation = {kind: "booting"};
         this.refresh = {kind: "idle"};
+        this.updateRecoveryRequired = false;
+        this.recoveryCheck = null;
+        this.closeWhenDrained = false;
     }
 
     get currentRequest() {
@@ -81,6 +85,7 @@ class PopupQueueController {
     }
 
     replacePresentation(next) {
+        if (next.kind === "review" || next.kind === "closed") { this.closeWhenDrained = false; }
         const previous = this.currentRequest;
         if (previous && (next.kind !== "review" || next.controller !== previous)) {
             previous.release();
@@ -113,17 +118,22 @@ class PopupQueueController {
 
     get showsUpdateRecovery() { return this.tab.recoveryTab !== null && this.isEmpty; }
 
+    get needsUpdateRecoveryCheck() {
+        return this.updateRecoveryRequired && this.tab.activeTab !== null &&
+            this.privateBrowsing === false && !this.tab.recoveryChecked;
+    }
+
     get canSwitchAccount() {
         return this.presentation.kind === "idle" && this.presentation.operation === null &&
             this.privateBrowsing === false && this.tab.activeTab !== null &&
-            this.tab.recoveryTab === null && this.isEmpty && this.refresh.kind === "idle";
+            this.tab.recoveryTab === null && !this.needsUpdateRecoveryCheck &&
+            this.isEmpty && this.refresh.kind === "idle";
     }
 
     async boot() {
         try {
             Object.assign(this.tab, await currentActiveTab());
-            this.tab.recoveryTab = await readUpdateRecoveryFlag()
-                ? await updateRecoveryTabFor(this.tab.activeTab) : null;
+            this.updateRecoveryRequired = await readUpdateRecoveryFlag() === true;
         } finally {
             this.replacePresentation({kind: "loading"});
         }
@@ -159,9 +169,17 @@ class PopupQueueController {
             try {
                 while (this.canRefresh) {
                     const revision = this.revision;
-                    const response = await fetchPendingResponse();
+                    let currentTab;
+                    const response = await fetchPendingResponse(tab => { currentTab = tab; });
                     if (revision !== this.revision) { continue; }
                     if (!this.canRefresh) { return null; }
+                    if (currentTab && !sameTabSnapshot(this.tab, currentTab)) {
+                        if (this.tab.privateBrowsing !== currentTab.privateBrowsing ||
+                            !sameTab(this.tab.activeTab, currentTab.activeTab)) {
+                            this.closeWhenDrained = false;
+                        }
+                        Object.assign(this.tab, currentTab, {recoveryTab: null, recoveryChecked: false});
+                    }
                     this.snapshot = response?.nativeAdmissionRejected
                         ? {kind: "failed", revision, rejection: response}
                         : response
@@ -175,6 +193,7 @@ class PopupQueueController {
                 if (this.refresh === flight) { this.refresh = {kind: "idle"}; }
                 if (this.presentation.kind === "idle") { this.renderIdleControls(); }
                 this.scheduleRefresh();
+                this.closeIfDrained();
             }
         })();
         return flight.promise;
@@ -205,16 +224,52 @@ class PopupQueueController {
         }
         if (!this.isReviewing(controller)) { return Promise.resolve(); }
         const transition = {kind: "reconciling", controller, promise: null};
+        this.closeWhenDrained = true;
         this.replacePresentation(transition);
         transition.promise = (async () => {
-            const snapshot = await this.refreshQueue();
-            if (snapshot !== null && this.snapshot === snapshot && this.isEmpty &&
-                !this.showsUpdateRecovery && this.refresh.kind === "idle" &&
-                this.presentation.kind === "idle" && this.presentation.operation === null) {
-                this.close();
-            }
+            await this.refreshQueue();
+            await this.checkUpdateRecovery();
+            this.closeIfDrained();
         })();
         return transition.promise;
+    }
+
+    closeIfDrained() {
+        if (this.closeWhenDrained && this.isEmpty &&
+            !this.showsUpdateRecovery && !this.needsUpdateRecoveryCheck && this.refresh.kind === "idle" &&
+            this.presentation.kind === "idle" && this.presentation.operation === null) {
+            this.close();
+        }
+    }
+
+    checkUpdateRecovery() {
+        if (!this.needsUpdateRecoveryCheck || !this.isEmpty ||
+            this.presentation.kind !== "idle" || this.presentation.operation !== null) {
+            return Promise.resolve();
+        }
+        const {token} = this.presentation;
+        const revision = this.revision;
+        if (this.recoveryCheck?.token === token && this.recoveryCheck.revision === revision) {
+            return this.recoveryCheck.promise;
+        }
+        const check = {token, revision, tab: {...this.tab}, promise: null};
+        this.recoveryCheck = check;
+        const isCurrent = () => this.recoveryCheck === check && revision === this.revision && this.isEmpty &&
+            this.privateBrowsing === false && this.ownsIdle(token, check.tab.activeTab, null) &&
+            sameTabSnapshot(this.tab, check.tab);
+        check.promise = (async () => {
+            try {
+                const recoveryTab = await updateRecoveryTabFor(check.tab.activeTab, isCurrent);
+                if (!isCurrent()) { return; }
+                Object.assign(this.tab, {recoveryTab, recoveryChecked: true});
+            } finally {
+                if (this.recoveryCheck === check) {
+                    this.recoveryCheck = null;
+                    this.closeIfDrained();
+                }
+            }
+        })();
+        return check.promise;
     }
 
     ownsIdle(token, tab, operation) {
@@ -229,9 +284,10 @@ class PopupQueueController {
         document.getElementById("idle-switch-account").disabled = !canSwitch;
         setText("idle-check-status", this.showsUpdateRecovery
             ? localized("reloadWebsite", "Reload website") : localized("refresh", "Refresh"));
-        setHidden("idle-check-status", this.snapshot.kind !== "failed" && !this.showsUpdateRecovery);
+        setHidden("idle-check-status", this.snapshot.kind !== "failed" && !this.showsUpdateRecovery &&
+            this.tab.activeTab !== null && this.privateBrowsing !== null);
         document.getElementById("idle-check-status").disabled = this.presentation.operation !== null;
-        hide("idle-pending-spinner");
+        setHidden("idle-pending-spinner", !this.isEmpty || !this.needsUpdateRecoveryCheck);
     }
 
     async renderIdle() {
@@ -241,7 +297,13 @@ class PopupQueueController {
         hide("working-overlay");
         show("screen-idle");
         this.renderIdleControls();
-        setText("idle-host", tab ? (tab.host || tab.configurationKey) : "");
+        setText("idle-connection", "");
+        setText("idle-host", tab?.configurationKey || "");
+        if (this.isEmpty && this.needsUpdateRecoveryCheck) {
+            await this.checkUpdateRecovery();
+            if (!this.ownsIdle(token, tab) || this.needsUpdateRecoveryCheck) { return; }
+            this.renderIdleControls();
+        }
         if (this.showsUpdateRecovery) {
             setText("idle-connection", localized("walletUpdatedReloadWebsite",
                 "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost."));
@@ -278,6 +340,7 @@ class PopupQueueController {
 
     async switchAccountFromIdle() {
         if (!this.canSwitchAccount) { return; }
+        this.closeWhenDrained = false;
         const tab = this.tab.activeTab;
         this.presentation.token = {};
         const {token} = this.presentation;
@@ -328,6 +391,7 @@ class PopupQueueController {
 
     async refreshIdleStatus() {
         if (this.presentation.kind !== "idle" || this.presentation.operation !== null) { return; }
+        this.closeWhenDrained = false;
         const recoveryTab = this.showsUpdateRecovery ? this.tab.recoveryTab : null;
         if (!recoveryTab) {
             this.showLoading();
@@ -352,7 +416,7 @@ class PopupQueueController {
             return;
         }
         if (!sameCurrentTab || !sameUpdateRecoveryTab(currentRecoveryTab, recoveryTab)) {
-            Object.assign(this.tab, current, {recoveryTab: null});
+            Object.assign(this.tab, current, {recoveryTab: null, recoveryChecked: sameCurrentTab});
             this.showLoading();
             await this.refreshQueue();
             return;
@@ -649,7 +713,7 @@ class PopupRequestController {
         if (!this.isActive) { return; }
         show("working-overlay");
         setText("request-title", "");
-        setText("request-host", this.request.host);
+        setText("request-host", this.request.configurationKey);
         hide("request-error");
         for (const section of ["accounts", "message", "transaction", "chain"]) {
             hide("section-" + section);
@@ -678,7 +742,7 @@ class PopupRequestController {
         }
 
         setText("request-title", state.review?.title || "");
-        setText("request-host", state.host || "");
+        setText("request-host", this.request.configurationKey);
         setOptionalText("request-error", "request-error", state.error);
         const kind = state.review?.kind;
         setHidden("section-accounts", kind !== "accountSelection");
@@ -1195,9 +1259,11 @@ function currentPrivateBrowsing() {
     return popupQueue?.privateBrowsing ?? (extensionPrivateBrowsing() === true ? true : null);
 }
 
-async function captureNativeContext() {
+async function captureNativeContext(captureTab) {
     const tab = await readActiveTab();
-    return BigWalletBridgeWire.popupNativeContext(tab, extensionPrivateBrowsing());
+    const privateContext = extensionPrivateBrowsing();
+    captureTab?.(tabSnapshot(tab, privateContext));
+    return BigWalletBridgeWire.popupNativeContext(tab, privateContext);
 }
 
 async function nativeMessage(
@@ -1205,7 +1271,8 @@ async function nativeMessage(
     id,
     payload,
     requestToken,
-    reviewToken
+    reviewToken,
+    captureTab
 ) {
     if (typeof payload !== "undefined" && !isRecord(payload)) {
         return Promise.reject(new TypeError("Invalid popup payload"));
@@ -1232,7 +1299,7 @@ async function nativeMessage(
     }
     const command = decodeWireMessage("NativeCommand", message);
     if (!command) { return Promise.reject(new TypeError("Invalid native request")); }
-    const context = await captureNativeContext();
+    const context = await captureNativeContext(captureTab);
     return sendNativeMessage(command, context);
 }
 
@@ -1342,8 +1409,12 @@ async function readActiveTab() {
 
 async function currentActiveTab() {
     const tab = await readActiveTab();
+    return tabSnapshot(tab, extensionPrivateBrowsing());
+}
+
+function tabSnapshot(tab, privateContext) {
     return {
-        activeTab: tabIdentity(tab, extensionPrivateBrowsing()),
+        activeTab: tabIdentity(tab, privateContext),
         privateBrowsing: typeof tab?.incognito === "boolean" ? tab.incognito : null,
     };
 }
@@ -1360,8 +1431,8 @@ async function readUpdateRecoveryFlag() {
         flag.response?.[UPDATE_RECOVERY_STORAGE_KEY] === true;
 }
 
-async function updateRecoveryTabFor(tab) {
-    if (!tab || !Number.isSafeInteger(tab.id) || tab.incognito === true) {
+async function updateRecoveryTabFor(tab, isCurrent = () => true) {
+    if (!tab || !Number.isSafeInteger(tab.id) || tab.incognito === true || !isCurrent()) {
         return null;
     }
     if (typeof browser.permissions?.contains === "function") {
@@ -1383,6 +1454,7 @@ async function updateRecoveryTabFor(tab) {
             return null;
         }
     }
+    if (!isCurrent()) { return null; }
     let pendingProbe;
     const nonce = genPrivateToken();
     try {
@@ -1417,6 +1489,12 @@ function sameUpdateRecoveryTab(left, right) {
         left.incognito === right.incognito &&
         left.configurationKey === right.configurationKey &&
         typeof left.url === "string" && left.url === right.url;
+}
+
+function sameTabSnapshot(left, right) {
+    return left.privateBrowsing === right.privateBrowsing &&
+        (left.activeTab === null && right.activeTab === null ||
+            sameUpdateRecoveryTab(left.activeTab, right.activeTab));
 }
 
 function notifyResponseReadyIds(ids) {
@@ -1471,9 +1549,10 @@ function setPendingRequestBadge(count) {
 // A failed native round trip is not an empty queue: the stored requests are still out there,
 // so callers get null and leave the badge — the only remaining cue on platforms where the
 // popup cannot open itself — exactly as it was.
-async function fetchPendingResponse() {
+async function fetchPendingResponse(captureTab) {
     while (true) {
-        const outcome = await settleExtensionMessage(Promise.resolve().then(() => nativeMessage("getPendingRequests", genId())));
+        const outcome = await settleExtensionMessage(Promise.resolve().then(() =>
+            nativeMessage("getPendingRequests", genId(), undefined, undefined, undefined, captureTab)));
         if (outcome.status !== "response") { return null; }
         const rejection = BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response);
         if (rejection) { return rejection; }

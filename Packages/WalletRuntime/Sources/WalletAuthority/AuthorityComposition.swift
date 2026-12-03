@@ -24,7 +24,8 @@ struct AuthorityComposition {
         var catalogURLBuilder: @Sendable (NetworkCatalogRecord) -> URL? = { $0.rpcURL() }
         var customSnapshot: @Sendable () -> CustomNetworkSnapshot = { CustomNetworkCache.shared.snapshot() }
         var routingCustomSnapshot: @Sendable () -> CustomNetworkSnapshot? = { CustomNetworkCache.shared.routingSnapshot() }
-        var freshCustomSnapshot: @Sendable () -> CustomNetworkSnapshotLoadResult = { CustomNetworkCache.shared.refreshSnapshot() }
+        var freshCustomSnapshot: (@Sendable () -> CustomNetworkSnapshotLoadResult)?
+        var freshCustomSnapshotAsync: (@Sendable () async -> CustomNetworkSnapshotLoadResult)?
         var definitionResult: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = Self.customDefinitionResult
         var insertNetwork: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = SharedDefaults.insertNetwork
         var networkRecovery = CustomNetworkRecoveryOperations()
@@ -56,6 +57,7 @@ struct AuthorityComposition {
     let networks: NetworkResolver
     let store: ExtensionRequestFileStore
     let requests: ExtensionBridge
+    let accountAvailability = WalletAccountAvailability()
 
     init(configuration: AuthorityRuntimeConfiguration, dependencies: Dependencies = .init()) {
         self.configuration = configuration
@@ -64,7 +66,7 @@ struct AuthorityComposition {
             catalog: configuration.catalog, catalogOwnedChainIds: configuration.catalogOwnedChainIds,
             decodedChainIds: configuration.decodedChainIds, catalogURLBuilder: dependencies.catalogURLBuilder,
             customSnapshot: dependencies.customSnapshot, routingCustomSnapshot: dependencies.routingCustomSnapshot,
-            freshCustomSnapshot: dependencies.freshCustomSnapshot
+            freshCustomSnapshot: dependencies.freshCustomSnapshot ?? { CustomNetworkCache.shared.refreshSnapshot() }
         )
         self.networks = networks
         let definitionResult = dependencies.definitionResult
@@ -72,6 +74,7 @@ struct AuthorityComposition {
         let insertNetwork = dependencies.insertNetwork
         let store = ExtensionRequestFileStore(containerURL: configuration.storage.containerURL, dependencies: .init(
             messages: configuration.messages, clock: dependencies.clock, fileIO: dependencies.fileIO,
+            accountAvailability: accountAvailability.acquire,
             ethereumNetworkResolver: networks.approvalResolution,
             completeChainAddition: { permit in
                 EthereumDappRequestProcessor.completeApprovedChainAddition(
@@ -97,10 +100,44 @@ struct AuthorityComposition {
     }
 
     func makeRequestProcessor(solanaEndpoints: any SolanaEndpointResolving) -> DappRequestProcessor {
-        DappRequestProcessor(ethereumNetworkResolver: networks.approvalResolution,
+        DappRequestProcessor(ethereumNetworkResolver: resolveApprovalNetwork,
             selectionNetworkResolver: networks.network, customDefinitionResult: dependencies.definitionResult,
             solanaEndpoints: solanaEndpoints, solanaSummaryLabels: .init(
                 rawTransactionWarning: configuration.messages[.rawSolanaTransactionWarning],
                 data: configuration.messages[.data]))
+    }
+
+    @concurrent nonisolated func resolveApprovalNetwork(_ chainID: Int) async -> ApprovalNetworkResolution {
+        guard !Task.isCancelled else { return .unavailable }
+        switch networks.catalogResolution(chainId: chainID) {
+        case .resolved(let network): return .resolved(network)
+        case .catalogOwnedButUnavailable: return .catalogOwnedButUnavailable
+        case .unknown: break
+        }
+        let snapshot: CustomNetworkSnapshotLoadResult
+        if let refresh = dependencies.freshCustomSnapshotAsync {
+            snapshot = await refresh()
+        } else if let refresh = dependencies.freshCustomSnapshot {
+            snapshot = refresh()
+        } else {
+            snapshot = await CustomNetworkCache.shared.refreshSnapshotWhenAvailable()
+        }
+        let resolution = networks.approvalResolution(chainId: chainID, freshCustomSnapshot: { snapshot })
+        return Task.isCancelled ? .unavailable : resolution
+    }
+
+    @concurrent nonisolated func compareCustomNetwork(_ network: EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult {
+        guard !Task.isCancelled else { return .unavailable }
+        let result = dependencies.definitionResult(network)
+        return Task.isCancelled ? .unavailable : result
+    }
+
+    @concurrent nonisolated func loadPopupNetworkCatalog() async -> PopupNetworkCatalog? {
+        guard !Task.isCancelled else { return nil }
+        let snapshot = networks.allNetworks
+        let bundledIDs = Set(networks.bundledNetworks.map(\.chainId))
+        guard !Task.isCancelled else { return nil }
+        return PopupNetworkCatalog(networks: snapshot,
+            customNetworkIDs: Set(snapshot.map(\.chainId)).subtracting(bundledIDs))
     }
 }

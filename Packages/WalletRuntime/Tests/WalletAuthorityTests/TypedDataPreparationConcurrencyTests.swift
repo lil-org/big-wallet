@@ -42,13 +42,13 @@ final class TypedDataPreparationConcurrencyTests: XCTestCase {
         guard case .needsCatalog(let resolve) = await processor.prepare(binding, catalog: nil) else {
             return XCTFail("Expected deferred catalog resolution")
         }
-        guard case .approval(let intent) = resolve(catalog),
+        guard case .approval(let intent) = await resolve(catalog),
               case .approveMessage(let action) = intent.action else {
             return XCTFail("The original catalog must produce a review")
         }
         XCTAssertEqual(action.account, catalog.orderedAccounts.first?.account)
         let empty = WalletReviewCatalog(identity: catalog.identity, orderedAccounts: [])
-        guard case .immediate = resolve(empty) else {
+        guard case .immediate = await resolve(empty) else {
             return XCTFail("The continuation must use the latest account availability")
         }
         XCTAssertEqual(calls.withLock { $0 }, 1)

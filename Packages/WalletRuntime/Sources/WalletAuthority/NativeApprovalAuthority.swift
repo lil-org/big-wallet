@@ -389,8 +389,26 @@ public final class NativeApprovalAuthority {
         }
         guard refreshedBinding == binding else { return .changed }
         if case .needsCatalog(let resolve) = preparation {
-            guard let catalog = environment.currentReviewCatalog() else { return .retry }
-            preparation = resolve(catalog)
+            guard let reviewedCatalog = environment.currentReviewCatalog() else { return .retry }
+            preparation = await resolve(reviewedCatalog)
+            guard isCurrent(revision, access: access, deadline: deadline),
+                  environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+            let reloaded = await deliveryStore.load(handle: handle)
+            guard isCurrent(revision, access: access, deadline: deadline),
+                  environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+            guard case .found(let afterPreparation) = reloaded else {
+                if case .unavailable = reloaded { return .retry }
+                return .changed
+            }
+            guard let finalBinding = currentBinding(afterPreparation, owner: owner) else {
+                return afterPreparation.nativeDeliveryReceipt?.owner.runtimeInstanceIdentifier == owner.runtimeInstanceIdentifier
+                    ? .unavailable : .changed
+            }
+            guard finalBinding == binding else { return .changed }
+            guard let currentCatalog = environment.currentReviewCatalog(),
+                  currentCatalog.identity == reviewedCatalog.identity,
+                  currentCatalog.orderedAccounts == reviewedCatalog.orderedAccounts,
+                  currentCatalog.knownAccounts == reviewedCatalog.knownAccounts else { return .retry }
         }
         guard isCurrent(revision, access: access, deadline: deadline), environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
         let receipt = NativeDeliveryReceipt(nativeDeliveryNonce: nativeDeliveryNonce, owner: owner)

@@ -144,6 +144,28 @@ after awaiting them. Host publication metadata remains advisory.
 
 Native storage owns connected accounts, selected chains, and permission revisions, partitioned by Safari profile and origin. Permission changes and request results commit together.
 
+Account grants and catalog-dependent switches for a connected Ethereum account
+recheck the selected accounts immediately before committing permission changes.
+Connected switches use the store-bound account even when the page omits its address.
+The mobile source resolves selected key identities under a vault coordination
+lease off the shared bridge actor before taking the request-store lock. Preparation
+and commit avoid the vault's catalog-reader lock; coordination excludes writers.
+The lease remains held through commit, which checks only the selected keys without
+loading protected key values. Native approvals instead validate the selected wallet
+records while holding the request-store lock. Unavailable accounts produce an
+uncommitted failure and leave the existing permission unchanged. Recovery requires
+a new request; disconnects and wallet-independent chain operations remain available.
+Vault lock contention keeps approved grants in bounded asynchronous retry with the
+same consent, including request-store lock contention after the vault becomes
+available. Only failure to acquire the store lock is retried; persistence failures
+inside completion remain terminal. Immediate switches remain pending and return a
+retryable result. Successful custom-network insertion finishes recording its result
+even if cancellation or expiry occurs during the insertion.
+
+Request preparation and final approval network refreshes wait asynchronously for
+competing cache readers within a bounded deadline. Actual storage unavailability still requires explicit Retry;
+an older cached route never substitutes for a fresh approval read.
+
 Within a supported native profile, any corruption in the site-permission map disconnects every site in that Safari profile and resets selected Ethereum chains to mainnet. Sites can then reconnect. Recovery advances permission revisions, invalidates pending approvals that depend on those permissions, and preserves request identities, completed results, broadcast recovery records, and valid disconnect receipts. It requires valid profile identity, revision metadata, and transaction records, and a successful durable write. Wallets, custom-network definitions, and other Safari profiles remain unchanged.
 
 Disconnect revokes uncommitted requests immediately. Explicitly approved work can finish after its tab closes, and a transaction already committed for broadcast can finish after disconnect. Response retries never restore a revoked grant or repeat its mutation.

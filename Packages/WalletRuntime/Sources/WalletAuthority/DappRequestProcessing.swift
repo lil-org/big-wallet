@@ -38,7 +38,9 @@ extension DappRequestProcessing {
             return .catalogUnavailable
         }
         guard !Task.isCancelled else { return .prepared(.unavailable, catalog: nil) }
-        return .prepared(resolve(catalog), catalog: catalog)
+        let preparation = await resolve(catalog)
+        guard !Task.isCancelled else { return .prepared(.unavailable, catalog: nil) }
+        return .prepared(preparation, catalog: catalog)
     }
 }
 

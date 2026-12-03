@@ -110,9 +110,11 @@ final class HarnessRuntime {
         let networks = try HarnessNetworks(root: fixtures.root)
         self.networks = networks
         let persistence = HarnessPersistence(ipc: ipc)
+        let accountAvailability = WalletAccountAvailability()
         let fileStore = ExtensionRequestFileStore(rootURL: fixtures.root.appendingPathComponent("bridge", isDirectory: true),
             directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now,
                 fileIO: persistence.fileIO(directoryBoundary: fixtures.root),
+                accountAvailability: accountAvailability.acquire,
                 ethereumNetworkResolver: networks.approval,
                 completeChainAddition: { permit in
                     EthereumDappRequestProcessor.completeApprovedChainAddition(permit: permit,
@@ -145,6 +147,11 @@ final class HarnessRuntime {
         identity = AmbientRuntimeIdentity(instanceIdentifier: UUID(), processIdentifier: Int32(ProcessInfo.processInfo.processIdentifier),
             bundlePath: fixtures.helperURL.path, version: .init(marketing: "1.0.0", build: "1"), workflowVersion: ExtensionBridge.workflowVersion,
             launchedAt: AmbientRuntimeIdentity.processStartDate(processIdentifier: Int32(ProcessInfo.processInfo.processIdentifier)) ?? Date())
+        if options.mode == "popup" {
+            accountAvailability.bind(WalletAccountAvailability.vault(vault))
+        } else {
+            accountAvailability.bind(WalletAccountAvailability.keychain(fixtures.keychain))
+        }
         fixtures.clock.observeWaits { id, deadline, active in
             ipc.event("timer", details: .object(["id": .string(id.uuidString.lowercased()),
                 "deadlineMilliseconds": .number(deadline), "active": .bool(active)]))
@@ -317,7 +324,12 @@ final class HarnessRuntime {
             catch { return .canceled }
             return await vault.unlockResult(reason: reason, cancelTitle: AuthorityMessages.testingEnglish[.cancel], scope: authorization)
         }), loadsTransactionContext: false, transactionApprovalOperations: transactionOperations,
-        invalidateNetworkCache: {}, selectionNetworkResolver: { [networks] in networks.network($0) },
+        invalidateNetworkCache: {}, loadNetworkCatalog: { [networks] in
+            await awaitBackgroundOperation {
+                let snapshot = networks.all()
+                return PopupNetworkCatalog(networks: snapshot, customNetworkIDs: Set(snapshot.map(\.chainId)))
+            }
+        },
         approvalNetworkResolver: networks.approval, executionEnvironment: executionEnvironment,
         approvalSubjectTitle: presentation.approvalSubjectTitle, customDefinitionResult: networks.matches, messages: .testingEnglish,
         loadTransactionContext: { _ in nil })
@@ -325,7 +337,7 @@ final class HarnessRuntime {
     }
 
     private var popupPresentation: PopupApprovalStatePresenter.Environment {
-        .init(networks: networks.all, customNetworks: networks.all, price: { _ in nil },
+        .init(price: { _ in nil },
             accountName: { _, account in account.address }, icon: { _ in nil },
             transactionValue: { transaction, network, _ in transaction.value.map { $0 + " " + network.network.symbol } },
             transactionFeeLines: { _, _, _ in [] }, transactionDataInterpretation: { $0.interpretation },

@@ -384,8 +384,8 @@ enum DappApprovalResolver {
     static func resolve(
         _ consent: ReviewConsent,
         refreshWalletCatalog: @MainActor () async -> WalletReviewCatalog?,
-        networkResolver: (Int) -> ApprovalNetworkResolution,
-        customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult,
+        networkResolver: @MainActor (Int) async -> ApprovalNetworkResolution,
+        customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult,
         isCurrent: @MainActor () -> Bool = { true }
     ) async -> DurableApprovalExecutor.Resolution {
         guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
@@ -394,7 +394,9 @@ enum DappApprovalResolver {
                 return .immediate(.failure(.internalError))
             }
             let network: EthereumNetworkResolution
-            switch networkResolver(chainID) {
+            let resolution = await networkResolver(chainID)
+            guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
+            switch resolution {
             case .resolved(let resolved): network = .resolved(resolved)
             case .missing: network = .unknown
             case .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
@@ -402,9 +404,17 @@ enum DappApprovalResolver {
                 return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
             case .unavailable: return .reviewRequired
             }
+            let definition: CustomNetworkInsertionResult
+            if case .resolved(let resolved) = network, resolved.source == .custom,
+               !CustomNetworkDefinition.requestedRPCURLs(for: action.chainToAdd).isEmpty {
+                definition = await customDefinitionResult(action.chainToAdd)
+                guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
+            } else {
+                definition = .unavailable
+            }
             switch EthereumDappRequestProcessor.chainAdditionResolution(
                 action.chainToAdd, networkResolver: { _ in network },
-                customDefinitionResult: customDefinitionResult
+                customDefinitionResult: { _ in definition }
             ) {
             case .immediate(let immediate):
                 return .immediate(immediate)
@@ -415,32 +425,30 @@ enum DappApprovalResolver {
             }
         }
 
-        let catalog = await refreshWalletCatalog()
+        let loadedCatalog = await refreshWalletCatalog()
         guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
-        guard let catalog else { return .reviewRequired }
-        if let account = consent.intent.action.signingAccount,
-           let resolution = signingAccountResolution(account, request: consent.request, catalog: catalog) {
+        guard var catalog = loadedCatalog else { return .reviewRequired }
+        if let resolution = accountResolution(consent, catalog: catalog) {
             return resolution
         }
 
-        let selectionNetwork: EthereumNetwork?
-        let transactionNetwork: ResolvedEthereumNetwork?
+        var selectionNetwork: EthereumNetwork?
+        var transactionNetwork: ResolvedEthereumNetwork?
+        var networkToRecheck: (chainID: Int, value: ResolvedEthereumNetwork)?
         switch (consent.intent.action, consent.decision) {
         case (.selectAccount(let action), .accountSelection(let selection)),
              (.switchAccount(let action), .accountSelection(let selection)):
-            if selection.accounts.contains(where: { catalog.availability(of: $0) == .removed }) {
-                return .immediate(.failure(.internalError))
-            }
-            if selection.accounts.contains(where: { catalog.availability(of: $0) == .unavailable }) {
-                return .reviewRequired
-            }
             if selection.requiresEthereumNetwork,
                let chainID = selection.ethereumChainID ?? action.network?.chainIdHexString {
                 guard let value = Int(hexString: chainID), value > 0 else {
                     return .immediate(.failure(.internalError))
                 }
-                switch networkResolver(value) {
-                case .resolved(let network): selectionNetwork = network.network
+                let resolution = await networkResolver(value)
+                guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
+                switch resolution {
+                case .resolved(let network):
+                    selectionNetwork = network.network
+                    networkToRecheck = (value, network)
                 case .missing, .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
                 case .repairRequired:
                     return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
@@ -451,8 +459,12 @@ enum DappApprovalResolver {
             }
             transactionNetwork = nil
         case (.approveTransaction(let action), _):
-            switch networkResolver(action.chain.chainId) {
-            case .resolved(let network): transactionNetwork = network
+            let resolution = await networkResolver(action.chain.chainId)
+            guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
+            switch resolution {
+            case .resolved(let network):
+                transactionNetwork = network
+                networkToRecheck = (action.chain.chainId, network)
             case .missing, .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
             case .repairRequired:
                 return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
@@ -463,12 +475,52 @@ enum DappApprovalResolver {
             selectionNetwork = nil
             transactionNetwork = nil
         }
+        if let networkToRecheck {
+            let refreshed = await refreshWalletCatalog()
+            guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
+            guard let refreshed else { return .reviewRequired }
+            if let resolution = accountResolution(consent, catalog: refreshed) { return resolution }
+            catalog = refreshed
+            let resolution = await networkResolver(networkToRecheck.chainID)
+            guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
+            let currentNetwork: ResolvedEthereumNetwork
+            switch resolution {
+            case .resolved(let network): currentNetwork = network
+            case .missing, .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
+            case .repairRequired:
+                return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
+            case .unavailable: return .reviewRequired
+            }
+            guard let expectedIdentity = DappApprovalDecision.NetworkIdentity(networkToRecheck.value),
+                  let currentIdentity = DappApprovalDecision.NetworkIdentity(currentNetwork),
+                  currentIdentity == expectedIdentity else { return .immediate(staleResolution) }
+            if transactionNetwork != nil { transactionNetwork = currentNetwork }
+            else { selectionNetwork = currentNetwork.network }
+        }
         guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
         return resolve(consent, context: .init(
             accounts: catalog.orderedAccounts,
             selectionNetwork: selectionNetwork,
             transactionNetwork: transactionNetwork
         ))
+    }
+
+    private static func accountResolution(
+        _ consent: ReviewConsent,
+        catalog: WalletReviewCatalog
+    ) -> DurableApprovalExecutor.Resolution? {
+        if let account = consent.intent.action.signingAccount {
+            return signingAccountResolution(account, request: consent.request, catalog: catalog)
+        }
+        if case .accountSelection(let selection) = consent.decision {
+            if selection.accounts.contains(where: { catalog.availability(of: $0) == .removed }) {
+                return .immediate(.failure(.internalError))
+            }
+            if selection.accounts.contains(where: { catalog.availability(of: $0) == .unavailable }) {
+                return .reviewRequired
+            }
+        }
+        return nil
     }
 
     static func signingAccountResolution(

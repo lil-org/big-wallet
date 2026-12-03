@@ -1,6 +1,16 @@
 import Foundation
 import WalletDomain
 
+public struct PopupNetworkCatalog: Sendable {
+    public let networks: [EthereumNetwork]
+    public let customNetworkIDs: Set<Int>
+
+    init(networks: [EthereumNetwork], customNetworkIDs: Set<Int>) {
+        self.networks = networks
+        self.customNetworkIDs = customNetworkIDs
+    }
+}
+
 @MainActor
 public enum PopupAuthorityResponse {
     case queue(pending: [ExtensionBridge.Snapshot], completed: [ExtensionBridge.Snapshot])
@@ -53,4 +63,27 @@ public struct PopupReviewSnapshot {
     public let content: Content
     public let reviewCatalog: WalletReviewCatalog?
     public let feedback: AuthorityMessages.Key?
+    public let networkCatalog: PopupNetworkCatalog?
+
+    init(reviewToken: UUID, content: Content, reviewCatalog: WalletReviewCatalog?,
+                feedback: AuthorityMessages.Key?, networkCatalog: PopupNetworkCatalog? = nil) {
+        self.reviewToken = reviewToken
+        self.content = content
+        self.reviewCatalog = reviewCatalog
+        self.feedback = feedback
+        self.networkCatalog = networkCatalog
+    }
+
+    package var canSelectEthereumNetwork: Bool {
+        switch content {
+        case .selectAccount(let action, let draft), .switchAccount(let action, let draft):
+            return action.coinType.map { $0 == .ethereum } ?? (
+                action.initiallyConnectedProviders.contains(.ethereum) ||
+                    draft.selectedAccounts.contains { $0.account.coin == .ethereum } ||
+                    reviewCatalog?.orderedAccounts.contains { $0.account.coin == .ethereum } == true
+            )
+        case .approveMessage, .approveTransaction, .addEthereumChain:
+            return false
+        }
+    }
 }

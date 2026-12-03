@@ -21,8 +21,9 @@ final class PopupNetworkPaginationTests: XCTestCase {
         let saved = CustomNetworkSnapshot(records: records).orderedEntries.map(\.resolvedNetwork.network)
         XCTAssertEqual(saved.count, 3)
         let mainnet = network(1, name: "Ethereum")
-        let presenter = presenter(networks: [mainnet] + saved, custom: saved)
-        let response = try render(presenter, review: review(selected: mainnet))
+        let presenter = presenter()
+        let response = try render(presenter,
+            review: review(selected: mainnet, networks: [mainnet] + saved, custom: saved))
         XCTAssertEqual(response["state"] as? String, "review")
         XCTAssertEqual(response["actions"] as? [String], ["approve", "reject"])
         let rendered = try XCTUnwrap(response["review"] as? [String: Any])
@@ -40,8 +41,8 @@ final class PopupNetworkPaginationTests: XCTestCase {
         let name = "A" + String(repeating: "\u{0301}", count: 300_000)
         let networks = (1...4_097).map { network($0, name: name) }
         let selected = try XCTUnwrap(networks.last)
-        let presenter = presenter(networks: networks + [networks[0]], custom: networks)
-        let review = review(selected: selected)
+        let presenter = presenter()
+        let review = review(selected: selected, networks: networks + [networks[0]], custom: networks)
         var chainIDs = [String]()
         for page in 0..<65 {
             let response = try render(presenter, review: review, networkPage: page)
@@ -62,8 +63,8 @@ final class PopupNetworkPaginationTests: XCTestCase {
 
     func testNetworkAndAccountPagesAreIndependentAndClampToCurrentCatalog() throws {
         let networks = (1...130).map { network($0, name: "Network \($0)") }
-        let presenter = presenter(networks: networks, custom: networks)
-        let review = review(selected: nil, accountCount: 33)
+        let presenter = presenter()
+        let review = review(selected: nil, accountCount: 33, networks: networks, custom: networks)
         let response = try render(presenter, review: review, accountPage: 1, networkPage: 2)
         let rendered = try XCTUnwrap(response["review"] as? [String: Any])
         XCTAssertEqual(rendered["accountPage"] as? Int, 1)
@@ -75,7 +76,7 @@ final class PopupNetworkPaginationTests: XCTestCase {
 
         let clamped = try render(presenter, review: review, networkPage: 9_007_199_254_740_990)
         XCTAssertEqual((clamped["review"] as? [String: Any])?["networkPage"] as? Int, 2)
-        let empty = try render(self.presenter(networks: [], custom: []), review: review)
+        let empty = try render(presenter, review: self.review(selected: nil, accountCount: 33))
         let emptyReview = try XCTUnwrap(empty["review"] as? [String: Any])
         XCTAssertEqual(emptyReview["networkPage"] as? Int, 0)
         XCTAssertEqual(emptyReview["networkPageCount"] as? Int, 1)
@@ -86,7 +87,7 @@ final class PopupNetworkPaginationTests: XCTestCase {
         let names = [String(repeating: "\n\r\t\"\\", count: 100_000),
                      String(repeating: "🦊", count: 100_000)]
         let networks = (1...64).map { network($0, name: names[$0 % names.count]) }
-        let response = try render(presenter(networks: networks, custom: networks), review: review(selected: nil))
+        let response = try render(presenter(), review: review(selected: nil, networks: networks, custom: networks))
         let rendered = try XCTUnwrap(response["review"] as? [String: Any])
         let options = try XCTUnwrap(rendered["networks"] as? [[String: Any]])
         XCTAssertEqual(options.count, 64)
@@ -100,43 +101,38 @@ final class PopupNetworkPaginationTests: XCTestCase {
 
     func testCatalogRevisionTracksOffPageChangesIndependentlyOfSelectionAndPaging() throws {
         let networks = (1...130).map { network($0, name: "Network \($0)") }
-        let source = NetworkSource(networks: networks, custom: networks)
-        let presenter = presenter(source: source)
-        let review = review(selected: nil)
+        let presenter = presenter()
+        let review = review(selected: nil, networks: networks, custom: networks)
         let first = try selectionReview(render(presenter, review: review))
         let revision = try XCTUnwrap(first["networkCatalogRevision"] as? String)
         XCTAssertEqual(UUID(uuidString: revision)?.uuidString.lowercased(), revision)
 
         let nextPage = try selectionReview(render(presenter, review: review, networkPage: 1))
         XCTAssertEqual(nextPage["networkCatalogRevision"] as? String, revision)
-        let differentSelection = try selectionReview(render(presenter, review: self.review(selected: networks.last)))
+        let differentSelection = try selectionReview(render(presenter,
+            review: self.review(selected: networks.last, networks: networks, custom: networks)))
         XCTAssertEqual(differentSelection["networkCatalogRevision"] as? String, revision)
 
-        source.networks.removeLast()
-        let removed = try selectionReview(render(presenter, review: review))
+        var refreshedNetworks = networks
+        refreshedNetworks.removeLast()
+        let retained = try selectionReview(render(presenter, review: review))
+        XCTAssertEqual(retained["networkCatalogRevision"] as? String, revision)
+        XCTAssertEqual(retained["networks"] as? NSArray, first["networks"] as? NSArray)
+
+        let removed = try selectionReview(render(presenter,
+            review: self.review(selected: nil, networks: refreshedNetworks, custom: networks)))
         let removedRevision = try XCTUnwrap(removed["networkCatalogRevision"] as? String)
         XCTAssertNotEqual(removedRevision, revision)
         XCTAssertEqual(removed["networkPageCount"] as? Int, first["networkPageCount"] as? Int)
         XCTAssertEqual(removed["networks"] as? NSArray, first["networks"] as? NSArray)
 
-        source.custom = []
-        let changedCustomFlags = try selectionReview(render(presenter, review: review))
+        let changedCustomFlags = try selectionReview(render(presenter,
+            review: self.review(selected: nil, networks: refreshedNetworks)))
         XCTAssertNotEqual(changedCustomFlags["networkCatalogRevision"] as? String, removedRevision)
     }
 
     private func selectionReview(_ response: [String: Any]) throws -> [String: Any] {
         try XCTUnwrap(response["review"] as? [String: Any])
-    }
-
-    @MainActor
-    private final class NetworkSource {
-        var networks: [EthereumNetwork]
-        var custom: [EthereumNetwork]
-
-        init(networks: [EthereumNetwork], custom: [EthereumNetwork]) {
-            self.networks = networks
-            self.custom = custom
-        }
     }
 
     private func network(_ chainID: Int, name: String) -> EthereumNetwork {
@@ -145,13 +141,9 @@ final class PopupNetworkPaginationTests: XCTestCase {
             mightShowPrice: false, explorer: nil)
     }
 
-    private func presenter(networks: [EthereumNetwork], custom: [EthereumNetwork]) -> PopupApprovalStatePresenter {
-        presenter(source: NetworkSource(networks: networks, custom: custom))
-    }
-
-    private func presenter(source: NetworkSource) -> PopupApprovalStatePresenter {
+    private func presenter() -> PopupApprovalStatePresenter {
         PopupApprovalStatePresenter(environment: .init(
-            networks: { source.networks }, customNetworks: { source.custom }, price: { _ in nil },
+            price: { _ in nil },
             accountName: { _, _ in "Account" }, icon: { _ in nil },
             transactionValue: { _, _, _ in nil }, transactionFeeLines: { _, _, _ in [] },
             transactionDataInterpretation: { _ in nil }, solanaClusterDescription: { _, _ in "" },
@@ -160,7 +152,8 @@ final class PopupNetworkPaginationTests: XCTestCase {
         ), messages: .testingEnglish)
     }
 
-    private func review(selected: EthereumNetwork?, accountCount: Int = 1) -> PopupReviewSnapshot {
+    private func review(selected: EthereumNetwork?, accountCount: Int = 1,
+                        networks: [EthereumNetwork] = [], custom: [EthereumNetwork] = []) -> PopupReviewSnapshot {
         let accounts = (0..<accountCount).map { index in
             SpecificWalletAccount(walletId: "wallet", account: WalletAccount(
                 address: "0x" + String(format: "%040x", index), coin: .ethereum,
@@ -173,7 +166,8 @@ final class PopupNetworkPaginationTests: XCTestCase {
                 initiallyConnectedProviders: [], network: selected),
                 draft: .init(selectedAccounts: [], network: selected)),
             reviewCatalog: WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: accounts),
-            feedback: nil
+            feedback: nil,
+            networkCatalog: .init(networks: networks, customNetworkIDs: Set(custom.map(\.chainId)))
         )
     }
 

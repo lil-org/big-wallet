@@ -106,25 +106,54 @@ final class SolanaAuthorizationRejectionTests: XCTestCase {
         }
     }
 
-    func testOversizedErrorsWithoutVerifiedAuthorizationProvenanceKeepRecoveryResponse() throws {
+    func testOversizedRPCRejectionPreservesCodeWithoutRecoverySignature() throws {
+        let request = try makeRequest()
+        let recovery = recoveryResponse(to: request)
+        let recoveryData = try XCTUnwrap(encoder.exactResponseData(recovery))
+        let messages = [String(repeating: "a", count: 300_000), String(repeating: "\u{0000}", count: 50_000)]
+        for code in [-32_602, -32_002] {
+            for message in messages {
+                let response = SolanaDappRequestProcessor.transactionBroadcastResponse(
+                    to: request, expectedSignature: signature, recoveryResponse: recovery,
+                    result: .rejected(.solana(.rpcError(message: message, code: code)))
+                ).markingApprovalCommitted()
+                XCTAssertNil(encoder.exactResponseData(response))
+                let data = try XCTUnwrap(encoder.boundedResponseData(
+                    response, request: request, recoveryResponseData: recoveryData
+                ))
+                XCTAssertLessThanOrEqual(data.count, ExtensionBridge.maximumPayloadBytes)
+                let json = try responseJSON(data)
+                let error = try XCTUnwrap(json["error"] as? [String: Any])
+                XCTAssertEqual(error["code"] as? Int, code)
+                XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.failedToSend])
+                XCTAssertEqual(json["approvalCommitted"] as? Bool, true)
+                XCTAssertNil(error["data"])
+                XCTAssertNil(json["result"])
+            }
+        }
+    }
+
+    func testAmbiguousAndDecodedErrorsKeepRecoveryResponse() throws {
         let request = try makeRequest()
         let recovery = recoveryResponse(to: request)
         let recoveryData = try XCTUnwrap(encoder.exactResponseData(recovery))
         let message = String(repeating: "a", count: 300_000)
         for code in [401, -32_600] {
-            let ordinaryRPCError = SolanaDappRequestProcessor.transactionBroadcastResponse(
+            let ambiguousRPCError = SolanaDappRequestProcessor.transactionBroadcastResponse(
                 to: request, expectedSignature: signature, recoveryResponse: recovery,
-                result: .rejected(.solana(.rpcError(message: message, code: code)))
+                result: .submissionUnknown(.solana(.rpcError(message: message, code: code)))
             )
+            XCTAssertNil(ambiguousRPCError.usingOversizedErrorFallback)
+            XCTAssertEqual(encoder.boundedResponseData(
+                ambiguousRPCError, request: request, recoveryResponseData: recoveryData
+            ), recoveryData)
             let verified = authorizationResponse(to: request, recovery: recovery, message: message, code: code)
             let decoded = try XCTUnwrap(ResponseToExtension(json: verified.json(messages: .testingEnglish)))
-            for response in [ordinaryRPCError, decoded] {
-                XCTAssertNil(encoder.exactResponseData(response))
-                XCTAssertNil(response.usingOversizedErrorFallback)
-                XCTAssertEqual(encoder.boundedResponseData(
-                    response, request: request, recoveryResponseData: recoveryData
-                ), recoveryData)
-            }
+            XCTAssertNil(encoder.exactResponseData(decoded))
+            XCTAssertNil(decoded.usingOversizedErrorFallback)
+            XCTAssertEqual(encoder.boundedResponseData(
+                decoded, request: request, recoveryResponseData: recoveryData
+            ), recoveryData)
         }
     }
 

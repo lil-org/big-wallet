@@ -2,6 +2,7 @@
 
 import Foundation
 import CryptoKit
+import Synchronization
 import XCTest
 @testable import WalletAuthority
 import WalletDomain
@@ -283,7 +284,7 @@ final class DappRequestProcessorTests: XCTestCase {
         defer { release.resolve(()) }
         let resolution = Task { await resolveApprovalForTesting(consent, refreshWalletCatalog: {
             events.append("catalog")
-            entered.fulfill()
+            if events.count == 1 { entered.fulfill() }
             await release.wait()
             return processorCatalog(accounts: [action.account])
         }, networkResolver: { chainID in
@@ -297,7 +298,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let result = await resolution.value
         guard case .immediate(.failure(let error)) = result else { return XCTFail("Changed route must reject consent") }
         XCTAssertEqual(error.code, 4100)
-        XCTAssertEqual(events, ["catalog", "network"])
+        XCTAssertEqual(events, ["catalog", "network", "catalog", "network"])
 
         for lookup in [ApprovalNetworkResolution.unavailable, .repairRequired, .missing, .catalogOwnedButUnavailable] {
             let resolved = await resolveApprovalForTesting(consent, refreshWalletCatalog: {
@@ -2581,6 +2582,43 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertEqual(try encodedResponse(withWallets), try encodedResponse(response))
     }
 
+    func testConnectedChainSwitchUsesBoundAccountWhenAddressIsEmpty() async throws {
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        let account = processorAccount(privateKey: key, coin: .ethereum)
+        let descriptor = WalletAccountDescriptor(walletID: "wallet", account: account)
+        var request = try ethereumRequest(method: "switchEthereumChain", address: "", requestedChainId: "0xa")
+        request.authorizedAccount = descriptor
+        let binding = try requestBindingForTesting(request)
+        let processor = requestProcessorForTesting()
+        XCTAssertEqual(binding.request.authorizedAccount, descriptor)
+        guard case .needsCatalog = await processor.prepare(binding, catalog: nil) else {
+            return XCTFail("An empty address must not hide the bound account's catalog requirement")
+        }
+        guard case .immediate(.failure(let error)) = await processor.prepare(binding, catalog: processorCatalog(accounts: [])) else {
+            return XCTFail("The bound account must still be available")
+        }
+        XCTAssertEqual(error.code, 4100)
+        guard case .immediate(let available) = await processor.prepare(binding, catalog: processorCatalog(accounts: [account])) else {
+            return XCTFail("Expected a switch using the available bound account")
+        }
+        let response = try XCTUnwrap(available.response(for: binding.request,
+            networkResolver: AuthorityTestNetworks.resolver.resolution))
+        XCTAssertEqual(response.mutation, .ethereumChain("0xa"))
+        XCTAssertTrue(response.json(messages: .testingEnglish)["result"] is NSNull)
+        XCTAssertNil(response.json(messages: .testingEnglish)["error"])
+
+        var mismatched = try ethereumRequest(method: "switchEthereumChain",
+            address: "0x0000000000000000000000000000000000000002", requestedChainId: "0xa")
+        mismatched.authorizedAccount = descriptor
+        let mismatchedBinding = try requestBindingForTesting(mismatched)
+        guard case .immediate(.failure(let mismatch)) = await processor.prepare(
+            mismatchedBinding, catalog: processorCatalog(accounts: [account])
+        ) else {
+            return XCTFail("A nonempty address must still match the bound account")
+        }
+        XCTAssertEqual(mismatch.code, 4100)
+    }
+
     func testPrepareReturnsUnrecognizedForUnknownChainSwitch() async throws {
         let request = try ethereumRequest(
             method: "switchEthereumChain",
@@ -3050,21 +3088,21 @@ final class DappRequestProcessorTests: XCTestCase {
         let request = try addEthereumChainRequest(chainId: network.chainId).request
         let binding = try requestBindingForTesting(request)
         let resolvedNetwork = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
-        var definitionState = CustomNetworkInsertionResult.unavailable
+        let definitionState = Mutex(CustomNetworkInsertionResult.unavailable)
         let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(resolvedNetwork) },
-            customDefinitionResult: { _ in definitionState })
+            customDefinitionResult: { _ in definitionState.withLock { $0 } })
         for transient in [CustomNetworkInsertionResult.unavailable, .busy] {
-            definitionState = transient
+            definitionState.withLock { $0 = transient }
             guard case .unavailable = await processor.prepare(binding, catalog: nil) else {
                 return XCTFail("Temporary definition failures must leave admission retryable")
             }
         }
-        definitionState = .matching
+        definitionState.withLock { $0 = .matching }
         guard case .immediate(.ethereumChain(let chainID)) = await processor.prepare(binding, catalog: nil) else {
             return XCTFail("A recovered definition must complete the same request")
         }
         XCTAssertEqual(chainID, network.chainId)
-        definitionState = .conflict
+        definitionState.withLock { $0 = .conflict }
         guard case .immediate(.failure(let error)) = await processor.prepare(binding, catalog: nil) else {
             return XCTFail("A conflicting definition remains terminal")
         }

@@ -254,6 +254,12 @@ public final class PopupApprovalAuthority {
         case unavailable
     }
 
+    private enum ApprovalStateResult {
+        case state(PopupAuthorityState)
+        case superseded
+        case unavailable
+    }
+
     private final class ImmediateResponsePersistence {
         enum State {
             case working, failed
@@ -281,9 +287,9 @@ public final class PopupApprovalAuthority {
     private let messages: AuthorityMessages
     private let hooks: AuthorityExecutionHooks
     private let invalidateNetworkCache: () -> Void
-    private let selectionNetworkResolver: (String) -> EthereumNetwork?
-    private let approvalNetworkResolver: (Int) -> ApprovalNetworkResolution
-    private let customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
+    private let loadNetworkCatalog: @MainActor @Sendable () async -> PopupNetworkCatalog?
+    private let approvalNetworkResolver: @MainActor (Int) async -> ApprovalNetworkResolution
+    private let customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult
     private let clock: @MainActor @Sendable () -> Date
     private let durableApprovalExecutor: DurableApprovalExecutor
     private let approvalSubjectTitle: @MainActor @Sendable (ApprovalSubject) -> String
@@ -297,11 +303,11 @@ public final class PopupApprovalAuthority {
         invalidateNetworkCache: @escaping () -> Void = {
             CustomNetworkCache.shared.invalidate()
         },
-        selectionNetworkResolver: @escaping (String) -> EthereumNetwork?,
-        approvalNetworkResolver: @escaping (Int) -> ApprovalNetworkResolution,
+        loadNetworkCatalog: @escaping @MainActor @Sendable () async -> PopupNetworkCatalog?,
+        approvalNetworkResolver: @escaping @MainActor (Int) async -> ApprovalNetworkResolution,
         executionEnvironment: DurableApprovalExecutor.Environment,
         approvalSubjectTitle: @escaping @MainActor @Sendable (ApprovalSubject) -> String,
-        customDefinitionResult: @escaping @MainActor @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult,
+        customDefinitionResult: @escaping @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult,
         messages: AuthorityMessages,
         loadTransactionContext: @escaping @MainActor @Sendable (SendTransactionAction) async -> String? = { _ in nil }
     ) {
@@ -314,7 +320,7 @@ public final class PopupApprovalAuthority {
         self.messages = messages
         hooks = executionEnvironment.hooks
         self.invalidateNetworkCache = invalidateNetworkCache
-        self.selectionNetworkResolver = selectionNetworkResolver
+        self.loadNetworkCatalog = loadNetworkCatalog
         self.approvalNetworkResolver = approvalNetworkResolver
         self.customDefinitionResult = customDefinitionResult
         clock = executionEnvironment.clock
@@ -393,31 +399,42 @@ public final class PopupApprovalAuthority {
         if case .unavailable = outcome {
             return .command(status: .unavailable, state: nil)
         }
-        let loaded: PopupAuthorityState?
-        switch await store.load(handle: handle) {
-        case .found(let snapshot):
-            if retry, case .queued(_, .unowned) = snapshot.state {
-                switch entries[handle] {
-                case .session(let session):
-                    if case .error = session.publicPresentation {
-                        discardSession(handle: handle)
+        var canReloadSupersededState = true
+        while true {
+            let loaded: ApprovalStateResult
+            switch await store.load(handle: handle) {
+            case .found(let snapshot):
+                if retry, canReloadSupersededState, case .queued(_, .unowned) = snapshot.state {
+                    switch entries[handle] {
+                    case .session(let session):
+                        if case .error = session.publicPresentation {
+                            discardSession(handle: handle)
+                        }
+                    case .immediateResponse(let persistence) where persistence.state == .failed:
+                        discardEntry(handle: handle)
+                    default:
+                        break
                     }
-                case .immediateResponse(let persistence) where persistence.state == .failed:
-                    discardEntry(handle: handle)
-                default:
-                    break
                 }
+                loaded = await approvalState(snapshot: snapshot)
+            case .missing:
+                loaded = .state(PopupAuthorityState(id: handle.id, content: .missing))
+            case .unavailable:
+                loaded = .unavailable
             }
-            loaded = await approvalState(snapshot: snapshot)
-        case .missing:
-            loaded = PopupAuthorityState(id: handle.id, content: .missing)
-        case .unavailable:
-            loaded = nil
+            switch loaded {
+            case .state(let state):
+                return .command(status: outcome, state: state)
+            case .unavailable:
+                return .command(status: .unavailable, state: nil)
+            case .superseded:
+                if canReloadSupersededState {
+                    canReloadSupersededState = false
+                    continue
+                }
+                return .command(status: outcome, state: PopupAuthorityState(id: handle.id, content: .working))
+            }
         }
-        guard let state = loaded else {
-            return .command(status: .unavailable, state: nil)
-        }
-        return .command(status: outcome, state: state)
     }
 
     private func performCommand(
@@ -665,36 +682,36 @@ public final class PopupApprovalAuthority {
 
     private func approvalState(
         snapshot: ExtensionBridge.Snapshot
-    ) async -> PopupAuthorityState? {
+    ) async -> ApprovalStateResult {
         let handle = snapshot.handle
         if snapshot.phase == .responded {
             discardEntry(handle: handle)
-            return PopupAuthorityState(id: handle.id, content: .missing)
+            return .state(PopupAuthorityState(id: handle.id, content: .missing))
         }
         if snapshot.isQueuedForNativeApproval {
             discardEntry(handle: handle)
-            return PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working)
+            return .state(PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working))
         }
         let sessionWasCached = entries[handle]?.session != nil
         let activeSession = await activeSession(snapshot: snapshot)
         guard case .available(let session) = activeSession else {
             if case .unavailable = activeSession {
-                return PopupAuthorityState(id: handle.id, host: snapshot.host,
-                    content: .error(message: .failedToLoad, actions: [.retry, .reject]))
+                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host,
+                    content: .error(message: .failedToLoad, actions: [.retry, .reject])))
             }
             if case .secureSetupRequired = activeSession {
-                return PopupAuthorityState(id: handle.id, host: snapshot.host,
-                    content: .error(message: .secureApprovalSetupRequired, actions: [.retry, .reject]))
+                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host,
+                    content: .error(message: .secureApprovalSetupRequired, actions: [.retry, .reject])))
             }
             if case .immediateResponse(let persistenceState) = activeSession {
                 if persistenceState == .failed {
-                    return PopupAuthorityState(id: handle.id, host: snapshot.host,
-                        content: .error(message: .failedToLoad, actions: [.retry]))
+                    return .state(PopupAuthorityState(id: handle.id, host: snapshot.host,
+                        content: .error(message: .failedToLoad, actions: [.retry])))
                 }
-                return PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working)
+                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working))
             }
             if snapshot.phase == .approving {
-                return PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working)
+                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working))
             }
             switch await store.load(handle: handle) {
             case .found(let current) where current.phase == .responded:
@@ -702,25 +719,65 @@ public final class PopupApprovalAuthority {
             case .found, .missing:
                 break
             case .unavailable:
-                return nil
+                return .unavailable
             }
-            return PopupAuthorityState(id: handle.id, content: .missing)
+            return .state(PopupAuthorityState(id: handle.id, content: .missing))
         }
-        if sessionWasCached, session.canBeginApproval {
-            switch session.preparedAction {
-            case .selectAccount, .switchAccount:
-                invalidateNetworkCache()
-            case .approveMessage, .approveTransaction, .addEthereumChain:
-                break
+        var presentation = session.publicPresentation
+        if case .review(let review) = presentation, review.canSelectEthereumNetwork {
+            let revision = session.presentationRevision
+            if sessionWasCached { invalidateNetworkCache() }
+            let networks = await loadNetworkCatalog()
+            guard !Task.isCancelled else { return .unavailable }
+            guard entries[handle]?.session === session,
+                  session.reviewToken == review.reviewToken, session.presentationRevision == revision,
+                  session.canBeginApproval else { return .superseded }
+            guard let networks else { return .unavailable }
+            let catalog = await walletEnvironment.currentReviewCatalog()
+            guard !Task.isCancelled else { return .unavailable }
+            guard entries[handle]?.session === session,
+                  session.reviewToken == review.reviewToken, session.presentationRevision == revision,
+                  session.canBeginApproval else { return .superseded }
+            guard let catalog else {
+                discardSession(handle: handle)
+                return .unavailable
             }
+            guard let reviewedCatalog = session.reviewCatalog,
+                  catalog.identity == reviewedCatalog.identity,
+                  catalog.orderedAccounts == reviewedCatalog.orderedAccounts,
+                  catalog.knownAccounts == reviewedCatalog.knownAccounts else {
+                discardSession(handle: handle)
+                return .superseded
+            }
+            let authorityIsCurrent = await store.authorityIsCurrent(handle: handle)
+            guard !Task.isCancelled else { return .unavailable }
+            let current: ExtensionBridge.Snapshot
+            switch await store.load(handle: handle) {
+            case .found(let snapshot): current = snapshot
+            case .missing: return Task.isCancelled ? .unavailable : .superseded
+            case .unavailable: return .unavailable
+            }
+            guard !Task.isCancelled else { return .unavailable }
+            guard case .queued(_, .unowned) = current.state else { return .superseded }
+            guard current.requestBinding == session.binding else {
+                if entries[handle]?.session === session { discardSession(handle: handle) }
+                return .superseded
+            }
+            guard entries[handle]?.session === session,
+                  session.reviewToken == review.reviewToken, session.presentationRevision == revision,
+                  session.canBeginApproval else { return .superseded }
+            guard authorityIsCurrent else { return .unavailable }
+            guard case .review(let currentReview) = session.publicPresentation else { return .superseded }
+            presentation = .review(.init(reviewToken: currentReview.reviewToken, content: currentReview.content,
+                reviewCatalog: currentReview.reviewCatalog, feedback: currentReview.feedback, networkCatalog: networks))
         }
         let transactionMutationAllowed = canMutateTransaction(
             snapshot: snapshot,
             session: session
         )
-        return PopupAuthorityState(id: handle.id, host: session.request.host,
-            content: session.publicPresentation,
-            transactionMutationAllowed: transactionMutationAllowed)
+        return .state(PopupAuthorityState(id: handle.id, host: session.request.host,
+            content: presentation,
+            transactionMutationAllowed: transactionMutationAllowed))
     }
 
     private func approve(
@@ -828,7 +885,25 @@ public final class PopupApprovalAuthority {
                 session.setFeedback(.somethingWentWrong)
                 return true
             }
-            network = selectionNetworkResolver(chainID)
+            let token = session.reviewToken
+            let revision = session.presentationRevision
+            let resolution = await approvalNetworkResolver(value)
+            guard !Task.isCancelled, isCurrent(session, token: token),
+                  session.presentationRevision == revision, session.canBeginApproval else { return false }
+            let currentCatalog = await walletEnvironment.currentReviewCatalog()
+            guard !Task.isCancelled, isCurrent(session, token: token),
+                  session.presentationRevision == revision, session.canBeginApproval,
+                  let currentCatalog, currentCatalog.identity == reviewedCatalog.identity,
+                  currentCatalog.orderedAccounts == reviewedCatalog.orderedAccounts,
+                  currentCatalog.knownAccounts == reviewedCatalog.knownAccounts else { return false }
+            guard await store.authorityIsCurrent(handle: session.handle),
+                  case .found(let current) = await store.load(handle: session.handle),
+                  case .queued(_, .unowned) = current.state,
+                  current.requestBinding == session.binding,
+                  !Task.isCancelled, isCurrent(session, token: token),
+                  session.presentationRevision == revision, session.canBeginApproval else { return false }
+            if case .resolved(let resolved) = resolution { network = resolved.network }
+            else { network = nil }
         } else {
             network = nil
         }
@@ -1205,10 +1280,26 @@ public final class PopupApprovalAuthority {
         }
         switch session.preparedAction {
         case .approveTransaction(let action):
-            switch approvalNetworkResolver(action.chain.chainId) {
+            let latestCatalog = await walletEnvironment.currentReviewCatalog()
+            guard !Task.isCancelled, isCurrent(session, token: token), let latestCatalog else { return false }
+            guard latestCatalog.identity == catalog.identity,
+                  latestCatalog.orderedAccounts == catalog.orderedAccounts,
+                  latestCatalog.knownAccounts == catalog.knownAccounts else {
+                guard reason == .authenticationCancelled else { return false }
+                discardSession(handle: session.handle)
+                return true
+            }
+            guard await store.authorityIsCurrent(handle: session.handle),
+                  case .found(let latest) = await store.load(handle: session.handle),
+                  case .queued(_, .unowned) = latest.state,
+                  latest.requestBinding == session.binding,
+                  !Task.isCancelled, isCurrent(session, token: token) else { return false }
+            let resolution = await approvalNetworkResolver(action.chain.chainId)
+            guard !Task.isCancelled, isCurrent(session, token: token) else { return false }
+            switch resolution {
             case .resolved(let network):
-                guard DappApprovalDecision.NetworkIdentity(network) ==
-                    DappApprovalDecision.NetworkIdentity(action.resolvedNetwork) else {
+                guard let reviewedIdentity = DappApprovalDecision.NetworkIdentity(action.resolvedNetwork),
+                      DappApprovalDecision.NetworkIdentity(network) == reviewedIdentity else {
                     guard reason == .authenticationCancelled else { return false }
                     discardSession(handle: session.handle)
                     return true

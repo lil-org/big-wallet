@@ -974,6 +974,26 @@ final class SafariApprovalVault: Sendable {
         }
     }
 
+    func accountAvailabilityLease(
+        for accounts: Set<WalletAccountDescriptor>,
+        coordinationLease: CoordinationLease
+    ) -> WalletAccountAvailabilityLease? {
+        guard coordinationLease.owner == ObjectIdentifier(self),
+              !Task.isCancelled, coordinationLease.isActive,
+              let record = loadEnvelopeRecordLocked(),
+              accounts.isSubset(of: Set(record.catalog.catalog.accounts)),
+              !Task.isCancelled, coordinationLease.isActive else { return nil }
+        let identities = accounts.map { SafariApprovalKeyIdentity(generation: record.envelope.generation, account: $0) }
+        return WalletAccountAvailabilityLease(validate: { [self] in
+            for identity in identities {
+                guard !Task.isCancelled, coordinationLease.isActive,
+                      keyStore.availability(identities: [identity])[identity]?
+                        .permitsPublishedEnvelope == true else { return false }
+            }
+            return coordinationLease.isActive
+        }, release: { coordinationLease.release() })
+    }
+
     private func reviewCatalog(in record: EnvelopeRecord) -> WalletReviewCatalog? {
         let catalog = approvalCatalog(in: record)
         return catalog.knownAccounts.isEmpty || !catalog.orderedAccounts.isEmpty ? catalog : nil

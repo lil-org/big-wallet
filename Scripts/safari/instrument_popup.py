@@ -42,13 +42,16 @@ const safariVMPopupDiagnostic = (() => {
 '''
 
 REPLACEMENTS = [(
-'''async function captureNativeContext() {
-    const tab = await readActiveTab();
-    return BigWalletBridgeWire.popupNativeContext(tab, extensionPrivateBrowsing());
-}''',
-'''async function captureNativeContext() {
+'''async function captureNativeContext(captureTab) {
     const tab = await readActiveTab();
     const privateContext = extensionPrivateBrowsing();
+    captureTab?.(tabSnapshot(tab, privateContext));
+    return BigWalletBridgeWire.popupNativeContext(tab, privateContext);
+}''',
+'''async function captureNativeContext(captureTab) {
+    const tab = await readActiveTab();
+    const privateContext = extensionPrivateBrowsing();
+    captureTab?.(tabSnapshot(tab, privateContext));
     const context = BigWalletBridgeWire.popupNativeContext(tab, privateContext);
     safariVMPopupDiagnostic.context(context, privateContext);
     return context;

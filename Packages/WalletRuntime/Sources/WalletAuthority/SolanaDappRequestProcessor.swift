@@ -355,20 +355,19 @@ struct SolanaDappRequestProcessor {
             )
         case .rejected(.solana(let error)):
             switch error {
-            case .authorizationRejected(let message, let code):
-                return ResponseToExtension(
-                    for: request,
-                    payload: .error(.init(message: message, code: code)),
-                    oversizedErrorFallback: .init(messageKey: .failedToSend, code: code)
-                )
-            case .invalidMessage, .invalidSendOptions,
+            case .authorizationRejected, .invalidMessage, .invalidSendOptions,
                  .blockhashNotFound, .unsupportedMultiSignature,
                  .rpcError, .rpcUnavailable:
                 break
             default:
                 return recoveryResponse
             }
-            return response(to: request, sendResult: .failure(error))
+            let failure = sendTransactionResponseError(error)
+            return ResponseToExtension(
+                for: request,
+                payload: .error(failure),
+                oversizedErrorFallback: .init(messageKey: .failedToSend, code: failure.code)
+            )
         case .notSubmitted(.solana(.notSubmitted)):
             return response(to: request, sendResult: .failure(.notSubmitted))
         case .confirmationFailed(let transactionID, .solana(let error)):

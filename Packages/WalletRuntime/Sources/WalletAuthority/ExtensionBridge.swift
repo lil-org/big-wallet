@@ -630,16 +630,23 @@ public actor ExtensionBridge {
     func complete(permit: ApprovedExecutionPermit, result: ApprovedCompletion) async -> StoreMutationResult {
         let retryDeadline = ContinuousClock.now.advanced(by: .seconds(Self.executionLifetime))
         var retryDelay = Duration.milliseconds(10)
-        var waitingForNetwork = false
-        defer { if waitingForNetwork { permit.releaseLease() } }
+        var waitingForCoordination = false
+        defer { if waitingForCoordination { permit.releaseLease() } }
         while true {
-            if waitingForNetwork && (Task.isCancelled || !permit.isExecuting || ContinuousClock.now >= retryDeadline) {
+            if waitingForCoordination && (Task.isCancelled || !permit.isExecuting || ContinuousClock.now >= retryDeadline) {
                 return .ownershipLost
             }
-            switch store.attemptCompletion(permit: permit, result: result) {
+            guard let prepared = await store.prepareApprovedCompletion(permit: permit, result: result) else {
+                return .ownershipLost
+            }
+            if waitingForCoordination && (Task.isCancelled || !permit.isExecuting || ContinuousClock.now >= retryDeadline) {
+                prepared.releaseAvailability()
+                return .ownershipLost
+            }
+            switch store.attemptCompletion(prepared, retryingCoordination: waitingForCoordination) {
             case .finished(let completed): return completed
-            case .networkBusy:
-                waitingForNetwork = true
+            case .busy:
+                waitingForCoordination = true
                 do { try await Task.sleep(for: retryDelay) }
                 catch { return .ownershipLost }
                 retryDelay = min(retryDelay * 2, .milliseconds(250))

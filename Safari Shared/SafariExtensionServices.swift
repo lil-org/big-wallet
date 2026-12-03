@@ -19,7 +19,7 @@ final class SafariExtensionServices {
     private let ethereum: EthereumTransactionPreparation
     private let prices: PriceService
     lazy var popupSessions: PopupRequestSessions = {
-        let presentation = PopupPresentation.make(networks: networks, prices: prices,
+        let presentation = PopupPresentation.make(prices: prices,
             accountName: { [authority] in authority.accountName(walletID: $0, account: $1) })
         return PopupRequestSessions(authority: authority.makePopupApprovalAuthority(
             approvalSubjectTitle: { $0.title },

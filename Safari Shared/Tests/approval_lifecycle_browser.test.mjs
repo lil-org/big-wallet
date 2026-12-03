@@ -129,7 +129,7 @@ test("composed popup executes its real queue boot and closes its own timers", as
         await scheduler.until(() => commands.includes("getPendingRequests") &&
             messages.some(message => message.subject === "getLatestConfiguration" && message.__bwContext?.source === "popup") &&
             popup.harness.get("screen-idle").classList.contains("hidden") === false);
-        assert.equal(popup.harness.get("idle-host").textContent, "wallet.example");
+        assert.equal(popup.harness.get("idle-host").textContent, "https://wallet.example");
         assert.deepEqual(messages.find(message => message.subject === "getPendingRequests").__bwContext,
             {source: "popup", privateBrowsing: false});
         const configuration = messages.find(message => message.subject === "getLatestConfiguration" &&
@@ -173,7 +173,7 @@ test("composed popup captures active-tab privacy without replacing its displayed
         assert.deepEqual(messages.find(message => message.subject === "getPendingRequests" && message.id === 77).__bwContext,
             {source: "popup", privateBrowsing: true});
         assert.equal(vm.runInContext("popupQueue.tab.activeTab", popup.harness.context), target);
-        assert.equal(popup.harness.get("idle-host").textContent, "wallet.example");
+        assert.equal(popup.harness.get("idle-host").textContent, "https://wallet.example");
         browser.check();
     } finally { browser.close(); }
 });

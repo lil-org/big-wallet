@@ -491,12 +491,30 @@ final class CustomNetworkCache: Sendable {
     }
 
     func refreshSnapshot() -> CustomNetworkSnapshotLoadResult {
+        refreshSnapshotIfAvailable() ?? .unavailable
+    }
+
+    @concurrent
+    func refreshSnapshotWhenAvailable(
+        until deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(1)
+    ) async -> CustomNetworkSnapshotLoadResult {
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            if let result = refreshSnapshotIfAvailable() {
+                return Task.isCancelled ? .unavailable : result
+            }
+            do { try await Task.sleep(for: .milliseconds(10)) }
+            catch { return .unavailable }
+        }
+        return .unavailable
+    }
+
+    private func refreshSnapshotIfAvailable() -> CustomNetworkSnapshotLoadResult? {
         reload.withLockIfAvailable { _ in
             switch loadSnapshot() {
             case .completed(let result): return result
             case .superseded: return .unavailable
             }
-        } ?? .unavailable
+        }
     }
 
     func routingSnapshot() -> CustomNetworkSnapshot? {

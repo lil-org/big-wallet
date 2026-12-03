@@ -13,7 +13,7 @@ public struct PeerMeta: Sendable {
 extension SafariRequest {
     
     public var peerMeta: PeerMeta {
-        return PeerMeta(title: host)
+        return PeerMeta(title: configurationKey)
     }
     
 }

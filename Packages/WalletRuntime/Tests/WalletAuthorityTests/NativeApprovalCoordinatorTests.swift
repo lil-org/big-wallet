@@ -7,6 +7,44 @@ import WalletRuntimeTestSupport
 
 @MainActor
 final class NativeApprovalCoordinatorTests: XCTestCase {
+    func testCatalogContinuationRejectsChangedCatalogOrRemovedRequest() async throws {
+        for removesRequest in [false, true] {
+            let clock = TestClock(uptimeNanoseconds: 0)
+            let entered = expectation(description: "Catalog continuation suspended")
+            let release = TestGate<Void>()
+            defer { release.resolve(()) }
+            let originalCatalog = reviewCatalogForTesting(action: accountSelectionAction())
+            var currentCatalog = originalCatalog
+            let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
+                wait: { _ in clock.advanceUptime(by: UInt64(NativeApprovalTiming.recoveryTimeout * 1_000_000_000)) },
+                prepare: { binding, _ in
+                    .needsCatalog { _ in
+                        entered.fulfill()
+                        await release.wait()
+                        return self.approvalPreparation(binding)
+                    }
+                },
+                reloadWallets: { true },
+                currentReviewCatalog: { currentCatalog }
+            ))
+            start(fixture)
+            await waitForState(fixture.coordinator, .awaitingAuthentication)
+            fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+            await fulfillment(of: [entered], timeout: 2)
+            if removesRequest {
+                fixture.store.snapshot = nil
+            } else {
+                currentCatalog = .init(identity: .init(generation: UUID(), catalogData: Data()),
+                                       orderedAccounts: originalCatalog.orderedAccounts)
+            }
+            release.resolve(())
+            await waitForState(fixture.coordinator, removesRequest ? .finished : .paused)
+            XCTAssertFalse(fixture.events.presentations.contains { if case .approval = $0 { return true }; return false })
+        }
+    }
+
     func testSigningDecisionsCaptureTheAccountFromTheReviewedPresentation() async throws {
         let account = WalletAccount(
             address: "0x0000000000000000000000000000000000000001",
@@ -1088,12 +1126,12 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         await waitForState(fixture.coordinator, .paused)
         XCTAssertTrue(fixture.coordinator.requiresExplicitReviewRetry)
         XCTAssertEqual(reloads, 1)
-        XCTAssertEqual(catalogReads, 1)
+        XCTAssertEqual(catalogReads, 2)
         needsCatalog = false
         fixture.coordinator.retryRecovery()
         await waitForState(fixture.coordinator, .reviewing)
         XCTAssertEqual(reloads, 2)
-        XCTAssertEqual(catalogReads, 2)
+        XCTAssertEqual(catalogReads, 4)
         fixture.store.snapshot = nil
     }
 
@@ -2566,7 +2604,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             probe.resolve(.found(stale))
         }
         store.onLoadReturned = nil
-        XCTAssertEqual(fixture.coordinator.peer?.title, "wallet.example")
+        XCTAssertEqual(fixture.coordinator.peer?.title, "https://wallet.example")
         XCTAssertEqual(fixture.coordinator.order, originalOrder)
         XCTAssertEqual(fixture.coordinator.phase, .waiting)
         XCTAssertEqual(finalizations, 1)

@@ -25,7 +25,6 @@ final class TransactionFeePresentationTests: XCTestCase {
         let decimalSeparator = Locale.current.decimalSeparator ?? "."
         XCTAssertEqual(transaction.feeWithSymbol(network: chain, price: nil), "\(Strings.fee): 1\(decimalSeparator)5 ETH")
         let presentation = PopupPresentation.make(
-            networks: NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { .empty }),
             prices: PriceService(fetchPrices: { nil }), accountName: { _, _ in nil }
         )
         XCTAssertEqual(presentation.transactionValue(transaction, chain, nil), "\(Strings.value): 1 ETH")
@@ -49,7 +48,6 @@ final class TransactionFeePresentationTests: XCTestCase {
         let valueUnits = String(format: Strings.baseUnits, "1000000000000000001")
         let feeUnits = String(format: Strings.baseUnits, "210000000000000")
         let presentation = PopupPresentation.make(
-            networks: NetworkResolver(catalog: nil, catalogOwnedChainIds: [], customSnapshot: { .empty }),
             prices: PriceService(fetchPrices: { nil }), accountName: { _, _ in nil }
         )
         for decimals in [6, 18, 24, 255] {

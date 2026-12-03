@@ -51,18 +51,446 @@ test("configuration reads carry trusted tab identity", async () => {
     }]);
 });
 
+test("the queue privacy lookup recovers a failed initial active-tab lookup", async () => {
+    for (const failure of ["rejection", "timeout"]) {
+        const harness = popupHarness();
+        const firstLookup = deferred();
+        let lookups = 0;
+        harness.browser.tabs.query = () => {
+            if (++lookups > 1) { return Promise.resolve([harness.tab]); }
+            return failure === "timeout" ? firstLookup.promise : Promise.reject(new Error("Unavailable"));
+        };
+        await harness.boot();
+        if (failure === "timeout") {
+            assert.equal(lookups, 1);
+            const timer = harness.timerHistory.at(-1);
+            assert.equal(timer.delay, 5000);
+            await harness.fire(timer.id);
+        }
+        await flushPopup();
+        assert.equal(harness.queue.tab.activeTab.configurationKey, "https://wallet.example");
+        assert.equal(harness.queue.privateBrowsing, false);
+        assert.equal(harness.queue.snapshot.kind, "ready");
+        assert.equal(harness.get("idle-connection").textContent, "Not connected");
+        assert.equal(harness.get("idle-switch-account").classList.contains("hidden"), false);
+        assert.equal(harness.get("idle-switch-account").disabled, false);
+        assert.equal(harness.get("idle-check-status").classList.contains("hidden"), true);
+        assert.equal(lookups, 3);
+        assert.equal(harness.timers.size, 0);
+        firstLookup.resolve([{...harness.tab, incognito: true, url: "https://stale.example"}]);
+        await flushPopup();
+        assert.equal(harness.queue.tab.activeTab.configurationKey, "https://wallet.example");
+        assert.equal(harness.queue.privateBrowsing, false);
+    }
+});
+
+test("repeated tab lookup failures keep an explicit bounded refresh available", async () => {
+    const harness = popupHarness();
+    let unavailable = true;
+    let lookups = 0;
+    harness.browser.tabs.query = async () => {
+        lookups += 1;
+        if (unavailable) { throw new Error("Unavailable"); }
+        return [harness.tab];
+    };
+    await harness.boot();
+    assert.equal(lookups, 2);
+    assert.equal(harness.queue.tab.activeTab, null);
+    assert.equal(harness.get("idle-check-status").classList.contains("hidden"), false);
+    assert.equal(harness.get("idle-switch-account").disabled, true);
+    assert.equal(harness.timers.size, 0);
+    unavailable = false;
+    await harness.get("idle-check-status").click();
+    await flushPopup();
+    assert.equal(lookups, 4);
+    assert.equal(harness.queue.tab.activeTab.configurationKey, "https://wallet.example");
+    assert.equal(harness.get("idle-switch-account").disabled, false);
+    assert.equal(harness.get("idle-check-status").classList.contains("hidden"), true);
+    assert.equal(harness.timers.size, 0);
+});
+
+test("a recovered tab still requires reload when its content script predates the update", async () => {
+    const harness = popupHarness({updateRecovery: true, tab: message => ({
+        buildVersion: previousBuildVersion,
+        nonce: message.nonce,
+        subject: "workflowProbe",
+        workflowVersion: 4,
+    })});
+    let lookups = 0;
+    harness.browser.tabs.query = async () => {
+        if (++lookups === 1) { throw new Error("Unavailable"); }
+        return [harness.tab];
+    };
+    await harness.boot();
+    assert.equal(harness.queue.tab.recoveryTab.configurationKey, "https://wallet.example");
+    assert.equal(harness.get("idle-check-status").textContent, "Reload website");
+    assert.equal(harness.get("idle-check-status").classList.contains("hidden"), false);
+    assert.equal(harness.get("idle-switch-account").disabled, true);
+    assert.equal(lookups, 2);
+    assert.equal(harness.tabMessages.length, 1);
+    assert.equal(harness.timers.size, 0);
+});
+
+test("pending approvals defer recovery probes until the unchanged tab queue drains", async () => {
+    for (const failedInitialLookup of [false, true]) {
+        const request = pendingRequest();
+        const probe = deferred();
+        const harness = popupHarness({requests: [request], updateRecovery: true, tab: () => probe.promise});
+        let lookups = 0;
+        let permissionQueries = 0;
+        harness.browser.tabs.query = async () => {
+            if (++lookups === 1 && failedInitialLookup) { throw new Error("Unavailable"); }
+            return [harness.tab];
+        };
+        harness.browser.permissions.contains = async () => { permissionQueries += 1; return true; };
+        harness.setState(request, messageState(request));
+        await harness.boot();
+        assert.equal(harness.get("request-title").textContent, "Sign message");
+        assert.equal(harness.queue.presentation.kind, "review");
+        assert.equal(permissionQueries, 0);
+        assert.equal(harness.tabMessages.length, 0);
+        assert.equal(harness.timers.size, 0);
+        assert.equal(harness.queue.tab.recoveryChecked, false);
+
+        const tab = harness.queue.tab.activeTab;
+        harness.model.requests = [];
+        const completion = harness.controller.reconcile();
+        await flushPopup();
+        assert.equal(harness.queue.tab.activeTab, tab);
+        assert.equal(harness.queue.presentation.kind, "idle");
+        assert.equal(harness.queue.refresh.kind, "idle");
+        assert.equal(harness.get("idle-switch-account").disabled, true);
+        assert.equal(harness.get("idle-pending-spinner").classList.contains("hidden"), false);
+        assert.equal(permissionQueries, 1);
+        assert.equal(harness.tabMessages.length, 1);
+        assert.equal(harness.model.closed, 0);
+        const timer = harness.timerHistory.at(-1);
+        assert.equal(timer.delay, 5000);
+        await harness.fire(timer.id);
+        await completion;
+        assert.equal(harness.queue.tab.recoveryTab, tab);
+        assert.equal(harness.queue.tab.recoveryChecked, true);
+        assert.equal(harness.get("idle-check-status").textContent, "Reload website");
+        assert.equal(harness.get("idle-pending-spinner").classList.contains("hidden"), true);
+        assert.equal(harness.model.closed, 0);
+        assert.equal(harness.timers.size, 0);
+    }
+});
+
+test("queue invalidation displays pending approvals without waiting for idle recovery checks", async () => {
+    for (const stage of ["permission", "probe"]) {
+        const gate = deferred();
+        const harness = popupHarness({updateRecovery: true, tab: () => gate.promise});
+        harness.browser.permissions.contains = () => stage === "permission" ? gate.promise : Promise.resolve(true);
+        await harness.boot();
+        assert.equal(harness.queue.refresh.kind, "idle");
+        assert.equal(harness.get("idle-switch-account").disabled, true);
+        assert.equal(harness.queue.tab.recoveryChecked, false);
+        const request = pendingRequest();
+        harness.model.requests = [request];
+        harness.setState(request, messageState(request));
+        harness.notify();
+        await harness.fire(harness.queue.refresh.timer);
+        const controller = harness.controller;
+        assert.equal(controller.request.requestToken, request.requestToken);
+        assert.equal(harness.get("request-title").textContent, "Sign message");
+        assert.equal(harness.tabMessages.length, stage === "permission" ? 0 : 1);
+        const review = harness.visibleSnapshot();
+        gate.resolve(stage === "permission" ? true : {
+            buildVersion: previousBuildVersion,
+            nonce: harness.tabMessages[0].message.nonce,
+            subject: "workflowProbe",
+            workflowVersion: 4,
+        });
+        await flushPopup();
+        assert.equal(harness.controller, controller);
+        assert.deepEqual(harness.visibleSnapshot(), review);
+        assert.equal(harness.queue.tab.recoveryTab, null);
+        assert.equal(harness.queue.tab.recoveryChecked, false);
+        assert.equal(harness.tabMessages.length, stage === "permission" ? 0 : 1);
+        assert.equal(harness.model.closed, 0);
+        assert.equal(harness.timers.size, 0);
+    }
+});
+
+test("a stale idle recovery probe cannot overwrite a newer tab check", async () => {
+    const stale = deferred();
+    let probes = 0;
+    const harness = popupHarness({updateRecovery: true, tab: message => ++probes === 1 ? stale.promise : {
+        buildVersion: packagedBuildVersion,
+        nonce: message.nonce,
+        subject: "workflowProbe",
+        workflowVersion: 4,
+    }});
+    await harness.boot();
+    const nonce = harness.tabMessages[0].message.nonce;
+    harness.tab.url = "https://wallet.example/after-navigation";
+    await harness.queue.refreshQueue();
+    await flushPopup();
+    assert.equal(probes, 2);
+    assert.equal(harness.queue.tab.activeTab.url, harness.tab.url);
+    assert.equal(harness.queue.tab.recoveryChecked, true);
+    assert.equal(harness.queue.tab.recoveryTab, null);
+    assert.equal(harness.get("idle-switch-account").disabled, false);
+    const idle = harness.visibleSnapshot();
+    stale.resolve({buildVersion: previousBuildVersion, nonce, subject: "workflowProbe", workflowVersion: 4});
+    await flushPopup();
+    assert.deepEqual(harness.visibleSnapshot(), idle);
+    assert.equal(harness.queue.tab.recoveryTab, null);
+    assert.equal(harness.queue.tab.activeTab.url, harness.tab.url);
+    assert.equal(harness.timers.size, 0);
+});
+
+test("empty queue refreshes retain closure until the latest recovery check finishes", async () => {
+    for (const order of [[0, 1], [1, 0]]) {
+        const request = pendingRequest();
+        const probes = [deferred(), deferred()];
+        let probeIndex = 0;
+        const harness = popupHarness({requests: [request], updateRecovery: true,
+            tab: () => probes[probeIndex++].promise});
+        harness.setState(request, messageState(request));
+        await harness.boot();
+        harness.model.requests = [];
+        const completion = harness.controller.reconcile();
+        await flushPopup();
+        assert.equal(harness.tabMessages.length, 1);
+        const originalProbeTimeout = harness.timerHistory.at(-1);
+        assert.equal(originalProbeTimeout.delay, 5000);
+
+        harness.notify();
+        await harness.fire(harness.queue.refresh.timer);
+        assert.equal(harness.queue.isEmpty, true);
+        assert.equal(harness.tabMessages.length, 2);
+        assert.equal(harness.model.closed, 0);
+        for (const [step, index] of order.entries()) {
+            probes[index].resolve({
+                buildVersion: packagedBuildVersion,
+                nonce: harness.tabMessages[index].message.nonce,
+                subject: "workflowProbe",
+                workflowVersion: 4,
+            });
+            await flushPopup();
+            assert.equal(harness.model.closed, step === 1 || index === 1 ? 1 : 0);
+        }
+        if (order[0] === 1) { await harness.fire(originalProbeTimeout.id); }
+        await completion;
+        assert.equal(harness.queue.presentation.kind, "closed");
+        assert.equal(harness.model.closed, 1);
+        assert.equal(harness.timers.size, 0);
+    }
+});
+
+test("same-origin navigation preserves closure while requiring a fresh recovery probe", async () => {
+    for (const url of ["https://wallet.example/path#connected", "https://wallet.example/account"]) {
+        for (const order of [[0, 1], [1, 0]]) {
+            const request = pendingRequest();
+            const probes = [deferred(), deferred()];
+            let probeIndex = 0;
+            const harness = popupHarness({requests: [request], updateRecovery: true,
+                tab: () => probes[probeIndex++].promise});
+            harness.setState(request, messageState(request));
+            await harness.boot();
+            harness.model.requests = [];
+            const completion = harness.controller.reconcile();
+            await flushPopup();
+            assert.equal(harness.tabMessages.length, 1);
+            const originalProbeTimeout = harness.timerHistory.at(-1);
+            assert.equal(originalProbeTimeout.delay, 5000);
+
+            harness.tab.url = url;
+            harness.notify();
+            await harness.fire(harness.queue.refresh.timer);
+            assert.equal(harness.queue.tab.activeTab.url, url);
+            assert.equal(harness.queue.tab.recoveryChecked, false);
+            assert.equal(harness.tabMessages.length, 2);
+            assert.equal(harness.model.closed, 0);
+            for (const [step, index] of order.entries()) {
+                probes[index].resolve({
+                    buildVersion: index === 0 ? previousBuildVersion : packagedBuildVersion,
+                    nonce: harness.tabMessages[index].message.nonce,
+                    subject: "workflowProbe",
+                    workflowVersion: 4,
+                });
+                await flushPopup();
+                assert.equal(harness.model.closed, step === 1 || index === 1 ? 1 : 0);
+                assert.equal(harness.queue.tab.recoveryTab, null);
+            }
+            if (order[0] === 1) { await harness.fire(originalProbeTimeout.id); }
+            await completion;
+            assert.equal(harness.queue.presentation.kind, "closed");
+            assert.equal(harness.model.closed, 1);
+            assert.equal(harness.timers.size, 0);
+        }
+    }
+});
+
+test("an explicit status refresh cancels closure while an older recovery check is pending", async () => {
+    const request = pendingRequest();
+    const probes = [deferred(), deferred()];
+    let probeIndex = 0;
+    const harness = popupHarness({requests: [request], updateRecovery: true,
+        tab: () => probes[probeIndex++].promise});
+    harness.setState(request, messageState(request));
+    await harness.boot();
+    harness.model.requests = [];
+    const completion = harness.controller.reconcile();
+    await flushPopup();
+    harness.handlers.native = (message, fallback) => {
+        if (message.subject === "getPendingRequests") { throw new Error("Unavailable"); }
+        return fallback(message);
+    };
+    harness.notify();
+    await harness.fire(harness.queue.refresh.timer);
+    assert.equal(harness.queue.snapshot.kind, "failed");
+    assert.equal(harness.get("idle-check-status").classList.contains("hidden"), false);
+
+    harness.handlers.native = null;
+    await harness.get("idle-check-status").click();
+    await flushPopup();
+    assert.equal(harness.tabMessages.length, 2);
+    for (const index of [1, 0]) {
+        probes[index].resolve({
+            buildVersion: packagedBuildVersion,
+            nonce: harness.tabMessages[index].message.nonce,
+            subject: "workflowProbe",
+            workflowVersion: 4,
+        });
+        await flushPopup();
+        assert.equal(harness.model.closed, 0);
+    }
+    await completion;
+    assert.equal(harness.queue.presentation.kind, "idle");
+    assert.equal(harness.get("idle-switch-account").disabled, false);
+    assert.equal(harness.timers.size, 0);
+});
+
+test("a different active tab cancels closure while recovery checks finish", async () => {
+    const request = pendingRequest();
+    const probes = [deferred(), deferred()];
+    let probeIndex = 0;
+    const harness = popupHarness({requests: [request], updateRecovery: true,
+        tab: () => probes[probeIndex++].promise});
+    harness.setState(request, messageState(request));
+    await harness.boot();
+    harness.model.requests = [];
+    const completion = harness.controller.reconcile();
+    await flushPopup();
+    Object.assign(harness.tab, {id: 4, url: "https://other.example/path"});
+    harness.notify();
+    await harness.fire(harness.queue.refresh.timer);
+    assert.equal(harness.tabMessages.length, 2);
+    for (const index of [1, 0]) {
+        probes[index].resolve({
+            buildVersion: packagedBuildVersion,
+            nonce: harness.tabMessages[index].message.nonce,
+            subject: "workflowProbe",
+            workflowVersion: 4,
+        });
+        await flushPopup();
+        assert.equal(harness.model.closed, 0);
+    }
+    await completion;
+    assert.equal(harness.queue.presentation.kind, "idle");
+    assert.equal(harness.get("idle-host").textContent, "https://other.example");
+    assert.equal(harness.get("idle-switch-account").disabled, false);
+    assert.equal(harness.timers.size, 0);
+});
+
+test("a late recovery check after draining cannot close a newer pending review", async () => {
+    const original = pendingRequest();
+    const replacement = pendingRequest(8, 8);
+    const probe = deferred();
+    const harness = popupHarness({requests: [original], updateRecovery: true, tab: () => probe.promise});
+    harness.setState(original, messageState(original));
+    harness.setState(replacement, messageState(replacement));
+    await harness.boot();
+    harness.model.requests = [];
+    const completion = harness.controller.reconcile();
+    await flushPopup();
+    assert.equal(harness.tabMessages.length, 1);
+    harness.model.requests = [replacement];
+    harness.notify();
+    await harness.fire(harness.queue.refresh.timer);
+    const controller = harness.controller;
+    assert.equal(controller.request.requestToken, replacement.requestToken);
+    const review = harness.visibleSnapshot();
+    probe.resolve({
+        buildVersion: packagedBuildVersion,
+        nonce: harness.tabMessages[0].message.nonce,
+        subject: "workflowProbe",
+        workflowVersion: 4,
+    });
+    await completion;
+    await flushPopup();
+    assert.equal(harness.controller, controller);
+    assert.deepEqual(harness.visibleSnapshot(), review);
+    assert.equal(harness.model.closed, 0);
+    assert.equal(harness.queue.tab.recoveryChecked, false);
+    assert.equal(harness.timers.size, 0);
+});
+
+test("an empty queue without a supported tab can refresh its tab identity", async () => {
+    const harness = popupHarness();
+    harness.tab.url = "about:blank";
+    await harness.boot();
+    assert.equal(harness.queue.snapshot.kind, "ready");
+    assert.equal(harness.queue.tab.activeTab, null);
+    assert.equal(harness.get("idle-connection").textContent, "No active page");
+    assert.equal(harness.get("idle-check-status").classList.contains("hidden"), false);
+    harness.tab.url = "http://wallet.example:8080/dapp";
+    await harness.get("idle-check-status").click();
+    await flushPopup();
+    assert.equal(harness.get("idle-host").textContent, "http://wallet.example:8080");
+    assert.equal(harness.get("idle-switch-account").disabled, false);
+});
+
+test("a recovered private tab cannot enable normal browsing actions", async () => {
+    const harness = popupHarness();
+    let lookups = 0;
+    harness.browser.tabs.query = async () => {
+        if (++lookups === 1) { throw new Error("Unavailable"); }
+        return [{...harness.tab, incognito: true}];
+    };
+    await harness.boot();
+    assert.equal(harness.queue.privateBrowsing, true);
+    assert.equal(harness.get("idle-connection").textContent,
+        "Big Wallet requests are unavailable in Private Browsing.");
+    assert.equal(harness.get("idle-switch-account").classList.contains("hidden"), true);
+    assert.equal(harness.get("idle-switch-account").disabled, true);
+    assert.ok(harness.nativeMessages.every(message => message.__bwContext.privateBrowsing === true));
+    assert.deepEqual(harness.workerMessages, []);
+});
+
+test("popup labels preserve the verified origin for HTTP HTTPS and nondefault ports", async () => {
+    for (const origin of ["http://wallet.example", "https://wallet.example", "https://wallet.example:8443"]) {
+        const idle = popupHarness();
+        idle.tab.url = `${origin}/dapp`;
+        await idle.boot();
+        assert.equal(idle.get("idle-host").textContent, origin);
+
+        const request = {...pendingRequest(), host: new URL(origin).host, configurationKey: origin};
+        const review = popupHarness({requests: [request]});
+        review.tab.url = "https://different-active-tab.example";
+        review.setState(request, messageState(request));
+        await review.boot();
+        assert.equal(review.get("request-host").textContent, origin);
+        await review.failTransport();
+        assert.equal(review.get("request-host").textContent, origin);
+    }
+});
+
 test("popup approval and rejection use native directly", async () => {
     const harness = popupHarness();
     const request = pendingRequest();
     await harness.call(
         "nativeMessage", "approveRequest", 7, {cluster: "devnet"},
-        request.requestToken, requestToken(101), request
+        request.requestToken, requestToken(101)
     );
     await harness.call("nativeMessage", "rejectRequest", 7, undefined, request.requestToken);
     await assert.rejects(harness.call(
         "nativeMessage", "approveRequest", 8,
         {password: "must-not-cross-native-boundary"},
-        request.requestToken, requestToken(101), request
+        request.requestToken, requestToken(101)
     ), /Password payloads are not supported/);
 
     assert.deepEqual(harness.workerMessages, []);
@@ -302,13 +730,14 @@ test("update recovery requires the exact stored tab identity at click", async ()
         const changed = await idleRecoveryRefreshHarness();
         Object.assign(changed.tab, overrides);
         await changed.get("idle-check-status").click();
+        await flushPopup();
         assert.deepEqual(changed.reloaded, []);
-        assert.deepEqual(changed.tabMessages, []);
-        assert.equal(changed.lookups(), overrides.incognito === true ? 2 : 3);
+        assert.equal(changed.tabMessages.length, overrides.incognito === true ? 0 : 1);
+        assert.equal(changed.lookups(), 2);
         assert.equal(changed.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 1);
         assert.equal(changed.queue.tab.activeTab.id, changed.tab.id);
         assert.equal(changed.queue.tab.activeTab.url, changed.tab.url);
-        assert.equal(changed.queue.tab.recoveryTab, null);
+        assert.equal(changed.queue.tab.recoveryTab, overrides.incognito === true ? null : changed.queue.tab.activeTab);
     }
 });
 
@@ -2029,6 +2458,36 @@ test("a completed decision immediately reconciles and acknowledges its durable r
     ).map(message => message.subject), ["applyCompletedResponse", "responseReady"]);
 });
 
+test("same-origin navigation after approval preserves automatic closure", async () => {
+    for (const url of ["https://wallet.example/path#connected", "https://wallet.example/account"]) {
+        const harness = await reviewedPopup();
+        const controller = harness.controller;
+        harness.handlers.native = (message, fallback) => {
+            if (message.subject !== "approveRequest") { return fallback(message); }
+            harness.model.requests = [];
+            harness.model.completed = [{
+                ...completedResponse(controller.request.id),
+                requestToken: controller.request.requestToken,
+            }];
+            return commandReply({id: controller.request.id, state: "missing", actions: []});
+        };
+        harness.handlers.worker = (message, fallback) => {
+            const response = fallback(message);
+            if (message.subject === "applyCompletedResponse") { harness.tab.url = url; }
+            return response;
+        };
+
+        await controller.approve({});
+        await flushPopup();
+
+        assert.deepEqual(harness.model.completed, []);
+        assert.equal(harness.queue.tab.activeTab.url, url);
+        assert.equal(harness.queue.presentation.kind, "closed");
+        assert.equal(harness.model.closed, 1);
+        assert.equal(harness.tabMessages.length, 0);
+    }
+});
+
 test("unavailable approval storage retains the request instead of reconciling a false completion", async () => {
     const harness = await reviewedPopup();
     const controller = harness.controller;
@@ -2313,13 +2772,15 @@ test("update recovery renders pending approvals first and keeps a drained popup 
     await harness.boot();
     assert.equal(harness.get("request-title").textContent, "Sign message");
     assert.equal(harness.get("screen-request").classList.contains("hidden"), false);
-    assert.ok(harness.queue.tab.recoveryTab);
-    assert.equal(harness.tabMessages.length, 1);
+    assert.equal(harness.queue.tab.recoveryTab, null);
+    assert.equal(harness.tabMessages.length, 0);
 
     harness.model.requests = [];
     await harness.controller.reconcile();
 
     assert.equal(harness.model.closed, 0);
+    assert.ok(harness.queue.tab.recoveryTab);
+    assert.equal(harness.tabMessages.length, 1);
     assert.equal(harness.get("idle-connection").textContent,
         "Big Wallet was updated. Reload this website to continue. Unsaved changes on the website may be lost.");
     assert.equal(harness.get("idle-check-status").textContent, "Reload website");
@@ -4149,6 +4610,69 @@ test("idle connection text uses only the canonical decoded provider snapshot", a
     await harness.boot();
     assert.equal(harness.get("idle-connection").textContent,
         "0x0000000000000000000000000000000000000001\n11111111111111111111111111111111");
+});
+
+test("idle tab changes clear old addresses while configuration reads are pending", async () => {
+    const originalAddress = "0x0000000000000000000000000000000000000001";
+    const currentAddress = "0x0000000000000000000000000000000000000002";
+    const configuration = address => ({
+        kind: "configuration",
+        state: {
+            context: "a".repeat(64),
+            revisions: {ethereum: 1, solana: 0},
+            ethereum: {address, chainId: "0x1"},
+            solana: null,
+        },
+    });
+    for (const outcome of ["response", "rejection", "timeout"]) {
+        const stale = deferred();
+        const current = deferred();
+        let originalReads = 0;
+        const harness = popupHarness({worker: (message, fallback) => {
+            if (message.subject !== "getLatestConfiguration") { return fallback(message); }
+            if (message.target.configurationKey === "https://wallet.example") {
+                return ++originalReads === 1 ? configuration(originalAddress) : stale.promise;
+            }
+            return current.promise;
+        }});
+        await harness.boot();
+        assert.equal(harness.get("idle-connection").textContent, originalAddress);
+        await harness.queue.refreshQueue();
+        await flushPopup();
+        assert.equal(originalReads, 2);
+
+        Object.assign(harness.tab, {id: 4, url: "https://other.example/path"});
+        harness.notify();
+        await harness.fire(harness.queue.refresh.timer);
+        assert.equal(harness.get("screen-idle").classList.contains("hidden"), false);
+        assert.equal(harness.get("idle-host").textContent, "https://other.example");
+        assert.equal(harness.get("idle-connection").textContent, "");
+        const read = harness.workerMessages.filter(message => message.subject === "getLatestConfiguration").at(-1);
+        assert.deepEqual(read.target, {tabId: 4, configurationKey: "https://other.example"});
+
+        stale.resolve(configuration(originalAddress));
+        await flushPopup();
+        assert.equal(harness.get("idle-connection").textContent, "");
+        if (outcome === "response") {
+            current.resolve(configuration(currentAddress));
+        } else if (outcome === "rejection") {
+            current.reject(new Error("Unavailable"));
+        } else {
+            const timer = harness.timerHistory.at(-1);
+            assert.equal(timer.delay, 5000);
+            await harness.fire(timer.id);
+        }
+        await flushPopup();
+        const expected = outcome === "response" ? currentAddress : "Failed to load";
+        assert.equal(harness.get("idle-host").textContent, "https://other.example");
+        assert.equal(harness.get("idle-connection").textContent, expected);
+        if (outcome === "timeout") {
+            current.resolve(configuration(originalAddress));
+            await flushPopup();
+            assert.equal(harness.get("idle-connection").textContent, expected);
+        }
+        assert.equal(harness.timers.size, 0);
+    }
 });
 
 test("idle connection text ignores a chain-only Ethereum configuration", async () => {

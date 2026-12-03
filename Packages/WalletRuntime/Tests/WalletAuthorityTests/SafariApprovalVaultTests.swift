@@ -15,6 +15,662 @@ final class SafariApprovalVaultTests: XCTestCase {
 
     nonisolated private let integrityKey = Data(repeating: 0xa5, count: 32)
 
+    func testPopupGrantRejectsVaultKeyLossDuringFinalNetworkRead() async throws {
+        try await assertPopupAvailabilityAtCommit(.finalNetworkRead)
+    }
+
+    func testPopupGrantRejectsVaultKeyLossInsideCommitProfileRead() async throws {
+        try await assertPopupAvailabilityAtCommit(.grantCommit)
+    }
+
+    func testPopupConnectedChainSwitchRejectsVaultKeyLossInsideCommitProfileRead() async throws {
+        try await assertPopupAvailabilityAtCommit(.chainCommit)
+    }
+
+    func testEmptyAddressConnectedChainSwitchRequiresNativeReviewAndRejectsVaultKeyLoss() async throws {
+        try await assertPopupAvailabilityAtCommit(.chainCommit, emptyChainAddress: true)
+    }
+
+    private enum AvailabilityCommitRace: Sendable {
+        case finalNetworkRead, grantCommit, chainCommit
+    }
+
+    func testAccountAvailabilityLeaseChecksOnlySelectedKeysWithoutRereadingEnvelope() throws {
+        let source = try accountCountFixture(3)
+        let root = temporaryURL()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reads = LockedTestValue(0)
+        var fileIO = SafariApprovalVault.FileIO.live
+        let read = fileIO.readDurableSnapshot
+        fileIO.readDurableSnapshot = { url, maximumBytes in
+            reads.increment()
+            return read(url, maximumBytes)
+        }
+        let keys = MemoryApprovalKeyStore()
+        let vault = SafariApprovalVault(fileURL: root.appendingPathComponent("vault"), keyStore: keys, fileIO: fileIO)
+        let publication = try vault.publish(source: source, integrityKey: integrityKey)
+        let identities = source.catalog.accounts.map { SafariApprovalKeyIdentity(generation: publication.generation, account: $0) }
+        let selected = identities[1]
+        keys.availabilityOverrides = [identities[0]: .missing, identities[2]: .unavailable(errSecIO)]
+        keys.availabilityRequests = []
+        reads.value = 0
+
+        let lease = try XCTUnwrap(try WalletAccountAvailability.vault(vault)([selected.account]))
+        defer { lease.release() }
+        XCTAssertEqual(reads.value, 1)
+        XCTAssertTrue(keys.availabilityRequests.isEmpty)
+        XCTAssertTrue(lease.isValid)
+        XCTAssertEqual(keys.availabilityRequests, [[selected]])
+        for status in [SafariApprovalKeyAvailability.missing, .unavailable(errSecIO)] {
+            keys.availabilityOverrides[selected] = status
+            XCTAssertFalse(lease.isValid)
+        }
+        keys.availabilityOverrides[selected] = .authenticationRequired
+        XCTAssertTrue(lease.isValid)
+        XCTAssertTrue(keys.availabilityRequests.allSatisfy { $0 == [selected] })
+        XCTAssertTrue(keys.loadedIdentities.isEmpty)
+        XCTAssertEqual(reads.value, 1)
+        let queriesBeforeRelease = keys.availabilityRequests.count
+        lease.release()
+        XCTAssertFalse(lease.isValid)
+        XCTAssertEqual(keys.availabilityRequests.count, queriesBeforeRelease)
+        let released = try XCTUnwrap(try vault.tryAcquireCoordinationLease())
+        released.release()
+
+        keys.availabilityOverrides = [identities[2]: .unavailable(errSecIO)]
+        keys.availabilityRequests = []
+        let pair = try XCTUnwrap(try WalletAccountAvailability.vault(vault)([identities[0].account, selected.account]))
+        defer { pair.release() }
+        XCTAssertTrue(pair.isValid)
+        XCTAssertEqual(keys.availabilityRequests.count, 2)
+        XCTAssertTrue(keys.availabilityRequests.contains([identities[0]]))
+        XCTAssertTrue(keys.availabilityRequests.contains([selected]))
+    }
+
+    func testAccountAvailabilityPreparationRejectsUnreadableVaultAndUnknownAccount() throws {
+        let source = try fixture().source
+        let account = try XCTUnwrap(source.catalog.accounts.first)
+        let root = temporaryURL()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let readable = LockedTestValue(true)
+        var fileIO = SafariApprovalVault.FileIO.live
+        let read = fileIO.readDurableSnapshot
+        fileIO.readDurableSnapshot = { url, maximumBytes in
+            readable.value ? read(url, maximumBytes) : .unavailable
+        }
+        let keys = MemoryApprovalKeyStore()
+        let vault = SafariApprovalVault(fileURL: root.appendingPathComponent("vault"), keyStore: keys, fileIO: fileIO)
+        _ = try vault.publish(source: source, integrityKey: integrityKey)
+        keys.availabilityRequests = []
+        let acquire = WalletAccountAvailability.vault(vault)
+        readable.value = false
+        XCTAssertNil(try acquire([account]))
+        readable.value = true
+        let unknown = WalletAccountDescriptor(walletID: "missing-wallet", coin: account.coin,
+            normalizedAddress: account.normalizedAddress, derivationPath: account.derivationPath)
+        XCTAssertNil(try acquire([unknown]))
+        XCTAssertTrue(keys.availabilityRequests.isEmpty)
+        let released = try XCTUnwrap(try vault.tryAcquireCoordinationLease())
+        released.release()
+    }
+
+    func testAccountCompletionDoesNotWaitForConcurrentVaultCatalogReader() async throws {
+        for (switching, readerStartsFirst) in [(false, false), (true, false), (false, true), (true, true)] {
+            let source = try fixture().source
+            let account = try XCTUnwrap(source.catalog.accounts.first)
+            let root = temporaryURL()
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let startReader = Mutex(false)
+            let blockRead = Mutex(false)
+            let readerEntered = DispatchSemaphore(value: 0)
+            let releaseReader = DispatchSemaphore(value: 0)
+            defer { releaseReader.signal() }
+            let readerFinished = expectation(description: "Contending vault catalog reader finished")
+            let didFinishReader = LockedTestValue(false)
+            var fileIO = SafariApprovalVault.FileIO.live
+            let read = fileIO.readDurableSnapshot
+            fileIO.readDurableSnapshot = { url, maximumBytes in
+                let shouldBlock = blockRead.withLock { armed in
+                    defer { armed = false }
+                    return armed
+                }
+                if shouldBlock {
+                    readerEntered.signal()
+                    XCTAssertEqual(releaseReader.wait(timeout: .now() + 5), .success)
+                }
+                return read(url, maximumBytes)
+            }
+            let keys = MemoryApprovalKeyStore()
+            let vault = SafariApprovalVault(fileURL: root.appendingPathComponent("vault"), keyStore: keys, fileIO: fileIO)
+            let writerVault = SafariApprovalVault(fileURL: root.appendingPathComponent("vault"), keyStore: keys)
+            let publication = try vault.publish(source: source, integrityKey: integrityKey)
+            let acquire = WalletAccountAvailability.vault(vault)
+            let beginReader: @Sendable () -> Void = {
+                blockRead.withLock { $0 = true }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    XCTAssertNotNil(vault.approvalCatalog())
+                    didFinishReader.value = true
+                    readerFinished.fulfill()
+                }
+                XCTAssertEqual(readerEntered.wait(timeout: .now() + 5), .success)
+            }
+            let fixture = try ApprovedExecutionTestFixture(accountAvailability: { accounts throws(WalletAccountAvailability.AcquisitionError) in
+                let shouldStart = startReader.withLock { armed in
+                    defer { armed = false }
+                    return armed
+                }
+                if shouldStart && readerStartsFirst { beginReader() }
+                guard let lease = try acquire(accounts) else { return nil }
+                if shouldStart && !readerStartsFirst { beginReader() }
+                return lease
+            })
+            let bridge = ExtensionBridge(store: fixture.store)
+            let complete: @Sendable () async -> ExtensionBridge.StoreMutationResult
+            if switching {
+                try fixture.establishGrant(account)
+                let snapshot = try fixture.enqueue(id: 1, name: "switchEthereumChain", provider: .ethereum,
+                    body: ["address": account.normalizedAddress, "chainId": "0x1", "object": ["chainId": "0xa"]])
+                complete = { await bridge.completeImmediate(handle: snapshot.handle, resolution: .ethereumChain("0xa")) }
+            } else {
+                let (permit, completion) = try availabilityGrant(in: fixture, account: account)
+                complete = { await bridge.complete(permit: permit, result: completion) }
+            }
+            keys.availabilityRequests = []
+            let validations = LockedTestValue(0)
+            keys.onAvailability = {
+                validations.increment()
+                do {
+                    let writer = try writerVault.tryAcquireCoordinationLease()
+                    XCTAssertNil(writer, "Completion must retain the coordination lease through validation")
+                    writer?.release()
+                } catch {
+                    XCTFail("Checking the completion coordination lease failed: \(error)")
+                }
+            }
+            startReader.withLock { $0 = true }
+            let completed = expectation(description: "Completion and unrelated bridge operations finish before the catalog reader")
+            let didComplete = LockedTestValue(false)
+            let pending = Task {
+                defer { completed.fulfill() }
+                let result = await complete()
+                XCTAssertEqual(result, .persisted)
+                guard case .snapshot(let authority) = await bridge.configurationSnapshot(
+                    configurationKey: "https://unrelated.example", profileIdentifier: nil
+                ), case .revoked = await bridge.revoke(
+                    configurationKey: "https://unrelated.example", provider: .ethereum,
+                    attempt: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                    expected: authority.version, profileIdentifier: nil
+                ) else { return XCTFail("Expected unrelated bridge operations to remain available") }
+                didComplete.value = true
+            }
+            defer { pending.cancel() }
+            await fulfillment(of: [completed], timeout: 2)
+            XCTAssertTrue(didComplete.value)
+            XCTAssertFalse(didFinishReader.value)
+            XCTAssertEqual(validations.value, 1)
+            XCTAssertEqual(keys.availabilityRequests, [[SafariApprovalKeyIdentity(generation: publication.generation, account: account)]])
+            let writer = try writerVault.tryAcquireCoordinationLease()
+            XCTAssertNotNil(writer, "Completion must release its coordination lease while the reader remains blocked")
+            writer?.release()
+            keys.onAvailability = nil
+            releaseReader.signal()
+            await pending.value
+            await fulfillment(of: [readerFinished], timeout: 2)
+        }
+    }
+
+    func testGrantWaitsForVaultCoordinationWithoutLosingApproval() async throws {
+        let entered = expectation(description: "Grant encountered vault contention")
+        let attempts = LockedTestValue(0)
+        let setup = try availabilityContentionFixture {
+            if attempts.increment() == 1 { entered.fulfill() }
+        }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        let bridge = ExtensionBridge(store: setup.fixture.store)
+        let (permit, completion) = try availabilityGrant(in: setup.fixture, account: setup.account)
+        let holder = try setup.vault.acquireCoordinationLease()
+        let finished = LockedTestValue(false)
+        let pending = Task {
+            let result = await bridge.complete(permit: permit, result: completion)
+            finished.value = true
+            return result
+        }
+        defer { holder.release(); pending.cancel() }
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertTrue(permit.isExecuting)
+        XCTAssertFalse(finished.value)
+
+        let progressed = expectation(description: "Bridge remains available during vault contention")
+        let didProgress = LockedTestValue(false)
+        let progress = Task {
+            if case .found(let snapshot) = await bridge.load(handle: permit.handle),
+               snapshot.hasActiveExecution,
+               case .snapshot(let authority) = await bridge.configurationSnapshot(
+                configurationKey: permit.request.configurationKey, profileIdentifier: nil
+               ) {
+                XCTAssertNil(authority.ethereumAccount)
+                didProgress.value = true
+            }
+            progressed.fulfill()
+        }
+        await fulfillment(of: [progressed], timeout: 2)
+        XCTAssertTrue(didProgress.value)
+        XCTAssertFalse(finished.value)
+        holder.release()
+        await progress.value
+        let result = await pending.value
+        XCTAssertEqual(result, .persisted)
+        XCTAssertGreaterThanOrEqual(attempts.value, 1)
+        guard case .snapshot(let granted) = await bridge.configurationSnapshot(
+            configurationKey: permit.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected committed account grant") }
+        XCTAssertEqual(granted.ethereumAccount, setup.account)
+        let repeated = await bridge.complete(permit: permit, result: completion)
+        XCTAssertEqual(repeated, .persisted)
+        guard case .snapshot(let unchanged) = await bridge.configurationSnapshot(
+            configurationKey: permit.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected unchanged repeated completion") }
+        XCTAssertEqual(unchanged.version, granted.version)
+        guard case .response(let delivery) = await bridge.prepareResponseDelivery(
+            id: permit.handle.id, configurationKey: permit.request.configurationKey,
+            requestToken: permit.handle.requestToken, profileIdentifier: nil, access: .worker
+        ), let response = delivery.json["response"] as? [String: Any] else {
+            return XCTFail("Expected successful grant response")
+        }
+        XCTAssertEqual(response["approvalCommitted"] as? Bool, true)
+        XCTAssertNil(response["error"])
+    }
+
+    func testConnectedChainSwitchCanRetryVaultContentionWithoutTerminalResponse() async throws {
+        let setup = try availabilityContentionFixture()
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        try setup.fixture.establishGrant(setup.account)
+        let snapshot = try setup.fixture.enqueue(id: 1, name: "switchEthereumChain", provider: .ethereum,
+            body: ["address": setup.account.normalizedAddress, "chainId": "0x1", "object": ["chainId": "0xa"]])
+        let bridge = ExtensionBridge(store: setup.fixture.store)
+        let origin = snapshot.configurationKey
+        guard case .snapshot(let before) = await bridge.configurationSnapshot(
+            configurationKey: origin, profileIdentifier: nil
+        ) else { return XCTFail("Expected existing account grant") }
+        let holder = try setup.vault.acquireCoordinationLease()
+        defer { holder.release() }
+        let busy = await bridge.completeImmediate(handle: snapshot.handle, resolution: .ethereumChain("0xa"))
+        XCTAssertEqual(busy, .retryablePersistenceFailure)
+        guard case .found(let pending) = await bridge.load(handle: snapshot.handle),
+              case .queued(_, .unowned) = pending.state,
+              case .pending = await bridge.prepareResponseDelivery(
+                id: snapshot.handle.id, configurationKey: origin, requestToken: snapshot.handle.requestToken,
+                profileIdentifier: nil, access: .worker
+              ), case .snapshot(let unchanged) = await bridge.configurationSnapshot(
+                configurationKey: origin, profileIdentifier: nil
+              ) else { return XCTFail("Contention must leave the original request pending") }
+        XCTAssertEqual(unchanged.version, before.version)
+        XCTAssertEqual(unchanged.ethereumChainId, before.ethereumChainId)
+        holder.release()
+        let completed = await bridge.completeImmediate(handle: snapshot.handle, resolution: .ethereumChain("0xa"))
+        XCTAssertEqual(completed, .persisted)
+        guard case .snapshot(let switched) = await bridge.configurationSnapshot(
+            configurationKey: origin, profileIdentifier: nil
+        ), case .response(let delivery) = await bridge.prepareResponseDelivery(
+            id: snapshot.handle.id, configurationKey: origin, requestToken: snapshot.handle.requestToken,
+            profileIdentifier: nil, access: .worker
+        ), let response = delivery.json["response"] as? [String: Any] else {
+            return XCTFail("Expected the same request to finish after contention")
+        }
+        XCTAssertEqual(switched.ethereumAccount, setup.account)
+        XCTAssertEqual(switched.ethereumChainId, "0xa")
+        XCTAssertTrue(response["result"] is NSNull)
+        XCTAssertNil(response["error"])
+    }
+
+    func testGrantStopsWaitingForVaultCoordinationAfterCancellationOrRevocation() async throws {
+        for revoke in [false, true] {
+            let entered = expectation(description: "Grant encountered vault contention")
+            let attempts = LockedTestValue(0)
+            let setup = try availabilityContentionFixture {
+                if attempts.increment() == 1 { entered.fulfill() }
+            }
+            defer { try? FileManager.default.removeItem(at: setup.root) }
+            let bridge = ExtensionBridge(store: setup.fixture.store)
+            let (permit, completion) = try availabilityGrant(in: setup.fixture, account: setup.account)
+            let holder = try setup.vault.acquireCoordinationLease()
+            let stopped = expectation(description: "Grant stopped before vault contention ended")
+            let finished = LockedTestValue(false)
+            let pending = Task {
+                let result = await bridge.complete(permit: permit, result: completion)
+                finished.value = true
+                stopped.fulfill()
+                return result
+            }
+            defer { holder.release(); pending.cancel() }
+            await fulfillment(of: [entered], timeout: 2)
+            XCTAssertTrue(permit.isExecuting)
+            if revoke {
+                guard case .snapshot(let authority) = await bridge.configurationSnapshot(
+                    configurationKey: permit.request.configurationKey, profileIdentifier: nil
+                ), case .revoked = await bridge.revoke(
+                    configurationKey: permit.request.configurationKey, provider: .ethereum,
+                    attempt: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                    expected: authority.version, profileIdentifier: nil
+                ) else { return XCTFail("Expected revocation during vault contention") }
+            } else {
+                pending.cancel()
+            }
+            await fulfillment(of: [stopped], timeout: 2)
+            XCTAssertTrue(finished.value)
+            holder.release()
+            pending.cancel()
+            let result = await pending.value
+            XCTAssertEqual(result, revoke ? .persisted : .ownershipLost)
+            XCTAssertFalse(permit.isExecuting)
+            guard case .snapshot(let authority) = await bridge.configurationSnapshot(
+                configurationKey: permit.request.configurationKey, profileIdentifier: nil
+            ) else { return XCTFail("Expected unchanged account authority") }
+            XCTAssertNil(authority.ethereumAccount)
+            if revoke {
+                guard case .response(let delivery) = await bridge.prepareResponseDelivery(
+                    id: permit.handle.id, configurationKey: permit.request.configurationKey,
+                    requestToken: permit.handle.requestToken, profileIdentifier: nil, access: .worker
+                ), let response = delivery.json["response"] as? [String: Any],
+                   let error = response["error"] as? [String: Any] else {
+                    return XCTFail("Expected the persisted revocation rejection")
+                }
+                XCTAssertEqual(error["code"] as? Int, 4100)
+                XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.providerNotReady])
+                XCTAssertEqual(response["approvalCommitted"] as? Bool, false)
+                XCTAssertNil(response["result"])
+            }
+        }
+    }
+
+    private func availabilityContentionFixture(onBusy: @escaping @Sendable () -> Void = {}) throws -> (
+        root: URL, vault: SafariApprovalVault, fixture: ApprovedExecutionTestFixture, account: WalletAccountDescriptor
+    ) {
+        let source = try fixture().source
+        let account = try XCTUnwrap(source.catalog.accounts.first)
+        let root = temporaryURL()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let vault = SafariApprovalVault(fileURL: root.appendingPathComponent("vault"), keyStore: MemoryApprovalKeyStore())
+        _ = try vault.publish(source: source, integrityKey: integrityKey)
+        let acquire = WalletAccountAvailability.vault(vault)
+        let fixture = try ApprovedExecutionTestFixture(accountAvailability: { accounts throws(WalletAccountAvailability.AcquisitionError) in
+            do { return try acquire(accounts) }
+            catch {
+                onBusy()
+                throw .busy
+            }
+        })
+        return (root, vault, fixture, account)
+    }
+
+    private func availabilityGrant(in fixture: ApprovedExecutionTestFixture, account: WalletAccountDescriptor) throws -> (
+        ExtensionBridge.ApprovedExecutionPermit, ApprovedCompletion
+    ) {
+        let network = try XCTUnwrap(AuthorityTestNetworks.ethereum)
+        let snapshot = try fixture.enqueue(id: 1, name: "requestAccounts", provider: .ethereum, body: ["address": ""])
+        let permit = try fixture.authorize(snapshot: snapshot,
+            action: .selectAccount(.init(coinType: .ethereum, selectedAccounts: [], initiallyConnectedProviders: [], network: network)),
+            decision: .accountSelection(.init(accounts: [account], ethereumChainID: network.chainIdHexString)),
+            accounts: [account.specificAccount])
+        XCTAssertTrue(permit.consumeExecution())
+        return (permit, try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit)))
+    }
+
+    private func assertPopupAvailabilityAtCommit(_ race: AvailabilityCommitRace, emptyChainAddress: Bool = false) async throws {
+        let source = try fixture().source
+        let account = try XCTUnwrap(source.catalog.accounts.first)
+        let root = temporaryURL()
+        let suite = "VaultAvailabilityCommit.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let keys = MemoryApprovalKeyStore()
+        let vault = SafariApprovalVault(fileURL: root.appendingPathComponent("vault"), keyStore: keys)
+        let publication = try vault.publish(source: source, integrityKey: integrityKey)
+        let identity = SafariApprovalKeyIdentity(generation: publication.generation, account: account)
+        let networks = CustomNetworkSnapshot(records: [1, 10].map { chainID in
+            EthereumNetworkFromDapp(
+                chainId: String.hex(chainID, withPrefix: true),
+                rpcUrls: ["https://custom.example/\(chainID)"], blockExplorerUrls: [],
+                nativeCurrency: .init(decimals: 18, name: "Ether", symbol: "ETH"),
+                chainName: "Custom \(chainID)"
+            )
+        })
+        let control = Mutex((armed: false, profileReadArmed: false, hasConsent: false,
+                             networkReads: 0, fired: false, consents: [UUID]()))
+        let entered = race == .finalNetworkRead ? expectation(description: "Final approval network read") : nil
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        var compositionDependencies = AuthorityComposition.Dependencies()
+        compositionDependencies.customSnapshot = { networks }
+        compositionDependencies.routingCustomSnapshot = {
+            if race == .chainCommit {
+                control.withLock { state in
+                    if state.armed { state.profileReadArmed = true }
+                }
+            }
+            return networks
+        }
+        compositionDependencies.freshCustomSnapshot = {
+            let shouldWait = control.withLock { state in
+                guard race == .finalNetworkRead, state.armed, state.hasConsent else { return false }
+                state.networkReads += 1
+                return state.networkReads == 2
+            }
+            if shouldWait {
+                entered?.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+            }
+            return .loaded(networks)
+        }
+        compositionDependencies.invalidateCache = {}
+        compositionDependencies.hooks = .init(checkpoint: { point, _ in
+            if race == .grantCommit, point == .beforeCompletion {
+                control.withLock { state in
+                    if state.armed { state.profileReadArmed = true }
+                }
+            }
+        }, event: { event in
+            guard event.kind == .consentAccepted, let consent = event.consentID else { return }
+            control.withLock {
+                $0.hasConsent = true
+                $0.consents.append(consent)
+            }
+        })
+        let baseIO = ExtensionRequestStoreFiles.IO.live(directoryBoundary: root)
+        var fileIO = baseIO
+        fileIO.readSnapshot = { url, maximumBytes in
+            let result = baseIO.readSnapshot(url, maximumBytes)
+            let shouldInvalidate = control.withLock { state in
+                guard state.profileReadArmed, !state.fired,
+                      url.deletingLastPathComponent().lastPathComponent == "profiles-v9" else { return false }
+                state.fired = true
+                state.profileReadArmed = false
+                return true
+            }
+            if shouldInvalidate {
+                do {
+                    let competing = try vault.tryAcquireCoordinationLease()
+                    XCTAssertNil(competing, "The commit must hold the vault coordination lease")
+                    competing?.release()
+                } catch {
+                    XCTFail("Checking the held vault coordination lease failed: \(error)")
+                }
+                keys.availabilityOverrides = [identity: .unavailable(errSecIO)]
+            }
+            return result
+        }
+        compositionDependencies.fileIO = fileIO
+        let configuration = AuthorityRuntimeConfiguration(catalog: nil, catalogOwnedChainIds: [],
+            storage: .init(containerURL: root), messages: .testingEnglish)
+        let composition = AuthorityComposition(configuration: configuration, dependencies: compositionDependencies)
+        var runtimeDependencies = PopupAuthorityRuntime.Dependencies()
+        runtimeDependencies.makeVault = { _, _ in vault }
+        runtimeDependencies.makeMetadata = { WalletsMetadataService(storage: preferences) }
+        let runtime = PopupAuthorityRuntime(composition: composition,
+            solanaEndpoints: AuthorityTestSolanaEndpoints(), broadcaster: RejectingBroadcastForTesting(),
+            preparation: .init(prepare: { _, _, _ in
+                XCTFail("Account and chain approvals must not prepare transactions")
+                return AsyncThrowingStream { $0.finish() }
+            }, preflight: { _, _ in
+                XCTFail("Account and chain approvals must not preflight transactions")
+                return .unavailable(.init(info: nil, nextBaseFee: nil))
+            }), dependencies: runtimeDependencies)
+        let popup = runtime.makePopupApprovalAuthority(approvalSubjectTitle: { _ in "Approve" },
+                                                       loadTransactionContext: { _ in nil })
+        let observer = ExtensionBridge(store: ExtensionRequestFileStore(containerURL: root,
+            dependencies: .init(messages: .testingEnglish)))
+        let origin = "https://availability.example"
+
+        func authority() async throws -> RequestAuthoritySnapshot {
+            guard case .snapshot(let value) = await observer.configurationSnapshot(
+                configurationKey: origin, profileIdentifier: nil
+            ) else { throw CocoaError(.coderInvalidValue) }
+            return value
+        }
+
+        func enqueue(id: Int, switching: Bool = false) async throws -> RequestHandle {
+            let current = try await authority()
+            let body: [String: Any] = switching
+                ? ["address": emptyChainAddress ? "" : account.normalizedAddress,
+                   "chainId": "0x1", "object": ["chainId": "0xa"]]
+                : ["address": ""]
+            let raw: [String: Any] = [
+                "id": id, "name": switching ? "switchEthereumChain" : "requestAccounts", "provider": "ethereum",
+                "body": body,
+                "host": "availability.example", "configurationKey": origin,
+                "enqueueAttempt": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                "admissionDeadline": Int(Date().addingTimeInterval(150).timeIntervalSince1970 * 1_000),
+                "workflowVersion": ExtensionBridge.workflowVersion, "authority": current.version.json,
+            ]
+            let request = try XCTUnwrap(SafariRequest(json: raw))
+            guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+                request: request, rawObject: raw, responseOwner: testDocumentResponseOwner
+            ), case .accepted(let handle, _, _, _, _) = await runtime.requests.enqueue(
+                ingress: ingress, profileIdentifier: nil
+            ) else { throw CocoaError(.coderInvalidValue) }
+            return handle
+        }
+
+        func command(_ subject: String, handle: RequestHandle, token: UUID? = nil) throws -> InternalSafariRequest {
+            var raw: [String: Any] = ["id": handle.id, "subject": subject,
+                "requestToken": handle.requestToken, "workflowVersion": ExtensionBridge.workflowVersion]
+            if let token {
+                raw["reviewToken"] = token.uuidString.lowercased()
+                raw["payload"] = ["chainId": "0x1", "selectedAccounts": [[
+                    "walletId": account.walletID, "address": account.normalizedAddress,
+                    "coin": "ethereum", "derivationPath": account.derivationPath,
+                ]]]
+            }
+            return try InternalSafariRequest(wire: XCTUnwrap(WireProtocol.object(.nativeCommand, value: raw)))
+        }
+
+        func approvalCommand(_ handle: RequestHandle) async throws -> InternalSafariRequest {
+            let response = await popup.dispatch(request: try command("getApprovalState", handle: handle), profileIdentifier: nil)
+            guard case .command(_, let state) = response, let state,
+                  case .review(let review) = state.content else { throw CocoaError(.coderInvalidValue) }
+            return try command("approveRequest", handle: handle, token: review.reviewToken)
+        }
+
+        func delivery(_ handle: RequestHandle) async throws -> [String: Any] {
+            guard case .response(let value) = await observer.prepareResponseDelivery(
+                id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
+                profileIdentifier: nil, access: .worker
+            ) else { throw CocoaError(.coderInvalidValue) }
+            return try XCTUnwrap(value.json["response"] as? [String: Any])
+        }
+
+        if race == .chainCommit {
+            let grant = try await enqueue(id: 1)
+            let approve = try await approvalCommand(grant)
+            _ = await popup.dispatch(request: approve, profileIdentifier: nil)
+            let granted = try await authority()
+            let grantedResponse = try await delivery(grant)
+            XCTAssertEqual(granted.ethereumAccount, account)
+            XCTAssertEqual(grantedResponse["approvalCommitted"] as? Bool, true)
+        }
+        let before = try await authority()
+        let handle = try await enqueue(id: 2, switching: race == .chainCommit)
+        let approve = race == .chainCommit ? nil : try await approvalCommand(handle)
+        if emptyChainAddress {
+            let native = NativeTransportRuntime(
+                composition: .init(configuration: configuration, dependencies: compositionDependencies),
+                solanaEndpoints: AuthorityTestSolanaEndpoints())
+            let disposition = await native.admission.materialize(handle: handle)
+            XCTAssertEqual(disposition, .approvalRequired)
+            guard case .found(let pending) = await native.requests.load(handle: handle),
+                  case .queued(_, .unowned) = pending.state else {
+                return XCTFail("Native transport must leave the connected switch pending for the app")
+            }
+            let afterNativeAdmission = try await authority()
+            XCTAssertEqual(afterNativeAdmission.version, before.version)
+            XCTAssertEqual(afterNativeAdmission.ethereumAccount, before.ethereumAccount)
+            XCTAssertEqual(afterNativeAdmission.ethereumChainId, before.ethereumChainId)
+        }
+        control.withLock { $0.armed = true }
+        if let approve {
+            let pending = Task { await popup.dispatch(request: approve, profileIdentifier: nil) }
+            if let entered {
+                await fulfillment(of: [entered], timeout: 2)
+                keys.availabilityOverrides = [identity: .unavailable(errSecIO)]
+                control.withLock { $0.fired = true }
+                release.signal()
+            }
+            _ = await pending.value
+        } else {
+            let disposition = await runtime.admission.materialize(handle: handle)
+            XCTAssertEqual(disposition, .responseReady)
+        }
+        XCTAssertTrue(control.withLock { $0.fired })
+        let failed = try await delivery(handle)
+        let releasedAfterFailure = try XCTUnwrap(try vault.tryAcquireCoordinationLease())
+        releasedAfterFailure.release()
+        XCTAssertEqual((failed["error"] as? [String: Any])?["message"] as? String, AuthorityMessages.testingEnglish[.failedToLoad])
+        XCTAssertEqual(failed["approvalCommitted"] as? Bool, false)
+        XCTAssertNil(failed["result"])
+        let unchanged = try await authority()
+        XCTAssertEqual(unchanged.ethereumAccount, before.ethereumAccount)
+        XCTAssertEqual(unchanged.ethereumChainId, before.ethereumChainId)
+        XCTAssertEqual(unchanged.version, before.version)
+        XCTAssertTrue(keys.loadedIdentities.isEmpty)
+
+        control.withLock {
+            $0.armed = false
+            $0.profileReadArmed = false
+        }
+        keys.availabilityOverrides = [:]
+        if let approve {
+            guard case .command(.ignored, _) = await popup.dispatch(request: approve, profileIdentifier: nil) else {
+                return XCTFail("A terminal failed request must not reuse its consent")
+            }
+        }
+        let recovered = try await enqueue(id: 3, switching: race == .chainCommit)
+        if race == .chainCommit {
+            let disposition = await runtime.admission.materialize(handle: recovered)
+            XCTAssertEqual(disposition, .responseReady)
+        } else {
+            let freshApproval = try await approvalCommand(recovered)
+            _ = await popup.dispatch(request: freshApproval, profileIdentifier: nil)
+            let consents = control.withLock { $0.consents }
+            XCTAssertEqual(consents.count, 2)
+            XCTAssertEqual(Set(consents).count, 2)
+        }
+        let successful = try await delivery(recovered)
+        let releasedAfterSuccess = try XCTUnwrap(try vault.tryAcquireCoordinationLease())
+        releasedAfterSuccess.release()
+        XCTAssertNil(successful["error"])
+        XCTAssertNotNil(successful["result"])
+        let restored = try await authority()
+        XCTAssertEqual(restored.ethereumAccount, account)
+        XCTAssertEqual(restored.ethereumChainId, race == .chainCommit ? "0xa" : "0x1")
+    }
+
     private func fixture() throws -> (
         source: SafariApprovalSourceSnapshot,
         account: WalletAccount

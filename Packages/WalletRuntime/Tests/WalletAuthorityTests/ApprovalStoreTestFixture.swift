@@ -43,7 +43,7 @@ extension ExtensionRequestFileStore {
     ) -> ExtensionBridge.StoreMutationResult {
         switch attemptCompletion(permit: permit, result: result) {
         case .finished(let completed): return completed
-        case .networkBusy:
+        case .busy:
             XCTFail("This fixture requires asynchronous completion through ExtensionBridge", file: file, line: line)
             permit.releaseLease()
             return .retryablePersistenceFailure
@@ -116,15 +116,17 @@ func preparationForTesting(
     action: DappRequestAction,
     accounts: [SpecificWalletAccount]? = nil
 ) -> DappRequestPreparation {
-    let processor = requestProcessorForTesting(ethereumNetworkResolver: { chainID in
+    let ethereumNetworkResolver: @Sendable (Int) -> ApprovalNetworkResolution = { chainID in
         if case .approveTransaction(let transaction) = action,
            transaction.chain.chainId == chainID {
             return .resolved(transaction.resolvedNetwork)
         }
         return .missing
-    })
+    }
+    let processor = requestProcessorForTesting(ethereumNetworkResolver: ethereumNetworkResolver)
     return prepareRequestSynchronouslyForTesting(
-        processor, binding: binding, catalog: reviewCatalogForTesting(action: action, accounts: accounts)
+        processor, binding: binding, catalog: reviewCatalogForTesting(action: action, accounts: accounts),
+        ethereumNetworkResolver: ethereumNetworkResolver
     )
 }
 
@@ -410,7 +412,8 @@ final class ApprovedExecutionTestFixture {
     let now: Date
     private let identifiers: Identifiers
 
-    init(now: Date = Date()) throws {
+    init(now: Date = Date(),
+         accountAvailability: @escaping WalletAccountAvailability.Acquire = { _ in .init(validate: { true }) }) throws {
         let rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "approved-execution-\(UUID().uuidString)", isDirectory: true
         )
@@ -423,7 +426,8 @@ final class ApprovedExecutionTestFixture {
             rootURL: rootURL,
             directoryBoundary: rootURL,
             dependencies: storeDependenciesForTesting(
-                clock: { now }, token: identifiers.take
+                clock: { now }, token: identifiers.take,
+                accountAvailability: accountAvailability
             )
         )
     }

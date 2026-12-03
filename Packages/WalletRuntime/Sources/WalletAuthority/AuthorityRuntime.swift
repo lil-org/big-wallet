@@ -51,6 +51,7 @@ struct WalletManagementServices {
         self.wallets = wallets
 #if os(iOS) || os(visionOS)
         let vault = dependencies.makeVault(composition.configuration, composition.dependencies)
+        composition.accountAvailability.bind(WalletAccountAvailability.vault(vault))
         let vaultHost = SafariApprovalVaultHost(vault: vault, defaults: dependencies.vaultHostDefaults,
             integrityKeyStore: dependencies.makeIntegrityKeyStore(), sourceSnapshot: wallets.makeSafariApprovalSourceReader())
         self.vaultHost = vaultHost
@@ -59,6 +60,7 @@ struct WalletManagementServices {
             authorityID: authorityID, vaultHost: vaultHost, authentication: dependencies.credentialAuthentication,
             accessClock: composition.dependencies.monotonicClock, postCreation: dependencies.notifications.postMutation)
 #else
+        composition.accountAvailability.bind(WalletAccountAvailability.keychain(keychain))
         credentials = WalletCredentials(keychain: keychain, messages: composition.configuration.messages,
             authorityID: authorityID, authentication: dependencies.credentialAuthentication,
             accessClock: composition.dependencies.monotonicClock, postCreation: dependencies.notifications.postMutation)
@@ -222,8 +224,8 @@ private final class ApplicationNativeApprovals {
                 return wallets.reviewCatalog()
             },
             makeSigningPreparation: { WalletSigningPreparation.fromSource(scope: $0, walletsManager: wallets, clock: clock) },
-            networkResolver: composition.networks.approvalResolution,
-            customDefinitionResult: composition.dependencies.definitionResult)
+            networkResolver: composition.resolveApprovalNetwork,
+            customDefinitionResult: composition.compareCustomNetwork)
     }
 
     func makeAuthority(handle: RequestHandle, nativeDeliveryNonce: NativeDeliveryNonce) -> NativeApprovalAuthority {

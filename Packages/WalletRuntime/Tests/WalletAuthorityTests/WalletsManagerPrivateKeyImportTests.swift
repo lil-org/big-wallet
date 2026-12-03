@@ -503,7 +503,8 @@ final class WalletRemovalIntegrationTests: XCTestCase {
     func testWalletDeletionDoesNotWaitForBlockedNameStorage() async throws {
         let fixture = try makeRemovalFixture()
         let root = fixture.directory
-        let store = ExtensionRequestFileStore(rootURL: root, directoryBoundary: root, dependencies: .init(messages: .testingEnglish))
+        let store = ExtensionRequestFileStore(rootURL: root, directoryBoundary: root,
+            dependencies: .init(messages: .testingEnglish, accountAvailability: { _ in .init(validate: { true }) }))
         let wallet = try fixture.persistedWallet()
         let sibling = WalletAccountDescriptor(walletID: fixture.siblingID, account: wallet.accounts[0])
         let origin = "https://sibling.example"
@@ -876,7 +877,8 @@ final class WalletRemovalIntegrationTests: XCTestCase {
                 try? FileManager.default.removeItem(at: directory)
                 fixture.clearMetadata()
             }
-            let store = ExtensionRequestFileStore(rootURL: directory, directoryBoundary: directory, dependencies: .init(messages: .testingEnglish))
+            let store = ExtensionRequestFileStore(rootURL: directory, directoryBoundary: directory,
+                dependencies: .init(messages: .testingEnglish, accountAvailability: { _ in .init(validate: { true }) }))
             let staleWallet = try fixture.persistedWallet()
             let retained = staleWallet.accounts[0]
             let removed = staleWallet.accounts[1]
@@ -1760,7 +1762,8 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
             fixture.clearMetadata()
         }
-        let store = ExtensionRequestFileStore(rootURL: directory, directoryBoundary: directory, dependencies: .init(messages: .testingEnglish))
+        let store = ExtensionRequestFileStore(rootURL: directory, directoryBoundary: directory,
+            dependencies: .init(messages: .testingEnglish, accountAvailability: { _ in .init(validate: { true }) }))
         let manager = fixture.transactionManager(store)
         await assertWalletReload(manager)
         let wallet = try XCTUnwrap(manager.wallets.first { $0.id == fixture.walletID })

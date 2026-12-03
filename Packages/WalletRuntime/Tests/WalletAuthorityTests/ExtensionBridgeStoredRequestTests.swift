@@ -7272,6 +7272,169 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     @MainActor
+    func testChainAdditionRecordsSuccessAfterCancellationOrExpiryDuringInsertion() async throws {
+        for cancel in [false, true] {
+            let directory = rootURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let suite = "chain-addition-finalization.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let additions = LockedTestValue(0)
+            let testClock = clock!
+            let store = ExtensionRequestFileStore(rootURL: directory, directoryBoundary: directory,
+                dependencies: storeDependenciesForTesting(clock: { testClock.date }, completeChainAddition: { permit in
+                    EthereumDappRequestProcessor.completeApprovedChainAddition(
+                        permit: permit, catalogResolution: { _ in .unknown }, insertNetwork: { network in
+                            let result = SharedDefaults.insertNetwork(network, to: defaults)
+                            if result == .inserted {
+                                additions.increment()
+                                if cancel { withUnsafeCurrentTask { $0?.cancel() } }
+                                else { testClock.setDate(permit.executionDeadline.addingTimeInterval(1)) }
+                            }
+                            return result
+                        })
+                }))
+            let permit = try authorizeChainAddition(in: store)
+            guard case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
+                return XCTFail("Expected approved chain addition")
+            }
+            let writer = ExtensionBridge(store: store)
+            let result = await Task { await writer.complete(permit: permit, result: completion) }.value
+            XCTAssertEqual(result, .persisted)
+            XCTAssertEqual(additions.value, 1)
+            let repeated = await writer.complete(permit: permit, result: completion)
+            XCTAssertEqual(repeated, .persisted)
+            XCTAssertEqual(additions.value, 1)
+            guard case .snapshot(let authority) = await writer.configurationSnapshot(
+                configurationKey: permit.request.configurationKey, profileIdentifier: nil
+            ), case .response(let delivery) = await writer.prepareResponseDelivery(
+                id: permit.handle.id, configurationKey: permit.request.configurationKey,
+                requestToken: permit.handle.requestToken, profileIdentifier: nil, access: .worker
+            ), let response = delivery.json["response"] as? [String: Any] else {
+                return XCTFail("Expected committed chain addition")
+            }
+            XCTAssertEqual(authority.ethereumChainId, "0x7ffffffffffffffe")
+            XCTAssertTrue(response["result"] is NSNull)
+            XCTAssertNil(response["error"])
+            XCTAssertEqual(response["approvalCommitted"] as? Bool, true)
+            let archive = try XCTUnwrap(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey))
+            XCTAssertEqual(try JSONDecoder().decode([EthereumNetworkFromDapp].self, from: archive).count, 1)
+        }
+    }
+
+    @MainActor
+    func testGrantKeepsConsentWhenAvailabilityRecoversBeforeStoreLock() async throws {
+        let attempts = LockedTestValue(0)
+        let validations = LockedTestValue(0)
+        let retried = expectation(description: "Available grant retries after store lock timeout")
+        let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL,
+            dependencies: storeDependenciesForTesting(clock: { [clock = clock!] in clock.date },
+                crossProcessLockTimeoutNanoseconds: 20_000_000, crossProcessLockPollNanoseconds: 1_000_000,
+                accountAvailability: { _ throws(WalletAccountAvailability.AcquisitionError) in
+                    let attempt = attempts.increment()
+                    if attempt == 1 { throw .busy }
+                    if attempt == 3 { retried.fulfill() }
+                    return WalletAccountAvailabilityLease(validate: { validations.increment(); return true })
+                }))
+        let completionBridge = ExtensionBridge(store: store)
+        bridge = completionBridge
+        let fixture = try makeConnectionFixture(id: 77_047, provider: .ethereum, host: "contended-grant.example")
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let account = authorityTestAccount()
+        let execution = try await reviewedExecution(claim, accounts: [account])
+        let holder = AuthorityFileLock(fileURL: rootURL.appendingPathComponent("bridge-v9.lock"))
+        XCTAssertTrue(try holder.tryAcquireExisting())
+        let finished = LockedTestValue(false)
+        let pending = Task {
+            let result = await completionBridge.complete(permit: execution.permit, result: execution.completion)
+            finished.value = true
+            return result
+        }
+        defer { holder.release(); pending.cancel() }
+        await fulfillment(of: [retried], timeout: 2)
+        XCTAssertTrue(execution.permit.isExecuting)
+        XCTAssertFalse(finished.value)
+        XCTAssertEqual(validations.value, 0)
+        holder.release()
+        let result = await pending.value
+        XCTAssertEqual(result, .persisted)
+        XCTAssertEqual(validations.value, 1)
+        XCTAssertFalse(execution.permit.isExecuting)
+        guard case .snapshot(let granted) = await completionBridge.configurationSnapshot(
+            configurationKey: fixture.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected committed account grant") }
+        let repeated = await completionBridge.complete(permit: execution.permit, result: execution.completion)
+        XCTAssertEqual(repeated, .persisted)
+        XCTAssertEqual(validations.value, 1)
+        guard case .snapshot(let unchanged) = await completionBridge.configurationSnapshot(
+            configurationKey: fixture.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected unchanged repeated completion") }
+        XCTAssertEqual(unchanged.version, granted.version)
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertNil(delivery.response["error"])
+        XCTAssertEqual(delivery.response["result"] as? [String], [account.normalizedAddress])
+        XCTAssertEqual(delivery.response["approvalCommitted"] as? Bool, true)
+    }
+
+    @MainActor
+    func testGrantDoesNotRetryProcessingOrPublicationFailureAfterCoordinationWait() async throws {
+        for failRead in [true, false] {
+            let attempts = LockedTestValue(0)
+            let failures = LockedTestValue(0)
+            let failPersistence = LockedTestValue(false)
+            let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL,
+                dependencies: storeDependenciesForTesting(clock: { [clock = clock!] in clock.date },
+                    fileIO: approvalStoreIO(directoryBoundary: rootURL) { io in
+                        let baseIO = io
+                        io.readSnapshot = { url, maximumBytes in
+                            if failRead, failPersistence.value,
+                               url.deletingLastPathComponent().lastPathComponent == "profiles-v9" {
+                                failures.increment()
+                                return .unavailable
+                            }
+                            return baseIO.readSnapshot(url, maximumBytes)
+                        }
+                        io.replace = { data, url in
+                            if !failRead, failPersistence.value,
+                               url.deletingLastPathComponent().lastPathComponent == "profiles-v9" {
+                                failures.increment()
+                                throw Failure.injectedWrite
+                            }
+                            try baseIO.replace(data, url)
+                        }
+                    }, accountAvailability: { _ throws(WalletAccountAvailability.AcquisitionError) in
+                        if attempts.increment() == 1 { throw .busy }
+                        failPersistence.value = true
+                        return WalletAccountAvailabilityLease(validate: { true })
+                    }))
+            let completionBridge = ExtensionBridge(store: store)
+            bridge = completionBridge
+            let fixture = try makeConnectionFixture(id: failRead ? 77_048 : 77_049, provider: .ethereum,
+                host: failRead ? "failed-grant-read.example" : "failed-grant-publication.example")
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, accounts: [authorityTestAccount()])
+            let stopped = expectation(description: "Grant stops after persistence failure, read: \(failRead)")
+            let finished = LockedTestValue(false)
+            let pending = Task {
+                let result = await completionBridge.complete(permit: execution.permit, result: execution.completion)
+                finished.value = true
+                stopped.fulfill()
+                return result
+            }
+            defer { pending.cancel() }
+            await fulfillment(of: [stopped], timeout: 2)
+            if !finished.value { pending.cancel() }
+            let result = await pending.value
+            XCTAssertEqual(result, .retryablePersistenceFailure)
+            XCTAssertEqual(attempts.value, 2)
+            XCTAssertEqual(failures.value, 1)
+            XCTAssertFalse(execution.permit.isExecuting)
+        }
+    }
+
+    @MainActor
     func testChainAdditionRetriesContentionWithSameApprovalWithoutBlockingBridge() async throws {
         let suiteName = "org.lil.wallet.tests.chain-addition-contention.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
@@ -9302,6 +9465,50 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(error["message"] as? String, "Rejected")
             XCTAssertEqual(error["data"] as? [String: String], ["reason": "custom"])
             XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
+        }
+    }
+
+    @MainActor
+    func testOversizedBroadcastRejectionPersistsCodeWithoutRecoveryHash() async throws {
+        let diagnostics: [(String, String?)] = [
+            (String(repeating: "x", count: 300_000), nil),
+            ("invalid params", "{\"detail\":\"" + String(repeating: "x", count: 300_000) + "\"}"),
+            (String(repeating: "\u{0000}", count: 50_000), nil),
+        ]
+        for (index, diagnostic) in diagnostics.enumerated() {
+            let fixture = try makeTransactionFixture(id: 81_000 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim)
+            let checkpoint = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(checkpoint, .persisted)
+            let sender = StorageBroadcastSender()
+            sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(
+                -32_602, diagnostic.0, dataJSON: diagnostic.1
+            ))))
+            let dispatched = await execution.broadcast?.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let rejection = try XCTUnwrap(dispatched)
+            XCTAssertNil(ExtensionResponseEncoder(messages: .testingEnglish).exactResponseData(
+                try XCTUnwrap(rejection.response(for: execution.permit))
+            ))
+            let completion = await completeReviewedExecution(execution, result: rejection)
+            XCTAssertEqual(completion, .persisted)
+            XCTAssertEqual(sender.calls, 1)
+
+            let observer = makeBridge(clock: { [clock = clock!] in clock.date })
+            let delivered = try responseJSON(await observer.prepareResponseDelivery(
+                id: handle.id, configurationKey: fixture.request.configurationKey,
+                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            ))
+            let error = try XCTUnwrap(delivered["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? Int, -32_602)
+            XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.failedToSend])
+            XCTAssertNil(error["data"])
+            XCTAssertNil(delivered["result"])
+            XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
+            let repeated = try accepted(await observer.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+            XCTAssertEqual(repeated.handle, handle)
+            XCTAssertFalse(repeated.approvalRequired)
         }
     }
 
@@ -11955,14 +12162,15 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             identity: .init(generation: nil, catalogData: Data()),
             orderedAccounts: descriptors.map(\.specificAccount)
         )
-        let processor = requestProcessorForTesting(ethereumNetworkResolver: { chainID in
+        let ethereumNetworkResolver: @Sendable (Int) -> ApprovalNetworkResolution = { chainID in
             if case .ethereum(let body) = request.body, body.method == .addEthereumChain {
                 return .missing
             }
             return AuthorityTestNetworks.resolver.approvalResolution(chainId: chainID)
-        })
+        }
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: ethereumNetworkResolver)
         guard case .approval(let intent) = prepareRequestSynchronouslyForTesting(processor, binding:
-            try XCTUnwrap(snapshot.requestBinding), catalog: catalog
+            try XCTUnwrap(snapshot.requestBinding), catalog: catalog, ethereumNetworkResolver: ethereumNetworkResolver
         ) else { throw Failure.expectedValue }
         let action = intent.action
         let decision: DappApprovalDecision

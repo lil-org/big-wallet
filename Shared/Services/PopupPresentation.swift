@@ -6,11 +6,10 @@ import WalletNetworking
 
 @MainActor
 enum PopupPresentation {
-    static func make(networks: NetworkResolver, prices: PriceService,
+    static func make(prices: PriceService,
                      accountName: @escaping @MainActor @Sendable (String, WalletAccount) -> String?) -> PopupApprovalStatePresenter.Environment {
         let language = Bundle.main.preferredLocalizations.first ?? "en"
         return .init(
-            networks: { networks.allNetworks }, customNetworks: { networks.visibleCustomNetworks },
             price: { prices.forNetwork($0) },
             accountName: { accountName($0, $1) ?? $1.croppedAddress },
             icon: { account in
