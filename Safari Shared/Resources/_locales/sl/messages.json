@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Zahteve Big Wallet niso na voljo v zasebnem brskanju."
+    },
+    "transaction_submission_unknown": {
+        "message": "Stanje oddaje transakcije ni znano."
     }
 }

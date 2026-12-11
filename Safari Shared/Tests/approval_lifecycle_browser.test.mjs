@@ -38,6 +38,130 @@ test("composed harness boots actual provider, content and worker scripts across 
     } finally { browser.close(); }
 });
 
+for (const kind of ["result", "error"]) {
+    test(`an acknowledged transfer delivers its recovered ${kind} across a profile reset`, async () => {
+        const scheduler = new Scheduler;
+        const address = "0x" + "1".repeat(40);
+        const hash = "0x" + "ab".repeat(32);
+        const connected = {...state, ethereumNonceEpoch: "b".repeat(64), revisions: {ethereum: 1, solana: 1},
+            ethereum: {address, chainId: "0x1"}, solana: {publicKey: base58.encode(Buffer.alloc(32, 1))}};
+        const replacement = {...state, context: "c".repeat(64), ethereumNonceEpoch: "d".repeat(64),
+            ethereum: {address: "", chainId: "0x2"}};
+        const transferToken = "123e4567-e89b-42d3-a456-426614174000";
+        const otherToken = "123e4567-e89b-42d3-a456-426614174001";
+        const terminal = deferred();
+        const freshConfiguration = deferred();
+        let holdConfiguration = false;
+        let current = connected;
+        let admissions = 0;
+        let transferPoll;
+        const browser = new BrowserLifecycle({scheduler, native: message => {
+            if (message.subject === "getLatestConfiguration") {
+                const reply = {id: message.id, state: current};
+                return holdConfiguration ? freshConfiguration.promise.then(() => reply) : reply;
+            }
+            if (message.subject === "pollResponse") {
+                if (message.requestToken !== transferToken) { return {id: message.id, pending: true}; }
+                transferPoll = message;
+                return terminal.promise;
+            }
+            if (message.subject === "acknowledgeResponse") { return {id: message.id, missing: true}; }
+            if (message.subject) { return bootstrap(message); }
+            admissions += 1;
+            return {id: message.id, requestToken: message.name === "signTransaction" ? transferToken : otherToken,
+                admissionKind: "new", approvalRequired: true, state: current};
+        }});
+        try {
+            const tab = browser.openTab();
+            await scheduler.until(() => browser.configurationReady(tab.id, connected));
+            const transfer = browser.request(tab.id, "ethereum", {method: "eth_sendTransaction", params: [{from: address, to: address, value: "0x1"}]});
+            const other = browser.request(tab.id, "ethereum", {method: "personal_sign", params: ["0x01", address]});
+            await scheduler.until(() => admissions === 2 && transferPoll !== undefined, {advance: true});
+            current = replacement;
+            if (kind === "result") {
+                const invalidation = tab.profile.worker.context.browser.tabs.sendMessage(tab.id, {
+                    subject: "configurationInvalidated", configurationKey: new URL(tab.url).origin, workflowVersion: 4,
+                });
+                await scheduler.drain();
+                await invalidation;
+                const accounts = browser.request(tab.id, "ethereum", {method: "eth_accounts"});
+                await scheduler.until(() => accounts.status !== "pending");
+                assert.deepEqual(accounts.result, []);
+                assert.equal(tab.document.pageWindow.ethereum.selectedAddress, null);
+                assert.equal(tab.document.pageWindow.ethereum.chainId, replacement.ethereum.chainId);
+                assert.equal(tab.document.pageWindow.solana.publicKey, null);
+                assert.equal(tab.document.contentContext.bigWalletProviderGeneration, transfer.providerGeneration);
+                holdConfiguration = true;
+            } else {
+                browser.addFault({channel: "tab", phase: "request", subject: "configurationInvalidated", action: "delay", delay: 500});
+            }
+            assert.equal(transfer.status, "pending");
+
+            const error = {code: -32603, message: "Transaction submission status is unknown.", data: {transactionHash: hash}};
+            terminal.resolve({id: transferPoll.id, state: replacement, response: {id: transferPoll.id,
+                provider: "ethereum", name: "signTransaction", approvalCommitted: true, kind,
+                ...(kind === "result" ? {result: hash} : {error, authorizationFailure: false})}});
+            if (holdConfiguration) {
+                await scheduler.until(() => tab.document.contentContext.bigWalletProviderGeneration !== transfer.providerGeneration);
+                assert.equal(tab.document.pageWindow.ethereum.selectedAddress, null);
+                assert.equal(tab.document.pageWindow.ethereum.chainId, replacement.ethereum.chainId);
+                assert.equal(tab.document.pageWindow.solana.publicKey, null);
+                freshConfiguration.resolve();
+            }
+            await scheduler.until(() => browser.configurationReady(tab.id, replacement) && other.status !== "pending", {advance: true});
+            browser.check();
+            assert.notEqual(tab.document.contentContext.bigWalletProviderGeneration, transfer.providerGeneration);
+            assert.equal(transfer.status, kind === "result" ? "fulfilled" : "rejected");
+            if (kind === "result") { assert.equal(transfer.result, hash); }
+            else { assert.deepEqual(transfer.error, error); }
+            assert.equal(other.status, "rejected");
+            assert.equal(admissions, 2);
+        } finally { browser.close(); }
+    });
+}
+
+test("a changed-context acknowledgement keeps polling its pending transfer until the receipt arrives", async () => {
+    const scheduler = new Scheduler;
+    const address = "0x" + "1".repeat(40);
+    const initial = {...state, ethereumNonceEpoch: "b".repeat(64), revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x1"}};
+    const replacement = {...state, context: "c".repeat(64), ethereumNonceEpoch: "d".repeat(64)};
+    const requestToken = "123e4567-e89b-42d3-a456-426614174000";
+    const hash = "0x" + "ab".repeat(32);
+    const tokens = [];
+    let current = initial, admissions = 0;
+    const browser = new BrowserLifecycle({scheduler, native: message => {
+        if (message.subject === "getLatestConfiguration") { return {id: message.id, state: current}; }
+        if (message.subject === "pollResponse") {
+            tokens.push(message.requestToken);
+            if (tokens.length === 1) { return {id: message.id, pending: true}; }
+            return {id: message.id, state: replacement, response: {id: message.id, name: "signTransaction",
+                provider: "ethereum", kind: "result", result: hash, approvalCommitted: true}};
+        }
+        if (message.subject === "acknowledgeResponse") { return {id: message.id, missing: true}; }
+        if (message.subject) { return bootstrap(message); }
+        admissions += 1;
+        current = replacement;
+        return {id: message.id, requestToken, admissionKind: "replay", approvalRequired: false, state: replacement};
+    }});
+    try {
+        const tab = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(tab.id, initial));
+        const transfer = browser.request(tab.id, "ethereum", {method: "eth_sendTransaction", params: [{from: address, to: address}]});
+        await scheduler.until(() => tokens.length > 0 || transfer.status !== "pending", {advance: true});
+        await scheduler.drain();
+        assert.equal(transfer.status, "pending");
+        assert.equal(tab.document.contentContext.bigWalletProviderGeneration, transfer.providerGeneration);
+        const stale = browser.request(tab.id, "ethereum", {method: "personal_sign", params: ["0x01", address]});
+        await scheduler.until(() => browser.configurationReady(tab.id, replacement) && transfer.status !== "pending", {advance: true});
+        browser.check();
+        assert.equal(transfer.status, "fulfilled");
+        assert.equal(transfer.result, hash);
+        assert.equal(stale.status, "rejected");
+        assert.deepEqual(tokens, [requestToken, requestToken]);
+        assert.equal(admissions, 1);
+    } finally { browser.close(); }
+});
+
 for (const phase of ["request", "reply"]) {
     for (const action of ["delay", "duplicate"]) {
         test(`page ${phase} ${action} faults affect the selected provider transport direction`, async () => {
@@ -355,6 +479,27 @@ test("configuration readiness waits for the current native snapshot to reach the
     } finally { browser.close(); }
 });
 
+test("fresh configuration clears an omitted nonce epoch and accepts a newly issued stamp", async () => {
+    const scheduler = new Scheduler;
+    const first = {...state, ethereumNonceEpoch: "b".repeat(64)};
+    let current = first;
+    const browser = new BrowserLifecycle({scheduler, native: async message => message.subject === "getLatestConfiguration"
+        ? {id: message.id, state: current} : bootstrap(message)});
+    try {
+        const tab = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(tab.id, first));
+        current = {...state, revisions: {ethereum: 1, solana: 0}};
+        browser.focus(tab.id);
+        await scheduler.until(() => browser.configurationReady(tab.id, current));
+        assert.equal(tab.document.contentContext.bigWalletConfigurationState.state.ethereumNonceEpoch, undefined);
+        current = {...current, ethereumNonceEpoch: "e".repeat(64)};
+        assert.equal(browser.configurationReady(tab.id, current), false);
+        browser.focus(tab.id);
+        await scheduler.until(() => browser.configurationReady(tab.id, current));
+        assert.equal(browser.configurationReady(tab.id, first), false);
+    } finally { browser.close(); }
+});
+
 test("provider replacement loads fresh configuration before, during and after the initial read", async () => {
     for (const timing of ["beforeRead", "duringRead", "afterConfiguration"]) {
         const scheduler = new Scheduler;
@@ -385,6 +530,75 @@ test("provider replacement loads fresh configuration before, during and after th
             assert.notEqual(tab.document.contentContext.bigWalletProviderGeneration, generation, timing);
         } finally { browser.close(); }
     }
+});
+
+test("failed provider reinjection clears page accounts, stops retrying, and recovers on focus", async () => {
+    const scheduler = new Scheduler;
+    const connected = {...state, revisions: {ethereum: 7, solana: 9},
+        ethereum: {address: "0x" + "1".repeat(40), chainId: "0x1"}, solana: {publicKey: base58.encode(Buffer.alloc(32, 1))}};
+    const replacement = {...state, context: "c".repeat(64),
+        ethereum: {address: "0x" + "2".repeat(40), chainId: "0x2"}, solana: {publicKey: base58.encode(Buffer.alloc(32, 2))}};
+    let current = connected;
+    const admissions = [];
+    const browser = new BrowserLifecycle({scheduler, native: message => {
+        if (message.subject === "getLatestConfiguration") { return {id: message.id, state: current}; }
+        if (message.subject) { return bootstrap(message); }
+        admissions.push(message);
+        return {id: message.id, state: current, response: {id: message.id, provider: message.provider, name: message.name,
+            kind: "error", error: {code: 4100, message: "Account unavailable"}, authorizationFailure: true, approvalCommitted: false}};
+    }});
+    try {
+        const tab = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(tab.id, connected));
+        const {dom, owner, pageWindow} = tab.document;
+        const original = tab.document.contentContext.bigWalletProviderGeneration;
+        const insert = dom.head.insertBefore;
+        let attempts = 0, failInjection = true;
+        dom.head.insertBefore = (...args) => {
+            attempts += 1;
+            if (failInjection) { throw new Error("Reinjection unavailable"); }
+            return insert(...args);
+        };
+        current = replacement;
+        browser.focus(tab.id);
+        await scheduler.until(() => attempts === 1);
+        await scheduler.drain();
+
+        const accounts = browser.request(tab.id, "ethereum", {method: "eth_accounts"});
+        const signing = browser.request(tab.id, "ethereum", {method: "personal_sign", params: ["0x01", connected.ethereum.address]});
+        const solanaSigning = browser.request(tab.id, "solana", {method: "signMessage", params: {message: "0x01", display: "hex"}});
+        await scheduler.until(() => [accounts, signing, solanaSigning].every(operation => operation.status !== "pending"));
+        assert.equal(accounts.status, "fulfilled");
+        assert.deepEqual(accounts.result, []);
+        assert.equal(pageWindow.ethereum.selectedAddress, null);
+        assert.equal(pageWindow.ethereum.chainId, replacement.ethereum.chainId);
+        assert.equal(pageWindow.solana.publicKey, null);
+        assert.equal(signing.status, "rejected");
+        assert.equal(solanaSigning.status, "rejected");
+        assert.deepEqual(admissions, []);
+
+        for (let step = 0; step < 12; step++) {
+            const next = scheduler.pending({owner})[0];
+            if (!next) { break; }
+            await scheduler.advance(Math.max(0, next.due - scheduler.monotonic));
+        }
+        assert.ok(attempts > 1);
+        assert.equal(scheduler.pending({owner}).length, 0);
+        assert.equal(pageWindow.ethereum.selectedAddress, null);
+        assert.equal(pageWindow.solana.publicKey, null);
+        const failedAttempts = attempts;
+        failInjection = false;
+        await scheduler.advance(60_000);
+        assert.equal(attempts, failedAttempts);
+
+        browser.focus(tab.id);
+        await scheduler.until(() => browser.configurationReady(tab.id, replacement), {advance: true});
+        assert.notEqual(tab.document.contentContext.bigWalletProviderGeneration, original);
+        assert.equal(attempts, failedAttempts + 1);
+        assert.equal(pageWindow.ethereum.selectedAddress, replacement.ethereum.address);
+        assert.equal(pageWindow.solana.publicKey.toBase58(), replacement.solana.publicKey);
+        browser.check();
+    } finally { browser.close(); }
 });
 
 test("queued signing and disconnect calls keep distinct transport identities while configuration loads", async () => {
@@ -474,7 +688,8 @@ test("locally rejected signing calls cannot consume a later request's transport 
 
 test("signing expectations preserve the public Ethereum payload and account before provider emission", async () => {
     const address = "0x1111111111111111111111111111111111111111";
-    const connected = {...state, revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x539"}};
+    const connected = {...state, revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x539"},
+        ethereumNonceEpoch: "b".repeat(64)};
     const typedData = {types: {EIP712Domain: []}, primaryType: "EIP712Domain", domain: {}, message: {value: 1}};
     const cases = [
         [{method: "personal_sign", params: ["0x010203", address]}, {data: "0x010203"}],

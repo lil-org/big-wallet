@@ -9,7 +9,7 @@ import WalletRuntimeTestSupport
 @MainActor
 final class GasServiceTests: XCTestCase {
 
-    private let rpcURL = "https://rpc.example"
+    private let rpcURL = "https://rpc.example/\(UUID().uuidString)"
     private let alchemyRPCURL = "https://eth-mainnet.g.alchemy.com/v2"
     private let fetchedInfo = GasPriceInfo(
         recommendedPriorityFee: 200,
@@ -1851,15 +1851,16 @@ final class GasServiceTests: XCTestCase {
         }
     }
 
-    func testEditorPreservesUnchangedUInt256NonceAndRejectsOversizedEdits() async throws {
+    func testEditorAcceptsMaximumTransactionNonceAndRejectsOversizedEdits() async throws {
         let chain = makeNetwork(chainID: 1)
-        let maximum = Transaction.maximumUInt256
-        let transaction = Transaction(
-            from: "0x0", to: "0x1", nonce: maximum.toHexString(withPrefix: true),
+        let maximum = UInt64.max - 1
+        var transaction = Transaction(
+            from: "0x0", to: "0x1", nonce: "0x0",
             value: nil, data: "0x", preparedFee: .legacy(gasPrice: 1_000_000_000)
         )
-        XCTAssertEqual(transaction.editableFields.nonce, maximum.description)
-        XCTAssertNil(transaction.decimalNonceString)
+        let maximumEdit = try XCTUnwrap(transaction.edits(from: editedFields(for: transaction, nonce: String(maximum)), on: chain))
+        XCTAssertTrue(transaction.apply(maximumEdit))
+        XCTAssertEqual(transaction.editableFields.nonce, String(maximum))
         let edits = try XCTUnwrap(transaction.edits(
             from: editedFields(for: transaction, gasPrice: "2"),
             on: chain
@@ -1867,19 +1868,55 @@ final class GasServiceTests: XCTestCase {
         XCTAssertNil(edits.nonce)
         XCTAssertEqual(edits.preparedFee, .legacy(gasPrice: 2_000_000_000))
 
-        for nonce in ["", "-1", "abc", (BigUInt(UInt64(UInt.max)) + BigUInt(1)).description] {
+        for nonce in ["", "-1", "abc", String(UInt64.max), "18446744073709551616"] {
             XCTAssertNil(transaction.edits(
                 from: editedFields(for: transaction, nonce: nonce, gasPrice: "2"),
                 on: chain
             ))
         }
-        XCTAssertEqual(
-            transaction.edits(
-                from: editedFields(for: transaction, nonce: String(UInt.max)),
-                on: chain
-            ),
-            Transaction.Edits(nonce: UInt.max)
-        )
+        XCTAssertFalse(transaction.apply(.init(nonce: UInt.max)))
+        XCTAssertEqual(transaction.decimalNonceString, String(maximum))
+    }
+
+    func testEditorRestoresAutomaticNonceOnlyForAnExplicitReset() async throws {
+        let chain = makeNetwork(chainID: 1)
+        var transaction = Transaction(from: "0x0", to: "0x1", value: nil, data: "0x",
+            preparedFee: .legacy(gasPrice: 1_000_000_000))
+        transaction.setSuggestedNonce("0x7")
+        let feeOnly = try XCTUnwrap(transaction.edits(from: editedFields(for: transaction, gasPrice: "2"), on: chain))
+        XCTAssertTrue(transaction.apply(feeOnly))
+        XCTAssertTrue(transaction.nonceIsAutomatic)
+        let explicitCurrent = try XCTUnwrap(transaction.edits(from: transaction.editableFields, on: chain, nonceInput: .manual))
+        XCTAssertTrue(transaction.apply(explicitCurrent))
+        XCTAssertEqual(transaction.decimalNonceString, "7")
+        XCTAssertFalse(transaction.nonceIsAutomatic)
+        let manual = try XCTUnwrap(transaction.edits(from: editedFields(for: transaction, nonce: "3"), on: chain))
+        XCTAssertTrue(transaction.apply(manual))
+        XCTAssertFalse(transaction.nonceIsAutomatic)
+
+        let typedSuggestion = try XCTUnwrap(transaction.edits(from: editedFields(for: transaction, nonce: "7"), on: chain))
+        XCTAssertTrue(transaction.apply(typedSuggestion))
+        XCTAssertFalse(transaction.nonceIsAutomatic)
+        let reset = try XCTUnwrap(transaction.edits(from: transaction.editableFields, on: chain, nonceInput: .automatic))
+        XCTAssertTrue(transaction.apply(reset))
+        XCTAssertNil(transaction.nonce)
+        XCTAssertTrue(transaction.nonceIsAutomatic)
+        XCTAssertEqual(transaction.edits(from: transaction.editableFields, on: chain, nonceInput: .automatic), Transaction.Edits())
+
+        let large = BigUInt(UInt64.max - 1)
+        transaction.setSuggestedNonce(large.toHexString(withPrefix: true))
+        XCTAssertEqual(transaction.nonce, large.toHexString(withPrefix: true))
+        XCTAssertTrue(transaction.nonceIsAutomatic)
+        let explicitFullWidth = try XCTUnwrap(transaction.edits(from: transaction.editableFields, on: chain, nonceInput: .manual))
+        XCTAssertTrue(transaction.apply(explicitFullWidth))
+        XCTAssertEqual(transaction.editableFields.nonce, large.description)
+        XCTAssertFalse(transaction.nonceIsAutomatic)
+        transaction.estimatedGasLimit = "0xffff"
+        let fetchPending = try XCTUnwrap(transaction.edits(from: transaction.editableFields, on: chain, nonceInput: .automatic))
+        XCTAssertTrue(transaction.apply(fetchPending))
+        XCTAssertNil(transaction.nonce)
+        XCTAssertNil(transaction.estimatedGasLimit)
+        XCTAssertTrue(transaction.nonceIsAutomatic)
     }
 
     func testEditorPreservesMixedFeeOwnershipAndRetiresSliderOwnershipTogether() async throws {
@@ -3161,70 +3198,43 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(rpc.estimateGasCallCount, 2)
     }
 
-    func testEthereumPreparationWaitsForNonceWhenGasFinishesFirst() async {
-        let nonce = TestDeferred<Void>()
-        defer { nonce.resolve(.success(())) }
-        let rpc = EthereumPreparationRPCStub(nonceRelease: nonce)
-        let gasReady = expectation(description: "gas finished while nonce is suspended")
-        let terminalSuccess = expectation(
-            description: "preparation waited for both branches"
-        )
-        var updates = [Transaction]()
-
-        let consumer = Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { transaction in
-                updates.append(transaction)
-                if transaction.gas != nil, transaction.nonce == nil { gasReady.fulfill() }
-            }
-            let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
-                guard case .success(let prepared) = result else {
-                    XCTFail("Expected terminal preparation success")
-                    return
-                }
-                XCTAssertEqual(prepared.nonce, "0x1")
-                XCTAssertEqual(prepared.gasPrice, "0x64")
-                XCTAssertEqual(prepared.gas, "0x5208")
-                terminalSuccess.fulfill()
-            }
-            do {
-                var observedTransaction = Transaction(
-                        from: "0x0",
-                        to: "",
-                        value: nil,
-                        data: "0x"
-                    )
-                for try await event in EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil }).prepareTransaction(observedTransaction, forceGasCheck: false, network: makeNetwork(
-                        chainID: EthereumNetwork.ethMainnetChainId
-                    ))
-                {
-                    try Task.checkCancellation()
+    func testContractCreationEstimatesGasOnlyAfterNonceAndFeeAreKnown() async throws {
+        for feesArriveFirst in [true, false] {
+            let release = TestDeferred<Void>()
+            let firstUpdate = expectation(description: feesArriveFirst ? "fee resolved" : "nonce resolved")
+            let rpc = EthereumPreparationRPCStub(
+                nonceRelease: feesArriveFirst ? release : nil,
+                gasPriceRelease: feesArriveFirst ? nil : release
+            )
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+            let transaction = Transaction(from: "0x0000000000000000000000000000000000000001", to: "", value: nil, data: "0x60")
+            let network = makeNetwork(chainID: 1, rpcURL: rpcURL + "/creation-order")
+            let consumer = Task {
+                var events = [String]()
+                for try await event in ethereum.prepareTransaction(transaction, forceGasCheck: false, network: network) {
                     switch event {
-                    case .nonce, .gasLimit, .resolvedFee, .interpretation:
-                        self.applyPreparationUpdate(event, to: &observedTransaction)
-                        onUpdate(observedTransaction)
-                    case .feeEstimate(let value):
-                        value.applyBaseFeeContext(to: &observedTransaction)
-                        onFeeEstimate(value)
-                    case .ready: completion(.success(observedTransaction))
+                    case .nonce:
+                        events.append("nonce")
+                        if !feesArriveFirst { firstUpdate.fulfill() }
+                    case .resolvedFee:
+                        events.append("fee")
+                        if feesArriveFirst { firstUpdate.fulfill() }
+                    case .gasLimit: events.append("gas")
+                    case .ready: events.append("ready")
+                    case .interpretation, .feeEstimate: break
                     }
                 }
-            } catch is CancellationError {
-            } catch {
-                guard !Task.isCancelled else { return }
-                completion(.failure(error as? TransactionPreparationFailure ?? .invalidTransaction))
+                return events
             }
+            await fulfillment(of: [firstUpdate], timeout: 2)
+            XCTAssertTrue(rpc.gasTransactions.isEmpty)
+            release.resolve(.success(()))
+            let events = try await consumer.value
+            XCTAssertEqual(events, feesArriveFirst ? ["fee", "nonce", "gas", "ready"] : ["nonce", "fee", "gas", "ready"])
+            XCTAssertEqual(rpc.gasTransactions.map(\.nonce), ["0x1", "0x1"])
+            XCTAssertEqual(rpc.gasTransactions.map(\.gasPrice), ["0x64", "0x64"])
+            XCTAssertEqual(rpc.gasTransactions.map(\.gas), [nil, "0x5208"])
         }
-
-        await fulfillment(of: [gasReady], timeout: 2)
-        nonce.resolve(.success(()))
-        await fulfillment(of: [terminalSuccess], timeout: 2)
-        await consumer.value
-        XCTAssertEqual(updates.count, 3)
-        XCTAssertNil(updates.first?.nonce)
-        XCTAssertEqual(updates.first?.gasPrice, "0x64")
-        XCTAssertEqual(updates.dropFirst().first?.gas, "0x5208")
-        XCTAssertEqual(updates.last?.nonce, "0x1")
     }
 
     func testEthereumPreparationEmitsReadyOnlyOnce() async throws {
@@ -3519,7 +3529,7 @@ final class GasServiceTests: XCTestCase {
         )
         transaction.nonce = "0x1"
         transaction.setPreparedFee(.legacy(gasPrice: 100), source: .automatic)
-        transaction.gas = "0x1"
+        transaction.gas = "0xc350"
 
         Task { @MainActor in
             let onUpdate: (Transaction) -> Void = { _ in }
@@ -3563,22 +3573,14 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testEthereumPreparationRejectsMalformedNonceResponse() async {
-        let rpc = EthereumPreparationRPCStub(
-            nonceResult: .success(
-                "0x" + String(repeating: "f", count: 65)
+        for nonce in ["0x" + String(repeating: "f", count: 65), "0xffffffffffffffff", "0x10000000000000000"] {
+            let rpc = EthereumPreparationRPCStub(nonceResult: .success(nonce))
+            await assertSinglePreparationFailure(
+                using: rpc,
+                transaction: Transaction(from: "0x0", to: "", value: nil, data: "0x"),
+                expectedFailure: .nonceUnavailable
             )
-        )
-
-        await assertSinglePreparationFailure(
-            using: rpc,
-            transaction: Transaction(
-                from: "0x0",
-                to: "",
-                value: nil,
-                data: "0x"
-            ),
-            expectedFailure: .nonceUnavailable
-        )
+        }
     }
 
     func testLatestBlockBaseFeeDecodingPreservesExplicitFieldStates()
@@ -4347,12 +4349,12 @@ final class GasServiceTests: XCTestCase {
             return
         }
         switch await preflight(prepared, using: ethereum, network: network) {
-        case .safe(let estimate):
+        case .safe(let estimate, _):
             XCTAssertEqual(
                 estimate.suggestedFee(for: prepared.feeIntent),
                 .legacy(gasPrice: 70)
             )
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("A suggestion must not replace a valid manual legacy fee")
         }
         XCTAssertEqual(rpc.gasPriceCallCount, 2)
@@ -5016,6 +5018,576 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(rpc.estimateGasCallCount, 0)
     }
 
+    func testPreflightRechecksThePendingNonceOnlyWhileAutomatic() async throws {
+        let pending = "0xfffffffffffffffe"
+        let rpc = makeEIP1559RPCStub(nonceResult: .success(pending))
+        let network = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
+        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        var transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+            preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
+        guard case .safe = await preflight(transaction, using: ethereum, network: network) else {
+            return XCTFail("Expected the explicitly supplied nonce to be preserved")
+        }
+        XCTAssertEqual(rpc.nonceCallCount, 0)
+
+        transaction.setSuggestedNonce("0x2")
+        guard case .nonceChanged(let updated, _, let gas, nil) = await preflight(transaction, using: ethereum, network: network) else {
+            return XCTFail("Expected the new pending nonce")
+        }
+        XCTAssertEqual(updated.toHexString(withPrefix: true), pending)
+        XCTAssertNil(gas)
+        XCTAssertEqual(rpc.estimateGasCallCount, 0)
+        transaction.setSuggestedNonce(pending)
+        guard case .safe = await preflight(transaction, using: ethereum, network: network) else {
+            return XCTFail("An unchanged pending nonce must allow approval")
+        }
+        XCTAssertEqual(rpc.nonceCallCount, 2)
+
+        transaction.nonce = "0x0"
+        guard case .safe = await preflight(transaction, using: ethereum, network: network) else {
+            return XCTFail("Expected direct assignment to replace the nonce suggestion")
+        }
+        transaction.setSuggestedNonce(pending)
+        let edits = try XCTUnwrap(transaction.edits(from: editedFields(for: transaction, nonce: "1"), on: network))
+        XCTAssertTrue(transaction.apply(edits))
+        guard case .safe = await preflight(transaction, using: ethereum, network: network) else {
+            return XCTFail("Expected the user's replacement nonce to be preserved")
+        }
+        XCTAssertEqual(rpc.nonceCallCount, 2)
+    }
+
+    func testManualNonceEditReestimatesGasUsingTheOriginalCap() async throws {
+        for cap in [nil, "0xc350"] as [String?] {
+            let rpc = EthereumPreparationRPCStub(estimateGasResults: [.success("0xa000"), .success("0xa000")])
+            let preparation = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+            let network = makeNetwork(chainID: 1)
+            var transaction = Transaction(from: "0x1", to: "", nonce: "0x1", gas: cap, value: nil, data: "0x60",
+                                          preparedFee: .legacy(gasPrice: 100))
+            transaction.estimatedGasLimit = "0x5208"
+            XCTAssertTrue(transaction.apply(.init(nonce: 2)))
+            var ready = false
+            for try await event in preparation.prepareTransaction(transaction, forceGasCheck: false, network: network) {
+                if case .ready = event { ready = true }
+            }
+            XCTAssertTrue(ready)
+            XCTAssertEqual(rpc.gasTransactions.map(\.nonce), ["2", "2"])
+            XCTAssertEqual(rpc.gasTransactions.map(\.gas), [cap, "0xa000"])
+            XCTAssertEqual(rpc.nonceCallCount, 0)
+        }
+    }
+
+    func testChangedNonceReestimatesWalletGasWithoutReusingTheOldEstimateAsACap() async throws {
+        for cap in [nil, "0xc350"] as [String?] {
+            let rpc = EthereumPreparationRPCStub(nonceResult: .success("0x2"), estimateGasResults: [.success("0xa000"), .success("0xa000")])
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+            let network = makeNetwork(chainID: 1, rpcURL: rpcURL + "/nonce-gas")
+            var transaction = Transaction(from: "0x1", to: "", gas: cap, value: nil, data: "0x60",
+                preparedFee: .legacy(gasPrice: 100))
+            transaction.setSuggestedNonce("0x1")
+            transaction.estimatedGasLimit = "0x5208"
+            guard case .nonceChanged(let pending, _, let gas, nil) = await preflight(transaction, using: ethereum, network: network) else {
+                return XCTFail("A changed nonce requires fresh review")
+            }
+            XCTAssertEqual(pending, 2)
+            XCTAssertEqual(gas, "0xa000")
+            XCTAssertEqual(rpc.gasTransactions.map(\.nonce), ["0x2", "0x2"])
+            XCTAssertEqual(rpc.gasTransactions.map(\.gas), [cap, "0xa000"])
+        }
+    }
+
+    func testGasRefreshForChangedNonceRefusesAnEstimateAboveTheOriginalCap() async {
+        let rpc = EthereumPreparationRPCStub(nonceResult: .success("0x2"), estimateGasResults: [.success("0xa000"), .success("0xc351")])
+        var transaction = Transaction(from: "0x1", to: "", gas: "0xc350", value: nil, data: "0x60", preparedFee: .legacy(gasPrice: 100))
+        transaction.setSuggestedNonce("0x1")
+        transaction.estimatedGasLimit = "0x5208"
+        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        guard case .nonceChanged(let pending, _, let gas, nil) = await preflight(transaction, using: ethereum, network: makeNetwork(chainID: 1, rpcURL: rpcURL + "/nonce-gas")) else {
+            return XCTFail("Approval must stop when the gas estimate exceeds the cap")
+        }
+        XCTAssertEqual(pending, 2)
+        XCTAssertNil(gas)
+    }
+
+    func testGasEstimatePreservesReviewedNonceAcrossManualEdits() async throws {
+        let confirmed = ["count pending", "head", "count 0x64"]
+        try await assertGasEstimate(automatic: true, creation: false, expected: ["estimate pending"])
+        let pendingCall = ["count pending", "estimate pending", "count pending"]
+        try await assertGasEstimate(creation: false, expected: pendingCall)
+        try await assertGasEstimate(nonce: "0x6", creation: false, expected: pendingCall)
+        try await assertGasEstimate(pendingAfterEstimate: "0x6", creation: false, succeeds: false, expected: pendingCall)
+        try await assertGasEstimate(nonce: "0x4", pending: "0x6", latest: "0x3", creation: false,
+                                    succeeds: false, expected: confirmed)
+        try await assertGasEstimate(nonce: "0x4", pending: "0x6", latest: "0x4", creation: false,
+                                    expected: confirmed + ["estimate 0x64", "count 0x64"])
+        try await assertGasEstimate(nonce: "0x3", creation: false, succeeds: false, expected: confirmed)
+        try await assertGasEstimate(pending: nil, creation: false, succeeds: false, expected: ["count pending"])
+    }
+
+    func testDeploymentAtConfirmedNonceAvoidsTheCachedPendingState() async throws {
+        let confirmed = ["head", "count 0x64"]
+        for automatic in [true, false] {
+            try await assertGasEstimate(automatic: automatic, pending: nil, latest: "0x5", estimateError: "execution reverted",
+                                        expected: confirmed + ["estimate 0x64", "count 0x64"])
+            try await assertGasEstimate(automatic: automatic, pending: "0x5", latest: "0x4", succeeds: false, expected: confirmed)
+        }
+        try await assertGasEstimate(latest: "0x6", succeeds: false, expected: confirmed)
+    }
+
+    func testDeploymentWithSuppliedGasDoesNotRequireWalletGasEstimation() async throws {
+        let rpc = makeEIP1559RPCStub(nonceResult: .success("0x5"))
+        let preparation = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        let transaction = Transaction(from: "0x0000000000000000000000000000000000000001", to: "", gas: "0x30d40", value: nil, data: "0x60006000f3")
+        var ready = false
+        for try await event in preparation.prepareTransaction(transaction, forceGasCheck: false, network: makeNetwork(chainID: 1)) {
+            if case .ready = event { ready = true }
+        }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(rpc.nonceCallCount, 1)
+        XCTAssertEqual(rpc.estimateGasCallCount, 0)
+    }
+
+    func testConfirmedSenderNonceMustStillMatchAtTheSelectedHeightAfterEstimation() async throws {
+        for creation in [true, false] {
+            let prefix = creation ? [] : ["count pending"]
+            try await assertGasEstimate(pending: "0x6", latest: "0x5", latestAfterEstimate: "0x4", creation: creation,
+                                        succeeds: false, expected: prefix + ["head", "count 0x64", "estimate 0x64", "count 0x64"])
+        }
+    }
+
+    func testHarmonyFallsBackOnlyWhenConfirmedStateMatchesTheReviewedNonce() async throws {
+        for chainID in [1_666_600_000, 1_666_600_001, 1_666_700_000, 1_666_700_001, 1_666_900_000, 1_666_900_001] {
+            try await assertGasEstimate(chainID: chainID, automatic: true, latest: "0x5", creation: false, estimateError: "not implemented",
+                                        expected: ["estimate pending", "head", "count 0x64", "estimate 0x64", "count 0x64"])
+        }
+        try await assertGasEstimate(chainID: 1_666_600_000, automatic: true, latest: "0x4", creation: false,
+                                    estimateError: "not implemented", succeeds: false, expected: ["estimate pending", "head", "count 0x64"])
+        try await assertGasEstimate(chainID: 1_666_600_000, automatic: true, creation: false, estimateError: "execution reverted", succeeds: false,
+                                    expected: ["estimate pending"])
+        try await assertGasEstimate(automatic: true, creation: false, estimateError: "not implemented", succeeds: false, expected: ["estimate pending"])
+    }
+
+    func testManualNonceOnOfficialHyperEVMEstimatesOnlyAtVerifiedLatestState() async throws {
+        for (id, endpointURL) in [(999, "https://rpc.hyperliquid.xyz/evm"), (998, "https://rpc.hyperliquid-testnet.xyz/evm")] {
+            try await assertGasEstimate(chainID: id, endpointURL: endpointURL, latest: "0x5",
+                                        expected: ["count latest", "estimate latest", "count latest"])
+            try await assertGasEstimate(chainID: id, endpointURL: endpointURL, latest: "0x4", succeeds: false,
+                                        expected: ["count latest"])
+        }
+        try await assertGasEstimate(chainID: 999, endpointURL: "https://rpc.hyperliquid.xyz/evm", latest: "0x5",
+                                    latestAfterEstimate: "0x6", succeeds: false,
+                                    expected: ["count latest", "estimate latest", "count latest"])
+        try await assertGasEstimate(chainID: 999, latest: "0x5", expected: ["head", "count 0x64", "estimate 0x64", "count 0x64"])
+    }
+
+    func testUnsupportedPendingNonceOrEstimateRequiresAnExactConfirmedNonce() async throws {
+        try await assertGasEstimate(pending: nil, latest: "0x5", creation: false, pendingCountError: "only the latest block is supported",
+                                    expected: ["count pending", "count latest", "estimate latest", "count latest"])
+        try await assertGasEstimate(pending: nil, latest: "0x5", latestAfterEstimate: "0x6", creation: false,
+                                    pendingCountError: "pending block is not supported", succeeds: false,
+                                    expected: ["count pending", "count latest", "estimate latest", "count latest"])
+        try await assertGasEstimate(pending: nil, latest: "0x4", creation: false,
+                                    pendingCountError: "pending state is not available", succeeds: false,
+                                    expected: ["count pending", "count latest"])
+        try await assertGasEstimate(latest: "0x5", creation: false, estimateError: "pending state is not available",
+                                    expected: ["count pending", "estimate pending", "count latest", "estimate latest", "count latest"])
+        let confirmed = ["head", "count 0x64"]
+        let verifiedLatest = ["count latest", "estimate latest", "count latest"]
+        try await assertGasEstimate(latest: "0x5", confirmedCountError: "only the latest block is supported", expected: confirmed + verifiedLatest)
+        try await assertGasEstimate(latest: "0x5", estimateError: "only the latest block is supported", failedBlock: "0x64",
+                                    expected: confirmed + ["estimate 0x64"] + verifiedLatest)
+        try await assertGasEstimate(latest: "0x5", confirmedCountError: "internal server error", succeeds: false, expected: confirmed)
+        try await assertGasEstimate(pending: nil, latest: "0x4", pendingCountError: "pending block is not supported", succeeds: false,
+                                    expected: confirmed)
+        try await assertGasEstimate(pending: nil, latest: "0x5", creation: false, pendingCountError: "internal server error",
+                                    succeeds: false, expected: ["count pending"])
+        try await assertGasEstimate(pending: "not a quantity", latest: "0x5", creation: false, succeeds: false, expected: ["count pending"])
+    }
+
+    func testUnsupportedPendingHeaderEstimateUsesNonceVerifiedLatest() async throws {
+        let message = "fetching the pending header is not supported"
+        let verified = ["estimate pending", "count latest", "estimate latest", "count latest"]
+        try await assertGasEstimate(automatic: true, latest: "0x5", creation: false, estimateError: message, errorCode: -32_600,
+                                    expected: verified)
+        try await assertGasEstimate(automatic: true, latest: "0x4", creation: false, estimateError: message, errorCode: -32_600,
+                                    succeeds: false, expected: ["estimate pending", "count latest"])
+        try await assertGasEstimate(automatic: true, latest: "0x5", latestAfterEstimate: "0x6", creation: false, estimateError: message,
+                                    errorCode: -32_600, succeeds: false, expected: verified)
+        try await assertGasEstimate(automatic: true, creation: false, estimateError: "invalid request", errorCode: -32_600,
+                                    succeeds: false, expectedError: .serverError(-32_600, "invalid request"), expected: ["estimate pending"])
+        try await assertGasEstimate(automatic: true, creation: false, estimateError: message, errorCode: -32_000,
+                                    succeeds: false, expectedError: .serverError(-32_000, message), expected: ["estimate pending"])
+    }
+
+    func testSingleArgumentGasEstimateRequiresMatchingLatestAndPendingNoncesBeforeAndAfterSimulation() async throws {
+        let arity = "too many arguments, want at most 1"
+        let before = ["estimate pending", "count latest", "count pending"]
+        let after = before + ["estimate implicit", "count latest", "count pending"]
+        for message in [arity, "Invalid params", "Invalid params: expected 1 parameter",
+                        "Expected exactly one argument, got 2", "Invalid params: invalid length 2, expected fewer elements in array."] {
+            for automatic in [true, false] {
+                try await assertGasEstimate(automatic: automatic, latest: "0x5", creation: false, estimateError: message, errorCode: -32_602,
+                                            expected: (automatic ? [] : ["count pending"]) + after)
+            }
+        }
+        try await assertGasEstimate(automatic: true, latest: "0x4", creation: false, estimateError: "Invalid params", errorCode: -32_602,
+                                    succeeds: false, expected: ["estimate pending", "count latest"])
+        try await assertGasEstimate(automatic: true, pending: "0x6", latest: "0x5", creation: false, estimateError: arity,
+                                    errorCode: -32_602, succeeds: false, expected: before)
+        try await assertGasEstimate(automatic: true, latest: "0x5", latestAfterEstimate: "0x6", creation: false,
+                                    estimateError: arity, errorCode: -32_602, succeeds: false, expected: Array(after.dropLast()))
+        try await assertGasEstimate(automatic: true, latest: "0x5", pendingAfterEstimate: "0x6", creation: false,
+                                    estimateError: arity, errorCode: -32_602, succeeds: false, expected: after)
+    }
+
+    func testSingleArgumentEstimateRequiresAKnownDefaultForDeploymentsAndReplacements() async throws {
+        let arity = "too many arguments, want at most 1"
+        for creation in [true, false] {
+            let prefix = creation ? [] : ["count pending"]
+            try await assertGasEstimate(pending: creation ? "0x5" : "0x6", latest: "0x5", creation: creation,
+                                        estimateError: arity, failedBlock: "0x64", errorCode: -32_602, succeeds: false,
+                                        expected: prefix + ["head", "count 0x64", "estimate 0x64"])
+        }
+        try await assertGasEstimate(latest: "0x5", confirmedCountError: "only the latest block is supported", estimateError: arity,
+                                    failedBlock: "latest", errorCode: -32_602, succeeds: false,
+                                    expected: ["head", "count 0x64", "count latest", "estimate latest"])
+        let official = "https://rpc.hyperliquid.xyz/evm"
+        for succeeds in [true, false] {
+            try await assertGasEstimate(chainID: 999, endpointURL: official, pending: nil, latest: "0x5",
+                                        latestAfterEstimate: succeeds ? "0x5" : "0x6", estimateError: arity, failedBlock: "latest",
+                                        errorCode: -32_602, succeeds: succeeds, expected: ["count latest", "estimate latest", "estimate implicit", "count latest"])
+        }
+    }
+
+    func testSingleArgumentGasEstimateIgnoresUnrelatedRPCErrors() async throws {
+        let arity = "too many arguments, want at most 1"
+        try await assertGasEstimate(automatic: true, creation: false, estimateError: arity, succeeds: false, expected: ["estimate pending"])
+        try await assertGasEstimate(automatic: true, creation: false, estimateError: "invalid transaction argument", errorCode: -32_602,
+                                    succeeds: false, expectedError: .serverError(-32_602, "invalid transaction argument"), expected: ["estimate pending"])
+        try await assertGasEstimate(pending: nil, creation: false, pendingCountError: arity, errorCode: -32_602,
+                                    succeeds: false, expected: ["count pending"])
+    }
+
+    private func assertGasEstimate(chainID: Int = 1, endpointURL: String? = nil, nonce: String = "0x05", automatic: Bool = false,
+                                   pending: String? = "0x5", latest: String = "0x4", latestAfterEstimate: String? = nil,
+                                   pendingAfterEstimate: String? = nil, creation: Bool = true, pendingCountError: String = "nonce unavailable",
+                                   confirmedCountError: String? = nil, estimateError: String? = nil, failedBlock: String = "pending",
+                                   errorCode: Int = -32_000, succeeds: Bool = true, expectedError: EthereumRPCError? = nil, expected: [String],
+                                   file: StaticString = #filePath, line: UInt = #line) async throws {
+        let endpointURL = endpointURL ?? rpcURL
+        let session = makeRPCSession()
+        defer {
+            GasServiceURLProtocol.removeRequestHandler(for: endpointURL)
+            session.invalidateAndCancel()
+        }
+        let calls = Mutex<[String]>([])
+        let canonicalNonce = try XCTUnwrap(EthereumQuantity.parseUInt256(nonce), file: file, line: line).toHexString(withPrefix: true)
+        GasServiceURLProtocol.setRequestHandler(for: endpointURL) { request in
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.bodyData(from: request)) as? [String: Any])
+            let params = try XCTUnwrap(body["params"] as? [Any])
+            var reply: [String: Any] = ["jsonrpc": "2.0", "id": 1]
+            switch try XCTUnwrap(body["method"] as? String) {
+            case "eth_blockNumber":
+                XCTAssertTrue(params.isEmpty, file: file, line: line)
+                calls.withLock { $0.append("head") }
+                reply["result"] = "0x64"
+            case "eth_getTransactionCount":
+                XCTAssertEqual(params.count, 2, file: file, line: line)
+                let block = try XCTUnwrap(params.last as? String)
+                let hasEstimated = calls.withLock { calls in
+                    calls.append("count " + block)
+                    return calls.contains { $0.hasPrefix("estimate ") && (estimateError == nil || $0 != "estimate " + failedBlock) }
+                }
+                let value: String?
+                switch block {
+                case "latest", "0x64": value = hasEstimated ? latestAfterEstimate ?? latest : latest
+                default: value = hasEstimated ? pendingAfterEstimate ?? pending : pending
+                }
+                if block == "0x64", let confirmedCountError { reply["error"] = ["code": errorCode, "message": confirmedCountError] }
+                else if let value { reply["result"] = value }
+                else { reply["error"] = ["code": errorCode, "message": pendingCountError] }
+            case "eth_estimateGas":
+                XCTAssertTrue((1...2).contains(params.count), file: file, line: line)
+                let block = try (params.count == 1 ? "implicit" : XCTUnwrap(params.last as? String))
+                calls.withLock { $0.append("estimate " + block) }
+                let transaction = try XCTUnwrap(params.first as? [String: Any])
+                XCTAssertEqual(transaction["nonce"] as? String, canonicalNonce, file: file, line: line)
+                XCTAssertEqual(transaction["to"] == nil, creation, file: file, line: line)
+                if block == failedBlock, let estimateError { reply["error"] = ["code": errorCode, "message": estimateError] }
+                else { reply["result"] = "0xa000" }
+            default: throw StubError.expected
+            }
+            return (try Self.httpResponse(for: request, statusCode: 200), try JSONSerialization.data(withJSONObject: reply))
+        }
+        var transaction = Transaction(from: "0x0000000000000000000000000000000000000001",
+            to: creation ? "" : "0x0000000000000000000000000000000000000002", nonce: nonce, value: nil, data: "0x60")
+        if automatic { transaction.setSuggestedNonce(nonce) }
+        let rpc = EthereumRPC(urlSession: session, authorizationProvider: RejectingRPCAuth())
+        do {
+            let result = try await rpc.estimateGas(network: makeNetwork(chainID: chainID, rpcURL: endpointURL), transaction: transaction)
+            XCTAssertTrue(succeeds, "Unexpected gas estimate", file: file, line: line)
+            XCTAssertEqual(result, "0xa000", file: file, line: line)
+        } catch {
+            XCTAssertFalse(succeeds, "Unexpected gas estimation failure: \(error)", file: file, line: line)
+            if let expectedError { XCTAssertEqual(error as? EthereumRPCError, expectedError, file: file, line: line) }
+        }
+        XCTAssertEqual(calls.withLock { $0 }, expected, file: file, line: line)
+    }
+
+    func testPreflightReadsFeesAfterSlowNonceAndRechecksTheNonceAtMostOnce() async throws {
+        let clock = TestClock()
+        let rpc = makeEIP1559RPCStub(nonceResult: .success("0x1"))
+        let network = makeNetwork(chainID: 1, rpcURL: rpcURL + "/preflight-freshness")
+        let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
+        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+            preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227), feeSource: .dapp)
+        transaction.setSuggestedNonce("0x1")
+        rpc.onNonceLookup = {
+            XCTAssertEqual(rpc.latestBlockCallCount, 0)
+            clock.advance(by: 31_000_000_000)
+            rpc.latestBlockResult = .success(.init(number: "0x1", baseFeeField: .encoded("0x12c")))
+            rpc.feeHistoryResult = .success(.init(baseFeePerGas: self.fullBaseFees(current: "0x12c", next: "0x136"),
+                                                 reward: self.fullRewards(["0x2", "0x4"])))
+        }
+        defer { rpc.onNonceLookup = nil }
+        guard case .userControlledUnsafe = try await ethereum.preflightTransactionFee(transaction, network: network) else {
+            return XCTFail("The later fee quote must catch the higher base fee")
+        }
+        XCTAssertEqual(rpc.nonceCallCount, 1)
+
+        rpc.onNonceLookup = { if rpc.nonceCallCount == 2 { clock.advance(by: 31_000_000_000) } }
+        let refreshStartedAt = clock.instant.advanced(by: .seconds(33))
+        rpc.onLatestBlock = { if rpc.latestBlockCallCount == 2 { clock.advance(by: 2_000_000_000) } }
+        defer { rpc.onLatestBlock = nil }
+        transaction.replacePreparedFee(.eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 700), provenance: .init(maxFeePerGas: .dapp))
+        guard case .safe(_, let refreshedAt) = try await ethereum.preflightTransactionFee(transaction, network: network) else {
+            return XCTFail("A quick nonce recheck and fresh fees should allow approval")
+        }
+        XCTAssertEqual(refreshedAt, refreshStartedAt)
+        XCTAssertEqual(rpc.nonceCallCount, 3)
+        XCTAssertEqual(rpc.latestBlockCallCount, 3)
+
+        let nonceObservedAt = clock.instant
+        rpc.onNonceLookup = { clock.advance(by: 3_000_000_000) }
+        guard case .safe(_, let observedAt) = try await ethereum.preflightTransactionFee(transaction, network: network) else {
+            return XCTFail("Expected a fresh nonce and fee quote")
+        }
+        XCTAssertEqual(observedAt, nonceObservedAt)
+    }
+
+    func testManualNonceRequiresFeeQuoteBeforeDecisionDeadline() async throws {
+        let deadline: UInt64 = 30_000_000_000
+        let network = makeNetwork(chainID: 1)
+        let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
+            preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
+        for elapsed in [deadline - 1, deadline, deadline + 1] {
+            let clock = TestClock()
+            let feeObservedAt = clock.instant
+            let rpc = makeEIP1559RPCStub()
+            rpc.onLatestBlock = { clock.advance(by: elapsed) }
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
+            let result = try await ethereum.preflightTransactionFee(transaction, network: network)
+            if elapsed < deadline {
+                guard case .safe(_, let observedAt) = result else { return XCTFail("A fresh fee quote must permit approval") }
+                XCTAssertEqual(observedAt, feeObservedAt)
+            } else {
+                guard case .unavailable = result else { return XCTFail("An expired fee quote must stop approval") }
+            }
+            XCTAssertEqual(rpc.nonceCallCount, 0)
+        }
+    }
+
+    func testPreparationFeeObservationMeasuresOnlyTheFeeLookup() async throws {
+        let deadline: UInt64 = 30_000_000_000
+        let network = makeNetwork(chainID: 1)
+        for elapsed in [deadline - 1, deadline, deadline + 1] {
+            let timely = elapsed < deadline
+            let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
+                                          preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: timely ? 227 : 10),
+                                          feeSource: elapsed == deadline ? .dapp : .automatic)
+            let clock = TestClock()
+            let rpc = makeEIP1559RPCStub()
+            rpc.onLatestBlock = { clock.advance(by: elapsed) }
+            rpc.onGasEstimate = { _ in clock.advance(by: deadline) }
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
+            var quote: GasEstimate?
+            var ready = false
+            var resolvedFee = false
+            var failure: TransactionPreparationFailure?
+            do {
+                for try await event in ethereum.prepareTransaction(transaction, forceGasCheck: true, network: network) {
+                    if case .feeEstimate(let estimate) = event { quote = estimate }
+                    if case .resolvedFee = event { resolvedFee = true }
+                    if case .ready = event { ready = true }
+                }
+            } catch let error as TransactionPreparationFailure {
+                failure = error
+            }
+            XCTAssertEqual(ready, timely)
+            XCTAssertEqual(rpc.estimateGasCallCount, timely ? 2 : 0)
+            if timely {
+                XCTAssertTrue(try XCTUnwrap(quote).hasFeeObservation(for: transaction, on: network))
+                XCTAssertNil(failure)
+            } else {
+                XCTAssertNil(quote)
+                XCTAssertFalse(resolvedFee)
+                XCTAssertEqual(failure, .gasPriceUnavailable)
+            }
+        }
+    }
+
+    func testPreflightDoesNotRefreshAnExpiredInitialFeeQuote() async throws {
+        for source: TransactionFeeSource in [.dapp, .automatic] {
+            let clock = TestClock()
+            let rpc = makeEIP1559RPCStub(nonceResult: .success("0x1"))
+            rpc.onLatestBlock = { clock.advance(by: 31_000_000_000) }
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
+            var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+                                          preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 10), feeSource: source)
+            transaction.setSuggestedNonce("0x1")
+            guard case .unavailable(let quote) = try await ethereum.preflightTransactionFee(transaction, network: makeNetwork(chainID: 1)) else {
+                return XCTFail("An expired initial fee quote requires a fee retry")
+            }
+            assertExpiredFeeQuote(quote)
+            XCTAssertEqual(rpc.nonceCallCount, 1)
+            XCTAssertEqual(rpc.latestBlockCallCount, 1)
+        }
+    }
+
+    private func assertExpiredFeeQuote(_ quote: GasEstimate, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(quote.lookupWasTimely, file: file, line: line)
+        XCTAssertFalse(quote.carriesBaseFeeData, file: file, line: line)
+        XCTAssertNil(quote.info, file: file, line: line)
+        XCTAssertNil(quote.gasPrice, file: file, line: line)
+        XCTAssertNil(quote.suggestedFee(for: .automatic), file: file, line: line)
+        XCTAssertEqual(quote.endpointChainID, 1, file: file, line: line)
+    }
+
+    func testPreflightRefreshesTheNonceAndFeeConcurrentlyAndUsesTheRefreshedQuote() async throws {
+        enum Outcome { case safe, unsafe, nonceChanged, nonceExpired, feeExpired }
+        let scenarios: [(UInt64, UInt64, Outcome)] = [
+            (20, 10, .safe), (20, 10, .unsafe), (20, 10, .nonceChanged), (30, 10, .nonceExpired), (10, 30, .feeExpired)
+        ]
+        let second: UInt64 = 1_000_000_000
+        let network = makeNetwork(chainID: 1)
+        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+                                      preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227), feeSource: .dapp)
+        transaction.setSuggestedNonce("0x1")
+        for (nonceSeconds, feeSeconds, outcome) in scenarios {
+            let clock = TestClock()
+            let lastClockRead = Mutex(clock.instant)
+            let rpc = makeEIP1559RPCStub(nonceResult: .success("0x1"))
+            rpc.onNonceLookup = {
+                if rpc.nonceCallCount == 1 {
+                    clock.advance(by: 20 * second)
+                    return
+                }
+                guard rpc.nonceCallCount == 2 else { throw StubError.expected }
+                if outcome == .nonceChanged { rpc.nonceResult = .success("0x2") }
+                try await clock.sleep(for: nonceSeconds * second)
+            }
+            rpc.onLatestBlock = {
+                if rpc.latestBlockCallCount == 1 {
+                    clock.advance(by: 10 * second)
+                    return
+                }
+                guard rpc.latestBlockCallCount == 2 else { throw StubError.expected }
+                let base = outcome == .unsafe || outcome == .feeExpired ? "0x100" : "0x80"
+                rpc.latestBlockResult = .success(.init(number: "0x2", baseFeeField: .encoded(base)))
+                rpc.feeHistoryResult = .success(.init(baseFeePerGas: self.fullBaseFees(current: base, next: base),
+                                                     reward: self.fullRewards(["0x2", "0x4"])))
+                try await clock.sleep(for: feeSeconds * second)
+            }
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, now: {
+                let instant = clock.instant
+                lastClockRead.withLock { $0 = instant }
+                return instant
+            }, interpretTransaction: { _ in nil })
+            let task = Task { try await ethereum.preflightTransactionFee(transaction, network: network) }
+            defer {
+                task.cancel()
+                rpc.onNonceLookup = nil
+                rpc.onLatestBlock = nil
+            }
+            guard await expectEventually({ clock.registrations.count == 2 }) else { return }
+            let refreshStartedAt = clock.instant
+            XCTAssertEqual(Set(clock.registrations.map(\.startedAt)), [clock.uptimeNanoseconds])
+            let earlier = min(nonceSeconds, feeSeconds)
+            clock.advance(by: earlier * second)
+            if nonceSeconds < feeSeconds {
+                guard await expectEventually({ lastClockRead.withLock { $0 } == clock.instant }) else { return }
+            } else {
+                guard await expectEventually({ rpc.feeHistoryCallCount == 2 }) else { return }
+            }
+            clock.advance(by: (max(nonceSeconds, feeSeconds) - earlier) * second)
+            let result = try await task.value
+            switch (outcome, result) {
+            case (.safe, .safe(let quote, let observedAt)):
+                XCTAssertEqual(quote.nextBaseFee, 128)
+                XCTAssertEqual(observedAt, refreshStartedAt)
+            case (.unsafe, .userControlledUnsafe(let quote)):
+                XCTAssertEqual(quote.nextBaseFee, 256)
+            case (.nonceChanged, .nonceChanged(let nonce, let quote, _, nil)):
+                XCTAssertEqual(nonce, 2)
+                XCTAssertEqual(quote.nextBaseFee, 128)
+            case (.nonceExpired, .nonceUnavailable(let quote)), (.feeExpired, .unavailable(let quote)):
+                assertExpiredFeeQuote(quote)
+            default: XCTFail("Unexpected concurrent preflight result for \(outcome)")
+            }
+            XCTAssertEqual(rpc.nonceCallCount, 2)
+            XCTAssertEqual(rpc.latestBlockCallCount, 2)
+        }
+    }
+
+    func testPreparationPublishesOnlyATimelyAutomaticNonce() async throws {
+        let deadline: UInt64 = 30_000_000_000
+        let network = makeNetwork(chainID: 1)
+        let transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+                                      preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
+        for elapsed in [deadline - 1, deadline, deadline + 1] {
+            let clock = TestClock()
+            let rpc = makeEIP1559RPCStub(nonceResult: .success("0x1"))
+            var receivedFee = false
+            rpc.onNonceLookup = {
+                guard await expectEventually({ receivedFee }) else { throw StubError.expected }
+                clock.advance(by: elapsed)
+            }
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
+            var nonce: String?
+            var ready = false
+            var failure: TransactionPreparationFailure?
+            do {
+                for try await event in ethereum.prepareTransaction(transaction, forceGasCheck: false, network: network) {
+                    if case .feeEstimate = event { receivedFee = true }
+                    if case .nonce(let number) = event { nonce = number }
+                    if case .ready = event { ready = true }
+                }
+            } catch let error as TransactionPreparationFailure {
+                failure = error
+            }
+            XCTAssertEqual(nonce, elapsed < deadline ? "0x1" : nil)
+            XCTAssertEqual(ready, elapsed < deadline)
+            XCTAssertEqual(failure, elapsed < deadline ? nil : .nonceUnavailable)
+            XCTAssertEqual(rpc.nonceCallCount, 1)
+        }
+    }
+
+    func testPreflightBlocksWhenAnAutomaticNonceCannotBeVerified() async {
+        let network = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
+        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+            preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
+        transaction.setSuggestedNonce("0x0")
+        let results: [Result<String, Error>] = [.failure(StubError.expected), .success("invalid"),
+            .success("0xffffffffffffffff"), .success("0x10000000000000000")]
+        for result in results {
+            let rpc = makeEIP1559RPCStub(nonceResult: result)
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+            guard case .nonceUnavailable = await preflight(transaction, using: ethereum, network: network) else {
+                return XCTFail("An unreadable pending nonce must stop approval")
+            }
+            XCTAssertEqual(rpc.nonceCallCount, 1)
+        }
+    }
+
     func testPreflightReturnsSafeUpdatesWalletFeesAndBlocksManualFees() async {
         let rpc = makeEIP1559RPCStub(chainID: 9_003)
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
@@ -5042,9 +5614,9 @@ final class GasServiceTests: XCTestCase {
             currentBaseFeePerGas: 100
         )
         switch await preflight(safe, using: ethereum, network: network) {
-        case .safe(let estimate):
+        case .safe(let estimate, _):
             XCTAssertEqual(estimate.endpointChainID, 9_003)
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("Expected safe dapp fee")
         }
 
@@ -5076,7 +5648,7 @@ final class GasServiceTests: XCTestCase {
             XCTAssertEqual(estimate.currentBaseFee, 100)
             XCTAssertEqual(estimate.nextBaseFee, 110)
             XCTAssertEqual(estimate.endpointChainID, 9_003)
-        case .safe, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("Expected wallet-owned fee refresh")
         }
 
@@ -5094,7 +5666,7 @@ final class GasServiceTests: XCTestCase {
         switch await preflight(manual, using: ethereum, network: network) {
         case .userControlledUnsafe(let estimate):
             XCTAssertEqual(estimate.endpointChainID, 9_003)
-        case .safe, .walletManagedUpdated, .unavailable:
+        default:
             XCTFail("Expected unsafe manual fee to be blocked")
         }
     }
@@ -5147,8 +5719,34 @@ final class GasServiceTests: XCTestCase {
                     maxFeePerGas: .automatic
                 )
             )
-        case .safe, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("Expected only the wallet-owned cap to refresh")
+        }
+    }
+
+    func testPreflightReestimatesGasWithBothTheNewNonceAndTheUpdatedFee() async throws {
+        let rpc = makeEIP1559RPCStub(nonceResult: .success("0x2"))
+        let network = makeNetwork(chainID: 1)
+        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        let provenance = TransactionFeeProvenance(maxPriorityFeePerGas: .dapp, maxFeePerGas: .automatic)
+        let refreshedFee = PreparedTransactionFee.eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227)
+        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0xc350", value: nil, data: "0x",
+            preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 107), feeProvenance: provenance)
+        transaction.setSuggestedNonce("0x1")
+        rpc.onGasEstimate = { candidate in
+            XCTAssertEqual(candidate.nonce, "0x2")
+            XCTAssertEqual(candidate.preparedFee, refreshedFee)
+        }
+        for oldGas in [nil, "0xa000"] as [String?] {
+            transaction.estimatedGasLimit = oldGas
+            let result = try await ethereum.preflightTransactionFee(transaction, network: network)
+            guard case .nonceChanged(let nonce, _, let gas, let update) = result else {
+                return XCTFail("Expected both changes in the same review")
+            }
+            XCTAssertEqual(nonce, 2)
+            XCTAssertEqual(update, TransactionFeeUpdate(preparedFee: refreshedFee, provenance: provenance))
+            XCTAssertEqual(gas, oldGas == nil ? nil : "0x5208")
+            XCTAssertEqual(rpc.estimateGasCallCount, oldGas == nil ? 0 : 2)
         }
     }
 
@@ -5183,7 +5781,7 @@ final class GasServiceTests: XCTestCase {
         case .unavailable(let estimate):
             XCTAssertEqual(estimate.endpointChainID, 2)
             XCTAssertEqual(estimate.support, .unknown)
-        case .safe, .walletManagedUpdated, .userControlledUnsafe:
+        default:
             XCTFail("An endpoint mismatch is not an editable fee error")
         }
     }
@@ -5227,7 +5825,7 @@ final class GasServiceTests: XCTestCase {
         case .unavailable(let estimate):
             XCTAssertEqual(estimate.endpointChainID, 9_008)
             XCTAssertEqual(estimate.support, .unknown)
-        case .safe, .walletManagedUpdated, .userControlledUnsafe:
+        default:
             XCTFail("Unknown capability is not an editable fee error")
         }
     }
@@ -5278,10 +5876,10 @@ final class GasServiceTests: XCTestCase {
             using: EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil }),
             network: network
         ) {
-        case .safe(let estimate):
+        case .safe(let estimate, _):
             XCTAssertEqual(estimate.support, .eip1559)
             XCTAssertEqual(estimate.nextBaseFee, 306)
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("A covered manual zero tip is safe to send")
         }
     }
@@ -5359,10 +5957,11 @@ final class GasServiceTests: XCTestCase {
             using: EthereumTransactionPreparation(rpc: makeContradictoryRPC(), interpretTransaction: { _ in nil }),
             network: network
         ) {
-        case .safe(let estimate):
+        case .unavailable(let estimate):
             XCTAssertEqual(estimate.support, .unknown)
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
-            XCTFail("A complete dapp pair is the user's call on an unknown market")
+            XCTAssertFalse(estimate.carriesBaseFeeData)
+        default:
+            XCTFail("Preflight needs a current base fee to validate the dapp fee caps")
         }
     }
 
@@ -5573,9 +6172,9 @@ final class GasServiceTests: XCTestCase {
             using: EthereumTransactionPreparation(rpc: makeAnchorMismatchRPC(chainID: chainID), interpretTransaction: { _ in nil }),
             network: network
         ) {
-        case .safe(let estimate):
+        case .safe(let estimate, _):
             XCTAssertEqual(estimate.support, .unknown)
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("A user fee covering the observed basis is safe")
         }
 
@@ -5586,12 +6185,12 @@ final class GasServiceTests: XCTestCase {
         ) {
         case .userControlledUnsafe(let estimate):
             XCTAssertEqual(estimate.support, .unknown)
-        case .safe, .walletManagedUpdated, .unavailable:
+        default:
             XCTFail("A user fee below the observed basis stays editable")
         }
     }
 
-    func testPreflightUnknownEstimateWithoutDataEvaluatesExistingBaseFees() async {
+    func testPreflightUnknownFeeMarketCannotRefreshARetainedBaseFee() async {
         let rpc = EthereumCoreRPCStub(
             chainIDResult: .success(String.hex(9_034, withPrefix: true)),
             feeHistoryResult: .failure(StubError.expected),
@@ -5607,27 +6206,36 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_034,
             rpcURL: rpcURL + "/preflight-unknown-preserved-basis"
         )
-        let transaction = Transaction(
-            from: "0x1",
-            to: "0x2",
-            gas: "0x5208",
-            value: "0x0",
-            data: "0x",
-            feeIntent: .legacy(gasPrice: 150),
-            preparedFee: .legacy(gasPrice: 150),
-            feeSource: .dapp,
-            currentBaseFeePerGas: 100
-        )
-
-        switch await preflight(
-            transaction,
-            using: EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil }),
-            network: network
-        ) {
-        case .safe(let estimate):
+        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        let fees: [PreparedTransactionFee] = [.legacy(gasPrice: 150), .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 150)]
+        for fee in fees {
+            let transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+                                          preparedFee: fee, feeSource: .dapp, currentBaseFeePerGas: 100)
+            guard case .unavailable(let estimate) = await preflight(transaction, using: ethereum, network: network) else {
+                return XCTFail("A retained base fee cannot supply a fresh preflight observation")
+            }
             XCTAssertEqual(estimate.support, .unknown)
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
-            XCTFail("A probe that learned nothing keeps the user fee safe")
+            XCTAssertFalse(estimate.carriesBaseFeeData)
+        }
+    }
+
+    func testPreflightRequiresALiveGasPriceForAWalletManagedLegacyFee() async {
+        let network = makeNetwork(chainID: 9_034, rpcURL: rpcURL + "/preflight-legacy-gas-price")
+        let transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+                                      preparedFee: .legacy(gasPrice: 100), feeSource: .automatic)
+        for gasPrice in [nil, "0x0"] as [String?] {
+            let rpc = EthereumCoreRPCStub(chainIDResult: .success(network.chainIdHexString),
+                                         gasPriceResult: gasPrice.map { .success($0) } ?? .failure(StubError.expected))
+            let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+            let result = await preflight(transaction, using: ethereum, network: network)
+            if gasPrice == nil {
+                guard case .unavailable(let estimate) = result else { return XCTFail("Missing legacy gas price must block signing") }
+                XCTAssertEqual(estimate.support, .legacy)
+                XCTAssertNil(estimate.gasPrice)
+            } else {
+                guard case .safe(let estimate, _) = result else { return XCTFail("A live zero gas price is valid on a gas-free chain") }
+                XCTAssertEqual(estimate.gasPrice, 0)
+            }
         }
     }
 
@@ -5655,9 +6263,9 @@ final class GasServiceTests: XCTestCase {
             currentBaseFeePerGas: 100
         )
         switch await preflight(safe, using: ethereum, network: network) {
-        case .safe(let estimate):
+        case .safe(let estimate, _):
             XCTAssertNil(estimate.info)
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("An already-safe fee does not need a fresh curve")
         }
 
@@ -5682,7 +6290,7 @@ final class GasServiceTests: XCTestCase {
         ) {
         case .unavailable(let estimate):
             XCTAssertNil(estimate.info)
-        case .safe, .walletManagedUpdated, .userControlledUnsafe:
+        default:
             XCTFail("An unsafe automatic fee needs a real priority curve")
         }
 
@@ -5715,7 +6323,7 @@ final class GasServiceTests: XCTestCase {
             )
             XCTAssertEqual(candidate.provenance.dominantSource(for: candidate.preparedFee), .slider)
             XCTAssertNil(estimate.info)
-        case .safe, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("Slider priority remains authoritative without a curve")
         }
 
@@ -5742,7 +6350,7 @@ final class GasServiceTests: XCTestCase {
         switch await preflight(lowUserCap, using: ethereum, network: network) {
         case .userControlledUnsafe(let estimate):
             XCTAssertNil(estimate.info)
-        case .safe, .walletManagedUpdated, .unavailable:
+        default:
             XCTFail("A provably low user cap must remain editable")
         }
     }
@@ -5780,7 +6388,7 @@ final class GasServiceTests: XCTestCase {
             )
             XCTAssertEqual(candidate.provenance.dominantSource(for: candidate.preparedFee), .slider)
             XCTAssertNil(estimate.info)
-        case .safe, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("The slider's known priority should be reusable")
         }
     }
@@ -5813,7 +6421,7 @@ final class GasServiceTests: XCTestCase {
                 candidate.provenance,
                 TransactionFeeProvenance(gasPrice: .automatic)
             )
-        case .safe, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("A stale automatic legacy fee refreshes with headroom")
         }
 
@@ -5834,7 +6442,7 @@ final class GasServiceTests: XCTestCase {
         case .walletManagedUpdated(let candidate, _):
             XCTAssertEqual(candidate.preparedFee, .legacy(gasPrice: 112))
             XCTAssertEqual(candidate.provenance.dominantSource(for: candidate.preparedFee), .slider)
-        case .safe, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("A stale slider legacy fee refreshes without headroom")
         }
     }
@@ -5869,7 +6477,7 @@ final class GasServiceTests: XCTestCase {
             ) {
             case .unavailable:
                 break
-            case .safe, .walletManagedUpdated, .userControlledUnsafe:
+            default:
                 XCTFail("Invalid gas unexpectedly passed preflight: \(gas ?? "nil")")
             }
         }
@@ -5910,7 +6518,7 @@ final class GasServiceTests: XCTestCase {
         ) {
         case .safe:
             break
-        case .walletManagedUpdated, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("The maximum safe fee product was rejected")
         }
 
@@ -5921,7 +6529,7 @@ final class GasServiceTests: XCTestCase {
         ) {
         case .unavailable:
             break
-        case .safe, .walletManagedUpdated, .userControlledUnsafe:
+        default:
             XCTFail("A one-over-uint256 wallet fee product was accepted")
         }
     }
@@ -5955,7 +6563,7 @@ final class GasServiceTests: XCTestCase {
         switch await preflight(transaction, using: ethereum, network: network) {
         case .userControlledUnsafe:
             break
-        case .safe, .walletManagedUpdated, .unavailable:
+        default:
             XCTFail("An overflowing dapp fee should remain editable")
         }
 
@@ -5981,7 +6589,7 @@ final class GasServiceTests: XCTestCase {
         ) {
         case .userControlledUnsafe:
             break
-        case .safe, .walletManagedUpdated, .unavailable:
+        default:
             XCTFail("A manual priority with a wallet cap should remain editable")
         }
     }
@@ -6029,7 +6637,7 @@ final class GasServiceTests: XCTestCase {
                     maxFeePerGas: 222
                 )
             )
-        case .safe, .userControlledUnsafe, .unavailable:
+        default:
             XCTFail("A boundary-safe wallet refresh was rejected")
         }
 
@@ -6043,7 +6651,7 @@ final class GasServiceTests: XCTestCase {
         ) {
         case .unavailable:
             break
-        case .safe, .walletManagedUpdated, .userControlledUnsafe:
+        default:
             XCTFail("An overflowing refreshed cap was accepted")
         }
     }
@@ -8065,7 +8673,8 @@ final class GasServiceTests: XCTestCase {
     }
 
     private func makeEIP1559RPCStub(
-        chainID: Int = EthereumNetwork.ethMainnetChainId
+        chainID: Int = EthereumNetwork.ethMainnetChainId,
+        nonceResult: Result<String, Error> = .success("0x0")
     ) -> EthereumCoreRPCStub {
         EthereumCoreRPCStub(
             chainIDResult: .success(String.hex(chainID, withPrefix: true)),
@@ -8087,7 +8696,8 @@ final class GasServiceTests: XCTestCase {
                 )
             ),
             maxPriorityFeeResult: .success("0x2"),
-            gasPriceResult: .success("0x70")
+            gasPriceResult: .success("0x70"),
+            nonceResult: nonceResult
         )
     }
 
@@ -8120,8 +8730,8 @@ final class GasServiceTests: XCTestCase {
 
     private func applyPreparationUpdate(_ event: TransactionPreparationEvent, to transaction: inout Transaction) {
         switch event {
-        case .nonce(let value): transaction.nonce = value
-        case .gasLimit(let value): transaction.gas = value
+        case .nonce(let value): transaction.setSuggestedNonce(value)
+        case .gasLimit(let value): transaction.estimatedGasLimit = value
         case .resolvedFee(let update):
             if transaction.preparedFee == update.preparedFee {
                 transaction.replaceFeeProvenance(update.provenance)
@@ -8600,14 +9210,17 @@ private final class FakeEthereumRPCClient: EthereumFeeRPCClient {
 private final class EthereumCoreRPCStub: EthereumRPCClient {
 
     private let chainIDResult: Result<String, Swift.Error>
-    private let feeHistoryResult: Result<EthereumFeeHistory, Swift.Error>
-    private let latestBlockResult: Result<EthereumLatestBlock, Swift.Error>
+    var feeHistoryResult: Result<EthereumFeeHistory, Swift.Error>
+    var latestBlockResult: Result<EthereumLatestBlock, Swift.Error>
     private let maxPriorityFeeResult: Result<String, Swift.Error>
     private let gasPriceResult: Result<String, Swift.Error>
-    private let nonceResult: Result<String, Swift.Error>
+    var nonceResult: Result<String, Swift.Error>
     private let estimateGasResult: Result<String, Swift.Error>
     private let sendResult: Result<String, Swift.Error>
 
+    var onNonceLookup: (@MainActor () async throws -> Void)?
+    var onLatestBlock: (@MainActor () async throws -> Void)?
+    var onGasEstimate: ((Transaction) -> Void)?
     private(set) var chainIDCallCount = 0
     private(set) var feeHistoryCallCount = 0
     private(set) var feeHistoryNewestBlocks = [String]()
@@ -8667,6 +9280,7 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
     @MainActor
     func fetchLatestBlock(endpoint: EthereumRPCEndpoint) async throws -> EthereumLatestBlock {
         latestBlockCallCount += 1
+        try await onLatestBlock?()
         return try latestBlockResult.get()
     }
 
@@ -8685,12 +9299,14 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
     @MainActor
     func fetchNonce(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String {
         nonceCallCount += 1
+        try await onNonceLookup?()
         return try nonceResult.get()
     }
 
     @MainActor
-    func estimateGas(endpoint: EthereumRPCEndpoint, transaction: Transaction) async throws -> String {
+    func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
         estimateGasCallCount += 1
+        onGasEstimate?(transaction)
         return try estimateGasResult.get()
     }
 
@@ -8712,7 +9328,8 @@ private final class EthereumPreparationRPCStub: EthereumRPCClient {
     private var pendingEstimateGasCompletions = [TestGate<Void>]()
     private(set) var nonceCallCount = 0
     private(set) var gasPriceCallCount = 0
-    private(set) var estimateGasCallCount = 0
+    private(set) var gasTransactions = [Transaction]()
+    var estimateGasCallCount: Int { gasTransactions.count }
     var onEstimateGasCall: (() -> Void)?
 
     init(
@@ -8759,8 +9376,8 @@ private final class EthereumPreparationRPCStub: EthereumRPCClient {
     }
 
     @MainActor
-    func estimateGas(endpoint: EthereumRPCEndpoint, transaction: Transaction) async throws -> String {
-        estimateGasCallCount += 1
+    func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
+        gasTransactions.append(transaction)
         onEstimateGasCall?()
         guard !estimateGasResults.isEmpty else { throw StubError.expected }
         let result = estimateGasResults.removeFirst()

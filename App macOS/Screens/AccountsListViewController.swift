@@ -685,7 +685,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                       let wallet = walletForRow(row) else { return }
                 header.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet),
                     multicoinWallet: true, delegate: walletsManager.canExportWallets ? self : nil,
-                    canEditAccounts: walletsManager.isStoreReady, canExport: walletCreation == nil && !wallet.accounts.isEmpty,
+                    canEditAccounts: walletsManager.isStoreReady, canExport: walletCreation == nil && walletsManager.canExport(wallet),
                     canRename: nameSaveTask == nil && walletsManager.canRename(wallet))
             }
         }
@@ -1027,7 +1027,7 @@ extension AccountsListViewController: NSTableViewDataSource {
             let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
             rowView.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet),
                 multicoinWallet: true, delegate: hasCurrentPresentation && walletsManager.canExportWallets ? self : nil,
-                canEditAccounts: walletsManager.isStoreReady, canExport: walletCreation == nil && !wallet.accounts.isEmpty,
+                canEditAccounts: walletsManager.isStoreReady, canExport: walletCreation == nil && walletsManager.canExport(wallet),
                 canRename: nameSaveTask == nil && walletsManager.canRename(wallet))
             return rowView
         case .wallet(.privateKeyWalletsHeader):

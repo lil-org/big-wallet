@@ -75,7 +75,7 @@ public final class DappRequestAdmission {
                 queued: .unavailable
             )
         case .immediate(let response):
-            switch await store.completeImmediate(handle: handle, resolution: response) {
+            switch await store.completeImmediate(handle: handle, expectedBinding: binding, resolution: response) {
             case .persisted:
                 return .responseReady
             case .ownershipLost:

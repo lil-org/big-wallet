@@ -88,6 +88,7 @@
     "type": "AuthorityVersion",
     "valid": true,
     "value": {
+      "ethereumNonceEpoch": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "revisions": {
         "ethereum": 2,
@@ -117,6 +118,7 @@
     "type": "ConfigurationSnapshot",
     "valid": true,
     "value": {
+      "ethereumNonceEpoch": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "revisions": {
         "ethereum": 2,
@@ -240,12 +242,38 @@
     }
   },
   {
+    "name": "reset nonce without fee changes",
+    "type": "TransactionEditsPayload",
+    "valid": true,
+    "value": {
+      "mode": "resetNonce"
+    }
+  },
+  {
+    "name": "nonce reset with a fee",
+    "type": "TransactionEditsPayload",
+    "valid": false,
+    "value": {
+      "mode": "resetNonce",
+      "gasPriceGwei": "2"
+    }
+  },
+  {
     "name": "edits 1",
     "type": "TransactionEditsPayload",
     "valid": true,
     "value": {
       "mode": "custom",
       "nonce": "2",
+      "gasPriceGwei": "0.25"
+    }
+  },
+  {
+    "name": "fee edit without nonce input",
+    "type": "TransactionEditsPayload",
+    "valid": true,
+    "value": {
+      "mode": "custom",
       "gasPriceGwei": "0.25"
     }
   },
@@ -3582,6 +3610,16 @@
     }
   },
   {
+    "name": "recovery with deferred requests",
+    "type": "NativeRecoveryReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "requests": [],
+      "hasDeferredRequests": true
+    }
+  },
+  {
     "name": "recovery unavailable",
     "type": "NativeRecoveryReply",
     "valid": true,
@@ -4835,6 +4873,7 @@
           },
           "networkName": "Ethereum",
           "destination": "0x2222222222222222222222222222222222222222",
+          "manualNonce": "2",
           "feeLines": [
             "Fee: 0.001 ETH"
           ],
@@ -4883,6 +4922,7 @@
           },
           "networkName": "Ethereum",
           "destination": "0x2222222222222222222222222222222222222222",
+          "manualNonce": "2",
           "feeLines": [
             "Fee: 0.001 ETH"
           ],
@@ -4929,6 +4969,7 @@
         },
         "networkName": "Ethereum",
         "destination": "0x2222222222222222222222222222222222222222",
+        "manualNonce": "2",
         "feeLines": [
           "Fee: 0.001 ETH"
         ],
@@ -4964,6 +5005,7 @@
       },
       "networkName": "Ethereum",
       "destination": "0x2222222222222222222222222222222222222222",
+      "manualNonce": "2",
       "feeLines": [
         "Fee: 0.001 ETH"
       ],

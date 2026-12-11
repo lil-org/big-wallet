@@ -18,6 +18,7 @@ struct WalletSecretExportBinding: Equatable, Sendable {
 struct TransactionAuthenticationBinding: Equatable, Sendable {
     let account: WalletAccountDescriptor
     let nonce: BigUInt
+    let nonceIsAutomatic: Bool
     let gasLimit: BigUInt
     let fee: PreparedTransactionFee
     let network: DappApprovalDecision.NetworkIdentity
@@ -25,6 +26,7 @@ struct TransactionAuthenticationBinding: Equatable, Sendable {
     init(_ execution: DappApprovalDecision.TransactionExecution) {
         account = execution.approvedAccount
         nonce = execution.nonce
+        nonceIsAutomatic = execution.nonceIsAutomatic
         gasLimit = execution.gasLimit
         fee = execution.fee
         network = execution.reviewedNetwork

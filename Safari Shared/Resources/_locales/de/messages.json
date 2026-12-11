@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Big-Wallet-Anfragen sind beim privaten Surfen nicht verfügbar."
+    },
+    "transaction_submission_unknown": {
+        "message": "Der Übermittlungsstatus der Transaktion ist unbekannt."
     }
 }

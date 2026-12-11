@@ -270,7 +270,7 @@ public actor NativeApprovalService {
         switch ownership {
         case .finished(.missing):
             switch await dependencies.responseStatus(reference.handle, reference.configurationKey) {
-            case .pending: return .pending
+            case .pending, .ethereumTransfer: return .pending
             case .ready: return .responseReady
             case .missing: return .missing
             case .unavailable: return .unavailable

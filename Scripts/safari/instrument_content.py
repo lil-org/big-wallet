@@ -153,16 +153,16 @@ var safariVMContentDiagnostic = safariVMContentDiagnostic || (() => {
 
 REPLACEMENTS = [(
 '''async function bigWalletReadConfiguration(generation, attempt, serial) {
+    const baseline = bigWalletConfigurationState;
     const identity = bigWalletCurrentIdentity();
     let response;
     try {
         response = await bigWalletWire.withTimeout(bigWalletSendRuntimeMessage({
             subject: "getLatestConfiguration", workflowVersion: bigWalletWorkflowVersion,
         }), bigWalletTransportTimeout);
-    } catch {}
-    if (!bigWalletMatchesGeneration(generation)) { return; }
-    const decoded = bigWalletWire.decodePageResponse(response);''',
+    } catch {}''',
 '''async function bigWalletReadConfiguration(generation, attempt, serial) {
+    const baseline = bigWalletConfigurationState;
     const identity = bigWalletCurrentIdentity();
     const diagnosticStartedAt = Date.now();
     let diagnosticOutcome = "response";
@@ -179,10 +179,12 @@ REPLACEMENTS = [(
     }
     if (!bigWalletMatchesGeneration(generation)) {
         safariVMContentDiagnostic.record(attempt, serial, diagnosticStartedAt, diagnosticOutcome, response, null, !!identity, false);
-        return;
-    }
-    const decoded = bigWalletWire.decodePageResponse(response);
-    safariVMContentDiagnostic.record(attempt, serial, diagnosticStartedAt, diagnosticOutcome, response, decoded, !!identity, true);'''), (
+    }'''), (
+'''    const decoded = bigWalletWire.decodePageResponse(response);
+    if (identity && decoded?.kind === "configuration") {''',
+'''    const decoded = bigWalletWire.decodePageResponse(response);
+    safariVMContentDiagnostic.record(attempt, serial, diagnosticStartedAt, diagnosticOutcome, response, decoded, !!identity, true);
+    if (identity && decoded?.kind === "configuration") {'''), (
 '''    if (bigWalletHasAcceptedConfiguration(generation, identity?.configurationKey)) { return; }
     window.postMessage({direction: bigWalletContentDirection, kind: "response",
         response: unsupported ? decoded : {kind: "configurationError", error: {code: 4900, message: "Failed to communicate with Big Wallet"}},

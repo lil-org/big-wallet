@@ -7296,6 +7296,287 @@
       },
       "shouldTranslate" : false
     },
+    "Another transaction is using this nonce. Try again to refresh." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تستخدم معاملة أخرى قيمة nonce هذه. حاول مجددًا للتحديث."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "অন্য একটি লেনদেন এই nonce ব্যবহার করছে। রিফ্রেশ করতে আবার চেষ্টা করুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una altra transacció fa servir aquest nonce. Torna-ho a provar per actualitzar les dades."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tento nonce používá jiná transakce. Zkuste to znovu a údaje se aktualizují."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En anden transaktion bruger denne nonce. Prøv igen for at opdatere."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine andere Transaktion verwendet diese Nonce. Versuche es erneut, um die Daten zu aktualisieren."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Μια άλλη συναλλαγή χρησιμοποιεί αυτό το nonce. Δοκιμάστε ξανά για ανανέωση."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another transaction is using this nonce. Try again to refresh."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otra transacción está usando este nonce. Vuelve a intentarlo para actualizar los datos."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otra transacción está usando este nonce. Vuelve a intentarlo para actualizar los datos."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toinen tapahtuma käyttää tätä nonce-arvoa. Päivitä tiedot yrittämällä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une autre transaction utilise ce nonce. Réessayez pour actualiser les données."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "બીજો વ્યવહાર આ nonce વાપરી રહ્યો છે. રિફ્રેશ કરવા માટે ફરી પ્રયાસ કરો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "עסקה אחרת משתמשת בערך nonce זה. לרענון הנתונים יש לנסות שוב."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कोई दूसरा लेनदेन इस nonce का उपयोग कर रहा है। रीफ़्रेश करने के लिए फिर से कोशिश करें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Druga transakcija koristi ovaj nonce. Pokušajte ponovno kako biste osvježili podatke."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ezt a nonce értéket egy másik tranzakció használja. A frissítéshez próbálkozz újra."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi lain sedang menggunakan nonce ini. Coba lagi untuk memuat ulang."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un’altra transazione sta usando questo nonce. Riprova per aggiornare i dati."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別のトランザクションがこの nonce を使用しています。再試行して情報を更新してください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಮತ್ತೊಂದು ವಹಿವಾಟು ಈ nonce ಅನ್ನು ಬಳಸುತ್ತಿದೆ. ಮಾಹಿತಿಯನ್ನು ನವೀಕರಿಸಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 트랜잭션이 이 논스를 사용하고 있습니다. 다시 시도하여 새로 고치세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "മറ്റൊരു ഇടപാട് ഈ nonce ഉപയോഗിക്കുന്നു. വിവരങ്ങൾ പുതുക്കാൻ വീണ്ടും ശ്രമിക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "दुसरा व्यवहार हा nonce वापरत आहे. माहिती रिफ्रेश करण्यासाठी पुन्हा प्रयत्न करा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi lain sedang menggunakan nonce ini. Cuba lagi untuk memuat semula."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En annen transaksjon bruker denne nonce-verdien. Prøv igjen for å oppdatere."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Een andere transactie gebruikt deze nonce. Probeer het opnieuw om de gegevens te verversen."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଅନ୍ୟ ଏକ କାରବାର ଏହି nonce ବ୍ୟବହାର କରୁଛି। ତଥ୍ୟ ରିଫ୍ରେଶ୍ କରିବାକୁ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਇੱਕ ਹੋਰ ਲੈਣ-ਦੇਣ ਇਸ nonce ਦੀ ਵਰਤੋਂ ਕਰ ਰਿਹਾ ਹੈ। ਜਾਣਕਾਰੀ ਤਾਜ਼ਾ ਕਰਨ ਲਈ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inna transakcja używa tej wartości nonce. Spróbuj ponownie, aby odświeżyć dane."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outra transação está usando este nonce. Tente novamente para atualizar os dados."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outra transação está a usar este nonce. Tente novamente para atualizar os dados."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O altă tranzacție folosește această valoare nonce. Încearcă din nou pentru a actualiza datele."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот nonce используется другой транзакцией. Повторите попытку, чтобы обновить данные."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tento nonce používa iná transakcia. Skúste to znova, aby sa údaje obnovili."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ta nonce uporablja druga transakcija. Za osvežitev poskusite znova."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En annan transaktion använder detta nonce-värde. Försök igen för att uppdatera."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "வேறொரு பரிவர்த்தனை இந்த nonce மதிப்பைப் பயன்படுத்துகிறது. தகவலைப் புதுப்பிக்க மீண்டும் முயலவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "మరో లావాదేవీ ఈ nonce‌ను ఉపయోగిస్తోంది. సమాచారాన్ని రిఫ్రెష్ చేయడానికి మళ్లీ ప్రయత్నించండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ธุรกรรมอื่นกำลังใช้ nonce นี้ ลองอีกครั้งเพื่อรีเฟรชข้อมูล"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başka bir işlem bu nonce değerini kullanıyor. Bilgileri yenilemek için tekrar deneyin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цей nonce використовує інша транзакція. Спробуйте ще раз, щоб оновити дані."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ایک اور ٹرانزیکشن یہ nonce استعمال کر رہی ہے۔ معلومات تازہ کرنے کے لیے دوبارہ کوشش کریں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một giao dịch khác đang dùng nonce này. Hãy thử lại để làm mới dữ liệu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一笔交易正在使用此 nonce。请重试以刷新数据。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一筆交易正在使用此 nonce。請重試以重新整理資料。"
+          }
+        }
+      }
+    },
     "Apply" : {
       "localizations" : {
         "ar" : {
@@ -30877,6 +31158,568 @@
         }
       }
     },
+    "Reset fees" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة تعيين الرسوم"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ফি রিসেট করুন"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restableix les comissions"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obnovit poplatky"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nulstil gebyrer"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gebühren zurücksetzen"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Επαναφορά προμηθειών"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset fees"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restablecer comisiones"
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restablecer comisiones"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nollaa maksut"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réinitialiser les frais"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ફી રીસેટ કરો"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "איפוס עמלות"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "शुल्क रीसेट करें"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vrati naknade"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Díjak visszaállítása"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atur ulang biaya"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ripristina commissioni"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手数料をリセット"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಶುಲ್ಕಗಳನ್ನು ಮರುಹೊಂದಿಸಿ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "수수료 재설정"
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ഫീസ് റീസെറ്റ് ചെയ്യുക"
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "शुल्क रीसेट करा"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tetapkan semula yuran"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tilbakestill gebyrer"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kosten resetten"
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଶୁଳ୍କ ରିସେଟ୍ କରନ୍ତୁ"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਫ਼ੀਸਾਂ ਰੀਸੈੱਟ ਕਰੋ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zresetuj opłaty"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redefinir taxas"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repor comissões"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resetează comisioanele"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сбросить комиссии"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obnoviť poplatky"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ponastavi provizije"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Återställ avgifter"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "கட்டணங்களை மீட்டமை"
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ఫీజులను రీసెట్ చేయండి"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "รีเซ็ตค่าธรรมเนียม"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Komisyonları sıfırla"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скинути комісії"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فیس ری سیٹ کریں"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đặt lại phí"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置手续费"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重設手續費"
+          }
+        }
+      }
+    },
+    "Reset nonce" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة تعيين قيمة nonce"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce রিসেট করুন"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restableix el nonce"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obnovit nonce"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nulstil nonce"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nonce zurücksetzen"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Επαναφορά nonce"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset nonce"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restablecer nonce"
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restablecer nonce"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nollaa nonce"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réinitialiser le nonce"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce રીસેટ કરો"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "איפוס ערך ה־nonce"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नॉन्स रीसेट करें"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vrati nonce"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nonce visszaállítása"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atur ulang nonce"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ripristina nonce"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nonceをリセット"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce ಮರುಹೊಂದಿಸಿ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "논스 재설정"
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce റീസെറ്റ് ചെയ്യുക"
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce रीसेट करा"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tetapkan semula nonce"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tilbakestill nonce"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nonce resetten"
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce ରିସେଟ୍ କରନ୍ତୁ"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce ਰੀਸੈੱਟ ਕਰੋ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zresetuj nonce"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redefinir nonce"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repor nonce"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resetează valoarea nonce"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сбросить nonce"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obnoviť nonce"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ponastavi nonce"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Återställ nonce"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce ஐ மீட்டமை"
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce రీసెట్ చేయండి"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "รีเซ็ต nonce"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nonce değerini sıfırla"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скинути nonce"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nonce ری سیٹ کریں"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đặt lại nonce"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置 nonce"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重設 nonce"
+          }
+        }
+      }
+    },
     "Reset to" : {
       "comment" : "17344808652826427668",
       "localizations" : {
@@ -31434,6 +32277,286 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "審核內容已變更。請檢查數值並再次套用。"
+          }
+        }
+      }
+    },
+    "Review the updated nonce, then approve again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "راجِع رقم المعاملة المحدَّث، ثم وافق عليها مجددًا."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আপডেট করা nonce দেখে আবার অনুমোদন করুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisa el número actualitzat i torna a aprovar la transacció."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zkontrolujte aktualizované číslo transakce a znovu ji schvalte."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gennemgå den opdaterede nonce, og godkend igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prüfe die aktualisierte Nonce und bestätige die Transaktion erneut."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ελέγξτε τον ενημερωμένο αριθμό συναλλαγής και εγκρίνετε ξανά."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review the updated nonce, then approve again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisa el número actualizado y vuelve a aprobar la transacción."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisa el número actualizado y vuelve a aprobar la transacción."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarkista päivitetty nonce ja hyväksy tapahtuma uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifiez le nonce mis à jour, puis approuvez à nouveau la transaction."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "અપડેટ થયેલ nonce તપાસો અને ફરીથી મંજૂરી આપો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "יש לבדוק את מספר העסקה המעודכן ולאשר שוב."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अपडेट किया गया नॉन्स जाँचें और फिर से मंज़ूरी दें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provjerite ažurirani broj transakcije pa je ponovno odobrite."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ellenőrizze a frissített nonce értéket, majd hagyja jóvá újra a tranzakciót."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Periksa nonce yang diperbarui, lalu setujui lagi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controlla il numero aggiornato e approva di nuovo la transazione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新されたナンスを確認して、もう一度承認してください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ನವೀಕರಿಸಿದ nonce ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೆ ಅನುಮೋದಿಸಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "변경된 논스를 확인한 후 다시 승인하세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "പുതുക്കിയ nonce പരിശോധിച്ച ശേഷം വീണ്ടും അംഗീകരിക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अपडेट केलेला nonce तपासा आणि पुन्हा मंजुरी द्या."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Semak nombor transaksi yang dikemas kini, kemudian luluskan semula."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontroller den oppdaterte nonce-verdien, og godkjenn på nytt."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controleer de bijgewerkte nonce en keur de transactie opnieuw goed."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଅପଡେଟ୍ ହୋଇଥିବା nonce ଯାଞ୍ଚ କରନ୍ତୁ ଏବଂ ପୁଣି ଅନୁମୋଦନ କରନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਅੱਪਡੇਟ ਕੀਤਾ nonce ਜਾਂਚੋ ਅਤੇ ਫਿਰ ਮਨਜ਼ੂਰੀ ਦਿਓ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprawdź zaktualizowany numer i ponownie zatwierdź transakcję."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confira o nonce atualizado e aprove a transação novamente."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verifique o número atualizado e volte a aprovar a transação."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verificați numărul actualizat și aprobați din nou tranzacția."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверьте обновлённый номер транзакции и подтвердите её ещё раз."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skontrolujte aktualizované číslo transakcie a znova ju schváľte."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preverite posodobljeno vrednost nonce in znova odobrite transakcijo."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontrollera det uppdaterade nonce-värdet och godkänn igen."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "புதுப்பிக்கப்பட்ட nonce மதிப்பைச் சரிபார்த்து மீண்டும் அங்கீகரிக்கவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "నవీకరించిన nonce తనిఖీ చేసి, మళ్లీ ఆమోదించండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ตรวจสอบค่านอนซ์ที่อัปเดตแล้วอนุมัติอีกครั้ง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Güncellenen nonce değerini kontrol edip işlemi tekrar onaylayın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевірте оновлений номер транзакції та підтвердьте її ще раз."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تازہ کردہ nonce دیکھیں اور دوبارہ منظوری دیں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kiểm tra nonce đã cập nhật rồi phê duyệt lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请核对更新后的随机数，然后再次批准交易。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請核對更新後的 Nonce，然後再次核准交易。"
           }
         }
       }
@@ -37339,6 +38462,287 @@
         }
       }
     },
+    "The transaction was not sent because the review expired. Check the updated fees before approving again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تُرسل المعاملة لانتهاء مهلة المراجعة. تحقّق من الرسوم المحدّثة قبل الموافقة مجددًا."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পর্যালোচনার সময়সীমা শেষ হওয়ায় লেনদেনটি পাঠানো হয়নি। আবার অনুমোদন করার আগে হালনাগাদ ফি দেখে নিন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No s’ha enviat la transacció perquè ha caducat el termini de revisió. Comprova les comissions actualitzades abans de tornar-la a aprovar."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Čas na kontrolu vypršel, takže se transakce neodeslala. Před dalším schválením zkontrolujte aktualizované poplatky."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaktionen blev ikke sendt, fordi tiden til gennemgang udløb. Tjek de opdaterede gebyrer, før du godkender igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Transaktion wurde nicht gesendet, weil die Prüffrist abgelaufen ist. Prüfe die aktualisierten Gebühren, bevor du sie erneut genehmigst."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Η συναλλαγή δεν στάλθηκε επειδή έληξε ο χρόνος ελέγχου. Ελέγξτε τις ενημερωμένες χρεώσεις πριν την εγκρίνετε ξανά."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The transaction was not sent because the review expired. Check the updated fees before approving again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transacción no se ha enviado porque ha caducado el plazo de revisión. Comprueba las comisiones actualizadas antes de volver a aprobarla."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transacción no se envió porque venció el plazo de revisión. Verifica las comisiones actualizadas antes de volver a aprobarla."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarkistusaika päättyi, joten tapahtumaa ei lähetetty. Tarkista päivitetyt maksut ennen kuin hyväksyt tapahtuman uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transaction n’a pas été envoyée, car le délai de vérification a expiré. Vérifiez les frais mis à jour avant de l’approuver à nouveau."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "સમીક્ષાનો સમય પૂરો થઈ ગયો હોવાથી વ્યવહાર મોકલાયો નથી. ફરી મંજૂરી આપતાં પહેલાં અપડેટ કરેલી ફી તપાસો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "העסקה לא נשלחה כי הזמן לבדיקה הסתיים. יש לבדוק את העמלות המעודכנות לפני אישור מחדש."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "समीक्षा का समय समाप्त होने के कारण लेनदेन नहीं भेजा गया। फिर से मंज़ूरी देने से पहले अपडेट किए गए शुल्क जाँचें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transakcija nije poslana jer je isteklo vrijeme za pregled. Provjerite ažurirane naknade prije ponovnog odobrenja."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az ellenőrzési idő lejárt, ezért a tranzakciót nem küldtük el. Újabb jóváhagyás előtt ellenőrizze a frissített díjakat."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi tidak dikirim karena waktu peninjauan telah habis. Periksa biaya terbaru sebelum menyetujui kembali."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transazione non è stata inviata perché il tempo per la verifica è scaduto. Controlla le commissioni aggiornate prima di approvarla di nuovo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認の有効期限が切れたため、トランザクションは送信されませんでした。更新された手数料を確認してから、もう一度承認してください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಪರಿಶೀಲನೆಯ ಸಮಯ ಮೀರಿರುವುದರಿಂದ ವಹಿವಾಟನ್ನು ಕಳುಹಿಸಲಾಗಿಲ್ಲ. ಮತ್ತೆ ಅನುಮೋದಿಸುವ ಮೊದಲು ಪರಿಷ್ಕೃತ ಶುಲ್ಕಗಳನ್ನು ಪರಿಶೀಲಿಸಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "검토 시간이 만료되어 거래가 전송되지 않았습니다. 다시 승인하기 전에 변경된 수수료를 확인하세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "അവലോകനത്തിനുള്ള സമയം കഴിഞ്ഞതിനാൽ ഇടപാട് അയച്ചില്ല. വീണ്ടും അംഗീകരിക്കുന്നതിന് മുമ്പ് പുതുക്കിയ ഫീസ് പരിശോധിക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पुनरावलोकनाची वेळ संपल्यामुळे व्यवहार पाठवला गेला नाही. पुन्हा मंजुरी देण्यापूर्वी अद्ययावत शुल्क तपासा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi tidak dihantar kerana masa semakan telah tamat. Semak fi terkini sebelum meluluskan transaksi ini semula."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksjonen ble ikke sendt fordi tiden for gjennomgang utløp. Sjekk de oppdaterte gebyrene før du godkjenner på nytt."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De transactie is niet verzonden omdat de controletijd is verstreken. Controleer de bijgewerkte kosten voordat je opnieuw goedkeurt."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ସମୀକ୍ଷାର ସମୟସୀମା ଶେଷ ହୋଇଥିବାରୁ କାରବାର ପଠାଯାଇନାହିଁ। ପୁଣି ଅନୁମୋଦନ କରିବା ପୂର୍ବରୁ ଅଦ୍ୟତନ ଶୁଳ୍କ ଯାଞ୍ଚ କରନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਸਮੀਖਿਆ ਦਾ ਸਮਾਂ ਖ਼ਤਮ ਹੋਣ ਕਾਰਨ ਲੈਣ-ਦੇਣ ਨਹੀਂ ਭੇਜਿਆ ਗਿਆ। ਦੁਬਾਰਾ ਮਨਜ਼ੂਰੀ ਦੇਣ ਤੋਂ ਪਹਿਲਾਂ ਅੱਪਡੇਟ ਕੀਤੀਆਂ ਫ਼ੀਸਾਂ ਦੀ ਜਾਂਚ ਕਰੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transakcja nie została wysłana, ponieważ upłynął czas na jej sprawdzenie. Przed ponownym zatwierdzeniem sprawdź zaktualizowane opłaty."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A transação não foi enviada porque o prazo de revisão expirou. Confira as taxas atualizadas antes de aprová-la novamente."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A transação não foi enviada porque o prazo de revisão expirou. Verifique as comissões atualizadas antes de voltar a aprová-la."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tranzacția nu a fost trimisă deoarece timpul de verificare a expirat. Verifică noile comisioane înainte de a o aproba din nou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Транзакция не отправлена, так как время на проверку истекло. Проверьте обновлённые комиссии перед повторным подтверждением."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Čas na kontrolu vypršal, takže transakcia nebola odoslaná. Pred opätovným schválením skontrolujte aktualizované poplatky."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transakcija ni bila poslana, ker je čas za pregled potekel. Pred ponovno odobritvijo preverite posodobljene provizije."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaktionen skickades inte eftersom tiden för granskning gick ut. Kontrollera de uppdaterade avgifterna innan du godkänner igen."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "சரிபார்ப்பதற்கான நேரம் முடிந்ததால் பரிவர்த்தனை அனுப்பப்படவில்லை. மீண்டும் ஒப்புதல் அளிக்கும் முன் புதுப்பிக்கப்பட்ட கட்டணங்களைச் சரிபார்க்கவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "సమీక్ష గడువు ముగిసినందున లావాదేవీ పంపబడలేదు. మళ్లీ ఆమోదించే ముందు నవీకరించిన రుసుములను తనిఖీ చేయండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ไม่ได้ส่งธุรกรรมเนื่องจากหมดเวลาตรวจสอบ โปรดตรวจสอบค่าธรรมเนียมล่าสุดก่อนอนุมัติอีกครั้ง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İnceleme süresi dolduğu için işlem gönderilmedi. Tekrar onaylamadan önce güncel ücretleri kontrol edin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Транзакцію не надіслано, оскільки час на перевірку минув. Перевірте оновлені комісії перед повторним підтвердженням."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جائزے کا وقت ختم ہونے کی وجہ سے لین دین نہیں بھیجا گیا۔ دوبارہ منظوری دینے سے پہلے تازہ فیس چیک کریں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giao dịch chưa được gửi vì đã hết thời gian xem xét. Hãy kiểm tra mức phí mới trước khi phê duyệt lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "审核已超时，交易未发送。请先查看更新后的费用，再重新批准。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "審核已逾時，交易未送出。請先查看更新後的費用，再次核准。"
+          }
+        }
+      }
+    },
     "There is no data yet" : {
       "comment" : "3477249706541933487",
       "localizations" : {
@@ -39021,6 +40425,287 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "以顯示助記詞"
+          }
+        }
+      }
+    },
+    "Transaction submission status is unknown." : {
+      "comment" : "Shown when the wallet cannot determine whether a transaction was submitted and has no transaction ID to display.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "حالة إرسال المعاملة غير معروفة."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "লেনদেন জমা দেওয়ার অবস্থা অজানা।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es desconeix l’estat d’enviament de la transacció."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stav odeslání transakce není znám."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status for indsendelse af transaktionen er ukendt."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Übermittlungsstatus der Transaktion ist unbekannt."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Η κατάσταση υποβολής της συναλλαγής είναι άγνωστη."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaction submission status is unknown."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se desconoce el estado de envío de la transacción."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se desconoce el estado de envío de la transacción."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tapahtuman lähetyksen tila on tuntematon."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’état d’envoi de la transaction est inconnu."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ટ્રાન્ઝેક્શન સબમિશનની સ્થિતિ અજ્ઞાત છે."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "סטטוס שליחת העסקה אינו ידוע."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "लेनदेन सबमिशन की स्थिति अज्ञात है।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status slanja transakcije nije poznat."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A tranzakció beküldési állapota ismeretlen."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status pengiriman transaksi tidak diketahui."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo stato di invio della transazione è sconosciuto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "トランザクションの送信状態が不明です。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ವಹಿವಾಟು ಸಲ್ಲಿಕೆಯ ಸ್ಥಿತಿ ತಿಳಿದಿಲ್ಲ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "트랜잭션 제출 상태를 알 수 없습니다."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ഇടപാട് സമർപ്പിച്ചതിന്റെ നില അറിയില്ല."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "व्यवहार सबमिट केल्याची स्थिती अज्ञात आहे."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status penghantaran transaksi tidak diketahui."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statusen for innsending av transaksjonen er ukjent."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De verzendstatus van de transactie is onbekend."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଲେନଦେନ ଦାଖଲ ସ୍ଥିତି ଅଜଣା।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਲੈਣ-ਦੇਣ ਭੇਜਣ ਦੀ ਸਥਿਤੀ ਅਣਜਾਣ ਹੈ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stan przesłania transakcji jest nieznany."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O status do envio da transação é desconhecido."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O estado do envio da transação é desconhecido."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starea trimiterii tranzacției este necunoscută."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Статус отправки транзакции неизвестен."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stav odoslania transakcie nie je známy."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stanje oddaje transakcije ni znano."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statusen för transaktionssändningen är okänd."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "பரிவர்த்தனை சமர்ப்பிப்பு நிலை தெரியவில்லை."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "లావాదేవీ సమర్పణ స్థితి తెలియదు."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ไม่ทราบสถานะการส่งธุรกรรม"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İşlem gönderim durumu bilinmiyor."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Статус надсилання транзакції невідомий."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ٹرانزیکشن جمع کرانے کی حیثیت نامعلوم ہے۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không xác định được trạng thái gửi giao dịch."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "交易提交状态未知。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "交易提交狀態不明。"
           }
         }
       }

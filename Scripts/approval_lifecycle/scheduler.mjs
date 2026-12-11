@@ -144,6 +144,7 @@ export class Scheduler {
         };
         return {
             Date: DateType,
+            performance: {now: () => scheduler.monotonic},
             Math: Object.assign(Object.create(Math), {random: () => ordinaryRandom.next()}),
             setTimeout: (callback, delay) => this.schedule(callback, delay, owner),
             clearTimeout: id => this.cancel(id),

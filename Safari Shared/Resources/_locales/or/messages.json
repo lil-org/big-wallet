@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "ବ୍ୟକ୍ତିଗତ ବ୍ରାଉଜିଂରେ Big Wallet ଅନୁରୋଧ ଉପଲବ୍ଧ ନାହିଁ।"
+    },
+    "transaction_submission_unknown": {
+        "message": "ଲେନଦେନ ଦାଖଲ ସ୍ଥିତି ଅଜଣା।"
     }
 }

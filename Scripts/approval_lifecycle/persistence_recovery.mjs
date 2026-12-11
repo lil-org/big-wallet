@@ -19,6 +19,10 @@ export function persistenceRecoveryCoverage(mode, provider, failure) {
     return `persistence-recovery:${failure}:${mode}:${provider}`;
 }
 
+export function requestProfileFile(handle) {
+    return (handle.profileIdentifier?.toLowerCase() ?? "default") + ".state";
+}
+
 function sameHandle(candidate, handle) {
     return candidate != null && handleKey(candidate) === handleKey(handle);
 }
@@ -39,6 +43,7 @@ export function requirePersistenceFailure(events, expected) {
     const event = observed[0];
     const keys = ["epoch", "role", "operation", "errno"];
     let matches = observed.length === 1 && keys.every(key => event[key] === expected[key]) &&
+        event.requestProfileFile === requestProfileFile(expected.handle) &&
         event.name === expected.checkpoint && event.gateKey === `${expected.label}|${expected.checkpoint}|1`;
     try {
         matches &&= sameHandle(event.handle ?? event.identity, expected.handle) &&
@@ -144,14 +149,32 @@ async function disconnect(session, provider) {
     await assertDisconnected(session, provider);
 }
 
-function unknownResponse(response, provider, transactionID) {
-    assert.equal(response?.kind, "error", "Uncertain submission must not become a success");
+export function assertRecoveredBroadcast(response, provider, transactionID, outcome) {
+    if (outcome === "accepted") {
+        assert.equal(response?.kind, "result");
+        assert.equal(response.result, transactionID);
+        return;
+    }
+    assert.equal(response?.kind, "error");
     assert.equal(response.error.code, -32603);
-    assert.equal(response.error.data?.[provider === "ethereum" ? "transactionHash" : "signature"], transactionID,
-        "Recovery must retain the exact signed transaction identity");
+    if (outcome === "notSubmitted") {
+        assert.equal(response.error.message, "Failed to send");
+        assert.equal(response.error.data, undefined);
+    } else {
+        assert.equal(outcome, "unknown");
+        assert.equal(response.error.data?.[provider === "ethereum" ? "transactionHash" : "signature"], transactionID);
+    }
 }
 
-async function repeatDelivery(session, handle, provider, transactionID) {
+export function assertRecoveredOperation(operation, transactionID, outcome) {
+    assert.equal(operation.status, outcome === "accepted" ? "fulfilled" : "rejected");
+    const response = operation.status === "fulfilled"
+        ? {kind: "result", result: typeof operation.result === "string" ? operation.result : operation.result?.signature}
+        : {kind: "error", error: operation.error};
+    assertRecoveredBroadcast(response, operation.provider, transactionID, outcome);
+}
+
+async function repeatDelivery(session, handle, provider, transactionID, outcome) {
     const bridge = session.child("bridge");
     const tab = session.tabs[0];
     const identity = {id: handle.id, requestToken: handle.token, configurationKey: new URL(tab.url).origin,
@@ -159,7 +182,7 @@ async function repeatDelivery(session, handle, provider, transactionID) {
     for (let pass = 0; pass < 2; pass += 1) {
         const reply = await bridge.command("native", {profileIdentifier: handle.profileIdentifier,
             message: {...identity, subject: "pollResponse", maintenance: "interactive"}});
-        unknownResponse(reply.response, provider, transactionID);
+        assertRecoveredBroadcast(reply.response, provider, transactionID, outcome);
         for (let duplicate = 0; duplicate < 2; duplicate += 1) {
             const acknowledged = await bridge.command("native", {profileIdentifier: handle.profileIdentifier,
                 message: {...identity, subject: "acknowledgeResponse"}});
@@ -225,7 +248,7 @@ export async function runPersistenceRecovery(session, specification, helpers) {
     const faultStart = session.ledger.events.length;
     const failedName = `${definition.operation}.failed`;
     await owner.command("checkpoints", {rules: [
-        {...common, name: definition.checkpoint, label, action: "fail", errno: definition.errno},
+        {...common, name: definition.checkpoint, requestProfileFile: requestProfileFile(handle), label, action: "fail", errno: definition.errno},
         {...common, name: failedName, label: `${label}:failed`, action: "hold"},
     ], ...(definition.partialWriteBytes ? {partialWriteBytes: definition.partialWriteBytes} : {})});
     releaseGate(session, beforeGate);
@@ -238,11 +261,13 @@ export async function runPersistenceRecovery(session, specification, helpers) {
     const signed = session.ledger.events.findLast(event => event.name === "signer.after" && event.succeeded && sameHandle(event.handle, handle));
     assert.equal(typeof signed?.transactionID, "string");
     const stored = await recoverySnapshot(session, handle);
-    assert.equal(stored.broadcastCheckpointed, failure !== "partial-write");
+    const outcome = provider === "solana" ? "unknown" : failure === "accepted-completion" ? "accepted" : "notSubmitted";
+    assert.equal(stored.broadcastCheckpointed, failure !== "partial-write" && !(stored.terminal && outcome === "notSubmitted"));
     const saved = (session.mode === "native" ? session.savedConsents : session.savedReviews).findLast(value => sameHandle(value.handle, handle));
     assert.ok(saved, "The failed execution must retain an old approval for replay");
     if (failure !== "partial-write") {
-        unknownResponse(stored.terminalResponse ?? stored.recoveryResponse, provider, signed.transactionID);
+        const observedOutcome = stored.terminal ? outcome : "unknown";
+        assertRecoveredBroadcast(stored.terminalResponse ?? stored.recoveryResponse, provider, signed.transactionID, observedOutcome);
         await disconnect(session, provider);
         assert.deepEqual(countRequestEffects(session.ledger.events, handle), before, "Disconnect must not repeat privileged work");
     }
@@ -258,12 +283,11 @@ export async function runPersistenceRecovery(session, specification, helpers) {
         else { session.browser.restartWorker(handle.profileIdentifier); }
         const recovered = await observeWithoutApproval(session, handle);
         assert.equal(recovered.terminal, true);
-        assert.equal(recovered.transactionID, signed.transactionID);
-        unknownResponse(recovered.terminalResponse, provider, signed.transactionID);
-        await repeatDelivery(session, handle, provider, signed.transactionID);
+        assert.equal(recovered.transactionID, outcome === "notSubmitted" ? null : signed.transactionID);
+        assertRecoveredBroadcast(recovered.terminalResponse, provider, signed.transactionID, outcome);
+        await repeatDelivery(session, handle, provider, signed.transactionID, outcome);
         await session.complete(operation, {approve: false});
-        assert.equal(operation.status, "rejected");
-        assert.equal(operation.error?.data?.[provider === "ethereum" ? "transactionHash" : "signature"], signed.transactionID);
+        assertRecoveredOperation(operation, signed.transactionID, outcome);
         await assertDisconnected(session, provider);
         assert.deepEqual(countRequestEffects(session.ledger.events, handle), before, "Repeated recovery must preserve exactly-once effects");
         await session.quiesce();

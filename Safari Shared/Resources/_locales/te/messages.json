@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "ప్రైవేట్ బ్రౌజింగ్‌లో Big Wallet అభ్యర్థనలు అందుబాటులో లేవు."
+    },
+    "transaction_submission_unknown": {
+        "message": "లావాదేవీ సమర్పణ స్థితి తెలియదు."
     }
 }

@@ -21,6 +21,11 @@ struct BoundApprovalIntent: Sendable {
         self.binding = binding
         self.action = action
     }
+
+    func rebinding(to fresh: ExtensionBridge.RequestBinding, expectedReplacementNonce: ReplacementNonce?) -> Self? {
+        guard binding.matchesRequestAndAuthority(fresh), fresh.replacementNonce == expectedReplacementNonce else { return nil }
+        return Self(binding: fresh, action: action)
+    }
 }
 
 struct DappRequestProcessor: DappRequestProcessing {
@@ -141,6 +146,12 @@ struct DappRequestProcessor: DappRequestProcessing {
         case .immediate(let resolution):
             return .immediate(resolution)
         case .approval(let action):
+            if let replacement = binding.replacementNonce {
+                guard let restored = replacement.restoring(to: action, authorizedAccount: request.authorizedAccount, catalog: catalog) else {
+                    return .immediate(.failure(.init(messageKey: .providerNotReady, code: 4100)))
+                }
+                return .approval(BoundApprovalIntent(binding: binding, action: restored))
+            }
             return .approval(BoundApprovalIntent(binding: binding, action: action))
         }
     }

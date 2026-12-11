@@ -31,6 +31,7 @@ extension TransactionReviewNotice {
         switch self {
         case .preparationFailed(.unsafeFees), .unsafeFees: Strings.unsafeFees
         case .preparationFailed, .feesUnavailable: Strings.somethingWentWrong
+        case .nonceChanged(let nonce, _): "\(Strings.nonce): \(nonce)"
         case .feesUpdated: Strings.feesUpdated
         }
     }
@@ -39,6 +40,7 @@ extension TransactionReviewNotice {
         switch self {
         case .preparationFailed(.unsafeFees), .unsafeFees: Strings.unsafeFeesEdit
         case .preparationFailed, .feesUnavailable: nil
+        case .nonceChanged(_, let feesUpdated): feesUpdated ? Strings.feesUpdatedReview : Strings.nonceChangedReview
         case .feesUpdated: Strings.feesUpdatedReview
         }
     }

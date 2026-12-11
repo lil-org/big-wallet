@@ -53,12 +53,14 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
     private struct State {
         var task: URLSessionDataTask?
         var deadlineTask: Task<Void, Never>?
+        var receiptDeadline: ContinuousClock.Instant?
         var continuation: CheckedContinuation<HTTPTransportResponse, Error>?
         var response: URLResponse?
         var receivedUnauthorized = false
         var data = Data()
         var failure: (any Error)?
         var finished = false
+        var dispatched = false
     }
 
     private struct Completion {
@@ -78,6 +80,7 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
     private let mode: Mode
 
     var receivedUnauthorized: Bool { state.withLock { $0.receivedUnauthorized } }
+    var wasDispatched: Bool { state.withLock { $0.dispatched } }
 
     init(policy: HTTPResponsePolicy, timing: HTTPResponseTiming) {
         mode = .native(policy, timing, deadline: policy.totalTimeout.map { timing.now().advanced(by: $0) })
@@ -89,13 +92,13 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
         super.init()
     }
 
-    func response(for request: URLRequest, session: URLSession) async throws -> HTTPTransportResponse {
+    func response(for request: URLRequest, session: URLSession, receiptGrace: Duration? = nil) async throws -> HTTPTransportResponse {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 self.start(session: session, request: request, continuation: continuation)
             }
         } onCancel: {
-            self.cancel()
+            self.cancel(receiptGrace: receiptGrace)
         }
     }
 
@@ -113,7 +116,7 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             do {
                 if let failure = state.failure { throw failure }
                 switch mode {
-                case .native: try checkCurrent()
+                case .native: try checkCurrent(state)
                 case .safari(let execution, _): try execution.markDispatched()
                 }
                 return (true, nil)
@@ -143,24 +146,27 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             }
             if !installed { timer.cancel() }
         }
-        let dispatch = state.withLock { state -> (Bool, Completion?) in
-            guard !state.finished, state.failure == nil else { return (false, nil) }
-            guard !hasExpired else { return (false, stop(&state, with: HTTPResponsePolicyError.deadlineExceeded)) }
-            return (true, nil)
+        let failure = state.withLock { state -> Completion? in
+            guard !state.finished, state.failure == nil else { return nil }
+            guard !hasExpired(state) else { return stop(&state, with: HTTPResponsePolicyError.deadlineExceeded) }
+            if Task.isCancelled { return stop(&state, with: CancellationError()) }
+            task.resume()
+            state.dispatched = true
+            return nil
         }
-        dispatch.1?.resume(cancellingTask: true)
-        if dispatch.0 { task.resume() }
+        failure?.resume(cancellingTask: true)
     }
 
-    private var hasExpired: Bool {
-        guard case .native(_, let timing, let deadline?) = mode else { return false }
+    private func hasExpired(_ state: State) -> Bool {
+        guard case .native(_, let timing, let originalDeadline) = mode,
+              let deadline = state.receiptDeadline ?? originalDeadline else { return false }
         return timing.now() >= deadline
     }
 
-    private func checkCurrent() throws {
+    private func checkCurrent(_ state: State) throws {
         switch mode {
         case .native:
-            if hasExpired { throw HTTPResponsePolicyError.deadlineExceeded }
+            if hasExpired(state) { throw HTTPResponsePolicyError.deadlineExceeded }
         case .safari(let execution, _):
             try execution.checkCancellationAndDeadline()
         }
@@ -168,14 +174,28 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
 
     private func expire() {
         let completion = state.withLock { state -> Completion? in
-            guard hasExpired else { return nil }
+            guard hasExpired(state) else { return nil }
             return stop(&state, with: HTTPResponsePolicyError.deadlineExceeded)
         }
         completion?.resume(cancellingTask: true)
     }
 
-    private func cancel() {
-        let completion = state.withLock { stop(&$0, with: CancellationError()) }
+    private func cancel(receiptGrace: Duration? = nil) {
+        let completion = state.withLock { state -> Completion? in
+            guard !state.finished else { return nil }
+            if state.dispatched, let receiptGrace, case .native(_, let timing, nil) = mode {
+                if state.deadlineTask == nil {
+                    let deadline = timing.now().advanced(by: receiptGrace)
+                    state.receiptDeadline = deadline
+                    state.deadlineTask = Task.detached { [weak self] in
+                        do { try await timing.sleepUntil(deadline) } catch { return }
+                        self?.expire()
+                    }
+                }
+                return nil
+            }
+            return stop(&state, with: CancellationError())
+        }
         completion?.resume(cancellingTask: true)
     }
 
@@ -216,7 +236,7 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             guard state.failure == nil else { return (false, nil) }
             do {
                 if case .safari = mode, !(response is HTTPURLResponse) { throw SafariRPCFailure.transport }
-                try checkCurrent()
+                try checkCurrent(state)
                 guard response.expectedContentLength < 0 ||
                         response.expectedContentLength <= Int64(mode.maximumResponseBytes) else {
                     throw mode.responseTooLarge
@@ -235,7 +255,7 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
         let completion = state.withLock { state -> Completion? in
             guard !state.finished, state.failure == nil else { return nil }
             do {
-                try checkCurrent()
+                try checkCurrent(state)
                 if case .safari = mode, state.response == nil { throw SafariRPCFailure.transport }
                 guard data.count <= mode.maximumResponseBytes - state.data.count else { throw mode.responseTooLarge }
                 if case .safari(_, let lease) = mode { try lease.reserve(data.count) }
@@ -254,14 +274,14 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             do {
                 switch mode {
                 case .native:
-                    try checkCurrent()
+                    try checkCurrent(state)
                     if let error {
                         let response = HTTPTransportResponse(data: nil, response: state.response, error: error)
                         return Self.finish(&state, result: .success(response))
                     }
                 case .safari:
                     if let failure = state.failure ?? error { throw failure }
-                    try checkCurrent()
+                    try checkCurrent(state)
                     guard state.response != nil else { throw SafariRPCFailure.transport }
                 }
                 let response = HTTPTransportResponse(data: state.data, response: state.response, error: nil)
@@ -285,7 +305,8 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             switch mode {
             case .native:
                 state.response = response
-                return stop(&state, with: hasExpired ? HTTPResponsePolicyError.deadlineExceeded : HTTPResponsePolicyError.redirectRejected)
+                let error = hasExpired(state) ? HTTPResponsePolicyError.deadlineExceeded : .redirectRejected
+                return stop(&state, with: error)
             case .safari:
                 return stop(&state, with: SafariRPCFailure.transport)
             }

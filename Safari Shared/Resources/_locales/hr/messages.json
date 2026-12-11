@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Zahtjevi za Big Wallet nisu dostupni u privatnom pregledavanju."
+    },
+    "transaction_submission_unknown": {
+        "message": "Status slanja transakcije nije poznat."
     }
 }

@@ -233,6 +233,20 @@ test("content diagnostics bound retained metadata and preserve reinjection and s
     assert.doesNotMatch(diagnostic.elements[0].textContent, /DO_NOT_CAPTURE|stale-generation/);
 });
 
+test("a superseded configuration read cannot publish in a fixture bundle", async context => {
+    const {instrumented} = await fixture(context);
+    for (const text of [source, instrumented]) {
+        let resolve;
+        const instance = harness(text, () => new Promise(done => { resolve = done; }));
+        const reading = instance.call("bigWalletLoadConfiguration(bigWalletProviderGeneration, 0)");
+        instance.call("bigWalletConfigurationRefreshSerial += 1");
+        resolve(configuration);
+        await reading;
+        assert.equal(instance.responses.length, 0);
+        assert.equal(instance.call("bigWalletConfigurationState"), undefined);
+    }
+});
+
 test("content diagnostics record invalid identity without capturing its URL", async context => {
     const {instrumented} = await fixture(context);
     const original = harness(source, () => undefined, {url: `data:text/plain,${secret}`});

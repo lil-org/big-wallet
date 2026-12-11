@@ -1,5 +1,6 @@
 // ∅ 2026 lil org
 
+import CryptoKit
 import Foundation
 import Synchronization
 import XCTest
@@ -32,6 +33,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private var rootURL: URL!
     private var clock: TestClock!
     private var bridge: ExtensionBridge!
+    private var configurationUptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private let nativeClaimConsents = LockedTestValue([(claim: ExtensionBridge.ApprovalClaim, consent: ReviewConsent)]())
 
     override func setUpWithError() throws {
@@ -77,7 +79,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return XCTFail("Expected observational authority snapshots")
         }
         XCTAssertEqual(try observedRoot.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, false)
-        XCTAssertEqual(writes.value, 2)
+        XCTAssertEqual(writes.value, 6)
         XCTAssertEqual(synchronizations.value, 0)
         XCTAssertEqual(first.version, second.version)
         XCTAssertNotEqual(first.version.context, other.version.context)
@@ -90,7 +92,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 configurationKey: "https://passive-\(index).example", profileIdentifier: nil
             ) else { return XCTFail("Passive configurations must not consume origin capacity") }
         }
-        XCTAssertEqual(writes.value, 2)
+        XCTAssertEqual(writes.value, 6)
         XCTAssertEqual(synchronizations.value, 0)
         XCTAssertEqual(try Data(contentsOf: defaultProfileURL), original)
         XCTAssertEqual((try storedProfile()["origins"] as? [String: Any])?.count, 0)
@@ -129,15 +131,17 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 guard case .found(let snapshot) = await bridge.load(handle: admitted.handle) else {
                     return XCTFail("An idle page's new connection must remain available for approval")
                 }
-                XCTAssertEqual(snapshot.request?.authority, initial.ingress.authority)
+                XCTAssertEqual(snapshot.request?.authority?.context, initial.ingress.authority.context)
+                XCTAssertEqual(snapshot.request?.authority?.revisions, initial.ingress.authority.revisions)
                 let current = await otherProcess.authorityIsCurrent(handle: admitted.handle)
                 XCTAssertTrue(current)
                 let profile = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL))
                 XCTAssertEqual(profile.reclaimedAuthorityRevision, watermark)
                 XCTAssertTrue(profile.mutationReceipts.isEmpty)
                 XCTAssertEqual(profile.records.count, 1)
-                XCTAssertEqual(ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: old.request.configurationKey).version,
-                               revoked.version)
+                let storedVersion = ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: old.request.configurationKey).version
+                XCTAssertEqual(storedVersion.context, revoked.version.context)
+                XCTAssertEqual(storedVersion.revisions, revoked.version.revisions)
                 XCTAssertNotNil(profile.origins[old.request.configurationKey])
                 let rejected = await otherProcess.reject(handle: admitted.handle)
                 XCTAssertEqual(rejected, .persisted)
@@ -612,7 +616,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let liveBroadcast = try makeTransactionFixture(id: 64_019, host: "healthy.example")
         let liveHandle = try accepted(await bridge.enqueue(ingress: liveBroadcast.ingress, profileIdentifier: nil)).handle
         let liveClaim = try approvalClaim(await bridge.claim(handle: liveHandle))
-        let livePermit = try await reviewedExecution(liveClaim)
+        let livePermit = try await reviewedExecution(liveClaim, automaticNonce: "0x1")
         let liveCheckpoint = await prepareReviewedBroadcast(livePermit, in: bridge)
         XCTAssertEqual(liveCheckpoint, .persisted)
         let originalRecords = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
@@ -1289,7 +1293,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             await fulfillment(of: [changed], timeout: 2)
             gate.open()
             try await change.value
-            guard case .unauthorized(let current) = await pending.value else {
+            guard case .unauthorized(let current, false) = await pending.value else {
                 return XCTFail("A stale same-chain result must not commit after authority changes")
             }
             XCTAssertNotEqual(current.version, original.version)
@@ -2393,6 +2397,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
         raw["name"] = "requestAccounts"
         raw["body"] = ["address": "", "object": ["padding": ""]]
+        raw["authority"] = ["context": current.version.context, "revisions": current.version.revisions.json] as [String: Any]
         let emptySize = try XCTUnwrap(ExtensionBridge.payloadData(raw, options: [.sortedKeys])).count
         let paddingCount = ExtensionBridge.maximumPayloadBytes - emptySize
         raw["body"] = ["address": "", "object": ["padding": String(repeating: "x", count: paddingCount)]]
@@ -2405,7 +2410,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(advanced.version.revisions.ethereum, current.version.revisions.ethereum)
         XCTAssertEqual(advanced.version.revisions.solana, 10)
         var boundRaw = raw
-        boundRaw["authority"] = advanced.version.json
+        let boundVersion = RequestAuthorityVersion(context: advanced.version.context, revisions: advanced.version.revisions)
+        boundRaw["authority"] = boundVersion.json
         XCTAssertEqual(try XCTUnwrap(ExtensionBridge.payloadData(boundRaw, options: [.sortedKeys])).count,
                        ExtensionBridge.maximumPayloadBytes + 1)
         let original = try Data(contentsOf: defaultProfileURL)
@@ -2435,7 +2441,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .found(let snapshot) = await bridge.load(handle: admitted.handle) else {
             return XCTFail("A bound payload exactly at the limit must remain readable")
         }
-        XCTAssertEqual(snapshot.request?.authority, advanced.version)
+        XCTAssertEqual(snapshot.request?.authority, boundVersion)
     }
 
     func testNativeClaimExpiresWhenProfileReadCrossesAdmissionDeadline() async throws {
@@ -3254,10 +3260,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     private func removalStore(
+        systemUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         configureIO: (inout ExtensionRequestStoreFiles.IO) -> Void = { _ in }
     ) -> ExtensionRequestFileStore {
         ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
-            clock: { [clock = clock!] in clock.date },
+            clock: { [clock = clock!] in clock.date }, systemUptime: systemUptime,
                 fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO)
             ))
     }
@@ -3468,6 +3475,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             throw Failure.expectedValue
         }
         return (try XCTUnwrap(envelope["response"] as? [String: Any]), try XCTUnwrap(envelope["state"] as? [String: Any]))
+    }
+
+    private func notSubmittedResponse(for request: SafariRequest) -> ResponseToExtension {
+        ResponseToExtension(for: request, error: .init(messageKey: .failedToSend, code: ProviderResponseError.internalErrorCode))
+            .markingApprovalCommitted()
     }
 
     func testObservationalReadsDoNotCreateFreshStorage() async throws {
@@ -4379,10 +4391,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             revocationCursor: .init(epoch: UUID(), sequence: 0)
         )
         let data = try ExtensionRequestProfileCodec.encode(profile)
-        var codec = ExtensionRequestProfileCodec(messages: .testingEnglish)
+        var codec = ExtensionRequestProfileCodec()
         for expectedIdentifier in [profileIdentifier, profileIdentifier, nil, UUID(), profileIdentifier] {
             let decoded = codec.decodeProfile(
-                data, expectedIdentifier: expectedIdentifier, recoverAuthority: true, now: clock.date
+                data, expectedIdentifier: expectedIdentifier, recoverAuthority: true
             )
             XCTAssertEqual(decoded != nil, expectedIdentifier == profileIdentifier)
         }
@@ -4590,6 +4602,463 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             snapshots[first.handle]?.nativeDeliveryNonce,
             first.nativeDeliveryNonce
         )
+    }
+
+    @MainActor
+    func testAdmissionRetryAfterPreAdmissionRollbackCannotRepeatASubmittedTransfer() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_451)
+        let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+        let admission = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        let claim = try approvalClaim(await bridge.claim(handle: admission.handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+        let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(completed, .persisted)
+
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let outage = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in url == indexURL ? .unavailable : read(url, limit) }
+        })
+        var replayOnly = raw
+        replayOnly["replayOnly"] = true
+        let replay = try authorityFixture(replayOnly)
+        for retry in [fixture.ingress, replay.ingress] {
+            guard case .unavailable = await outage.enqueue(ingress: retry, profileIdentifier: nil) else {
+                return XCTFail("The missing admission must wait for readable nonce evidence")
+            }
+        }
+
+        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon
+        clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-1))
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        await bridge.performMaintenance()
+        guard case .authorized(let independentPermit) = try await authorizeAutomaticNonce("0x0", id: 77_454) else {
+            return XCTFail("Another request may reuse the nonce after its protection window")
+        }
+        independentPermit.releaseLease()
+        let otherDocument = NativeRequestContext.ResponseOwner.document(.init(tabID: 2, frameID: 0, documentID: nil,
+            documentSession: attempt(for: 77_452)))
+        for retry in [fixture.ingress, replay.ingress] {
+            guard case .submissionUnknown = await bridge.enqueue(ingress: retry, profileIdentifier: nil) else {
+                return XCTFail("The original document must learn its transfer may have been submitted")
+            }
+        }
+        guard case .accepted(let foreign) = ExtensionBridge.dappIngressResult(request: fixture.request, rawObject: raw, responseOwner: otherDocument),
+              case .rejected = await bridge.enqueue(ingress: foreign, profileIdentifier: nil) else {
+            return XCTFail("A foreign document must not recover the admission")
+        }
+        var mismatched = raw
+        mismatched["id"] = 77_455
+        guard case .rejected = await bridge.enqueue(ingress: try authorityFixture(mismatched).ingress, profileIdentifier: nil) else {
+            return XCTFail("An attempt token must not recover a different payload")
+        }
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), beforeAdmission)
+
+        let otherProfile = UUID()
+        let independent = try profileFixture(fixture, profileIdentifier: otherProfile)
+        XCTAssertEqual(independent.ingress.fingerprint, fixture.ingress.fingerprint)
+        let otherAdmission = try accepted(await bridge.enqueue(ingress: independent.ingress, profileIdentifier: otherProfile))
+        XCTAssertEqual(otherAdmission.admissionKind, .new)
+
+        var freshRequest = raw
+        freshRequest["enqueueAttempt"] = attempt(for: 77_453)
+        let fresh = try authorityFixture(freshRequest)
+        let freshAdmission = try accepted(await bridge.enqueue(ingress: fresh.ingress, profileIdentifier: nil))
+        XCTAssertEqual(freshAdmission.admissionKind, .new)
+    }
+
+    @MainActor
+    func testRolledBackHandlesShareOneEthereumAttemptButCannotReadEachOthersResults() async throws {
+        let fixture = try makeTransactionFixture(id: 78_820)
+        guard case .document(let firstDocument) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        func delivery(_ handle: RequestHandle, to document: NativeRequestContext.DocumentIdentity) async -> ExtensionBridge.ResponseReadResult {
+            await bridge.prepareResponseDelivery(id: handle.id, configurationKey: fixture.request.configurationKey,
+                requestToken: handle.requestToken, profileIdentifier: nil, access: .document(document))
+        }
+        let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+        let first = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let firstPending = try Data(contentsOf: defaultProfileURL)
+        let firstClaim = try approvalClaim(await bridge.claim(handle: first))
+        let firstExecution = try await reviewedExecution(firstClaim, automaticNonce: "0x0")
+
+        let document = NativeRequestContext.DocumentIdentity(tabID: 2, frameID: 0, documentID: nil, documentSession: attempt(for: 78_821))
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        guard case .accepted(let retry) = ExtensionBridge.dappIngressResult(request: fixture.request, rawObject: raw, responseOwner: .document(document))
+        else { throw Failure.expectedValue }
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+        guard case .unavailable = await bridge.enqueue(ingress: retry, profileIdentifier: nil) else {
+            return XCTFail("A live reservation already owns this attempt")
+        }
+        let poller = pollerForMissingTransfer(bridge)
+        let key = fixture.request.configurationKey
+        guard case .pending = await poller.poll(handle: first, configurationKey: key, maintenance: .none, access: .document(firstDocument))
+        else { return XCTFail("Polling must wait for the live owner") }
+        firstExecution.releaseLease()
+        guard case .missing = await poller.poll(handle: first, configurationKey: key, maintenance: .interactive, access: .document(firstDocument))
+        else { return XCTFail("An abandoned reservation has no broadcast outcome") }
+        var changedRequest = raw
+        changedRequest["id"] = 78_822
+        let changed = try authorityFixture(changedRequest)
+        guard case .rejected = await bridge.enqueue(ingress: changed.ingress, profileIdentifier: nil) else {
+            return XCTFail("An attempt token cannot be reused for different request bytes after rollback")
+        }
+        let second = try accepted(await bridge.enqueue(ingress: retry, profileIdentifier: nil)).handle
+        XCTAssertNotEqual(second, first)
+        let secondClaim = try approvalClaim(await bridge.claim(handle: second))
+        let secondExecution = try await reviewedExecution(secondClaim, automaticNonce: "0x1")
+        let secondClaimed = try Data(contentsOf: defaultProfileURL)
+        try firstPending.write(to: defaultProfileURL, options: .atomic)
+        guard case .unavailable = await bridge.claim(handle: first) else {
+            return XCTFail("Restoring the first profile must not let both handles proceed")
+        }
+
+        try secondClaimed.write(to: defaultProfileURL, options: .atomic)
+        let checkpoint = await prepareReviewedBroadcast(secondExecution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(secondExecution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(secondExecution.dispatch), broadcaster: sender)
+        let result = try XCTUnwrap(sent)
+        let completion = await completeReviewedExecution(secondExecution, result: result)
+        XCTAssertEqual(completion, .persisted)
+        let terminal = try Data(contentsOf: defaultProfileURL)
+        try firstPending.write(to: defaultProfileURL, options: .atomic)
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+        let replay = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.handle, first)
+        XCTAssertFalse(replay.approvalRequired)
+        guard case .responded = await bridge.claim(handle: first) else { return XCTFail("The first handle reopened") }
+        guard case .response(let firstDelivery) = await delivery(first, to: firstDocument) else { throw Failure.expectedValue }
+        let unknown = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(to: fixture.request)
+        XCTAssertEqual(firstDelivery["response"] as? NSDictionary, unknown.json(messages: .testingEnglish) as NSDictionary)
+
+        try terminal.write(to: defaultProfileURL, options: .atomic)
+        guard case .missing = await delivery(second, to: firstDocument),
+              case .response(let secondDelivery) = await delivery(second, to: document) else {
+            return XCTFail("Only the document owning the checkpoint can receive its RPC result")
+        }
+        let expected = try XCTUnwrap(result.response(for: secondExecution.permit))
+        XCTAssertEqual(secondDelivery["response"] as? NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testRolledBackTransactionKeepsItsResultAfterNonceHoldExpires() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let unsigned = try makeTransactionFixture(id: 77_560)
+        let pending = try accepted(await bridge.enqueue(ingress: unsigned.ingress, profileIdentifier: nil)).handle
+        let transfer = try makeTransactionFixture(id: 77_561)
+        let handle = try accepted(await bridge.enqueue(ingress: transfer.ingress, profileIdentifier: nil)).handle
+        let pendingCopy = try Data(contentsOf: defaultProfileURL)
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+        let result = try XCTUnwrap(sent)
+        let completed = await completeReviewedExecution(execution, result: result)
+        XCTAssertEqual(completed, .persisted)
+
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        uptime.value += horizon
+        clock.setDate(clock.date.addingTimeInterval(horizon))
+        await bridge.performMaintenance()
+        guard case .authorized(let next) = try await authorizeAutomaticNonce("0x0", id: 77_562) else {
+            return XCTFail("The response window must not extend the nonce hold")
+        }
+        next.releaseLease()
+        try pendingCopy.write(to: defaultProfileURL, options: .atomic)
+        let delivery = try await deliveredAuthority(handle)
+        let expected = try XCTUnwrap(result.response(for: execution.permit))
+        XCTAssertEqual(delivery.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+        let expired = try await deliveredAuthority(pending)
+        XCTAssertEqual((expired.response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
+    }
+
+    @MainActor
+    func testPrunedTransactionCannotReopenAcrossItsAdmissionAndResponseWindows() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let original = try makeTransactionFixture(id: 77_550)
+        let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+        let handle = try accepted(await bridge.enqueue(ingress: original.ingress, profileIdentifier: nil)).handle
+        let pendingCopy = try Data(contentsOf: defaultProfileURL)
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let preparation = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(preparation, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(completed, .persisted)
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+
+        let recoveryDeadline = original.request.admissionDeadline.addingTimeInterval(ExtensionBridge.responseExpiry)
+        uptime.value += recoveryDeadline.timeIntervalSince(clock.date)
+        clock.setDate(recoveryDeadline)
+        let otherProfile = UUID()
+        let independent = try makeTransactionFixture(id: 77_551, profileIdentifier: otherProfile)
+        let pending = try accepted(await bridge.enqueue(ingress: independent.ingress, profileIdentifier: otherProfile)).handle
+        await bridge.performMaintenance()
+        let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        XCTAssertTrue(try nonceReservations(in: Data(contentsOf: index)).isEmpty)
+        guard case .snapshot(let beforeRewind) = await bridge.configurationSnapshot(
+            configurationKey: original.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected pre-rewind authority") }
+        XCTAssertEqual(beforeRewind.version.ethereumNonceEpoch, original.ingress.authority.ethereumNonceEpoch)
+
+        clock.setDate(recoveryDeadline.addingTimeInterval(1))
+        try pendingCopy.write(to: defaultProfileURL, options: .atomic)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        guard case .missing = await bridge.claim(handle: handle) else { return XCTFail("Maintenance must retire the pruned transfer") }
+        clock.setDate(recoveryDeadline.addingTimeInterval(-1))
+        guard case .snapshot(let rewound) = await bridge.configurationSnapshot(
+            configurationKey: original.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected a fresh stamp while the response is still recoverable") }
+        XCTAssertNotEqual(rewound.version.ethereumNonceEpoch, beforeRewind.version.ethereumNonceEpoch)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        guard case .missing = await bridge.load(handle: handle) else { return XCTFail("A clock rewind alone must not revive a retired transfer") }
+        let unknown = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(to: original.request).json(messages: .testingEnglish)
+        guard case .unauthorized = await bridge.enqueue(ingress: original.ingress, profileIdentifier: nil) else {
+            return XCTFail("A lost acknowledgement must not turn a pruned submission into a user rejection")
+        }
+        try pendingCopy.write(to: defaultProfileURL, options: .atomic)
+        let recovered = try await deliveredAuthority(handle)
+        XCTAssertEqual(recovered.response as NSDictionary, unknown as NSDictionary)
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+
+        clock.setDate(original.request.admissionDeadline.addingTimeInterval(-1))
+        guard case .unauthorized(let refreshed, true) = await bridge.enqueue(ingress: original.ingress, profileIdentifier: nil) else {
+            return XCTFail("The same attempt must remain fenced after its fingerprint is pruned")
+        }
+        XCTAssertNotEqual(refreshed.version.ethereumNonceEpoch, original.ingress.authority.ethereumNonceEpoch)
+        XCTAssertEqual(refreshed.version.ethereumNonceEpoch, rewound.version.ethereumNonceEpoch)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        guard case .snapshot(let current) = await bridge.configurationSnapshot(
+            configurationKey: original.request.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Expected the new issuance epoch after restart") }
+        XCTAssertEqual(current.version, refreshed.version)
+        guard case .unauthorized = await bridge.enqueue(ingress: original.ingress, profileIdentifier: nil) else {
+            return XCTFail("A second retry must retain its original epoch")
+        }
+        guard case .found(let stillPending) = await bridge.load(handle: pending),
+              case .queued = stillPending.state else { return XCTFail("An admitted review must survive the issuance change") }
+        let fresh = try makeTransactionFixture(id: 77_552)
+        let freshAdmission = try accepted(await bridge.enqueue(ingress: fresh.ingress, profileIdentifier: nil))
+        XCTAssertEqual(freshAdmission.admissionKind, .new)
+        let freshClaim = try approvalClaim(await bridge.claim(handle: freshAdmission.handle))
+        let freshExecution = try await reviewedExecution(freshClaim, automaticNonce: "0x1")
+        freshExecution.releaseLease()
+        try pendingCopy.write(to: defaultProfileURL, options: .atomic)
+        guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("The restored row must not reopen its review") }
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testLossOfBothNonceFilesQuarantinesALiveOwnerWithARolledBackProfile() async throws {
+        try await verifyPairedNonceFileLoss(ownerReleased: false)
+    }
+
+    @MainActor
+    func testLossOfBothNonceFilesQuarantinesAReleasedBroadcastCheckpoint() async throws {
+        try await verifyPairedNonceFileLoss(ownerReleased: true)
+    }
+
+    @MainActor
+    func testLiveEthereumBroadcastPreventsRebuildAfterAllNonceFilesAndOwnerNamesDisappear() async throws {
+        try await verifyPairedNonceFileLoss(ownerReleased: false, removeOwnerNamesAndWitness: true)
+    }
+
+    @MainActor
+    private func verifyPairedNonceFileLoss(ownerReleased: Bool, removeOwnerNamesAndWitness: Bool = false) async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_553)
+        let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.removeItem(at: index.deletingPathExtension().appendingPathExtension("sha256"))
+        if removeOwnerNamesAndWitness {
+            let primary = operationLockURL(handle)
+            try FileManager.default.removeItem(at: primary)
+            try FileManager.default.removeItem(at: rootURL.appendingPathComponent("ethereum-owner-" + primary.lastPathComponent))
+            try FileManager.default.removeItem(at: index.deletingPathExtension().appendingPathExtension("used"))
+        }
+        if ownerReleased { execution.releaseLease() }
+        else { try beforeAdmission.write(to: defaultProfileURL, options: .atomic) }
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        let blocked = try await authorizeAutomaticNonce("0x0", id: 77_554)
+        XCTAssertEqual(blocked, .retryablePersistenceFailure)
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        if !ownerReleased {
+            uptime.value += horizon
+            let whileHeld = try await authorizeAutomaticNonce("0x0", id: 77_555)
+            XCTAssertEqual(whileHeld, .retryablePersistenceFailure)
+            if removeOwnerNamesAndWitness {
+                let inFlight = try XCTUnwrap(execution.dispatch?.consume())
+                execution.releaseLease()
+                uptime.value += horizon
+                let duringRPC = try await authorizeAutomaticNonce("0x0", id: 77_549)
+                XCTAssertEqual(duringRPC, .retryablePersistenceFailure)
+                withExtendedLifetime(inFlight) {}
+            } else {
+                execution.releaseLease()
+            }
+            await bridge.performMaintenance()
+        }
+        uptime.value += horizon - 1
+        let duringHold = try await authorizeAutomaticNonce("0x0", id: 77_556)
+        XCTAssertEqual(duringHold, .retryablePersistenceFailure)
+        uptime.value += 1
+        guard case .authorized(let fresh) = try await authorizeAutomaticNonce("0x0", id: 77_557) else {
+            return XCTFail("A new transaction must be admitted when the previous owner's protection expires")
+        }
+        fresh.releaseLease()
+    }
+
+    @MainActor
+    func testPreAdmissionRollbackAndNonceIndexLossRequireFreshTransactionAuthority() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_455)
+        let key = fixture.request.configurationKey
+        let otherKey = "https://second.example"
+        for origin in [key, otherKey] {
+            guard case .snapshot(let initial) = await bridge.configurationSnapshot(configurationKey: origin, profileIdentifier: nil) else {
+                return XCTFail("Expected initial origin authority")
+            }
+            let epoch = try XCTUnwrap(initial.version.ethereumNonceEpoch)
+            XCTAssertEqual(initial.json["ethereumNonceEpoch"] as? String, epoch)
+        }
+        try seedTransactionAuthority(configurationKey: otherKey)
+        let unrelated = try makeConnectionFixture(id: 77_456, provider: .solana, host: fixture.request.host)
+        let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+        let admission = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        let claim = try approvalClaim(await bridge.claim(handle: admission.handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        XCTAssertNotNil(sent)
+
+        let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+        try Data([0xff]).write(to: index)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        let originalAuthority = try XCTUnwrap(raw["authority"] as? [String: Any])
+        let originalEpoch = try XCTUnwrap(originalAuthority["ethereumNonceEpoch"] as? String)
+        var replayRaw = raw
+        replayRaw["replayOnly"] = true
+        let replay = try authorityFixture(replayRaw)
+        for retry in [fixture.ingress, replay.ingress] {
+            guard case .unavailable = await bridge.enqueue(ingress: retry, profileIdentifier: nil) else {
+                return XCTFail("The missing transfer must wait for nonce recovery")
+            }
+        }
+        guard case .snapshot(let readable) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Nonce quarantine must preserve permission reads")
+        }
+        XCTAssertEqual(readable.ethereumAccount, authorityTestAccount())
+        let solana = try accepted(await bridge.enqueue(ingress: unrelated.ingress, profileIdentifier: nil))
+        XCTAssertEqual(solana.admissionKind, .new)
+
+        execution.releaseLease()
+        await bridge.performMaintenance()
+        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon + 1
+        clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-1))
+        let indexReads = LockedTestValue(0)
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: { uptime.value }, configureIO: { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in
+                if url == index { indexReads.increment() }
+                return read(url, limit)
+            }
+        })
+        await bridge.performMaintenance()
+        for retry in [fixture.ingress, replay.ingress] {
+            guard case .unauthorized(let current, true) = await bridge.enqueue(ingress: retry, profileIdentifier: nil) else {
+                return XCTFail("An attempt from before nonce recovery must receive fresh authority")
+            }
+            XCTAssertNotNil(current.version.ethereumNonceEpoch)
+        }
+        guard case .snapshot(let fresh) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected refreshed transaction authority")
+        }
+        let epoch = try XCTUnwrap(fresh.version.ethereumNonceEpoch)
+        XCTAssertNotEqual(epoch, originalEpoch)
+        XCTAssertEqual(fresh.json["ethereumNonceEpoch"] as? String, epoch)
+        guard case .snapshot(let other) = await bridge.configurationSnapshot(configurationKey: otherKey, profileIdentifier: nil) else {
+            return XCTFail("Expected refreshed authority for the second origin")
+        }
+        let otherEpoch = try XCTUnwrap(other.version.ethereumNonceEpoch)
+        XCTAssertEqual(other.json["ethereumNonceEpoch"] as? String, otherEpoch)
+        XCTAssertNotEqual(epoch, otherEpoch)
+        XCTAssertEqual(fresh.ethereumAccount, readable.ethereumAccount)
+        let readsAfterRefresh = indexReads.value
+        for _ in 0..<3 {
+            guard case .snapshot(let repeated) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+                return XCTFail("The recovered authority must remain readable")
+            }
+            XCTAssertEqual(repeated.version, fresh.version)
+        }
+        XCTAssertEqual(indexReads.value, readsAfterRefresh)
+
+        var freshRaw = raw
+        freshRaw["authority"] = fresh.version.json
+        freshRaw["id"] = 77_457
+        freshRaw["enqueueAttempt"] = attempt(for: 77_457)
+        let freshRequest = try authorityFixture(freshRaw)
+        let freshAdmission = try accepted(await bridge.enqueue(ingress: freshRequest.ingress, profileIdentifier: nil))
+        XCTAssertEqual(freshAdmission.admissionKind, .new)
+        XCTAssertNotEqual(freshAdmission.handle, admission.handle)
+        XCTAssertEqual(sender.calls, 1)
+
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+        let oldLock = operationLockURL(admission.handle)
+        if FileManager.default.fileExists(atPath: oldLock.path) { try FileManager.default.removeItem(at: oldLock) }
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.removeItem(at: index.deletingPathExtension().appendingPathExtension("sha256"))
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon - 1
+        guard case .unavailable = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil) else {
+            return XCTFail("A used journal must enter quarantine even after its last request and lock are gone")
+        }
+        let blocked = try await authorizeAutomaticNonce("0x0", id: 77_558)
+        XCTAssertEqual(blocked, .retryablePersistenceFailure)
+        uptime.value += 1
+        await bridge.performMaintenance(profileIdentifier: nil)
+        guard case .unauthorized(let reset, true) = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil) else {
+            return XCTFail("Losing both journal files must fence an attempt from the initial epoch")
+        }
+        let resetEpoch = try XCTUnwrap(reset.version.ethereumNonceEpoch)
+        XCTAssertNotEqual(resetEpoch, epoch)
+        XCTAssertNotEqual(resetEpoch, originalEpoch)
+        guard case .snapshot(let reread) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected a durable new issuance epoch")
+        }
+        XCTAssertEqual(reread.version, reset.version)
     }
 
     func testReplayOnlyRejectsMissingOrMismatchedRequests() async throws {
@@ -7086,7 +7555,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertTrue(firstClaim.adoptForExecution())
         XCTAssertTrue(secondClaim.adoptForExecution())
         let firstApproval = try reviewedApproval(firstClaim)
-        let secondApproval = try reviewedApproval(secondClaim)
+        let secondApproval = try reviewedApproval(secondClaim, automaticNonce: "0x1")
         let mismatched = await bridge.authorize(claim: firstClaim, approval: secondApproval)
         XCTAssertEqual(mismatched, .ownershipLost)
         guard case .authorized(let firstPermit) = await bridge.authorize(claim: firstClaim, approval: firstApproval),
@@ -7185,7 +7654,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let foreignHandle = try accepted(await bridge.enqueue(ingress: foreign.ingress, profileIdentifier: profile)).handle
         let foreignClaim = try approvalClaim(await bridge.claim(handle: foreignHandle))
         XCTAssertTrue(foreignClaim.adoptForExecution())
-        let foreignApproval = try reviewedApproval(foreignClaim)
+        let foreignApproval = try reviewedApproval(foreignClaim, automaticNonce: "0x1")
         let ordinaryClaim = try approvalClaim(await bridge.claim(handle: handle))
         XCTAssertTrue(ordinaryClaim.adoptForExecution())
         let wrongProfile = await bridge.authorize(claim: ordinaryClaim, approval: foreignApproval)
@@ -7324,15 +7793,24 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     @MainActor
     func testGrantKeepsConsentWhenAvailabilityRecoversBeforeStoreLock() async throws {
+        try await verifyGrantAfterStoreLockContention(vaultInitiallyBusy: true)
+    }
+
+    @MainActor
+    func testGrantKeepsConsentWhenOnlyTheStoreLockIsBusy() async throws {
+        try await verifyGrantAfterStoreLockContention(vaultInitiallyBusy: false)
+    }
+
+    @MainActor
+    private func verifyGrantAfterStoreLockContention(vaultInitiallyBusy: Bool) async throws {
         let attempts = LockedTestValue(0)
         let validations = LockedTestValue(0)
-        let retried = expectation(description: "Available grant retries after store lock timeout")
+        let retried = expectation(description: "Available grant retries while the store lock is held")
         let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL,
             dependencies: storeDependenciesForTesting(clock: { [clock = clock!] in clock.date },
-                crossProcessLockTimeoutNanoseconds: 20_000_000, crossProcessLockPollNanoseconds: 1_000_000,
                 accountAvailability: { _ throws(WalletAccountAvailability.AcquisitionError) in
                     let attempt = attempts.increment()
-                    if attempt == 1 { throw .busy }
+                    if vaultInitiallyBusy && attempt == 1 { throw .busy }
                     if attempt == 3 { retried.fulfill() }
                     return WalletAccountAvailabilityLease(validate: { validations.increment(); return true })
                 }))
@@ -7659,7 +8137,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let secondFixture = try makeTransactionFixture(id: 76_051)
         let secondHandle = try accepted(await bridge.enqueue(ingress: secondFixture.ingress, profileIdentifier: nil)).handle
         let first = try await reviewedExecution(approvalClaim(await bridge.claim(handle: firstHandle)))
-        let second = try await reviewedExecution(approvalClaim(await bridge.claim(handle: secondHandle)))
+        let second = try await reviewedExecution(approvalClaim(await bridge.claim(handle: secondHandle)), automaticNonce: "0x1")
         let mismatch = await completeReviewedExecution(first, result: second.completion, in: bridge)
         XCTAssertEqual(mismatch, .ownershipLost)
         XCTAssertTrue(first.permit.isExecuting)
@@ -8227,10 +8705,104 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     return XCTFail("Expected the winning terminal state")
                 }
                 XCTAssertEqual(snapshot.phase, completes ? .responded : .queued)
-            case .retryablePersistenceFailure:
+            case .nonceConflict, .preflightExpired, .retryablePersistenceFailure:
                 XCTFail("An uncontended store must produce one lifecycle winner")
             }
         }
+    }
+
+    @MainActor
+    func testEthereumAuthorizationRequiresPreflightForPopupAndNativeReviews() async throws {
+        for native in [false, true] {
+            let fixture = try makeTransactionFixture(id: native ? 77_087 : 77_086)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            if native { _ = try await recordNativeDelivery(handle: handle) }
+            guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date, preflightDeadline: nil)
+            let claim: ExtensionBridge.ApprovalClaim
+            if native {
+                guard case .claimed(let value) = await bridge.claimNativeExecution(consent: consent) else {
+                    throw Failure.expectedValue
+                }
+                claim = value
+            } else {
+                claim = try approvalClaim(await bridge.claim(handle: handle))
+            }
+            XCTAssertTrue(claim.adoptForExecution())
+            let approval = try consent.resolve(context: approvalResolutionContextForTesting(
+                action: consent.intent.action, decision: consent.decision)).get()
+            let result = await bridge.authorize(claim: claim, approval: approval)
+            XCTAssertEqual(result, .preflightExpired)
+            let returned = await bridge.returnToReview(claim: claim, consent: consent)
+            XCTAssertEqual(returned, .persisted)
+        }
+    }
+
+    @MainActor
+    func testPreflightExpiringDuringNonceReservationRequiresFreshReview() async throws {
+        let clock = try XCTUnwrap(self.clock)
+        let fixture = try makeTransactionFixture(id: 77_080)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date,
+            manualNonce: "0x2", preflightDeadline: clock.instant + .seconds(1))
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        XCTAssertTrue(claim.adoptForExecution())
+        let approval = try consent.resolve(context: approvalResolutionContextForTesting(
+            action: consent.intent.action, decision: consent.decision)).get()
+        let sidecar = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let writer = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: .init(
+            messages: .testingEnglish, clock: { clock.date }, monotonicClock: { clock.instant },
+            fileIO: approvalStoreIO(directoryBoundary: rootURL) { io in
+                let base = io
+                io.replace = { data, url in
+                    try base.replace(data, url)
+                    if url == sidecar { clock.advanceUptime(by: 1_000_000_000) }
+                }
+            }))
+        XCTAssertEqual(writer.authorize(claim: claim, approval: approval), .preflightExpired)
+        XCTAssertEqual(writer.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: true), .persisted)
+        guard case .found(let fresh) = writer.load(handle: handle) else { throw Failure.expectedValue }
+        XCTAssertEqual(fresh.phase, .queued)
+        XCTAssertEqual(fresh.requestBinding?.replacementNonce?.nonce, "0x2")
+        XCTAssertFalse(consent.authorizationIsAvailable)
+    }
+
+    @MainActor
+    func testExpiryDuringPrivateKeyValidationStopsSigningAndPreservesNativeReview() async throws {
+        let clock = try XCTUnwrap(self.clock)
+        let fixture = try makeTransactionFixture(id: 77_081)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        _ = try await recordNativeDelivery(handle: handle)
+        guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date,
+            manualNonce: "0x7", preflightDeadline: clock.instant + .seconds(1))
+        let writer = ExtensionBridge(store: ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL,
+            dependencies: .init(messages: .testingEnglish, clock: { clock.date }, monotonicClock: { clock.instant })))
+        let processor = StorageExecutionProcessor(broadcasts: true)
+        let sender = StorageBroadcastSender()
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        defer { key.invalidate() }
+        let catalog = reviewCatalogForTesting(action: consent.intent.action)
+        let finalizer = NativeApprovalFinalizer(store: writer, executionEnvironment: .init(
+            requestProcessor: processor, broadcaster: sender, clock: { clock.date }),
+            refreshWalletCatalog: { catalog },
+            makeSigningPreparation: { scope in
+                makeWalletSigningPreparationForTesting(scope: scope, sign: { operation, _ in
+                    operation.sign(with: key, validatingSource: { clock.advanceUptime(by: 1_000_000_000); return true })
+                }, commit: .native, clock: { clock.date })
+            },
+            networkResolver: { AuthorityTestNetworks.resolver.approvalResolution(chainId: $0) },
+            customDefinitionResult: { _ in .unavailable })
+        let result = await finalizer.attempt(consent: consent)
+        XCTAssertEqual(result, .preflightExpired)
+        XCTAssertEqual(processor.calls, 1)
+        XCTAssertEqual(sender.calls, 0)
+        guard case .found(let restored) = await writer.load(handle: handle),
+              case .queued(_, .delivered) = restored.state else { throw Failure.expectedValue }
+        XCTAssertEqual(restored.nativeDeliveryReceipt, snapshot.nativeDeliveryReceipt)
+        XCTAssertEqual(restored.requestBinding?.replacementNonce?.nonce, "0x7")
+        XCTAssertFalse(consent.authorizationIsAvailable)
     }
 
     @MainActor
@@ -8370,20 +8942,23 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             clock.setDate(clock.date.addingTimeInterval(2))
             let writes = LockedTestValue(0)
             let expectedOperationURL = operationLockURL(handle)
+            let expectedProfileURL = profileURL(handle.profileIdentifier)
             let writer = makeBridge(clock: { [clock = clock!] in clock.date },
                 configureIO: { io in
                     let baseIO = io
                     io.replace = { data, url in
-                writes.withValue { $0 += 1 }
-                let competingLock = AuthorityFileLock(fileURL: expectedOperationURL)
-                let profile = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any])
-                let records = try XCTUnwrap(profile["records"] as? [[String: Any]])
-                let record = try XCTUnwrap(records.first { $0["id"] as? Int == handle.id })
-                let state = try XCTUnwrap(record["state"] as? [String: Any])
-                XCTAssertEqual(try competingLock.tryAcquireExisting(), state["completed"] != nil)
-                competingLock.release()
-                try baseIO.replace(data, url)
-            }
+                        if url == expectedProfileURL {
+                            writes.withValue { $0 += 1 }
+                            let competingLock = AuthorityFileLock(fileURL: expectedOperationURL)
+                            let profile = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any])
+                            let records = try XCTUnwrap(profile["records"] as? [[String: Any]])
+                            let record = try XCTUnwrap(records.first { $0["id"] as? Int == handle.id })
+                            let state = try XCTUnwrap(record["state"] as? [String: Any])
+                            XCTAssertEqual(try competingLock.tryAcquireExisting(), state["completed"] != nil)
+                            competingLock.release()
+                        }
+                        try baseIO.replace(data, url)
+                    }
                 })
             if boundary == "authorize" {
                 XCTAssertTrue(claim.adoptForExecution())
@@ -8433,13 +9008,15 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 ).get()
                 let processor = StorageExecutionProcessor(broadcasts: broadcasts)
                 let sender = StorageBroadcastSender()
+                let expectedProfileURL = profileURL(handle.profileIdentifier)
                 let writer = makeBridge(clock: { [clock = clock!] in clock.date },
                     configureIO: { io in
                         let baseIO = io
                         io.replace = { data, url in
-                    if persistsBeforeFailure { try baseIO.replace(data, url) }
-                    throw Failure.injectedWrite
-                }
+                            guard url == expectedProfileURL else { return try baseIO.replace(data, url) }
+                            if persistsBeforeFailure { try baseIO.replace(data, url) }
+                            throw Failure.injectedWrite
+                        }
                     })
                 let executor = DurableApprovalExecutor(
                     store: writer,
@@ -8472,9 +9049,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                         id: handle.id, configurationKey: fixture.request.configurationKey,
                         requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
                     ))
-                    XCTAssertEqual((delivered["error"] as? [String: Any])?["code"] as? Int,
-                        broadcasts ? ProviderResponseError.transactionSubmissionUnknownCode : 4001)
-                    XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
+                    if broadcasts {
+                        let expected = notSubmittedResponse(for: fixture.request).json(messages: .testingEnglish)
+                        XCTAssertEqual(delivered as NSDictionary, expected as NSDictionary)
+                    } else {
+                        XCTAssertEqual((delivered["error"] as? [String: Any])?["code"] as? Int, 4001)
+                        XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
+                    }
                 }
             }
         }
@@ -8546,7 +9127,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     }
                 )
                 let expectedResponse = checkpointsBroadcast
-                    ? permit.recoveryResponse
+                    ? notSubmittedResponse(for: fixture.request)
                     : permit.response
                 let result: ExtensionBridge.StoreMutationResult
                 if checkpointsBroadcast {
@@ -8633,13 +9214,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                         claim = try approvalClaim(await bridge.claim(handle: handle))
                     }
                     let execution = try await reviewedExecution(claim, accounts: [account])
-                    let expectedResponse = publication == .checkpoint ? execution.recoveryResponse : execution.response
                     let writes = LockedTestValue(0)
+                    let profileURL = defaultProfileURL
                     let writer = makeBridge(
                         clock: { [clock = clock!] in clock.date },
                         configureIO: { io in
                             let baseIO = io
                             io.replace = { data, url in
+                                guard url == profileURL else { return try baseIO.replace(data, url) }
                                 writes.withValue { $0 += 1 }
                                 withUnsafeCurrentTask { $0?.cancel() }
                                 if outcome != .failedBeforeWrite { try baseIO.replace(data, url) }
@@ -8668,8 +9250,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     }
                     if publication == .checkpoint, outcome == .success {
                         let dispatch = try XCTUnwrap(execution.dispatch)
-                        XCTAssertTrue(dispatch.consume(), label)
-                        XCTAssertFalse(dispatch.consume(), label)
+                        XCTAssertNotNil(dispatch.consume(), label)
+                        XCTAssertNil(dispatch.consume(), label)
                     } else {
                         XCTAssertNil(execution.dispatch, label)
                     }
@@ -8685,6 +9267,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                                 id: handle.id, configurationKey: fixture.request.configurationKey,
                                 requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
                             ))
+                        let expectedResponse: ResponseToExtension
+                        switch (publication, outcome) {
+                        case (.checkpoint, .failedAfterWrite): expectedResponse = notSubmittedResponse(for: fixture.request)
+                        case (.checkpoint, _): expectedResponse = execution.recoveryResponse
+                        default: expectedResponse = execution.response
+                        }
                         XCTAssertEqual(response as NSDictionary, expectedResponse.json(messages: .testingEnglish) as NSDictionary, label)
                     }
                     if publication == .accountGrant {
@@ -8883,22 +9471,37 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let failSynchronization = LockedTestValue(true)
             let synchronizationAttempts = LockedTestValue(0)
             let publications = LockedTestValue(0)
+            let nonceWrites = LockedTestValue(0)
+            let nonceSynchronizations = LockedTestValue(0)
             let expectedProfileURL = profileURL(profileIdentifier)
+            let reservationsURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+            let digestURL = reservationsURL.deletingPathExtension().appendingPathExtension("sha256")
+            let witnessURL = reservationsURL.deletingPathExtension().appendingPathExtension("used")
             let writer = makeBridge(
                 clock: { [clock = clock!] in clock.date },
                 configureIO: { io in
                     let baseIO = io
                     io.replace = { data, url in
-                    publications.withValue { $0 += 1 }
-                    try data.write(to: url, options: .atomic)
-                    throw Failure.injectedWrite
-                }
+                        if url == digestURL || url == witnessURL { return try baseIO.replace(data, url) }
+                        if url == reservationsURL {
+                            nonceWrites.withValue { $0 += 1 }
+                            return try baseIO.replace(data, url)
+                        }
+                        XCTAssertEqual(url, expectedProfileURL)
+                        publications.withValue { $0 += 1 }
+                        try data.write(to: url, options: .atomic)
+                        throw Failure.injectedWrite
+                    }
                     io.synchronizePublishedFile = { url in
-                    synchronizationAttempts.withValue { $0 += 1 }
-                    XCTAssertEqual(url, expectedProfileURL)
-                    if failSynchronization.value { throw Failure.injectedWrite }
-                    try baseIO.synchronizePublishedFile(url)
-                }
+                        if url == reservationsURL {
+                            nonceSynchronizations.withValue { $0 += 1 }
+                            return try baseIO.synchronizePublishedFile(url)
+                        }
+                        XCTAssertEqual(url, expectedProfileURL)
+                        synchronizationAttempts.withValue { $0 += 1 }
+                        if failSynchronization.value { throw Failure.injectedWrite }
+                        try baseIO.synchronizePublishedFile(url)
+                    }
                 }
             )
             func commit() async -> ExtensionBridge.StoreMutationResult {
@@ -8913,6 +9516,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let repeated = await commit()
             XCTAssertEqual(repeated, .retryablePersistenceFailure)
             XCTAssertEqual(synchronizationAttempts.value, 1)
+            XCTAssertEqual(nonceWrites.value, 0)
             let competingLock = AuthorityFileLock(fileURL: operationLockURL(handle))
             XCTAssertEqual(try competingLock.tryAcquireExisting(), !checkpointsBroadcast)
             competingLock.release()
@@ -8922,7 +9526,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(retried, .persisted)
             XCTAssertEqual(synchronizationAttempts.value, 2)
             XCTAssertEqual(publications.value, 1)
-            if !checkpointsBroadcast {
+            XCTAssertEqual(nonceWrites.value, checkpointsBroadcast ? 1 : 0)
+            if checkpointsBroadcast {
+                clock.setDate(clock.date.addingTimeInterval(1))
+                let confirmed = await commit()
+                XCTAssertEqual(confirmed, .persisted)
+                XCTAssertEqual(synchronizationAttempts.value, 3)
+                XCTAssertEqual(nonceSynchronizations.value, 1)
+                XCTAssertEqual(publications.value, 1)
+                XCTAssertEqual(nonceWrites.value, 1)
+            } else {
                 XCTAssertTrue(try competingLock.tryAcquireExisting())
                 competingLock.release()
             }
@@ -9057,6 +9670,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 accounts: [try XCTUnwrap(snapshot.request?.authorizedAccount).specificAccount]
             )
         ).get()
+        let expectedProfileURL = profileURL(handle.profileIdentifier)
         let synchronizationAttempts = LockedTestValue(0)
         let synchronize: @Sendable (URL) throws -> Void = { _ in
             synchronizationAttempts.withValue { $0 += 1 }
@@ -9064,11 +9678,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         let writer = makeBridge(clock: { [clock = clock!] in clock.date },
             configureIO: { io in
+                let baseIO = io
                 io.replace = { data, url in
-            try data.write(to: url, options: .atomic)
-            try synchronize(url)
-        }
-                io.synchronizePublishedFile = synchronize
+                    guard url == expectedProfileURL else { return try baseIO.replace(data, url) }
+                    try data.write(to: url, options: .atomic)
+                    try synchronize(url)
+                }
+                io.synchronizePublishedFile = { url in
+                    if url == expectedProfileURL { try synchronize(url) }
+                    else { try baseIO.synchronizePublishedFile(url) }
+                }
             })
         let processor = StorageExecutionProcessor(broadcasts: true)
         let sender = StorageBroadcastSender()
@@ -9096,8 +9715,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             id: handle.id, configurationKey: fixture.request.configurationKey,
             requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
         ))
-        XCTAssertEqual((recovered["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
-        XCTAssertEqual(recovered["approvalCommitted"] as? Bool, true)
+        let expected = notSubmittedResponse(for: fixture.request).json(messages: .testingEnglish)
+        XCTAssertEqual(recovered as NSDictionary, expected as NSDictionary)
     }
 
     func testRepeatedNativeReceiptRequiresPublishedFileSynchronization()
@@ -9372,12 +9991,22 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             await bridge.claim(handle: handle)
         )
         var permit: ReviewedExecution? = try await reviewedExecution(try XCTUnwrap(claim))
-        _ = try XCTUnwrap(permit).recoveryResponse
+        let recovery = try XCTUnwrap(permit).recoveryResponse.json(messages: .testingEnglish)
         let preparation = await prepareReviewedBroadcast(try XCTUnwrap(permit), in: bridge)
         XCTAssertEqual(preparation, .persisted)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let (_, poller) = unavailableLedgerPoller()
+        let key = fixture.request.configurationKey
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document))
+        else { return XCTFail("The checkpoint owner can still send the transaction") }
         permit?.releaseLease()
         permit = nil
         claim = nil
+        for mode in [ResponseMaintenance.none, .interactive] {
+            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key,
+                maintenance: mode, access: .document(document)) else { return XCTFail("Expected the abandoned checkpoint's unknown status") }
+            XCTAssertEqual(receipt.json as NSDictionary, recovery as NSDictionary)
+        }
 
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
         let delivered = try responseJSON(await observer.prepareResponseDelivery(
@@ -9397,6 +10026,3343 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         ))
         XCTAssertEqual(retry.handle, handle)
         XCTAssertFalse(retry.approvalRequired)
+
+        var altered = delivered
+        var error = try XCTUnwrap(altered["error"] as? [String: Any])
+        var details = try XCTUnwrap(error["data"] as? [String: Any])
+        details["rpcError"] = ["code": -32_000, "message": "unverified"]
+        error["data"] = details
+        altered["error"] = error
+        var profile = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL))
+        let position = try XCTUnwrap(profile.records.firstIndex { $0.handle == handle })
+        profile.records[position].complete(response: try JSONSerialization.data(withJSONObject: altered, options: [.sortedKeys]), at: clock.date)
+        try ExtensionRequestProfileCodec.encode(profile).write(to: defaultProfileURL, options: .atomic)
+        guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
+            maintenance: .none, access: .document(document)) else { return XCTFail("Expected the journal's unknown outcome after owner exit") }
+        XCTAssertEqual(receipt.json as NSDictionary, delivered as NSDictionary)
+    }
+
+    @MainActor
+    func testAcceptedBroadcastRetriesLockAndProfileReadFailuresAfterExecutionDeadline() async throws {
+        let fixture = try makeTransactionFixture(id: 77_050)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim)
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        guard case .ethereum(_, let expectedHash, _) = broadcast.transaction else {
+            return XCTFail("Expected Ethereum broadcast")
+        }
+        let sender = StorageBroadcastSender()
+        sender.ethereumOutcome = .accepted(expectedHash)
+        let dispatched = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let result = try XCTUnwrap(dispatched)
+        clock.setDate(claim.executionDeadline.addingTimeInterval(1))
+
+        let attempts = LockedTestValue(0)
+        var operations = AuthorityFileLock.Operations.live
+        operations.flock = { descriptor, operation in
+            if operation & LOCK_EX != 0 {
+                switch attempts.increment() {
+                case 1: throw POSIXError(.EAGAIN)
+                case 2: throw POSIXError(.EIO)
+                default: break
+                }
+            }
+            try AuthorityFileLock.Operations.live.flock(descriptor, operation)
+        }
+        let lock = AuthorityFileLock(fileURL: rootURL.appendingPathComponent("bridge-v9.lock"), operations: operations)
+        let profile = defaultProfileURL
+        let profileReads = LockedTestValue(0)
+        var io = ExtensionRequestStoreFiles.IO.live(directoryBoundary: rootURL)
+        let read = io.readSnapshot
+        io.readSnapshot = { url, limit in
+            if url == profile, profileReads.increment() == 1 { return .unavailable }
+            return read(url, limit)
+        }
+        let writer = ExtensionBridge(store: ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL,
+            dependencies: storeDependenciesForTesting(clock: { [clock = clock!] in clock.date },
+                crossProcessLock: lock, crossProcessLockTimeoutNanoseconds: 0, fileIO: io)))
+        let completed = await writer.complete(permit: execution.permit, result: result)
+        XCTAssertEqual(completed, .persisted)
+        XCTAssertEqual(attempts.value, 4)
+        XCTAssertGreaterThanOrEqual(profileReads.value, 2)
+        XCTAssertEqual(sender.calls, 1)
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertEqual(delivery.response["result"] as? String, expectedHash)
+    }
+
+    @MainActor
+    func testTerminalNonceWriteFailuresPreserveAcceptedAndRejectedBroadcastResults() async throws {
+        let reservationURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let profileURL = defaultProfileURL
+        for (index, scenario) in [(true, false), (true, true), (false, false), (false, true)].enumerated() {
+            let (acceptedByRPC, visibleAfterFailure) = scenario
+            let id = 77_060 + index * 2
+            let nonce = String.hex(index, withPrefix: true)
+            let fixture = try makeTransactionFixture(id: id)
+            let beforeAdmission = try Data(contentsOf: profileURL)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let pending = try Data(contentsOf: profileURL)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatch = try XCTUnwrap(execution.dispatch)
+            let sender = StorageBroadcastSender()
+            if !acceptedByRPC { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))) }
+            let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+            clock.setDate(claim.executionDeadline.addingTimeInterval(1))
+
+            let nonceWrites = LockedTestValue(0)
+            let nonceSyncs = LockedTestValue(0)
+            let profileWrites = LockedTestValue(0)
+            let writer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+                let base = io
+                io.replace = { data, url in
+                    if url == reservationURL, nonceWrites.increment() == 1 {
+                        if visibleAfterFailure { try base.replace(data, url) }
+                        throw Failure.injectedWrite
+                    }
+                    if url == profileURL { profileWrites.increment() }
+                    try base.replace(data, url)
+                }
+                io.synchronizePublishedFile = { url in
+                    if url == reservationURL { nonceSyncs.increment() }
+                    try base.synchronizePublishedFile(url)
+                }
+            })
+            let completed = await writer.complete(permit: execution.permit, result: result)
+            XCTAssertEqual(completed, .persisted)
+            XCTAssertEqual(nonceWrites.value, visibleAfterFailure ? 1 : 2)
+            XCTAssertEqual(nonceSyncs.value, visibleAfterFailure ? 1 : 0)
+            XCTAssertEqual(profileWrites.value, 1)
+            let delivered = try await deliveredAuthority(handle)
+            XCTAssertEqual(delivered.response as NSDictionary, expected as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+            XCTAssertNil(dispatch.consume())
+
+            if !acceptedByRPC {
+                try beforeAdmission.write(to: profileURL, options: .atomic)
+                guard case .submissionRejected = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil) else {
+                    return XCTFail("The rejected attempt must not receive a new handle after rollback")
+                }
+                try pending.write(to: profileURL, options: .atomic)
+                guard case .responded = await bridge.claim(handle: handle) else {
+                    return XCTFail("The rejected transfer must not return to review")
+                }
+                let recovered = try await deliveredAuthority(handle)
+                XCTAssertEqual(recovered.response as NSDictionary, expected as NSDictionary)
+            }
+
+            let reuse = try await authorizeAutomaticNonce(nonce, id: id + 1)
+            if acceptedByRPC { XCTAssertEqual(reuse, .nonceConflict) }
+            else if case .authorized(let permit) = reuse { permit.releaseLease() }
+            else { XCTFail("A definitive rejection should release the nonce") }
+        }
+    }
+
+    @MainActor
+    func testLateBroadcastOutcomeSurvivesJournalWriteFailureAfterPublishedTimeout() async throws {
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let failNextWrite = LockedTestValue(false)
+        let uptime = LockedTestValue<TimeInterval>(100)
+        configurationUptime = { uptime.value }
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: configurationUptime, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                if url == journal, failNextWrite.value {
+                    failNextWrite.value = false
+                    throw Failure.injectedWrite
+                }
+                try replace(data, url)
+            }
+        })
+        for (index, rejected) in [false, true].enumerated() {
+            let fixture = try makeTransactionFixture(id: 77_068 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatch = try XCTUnwrap(execution.dispatch)
+            let sender = StorageBroadcastSender()
+            if rejected { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))) }
+            let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            let late = try XCTUnwrap(sent)
+            let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(execution.recovery))
+            XCTAssertEqual(completed, .persisted)
+
+            func storedRecord() throws -> ExtensionRequestProfile.Record {
+                let profile = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL))
+                return try XCTUnwrap(profile.records.first { $0.handle == handle })
+            }
+            func journalEntry() throws -> [String: Any] {
+                try XCTUnwrap(nonceReservations(in: Data(contentsOf: journal)).first { $0["requestID"] as? Int == handle.id })
+            }
+            let original = try storedRecord()
+            let timeout = try XCTUnwrap(original.state.responseData)
+            let timeoutDigest = Data(SHA256.hash(data: timeout))
+            XCTAssertNil(original.pendingEthereumSettlement)
+            uptime.value += 30
+            let receivedAt = uptime.value
+            failNextWrite.value = true
+            await dispatch.settleLateResult(late)
+            let saved = try storedRecord()
+            XCTAssertEqual(saved.pendingEthereumSettlement?.protectedAtUptime, receivedAt)
+            XCTAssertEqual(saved.pendingEthereumSettlement?.settlement.unknownResponseDigest, timeoutDigest)
+            XCTAssertEqual(saved.state.responseData, timeout)
+            XCTAssertEqual(try journalEntry()["phase"] as? String, "retained")
+
+            uptime.value += 10
+            await bridge.performMaintenance(profileIdentifier: nil)
+            let entry = try journalEntry()
+            XCTAssertEqual(entry["phase"] as? String, rejected ? "rejected" : "accepted")
+            XCTAssertEqual(entry["protectedAtUptime"] as? TimeInterval, receivedAt)
+            XCTAssertEqual(entry["unknownResponseDigest"] as? Data, timeoutDigest)
+            let reconciled = try storedRecord()
+            XCTAssertNil(reconciled.pendingEthereumSettlement)
+            XCTAssertEqual(reconciled.state.responseData, timeout)
+            XCTAssertEqual(sender.calls, 1)
+        }
+    }
+
+    private func pollerForMissingTransfer(_ bridge: ExtensionBridge) -> ResponseDeliveryPoller {
+        ResponseDeliveryPoller(
+            authorize: { await bridge.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
+            responseStatus: { await bridge.responseStatus(handle: $0, configurationKey: $1, access: $2) },
+            maintain: { _, _, _, _ in XCTFail("A missing profile record must not open an approval"); return .unavailable },
+            prepareDelivery: { _, _, _ in XCTFail("The profile has no response to deliver"); return .unavailable },
+            recoverMissing: { await bridge.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
+    }
+
+    @MainActor
+    func testJournalOnlyPollRetiresSettledOutcomeWhenBothRecoveryClocksExpire() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let outcomes: [BroadcastResult?] = [nil, .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))),
+            .submissionUnknown(.ethereum(.transport))]
+        for (index, outcome) in outcomes.enumerated() {
+            let fixture = try makeTransactionFixture(id: 78_890 + index)
+            guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+            let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let sender = StorageBroadcastSender()
+            sender.ethereumOutcome = outcome
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            let completed = await completeReviewedExecution(execution, result: result)
+            XCTAssertEqual(completed, .persisted)
+            try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+
+            let deadline = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+            let expiryUptime = uptime.value + ExtensionBridge.responseExpiry
+            func poll() async -> ExtensionBridge.ResponseReadResult {
+                await pollerForMissingTransfer(bridge).poll(handle: handle, configurationKey: fixture.request.configurationKey,
+                    maintenance: .interactive, access: .document(document))
+            }
+            clock.setDate(deadline)
+            uptime.value = expiryUptime - 1
+            guard case .response = await poll() else { return XCTFail("Wall time alone must not expire the receipt") }
+            clock.setDate(deadline.addingTimeInterval(-1))
+            uptime.value = expiryUptime
+            guard case .response = await poll() else { return XCTFail("Uptime alone must not expire the receipt") }
+            clock.setDate(deadline)
+            guard case .missing = await poll() else { return XCTFail("A missing-record poll must enforce receipt expiry") }
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            clock.setDate(deadline.addingTimeInterval(-1))
+            guard case .missing = await poll() else { return XCTFail("A clock rewind must not recover a retired receipt") }
+            XCTAssertEqual(sender.calls, 1)
+        }
+    }
+
+    @MainActor
+    func testBroadcastOutcomeSurvivesCompletionAfterRollbackBeforeAdmission() async throws {
+        for (index, scenario) in [(false, false), (true, false), (true, true)].enumerated() {
+            let (rejected, missingDirectory) = scenario
+            let profileID = UUID()
+            let fixture = try makeTransactionFixture(id: 77_602 + index, profileIdentifier: profileID)
+            let url = profileURL(profileID)
+            let beforeAdmission = try Data(contentsOf: url)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profileID)).handle
+            let admitted = try Data(contentsOf: url)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let checkpoint = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(checkpoint, .persisted)
+            let sender = StorageBroadcastSender()
+            if rejected { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))) }
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatch = try XCTUnwrap(execution.dispatch)
+            let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+
+            try beforeAdmission.write(to: url, options: .atomic)
+            let directory = url.deletingLastPathComponent()
+            let backup = rootURL.appendingPathComponent("profile-backup")
+            if missingDirectory { try FileManager.default.moveItem(at: directory, to: backup) }
+            guard case .finished(.ownershipLost) = removalStore().attemptCompletion(permit: execution.permit, result: result) else {
+                return XCTFail("A rolled-back admission has no request to complete")
+            }
+            if missingDirectory {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+                try FileManager.default.moveItem(at: backup, to: directory)
+            }
+            XCTAssertEqual(try Data(contentsOf: url), beforeAdmission)
+            guard case .missing = await bridge.load(handle: handle) else { return XCTFail("Unexpected admission") }
+            let poller = pollerForMissingTransfer(makeBridge(clock: { [clock = clock!] in clock.date }))
+            let key = fixture.request.configurationKey
+            guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+            let original = NativeRequestContext.ResponseAccess.document(document)
+            for mode in [ResponseMaintenance.none, .interactive] {
+                guard case .response(let delivery) = await poller.poll(handle: handle, configurationKey: key,
+                    maintenance: mode, access: original) else {
+                    return XCTFail("The acknowledged transfer must deliver its saved outcome after restart")
+                }
+                XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
+            }
+            let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
+                documentID: document.documentID, documentSession: attempt(for: 77_699))
+            let wrongToken = RequestHandle(id: handle.id, token: .init(value: UUID()), profileIdentifier: profileID)
+            let wrongProfile = RequestHandle(id: handle.id, token: handle.token, profileIdentifier: UUID())
+            for (candidate, origin, access) in [(wrongToken, key, original), (wrongProfile, key, original),
+                                                (handle, "https://other.example", original), (handle, key, .document(foreign))] {
+                guard case .missing = await poller.poll(handle: candidate, configurationKey: origin, maintenance: .interactive, access: access)
+                else { return XCTFail("Journal recovery must require the original handle, origin, and document") }
+            }
+            XCTAssertEqual(try Data(contentsOf: url), beforeAdmission)
+            switch (rejected, await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profileID)) {
+            case (true, .submissionRejected), (false, .submissionUnknown): break
+            default: return XCTFail("The broadcast must not recreate the missing admission")
+            }
+
+            let corrupt = Data([0xff])
+            try corrupt.write(to: url, options: .atomic)
+            for mode in [ResponseMaintenance.none, .interactive] {
+                guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key,
+                    maintenance: mode, access: original) else { return XCTFail("Expected the verified journal receipt") }
+                XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+            }
+            for (origin, access) in [(key, NativeRequestContext.ResponseAccess.document(foreign)),
+                                     ("https://other.example", original), (key, .worker)] {
+                guard case .unavailable = await poller.poll(handle: handle, configurationKey: origin, maintenance: .interactive, access: access)
+                else { return XCTFail("Only the originating document can recover the receipt") }
+            }
+            XCTAssertEqual(try Data(contentsOf: url), corrupt)
+            try FileManager.default.removeItem(at: url)
+            if !rejected {
+                let lock = rootURL.appendingPathComponent("bridge-v9.lock")
+                try FileManager.default.removeItem(at: directory)
+                try FileManager.default.removeItem(at: lock)
+                for mode in [ResponseMaintenance.none, .interactive] {
+                    guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: original)
+                    else { return XCTFail("A surviving journal must keep the document polling until the store lock returns") }
+                }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+                await bridge.performMaintenance(profileIdentifier: profileID)
+            }
+            guard case .response(let recovered) = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: original),
+                  case .snapshot(let fresh) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: profileID) else {
+                return XCTFail("Journal delivery must survive loss of the entire profile file")
+            }
+            XCTAssertNotEqual(fresh.version.context, fixture.ingress.authority.context)
+            XCTAssertEqual(recovered["state"] as? NSDictionary, fresh.json as NSDictionary)
+            XCTAssertEqual(recovered["response"] as? NSDictionary, expected as NSDictionary)
+
+            try admitted.write(to: url, options: .atomic)
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            let delivery = try await deliveredAuthority(handle)
+            XCTAssertEqual(delivery.response as NSDictionary, expected as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+            XCTAssertNil(dispatch.consume())
+        }
+    }
+
+    @MainActor
+    func testCheckpointedEthereumCompletionRetriesWhileTheStoreRootIsMissing() async throws {
+        let container = try XCTUnwrap(rootURL)
+        rootURL = container.appendingPathComponent("bridge", isDirectory: true)
+        defer { rootURL = container }
+        let writer = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: container, dependencies: storeDependenciesForTesting(
+            clock: { [clock = clock!] in clock.date }, fileIO: approvalStoreIO(directoryBoundary: container)))
+        bridge = ExtensionBridge(store: writer)
+        let fixture = try makeTransactionFixture(id: 77_675)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let dispatch = try XCTUnwrap(execution.dispatch)
+        guard case .ethereum(_, let hash, _) = broadcast.transaction else { throw Failure.expectedValue }
+        let backup = container.appendingPathComponent("saved-bridge")
+        try FileManager.default.moveItem(at: rootURL, to: backup)
+        let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+        let result = try XCTUnwrap(sent)
+        guard case .retry = writer.attemptCompletion(permit: execution.permit, result: result) else {
+            return XCTFail("Keep the definitive RPC result while its checkpoint is inaccessible")
+        }
+        let poller = pollerForMissingTransfer(bridge)
+        guard case .unavailable = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
+            maintenance: .none, access: .document(document)) else { return XCTFail("The live broadcaster still owns this transfer") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.path))
+        guard case .available(let requests) = await bridge.listRecoveryRequests(profileIdentifier: nil), requests.isEmpty else {
+            return XCTFail("Recovery should find an empty replacement store")
+        }
+        for mode in [ResponseMaintenance.none, .interactive] {
+            guard case .unavailable = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
+                maintenance: mode, access: .document(document)) else { return XCTFail("Keep polling while the original broadcast is live") }
+        }
+        try FileManager.default.removeItem(at: rootURL)
+        try FileManager.default.moveItem(at: backup, to: rootURL)
+        let completed = await completeReviewedExecution(execution, result: result)
+        XCTAssertEqual(completed, .persisted)
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertEqual(delivery.response["result"] as? String, hash)
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let entry = try XCTUnwrap(try nonceReservations(in: Data(contentsOf: journal)).first { $0["requestID"] as? Int == handle.id })
+        XCTAssertEqual(entry["phase"] as? String, "accepted")
+        XCTAssertEqual(entry["transactionHash"] as? Data, try XCTUnwrap(WalletEncoding.hexData(hash)))
+        XCTAssertEqual(sender.calls, 1)
+        XCTAssertNil(dispatch.consume())
+    }
+
+    private func unavailableLedgerPoller() -> (ExtensionRequestFileStore, ResponseDeliveryPoller) {
+        let writer = removalStore(systemUptime: configurationUptime) { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in
+                url.lastPathComponent == "wallet-authority-revocations.state" ? .unavailable : read(url, limit)
+            }
+        }
+        let poller = ResponseDeliveryPoller(
+            authorize: { writer.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
+            responseStatus: { writer.responseStatus(handle: $0, configurationKey: $1, access: $2) },
+            maintain: { _, _, _, _ in .unavailable },
+            prepareDelivery: { writer.prepareResponseDelivery(handle: $0, configurationKey: $1, access: $2) },
+            recoverMissing: { writer.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
+        return (writer, poller)
+    }
+
+    private func maintenancePoller(_ store: ExtensionRequestFileStore? = nil) -> ResponseDeliveryPoller {
+        let store = store ?? removalStore(systemUptime: configurationUptime)
+        return ResponseDeliveryPoller(
+            authorize: { store.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
+            responseStatus: { store.responseStatus(handle: $0, configurationKey: $1, access: $2) },
+            maintain: { handle, key, _, access in
+                store.performMaintenance(profileIdentifier: handle.profileIdentifier)
+                return store.responseStatus(handle: handle, configurationKey: key, access: access)
+            },
+            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, access: $2) },
+            recoverMissing: { store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
+    }
+
+    @MainActor
+    private func assertUnknownReceiptAfterProfileRestore(
+        execution: ReviewedExecution, document: NativeRequestContext.DocumentIdentity, checkpoint: Data, pending: Data,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let (_, poller) = unavailableLedgerPoller()
+        let unknown = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(to: execution.request)
+        for (profile, expected) in [(checkpoint, execution.recoveryResponse), (pending, unknown)] {
+            try profile.write(to: profileURL(execution.handle.profileIdentifier), options: .atomic)
+            let error = try XCTUnwrap(expected.json(messages: .testingEnglish)["error"] as? NSDictionary, file: file, line: line)
+            for mode in [ResponseMaintenance.none, .interactive] {
+                guard case .journalReceipt(let receipt) = await poller.poll(handle: execution.handle,
+                    configurationKey: execution.request.configurationKey, maintenance: mode, access: .document(document))
+                else { return XCTFail("The original document should receive the recovered unknown status", file: file, line: line) }
+                XCTAssertEqual(receipt.json["error"] as? NSDictionary, error, file: file, line: line)
+            }
+        }
+    }
+
+    @MainActor
+    func testExitedBroadcasterDeliversHashWhenJournalCannotRecordRetention() async throws {
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let marker = journal.deletingPathExtension().appendingPathExtension("sha256")
+        let failWrites = LockedTestValue(false)
+        let failSync = LockedTestValue(false)
+        let failures = LockedTestValue(0)
+        let store = removalStore { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                if failWrites.value, url == journal || (url == marker && data.count == SHA256.Digest.byteCount) {
+                    _ = failures.increment()
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
+                try replace(data, url)
+            }
+            let synchronize = io.synchronizePublishedFile
+            io.synchronizePublishedFile = { url in
+                if url == journal, failSync.value { throw Failure.injectedWrite }
+                try synchronize(url)
+            }
+        }
+        bridge = ExtensionBridge(store: store)
+        let fixture = try makeTransactionFixture(id: 77_719)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        XCTAssertNotNil(sent)
+        let expected = execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary
+        let poller = maintenancePoller(store)
+        let key = fixture.request.configurationKey
+        let access = NativeRequestContext.ResponseAccess.document(document)
+        failWrites.value = true
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        else { return XCTFail("A live broadcaster can still settle the request") }
+        execution.releaseLease()
+        let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
+            documentID: document.documentID, documentSession: attempt(for: 77_718))
+        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign))
+        else { return XCTFail("Only the originating document can recover the hash") }
+        for mode in [ResponseMaintenance.none, .interactive] {
+            switch await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: access) {
+            case .journalReceipt(let receipt): XCTAssertEqual(receipt.json as NSDictionary, expected)
+            case .response(let delivery): XCTAssertEqual(delivery["response"] as? NSDictionary, expected)
+            default: return XCTFail("A failed retention write must still deliver the verified hash")
+            }
+        }
+        XCTAssertGreaterThan(failures.value, 0)
+        failSync.value = true
+        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        else { return XCTFail("Recovery needs a synchronized checkpoint") }
+        failSync.value = false
+        if case .claimed = await bridge.claim(handle: handle) { return XCTFail("The broadcast must not reopen for approval") }
+        switch try await authorizeAutomaticNonce("0x0", id: 77_720) {
+        case .nonceConflict, .retryablePersistenceFailure: break
+        default: return XCTFail("The nonce must stay reserved")
+        }
+        func phase() throws -> String? {
+            try nonceReservations(in: Data(contentsOf: journal)).first { $0["requestID"] as? Int == handle.id }?["phase"] as? String
+        }
+        XCTAssertEqual(try phase(), "broadcasting")
+        failWrites.value = false
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertEqual(try phase(), "retained")
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testJournalPollRejectsUnsentCheckpointOnlyAfterOwnerExit() async throws {
+        let fixture = try makeTransactionFixture(id: 77_706)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let profileURL = defaultProfileURL
+        let writer = removalStore { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                try replace(data, url)
+                if url == profileURL { throw Failure.injectedWrite }
+            }
+        }
+        let prepared = prepareReviewedBroadcast(execution, in: writer)
+        XCTAssertEqual(prepared, .retryablePersistenceFailure)
+        XCTAssertNil(execution.dispatch)
+        _ = try firstStoredState("broadcastPrepared")
+
+        let key = fixture.request.configurationKey
+        let (_, poller) = unavailableLedgerPoller()
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document))
+        else { return XCTFail("A live owner can still finish checkpointing") }
+        execution.releaseLease()
+        let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
+            documentID: document.documentID, documentSession: attempt(for: 77_705))
+        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign))
+        else { return XCTFail("Only the originating document may recover this checkpoint") }
+        let expected = notSubmittedResponse(for: fixture.request).json(messages: .testingEnglish)
+        for mode in [ResponseMaintenance.none, .interactive] {
+            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: .document(document))
+            else { return XCTFail("Expected a durable not-submitted receipt") }
+            XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+        }
+        guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("The unsent attempt must stay closed") }
+        guard case .authorized(let next) = try await authorizeAutomaticNonce("0x0", id: 77_707) else {
+            return XCTFail("The unsent transaction's nonce should be available")
+        }
+        next.releaseLease()
+    }
+
+    @MainActor
+    func testJournalPollRecoversBroadcastAfterRollbackToPendingOrClaimed() async throws {
+        let fixture = try makeTransactionFixture(id: 77_708)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let key = fixture.request.configurationKey
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let pending = try Data(contentsOf: defaultProfileURL)
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let claimed = try Data(contentsOf: defaultProfileURL)
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        XCTAssertNotNil(sent)
+        try claimed.write(to: defaultProfileURL, options: .atomic)
+        let (_, poller) = unavailableLedgerPoller()
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document))
+        else { return XCTFail("The live owner may still publish the RPC result") }
+        execution.releaseLease()
+        let healthy = maintenancePoller()
+        for profile in [claimed, pending] {
+            try profile.write(to: defaultProfileURL, options: .atomic)
+            for mode in [ResponseMaintenance.none, .interactive] {
+                guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: .document(document))
+                else { return XCTFail("The originating document should recover the journal's broadcast hash") }
+                XCTAssertEqual(receipt.json as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+            }
+            guard case .journalReceipt(let receipt) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document)),
+                  case .response(let delivery) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: .document(document))
+            else { return XCTFail("Maintenance should persist the receipt that the document already observed") }
+            XCTAssertEqual(delivery["response"] as? NSDictionary, receipt.json as NSDictionary)
+        }
+        guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("A rolled-back broadcast must stay closed") }
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testJournalPollEndsWhenMatchedCheckpointReceiptExpires() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_709)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let pending = try Data(contentsOf: defaultProfileURL)
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let checkpoint = try Data(contentsOf: defaultProfileURL)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(completed, .persisted)
+        let settled = try Data(contentsOf: defaultProfileURL)
+        try checkpoint.write(to: defaultProfileURL, options: .atomic)
+
+        let (_, poller) = unavailableLedgerPoller()
+        func poll(_ mode: ResponseMaintenance) async -> ExtensionBridge.ResponseReadResult {
+            await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: mode, access: .document(document))
+        }
+        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        clock.setDate(expiry)
+        uptime.value += ExtensionBridge.responseExpiry - 1
+        guard case .journalReceipt = await poll(.none) else { return XCTFail("The receipt is still within its uptime window") }
+        uptime.value += 1
+        for mode in [ResponseMaintenance.none, .interactive] {
+            guard case .missing = await poll(mode) else { return XCTFail("A verified expired receipt should end polling") }
+        }
+
+        try settled.write(to: defaultProfileURL, options: .atomic)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        let journalURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        XCTAssertTrue(try nonceReservations(in: Data(contentsOf: journalURL)).isEmpty)
+        let healthyPoller = maintenancePoller()
+        func interactivePoll() async -> ExtensionBridge.ResponseReadResult {
+            await healthyPoller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .interactive, access: .document(document))
+        }
+        for restored in [pending, checkpoint] {
+            try restored.write(to: defaultProfileURL, options: .atomic)
+            for mode in [ResponseMaintenance.none, .interactive] {
+                guard case .missing = await poll(mode) else { return XCTFail("A restored row must not reopen polling after pruning") }
+            }
+            guard case .missing = await interactivePoll() else { return XCTFail("Healthy maintenance must honor the original receipt deadline") }
+        }
+
+        clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-1))
+        let fresh = try makeTransactionFixture(id: 77_710, admissionDeadline: fixture.request.admissionDeadline)
+        XCTAssertNotEqual(fresh.ingress.authority.ethereumNonceEpoch, fixture.ingress.authority.ethereumNonceEpoch)
+        let next = try accepted(await bridge.enqueue(ingress: fresh.ingress, profileIdentifier: nil)).handle
+        guard case .document(let nextDocument) = fresh.ingress.responseOwner,
+              case .pending = await poller.poll(handle: next, configurationKey: fresh.request.configurationKey,
+                  maintenance: .none, access: .document(nextDocument)) else { return XCTFail("A newer issuance with the same deadline must remain pending") }
+        clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-120))
+        try await assertUnknownReceiptAfterProfileRestore(execution: execution, document: document, checkpoint: checkpoint, pending: pending)
+        try checkpoint.write(to: defaultProfileURL, options: .atomic)
+        guard case .response(let recovered) = await interactivePoll() else { return XCTFail("The restored checkpoint should be recoverable before expiry") }
+        XCTAssertEqual(recovered["response"] as? NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+        clock.setDate(expiry.addingTimeInterval(-1))
+        guard case .response = await interactivePoll(), case .journalReceipt = await poll(.none)
+        else { return XCTFail("The restored receipt must remain available until its original cutoff") }
+        clock.setDate(expiry)
+        guard case .missing = await poll(.none) else { return XCTFail("The cutoff must hold even when maintenance is unavailable") }
+        guard case .missing = await interactivePoll() else { return XCTFail("Recovery just before expiry must not extend the receipt lifetime") }
+        try checkpoint.write(to: defaultProfileURL, options: .atomic)
+        guard case .missing = await poll(.none) else { return XCTFail("The retired issuance must still cover the old checkpoint") }
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testMaintenancePreservesBothRetentionClocksForSurvivingJournalReceipts() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let outcomes: [BroadcastResult?] = [nil, .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))),
+            .submissionUnknown(.ethereum(.transport))]
+        for (index, outcome) in outcomes.enumerated() {
+            let fixture = try makeTransactionFixture(id: 77_711 + index)
+            guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let checkpoint = try Data(contentsOf: defaultProfileURL)
+            let sender = StorageBroadcastSender()
+            sender.ethereumOutcome = outcome
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+            let completed = await completeReviewedExecution(execution, result: result)
+            XCTAssertEqual(completed, .persisted)
+            try checkpoint.write(to: defaultProfileURL, options: .atomic)
+
+            let poller = maintenancePoller()
+            func poll(_ mode: ResponseMaintenance) async -> ExtensionBridge.ResponseReadResult {
+                await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: mode, access: .document(document))
+            }
+            func checkReceipt() async {
+                switch await poll(.interactive) {
+                case .response(let delivery): XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
+                case .journalReceipt(let receipt): XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+                default: XCTFail("Both clocks are required to retire the receipt")
+                }
+            }
+            let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+            let reboot = index == 2
+            let expiryUptime = (reboot ? 0 : uptime.value) + ExtensionBridge.responseExpiry
+            clock.setDate(expiry)
+            uptime.value = reboot ? 2 : expiryUptime - 1
+            await checkReceipt()
+            let recovered = try Data(contentsOf: defaultProfileURL)
+            clock.setDate(expiry.addingTimeInterval(-1))
+            uptime.value = expiryUptime
+            await checkReceipt()
+
+            clock.setDate(expiry)
+            let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+            XCTAssertTrue(try nonceReservations(in: Data(contentsOf: journal)).contains { $0["requestID"] as? Int == handle.id })
+            for restored in [checkpoint, recovered] {
+                try restored.write(to: defaultProfileURL, options: .atomic)
+                guard case .missing = await poll(.interactive), case .missing = await poll(.none)
+                else { return XCTFail("Restoring the request must not extend its journal receipt lifetime") }
+            }
+            clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-1))
+            switch await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil) {
+            case .unauthorized, .submissionUnknown, .submissionRejected, .accepted(_, false, _, .replay, _): break
+            default: XCTFail("A clock rewind must not reapprove an expired broadcast")
+            }
+            XCTAssertEqual(sender.calls, 1)
+        }
+    }
+
+    @MainActor
+    func testAmbiguousRPCResultSurvivesFailedProfileCompletionAsHashOnlyReceipt() async throws {
+        let fixture = try makeTransactionFixture(id: 77_665)
+        let key = fixture.request.configurationKey
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let sender = StorageBroadcastSender()
+        sender.ethereumOutcome = .submissionUnknown(.ethereum(.rpc(.serverError(-32_000, "already known"))))
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let result = try XCTUnwrap(sent)
+        let profileURL = defaultProfileURL
+        let writer = removalStore { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                if url == profileURL { throw CocoaError(.fileWriteOutOfSpace) }
+                try replace(data, url)
+            }
+        }
+        guard case .finished(.retryablePersistenceFailure) = writer.attemptCompletion(permit: execution.permit, result: result)
+        else { return XCTFail("Expected the terminal profile write to fail") }
+        let canonical = execution.recoveryResponse.json(messages: .testingEnglish)
+        let (_, poller) = unavailableLedgerPoller()
+        for recovered in [false, true] {
+            if recovered { await bridge.performMaintenance(profileIdentifier: nil) }
+            let profile = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: Data(contentsOf: profileURL))
+            let record = try XCTUnwrap(profile.records.first { $0.handle == handle })
+            if recovered {
+                guard case .completed = record.state else { throw Failure.expectedValue }
+            } else {
+                guard case .broadcastPrepared = record.state else { throw Failure.expectedValue }
+            }
+            for mode in [ResponseMaintenance.none, .interactive] {
+                guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key,
+                    maintenance: mode, access: .document(document)) else { return XCTFail("Expected a verified unknown status") }
+                XCTAssertEqual(receipt.json as NSDictionary, canonical as NSDictionary)
+            }
+        }
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testReadableCheckpointDeliversJournalReceiptWhileRevocationLedgerIsUnavailable() async throws {
+        let fixture = try makeTransactionFixture(id: 77_679)
+        let key = fixture.request.configurationKey
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let access = NativeRequestContext.ResponseAccess.document(document)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let checkpoint = try Data(contentsOf: defaultProfileURL)
+        let (writer, poller) = unavailableLedgerPoller()
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        else { return XCTFail("An in-flight broadcast has no receipt yet") }
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sender = StorageBroadcastSender()
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let result = try XCTUnwrap(sent)
+        guard case .retry = writer.attemptCompletion(permit: execution.permit, result: result) else { throw Failure.expectedValue }
+        let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+        for mode in [ResponseMaintenance.none, .interactive] {
+            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: access)
+            else { return XCTFail("The journal contains the original document's verified receipt") }
+            XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+        }
+        let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
+            documentID: document.documentID, documentSession: attempt(for: 77_678))
+        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign)),
+              case .missing = await poller.poll(handle: handle, configurationKey: "https://other.example", maintenance: .none, access: access),
+              case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .worker)
+        else { return XCTFail("Only the originating document may recover this receipt") }
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), checkpoint)
+        XCTAssertEqual(sender.calls, 1)
+        execution.releaseLease()
+    }
+
+    @MainActor
+    func testCompletedTransferKeepsStoredReceiptWhenRevocationLedgerBecomesUnavailable() async throws {
+        let (_, poller) = unavailableLedgerPoller()
+        let largeRejection = BroadcastResult.rejected(.ethereum(.rpc(.serverError(-32_000, String(repeating: "x", count: 5_000)))))
+        let shortRejection = BroadcastResult.rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender"))))
+        let unknown = BroadcastResult.submissionUnknown(.ethereum(.rpc(.serverError(-32_000, "already known", dataJSON: #"{"reason":"in pool"}"#))))
+        let scenarios: [(BroadcastResult?, Bool)] = [(nil, false), (largeRejection, false), (nil, true),
+                                                     (largeRejection, true), (shortRejection, false), (unknown, false)]
+        for (index, scenario) in scenarios.enumerated() {
+            let (outcome, timedOut) = scenario
+            let fixture = try makeTransactionFixture(id: 77_685 + index)
+            guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatch = try XCTUnwrap(execution.dispatch)
+            let sender = StorageBroadcastSender()
+            sender.ethereumOutcome = outcome
+            let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            let actual = try XCTUnwrap(sent)
+            let published = timedOut ? try XCTUnwrap(execution.recovery) : actual
+            let completed = await completeReviewedExecution(execution, result: published)
+            XCTAssertEqual(completed, .persisted)
+            if timedOut { await dispatch.settleLateResult(actual) }
+
+            let expected = try XCTUnwrap(published.response(for: execution.permit)).json(messages: .testingEnglish)
+            for mode in [ResponseMaintenance.none, .interactive] {
+                guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
+                    maintenance: mode, access: .document(document)) else { return XCTFail("Expected the original document's stored response") }
+                XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+            }
+            XCTAssertEqual(sender.calls, 1)
+            let timeout = try XCTUnwrap(execution.recovery?.response(for: execution.permit)).json(messages: .testingEnglish)
+            let retained: Bool
+            if case .submissionUnknown? = outcome { retained = true } else { retained = false }
+            func checkAltered(_ mismatched: [String: Any], hashOnly: Bool = false) async throws {
+                let original = try Data(contentsOf: defaultProfileURL)
+                var profile = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: original)
+                let position = try XCTUnwrap(profile.records.firstIndex { $0.handle == handle })
+                profile.records[position].complete(response: try JSONSerialization.data(withJSONObject: mismatched, options: [.sortedKeys]), at: clock.date)
+                try ExtensionRequestProfileCodec.encode(profile).write(to: defaultProfileURL, options: .atomic)
+                let result = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
+                                               maintenance: .none, access: .document(document))
+                try original.write(to: defaultProfileURL, options: .atomic)
+                if hashOnly {
+                    guard case .journalReceipt(let receipt) = result else { return XCTFail("Expected the journal's unknown status") }
+                    XCTAssertEqual(receipt.json as NSDictionary, timeout as NSDictionary)
+                } else {
+                    guard case .unavailable = result else { return XCTFail("A mismatched stored response must be withheld") }
+                }
+            }
+            var altered = expected
+            let wrongHash = "0x" + String(repeating: "ab", count: 32)
+            if var error = expected["error"] as? [String: Any] {
+                error["message"] = "Altered receipt"
+                altered["error"] = error
+                try await checkAltered(altered, hashOnly: retained)
+            }
+            if timedOut { continue }
+            try await checkAltered(timeout, hashOnly: retained)
+            switch outcome {
+            case nil:
+                altered["result"] = wrongHash
+                try await checkAltered(altered)
+            case .rejected?:
+                var error = try XCTUnwrap(expected["error"] as? [String: Any])
+                error["message"] = String(repeating: "y", count: 5_000)
+                altered["error"] = error
+                try await checkAltered(altered)
+            case .submissionUnknown?:
+                var error = try XCTUnwrap(expected["error"] as? [String: Any])
+                var context = try XCTUnwrap(error["data"] as? [String: Any])
+                let rpcError = try XCTUnwrap(context["rpcError"] as? [String: Any])
+                XCTAssertEqual(rpcError["message"] as? String, "already known")
+                for field in ["message", "data"] {
+                    var changed = rpcError
+                    changed[field] = "altered"
+                    context["rpcError"] = changed
+                    error["data"] = context
+                    altered["error"] = error
+                    try await checkAltered(altered, hashOnly: true)
+                }
+                context["rpcError"] = rpcError
+                for badHash: Any? in [wrongHash, nil, 42] {
+                    context["transactionHash"] = badHash
+                    error["data"] = context
+                    altered["error"] = error
+                    try await checkAltered(altered)
+                }
+            default: throw Failure.expectedValue
+            }
+        }
+    }
+
+    @MainActor
+    func testUnsafeProfilesDirectoryStillSettlesOnlyTheVerifiedBroadcast() async throws {
+        let files = FileManager.default
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let lock = rootURL.appendingPathComponent("bridge-v9.lock")
+        for (index, linked) in [false, true].enumerated() {
+            let id = 77_680 + index * 2
+            let fixture = try makeTransactionFixture(id: id)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let sender = StorageBroadcastSender()
+            if linked { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))) }
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+
+            let unrelated = try makeTransactionFixture(id: id + 1)
+            let other = try accepted(await bridge.enqueue(ingress: unrelated.ingress, profileIdentifier: nil)).handle
+            let otherClaim = try approvalClaim(await bridge.claim(handle: other))
+            let abandoned = try await reviewedExecution(otherClaim, automaticNonce: String.hex(index + 10, withPrefix: true))
+            let otherCheckpoint = await prepareReviewedBroadcast(abandoned)
+            XCTAssertEqual(otherCheckpoint, .persisted)
+            abandoned.releaseLease()
+
+            let directory = URL(fileURLWithPath: defaultProfileURL.deletingLastPathComponent().path, isDirectory: false)
+            let backup = rootURL.appendingPathComponent("saved-profiles")
+            try files.moveItem(at: directory, to: backup)
+            if linked { try files.createSymbolicLink(at: directory, withDestinationURL: backup) }
+            else { try Data([0x42]).write(to: directory) }
+            let damagedJournal = LockedTestValue(true)
+            let journalReads = LockedTestValue(0)
+            let writer = removalStore { io in
+                let base = io
+                io.readSnapshot = { url, limit in
+                    if url.deletingLastPathComponent().path == directory.path { XCTFail("Read through unsafe profiles directory"); return .unsafe }
+                    if url == journal {
+                        journalReads.increment()
+                        if damagedJournal.value { return .data(Data([0xff])) }
+                    }
+                    return base.readSnapshot(url, limit)
+                }
+                io.replace = { data, url in
+                    guard !damagedJournal.value, url.deletingLastPathComponent().path != directory.path else {
+                        XCTFail("Unexpected write while settling without a profile"); throw Failure.injectedWrite
+                    }
+                    try base.replace(data, url)
+                }
+                io.synchronizePublishedFile = { url in
+                    guard url.deletingLastPathComponent().path != directory.path else {
+                        XCTFail("Synchronized through unsafe profiles directory"); throw Failure.injectedWrite
+                    }
+                    try base.synchronizePublishedFile(url)
+                }
+            }
+
+            let savedLock = rootURL.appendingPathComponent("saved-store-lock")
+            try files.moveItem(at: lock, to: savedLock)
+            guard case .retry = writer.attemptCompletion(permit: execution.permit, result: result) else { return XCTFail("Expected a retry without the lock") }
+            XCTAssertEqual(journalReads.value, 0)
+            try files.moveItem(at: savedLock, to: lock)
+            guard case .retry = writer.attemptCompletion(permit: execution.permit, result: result) else { return XCTFail("Expected a retry with an unreadable journal") }
+            XCTAssertGreaterThan(journalReads.value, 0)
+            damagedJournal.value = false
+            guard case .retry = writer.attemptCompletion(permit: execution.permit, result: result) else { return XCTFail("The profile is still unavailable") }
+            let rows = try nonceReservations(in: Data(contentsOf: journal))
+            XCTAssertEqual(rows.first { $0["requestID"] as? Int == id }?["phase"] as? String, linked ? "rejected" : "accepted")
+            XCTAssertEqual(rows.first { $0["requestID"] as? Int == other.id }?["phase"] as? String, "broadcasting")
+            let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+            guard case .document(let document) = fixture.ingress.responseOwner,
+                  case .journalReceipt(let receipt) = await pollerForMissingTransfer(ExtensionBridge(store: writer)).poll(
+                    handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .interactive, access: .document(document))
+            else { return XCTFail("Expected a receipt without accessing the unsafe profile directory") }
+            XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+            execution.releaseLease()
+            try files.removeItem(at: directory)
+            try files.moveItem(at: backup, to: directory)
+            let delivery = try await deliveredAuthority(handle)
+            XCTAssertEqual(delivery.response as NSDictionary, expected as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+        }
+    }
+
+    @MainActor
+    func testDefinitiveRejectionInTerminalProfileReleasesNonceAcrossProfiles() async throws {
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        for (index, retainBeforeReuse) in [false, true].enumerated() {
+            let profileID = UUID()
+            let id = 77_610 + index * 2
+            let fixture = try makeTransactionFixture(id: id, profileIdentifier: profileID)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profileID)).handle
+            let url = profileURL(profileID)
+            let admitted = try Data(contentsOf: url)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let nonce = String.hex(index, withPrefix: true)
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let checkpoint = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(checkpoint, .persisted)
+            let sender = StorageBroadcastSender()
+            sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "insufficient funds"))))
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatch = try XCTUnwrap(execution.dispatch)
+            let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            let failedWrites = LockedTestValue(0)
+            let writer = removalStore(configureIO: { io in
+                let replace = io.replace
+                io.replace = { data, url in
+                    if url == journal { failedWrites.increment(); throw Failure.injectedWrite }
+                    try replace(data, url)
+                }
+            })
+            guard case .finished(.persisted) = writer.attemptCompletion(permit: execution.permit, result: result) else {
+                return XCTFail("The definitive rejection must be saved in the request profile")
+            }
+            XCTAssertGreaterThan(failedWrites.value, 0)
+            let terminal = try Data(contentsOf: url)
+            if retainBeforeReuse {
+                try admitted.write(to: url, options: .atomic)
+                await bridge.performMaintenance(profileIdentifier: UUID())
+                let reservations = try nonceReservations(in: Data(contentsOf: journal))
+                let entry = try XCTUnwrap(reservations.first { $0["requestID"] as? Int == id })
+                XCTAssertEqual(entry["phase"] as? String, "retained")
+                try terminal.write(to: url, options: .atomic)
+            }
+
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .authorized(let permit) = try await authorizeAutomaticNonce(nonce, id: id + 1) else {
+                return XCTFail("A durable rejection must free the automatic nonce for another profile")
+            }
+            XCTAssertNotEqual(permit.handle.profileIdentifier, profileID)
+            permit.releaseLease()
+            let delivery = try await deliveredAuthority(handle)
+            let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+            XCTAssertEqual(delivery.response as NSDictionary, expected as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+            XCTAssertNil(dispatch.consume())
+        }
+    }
+
+    @MainActor
+    private func rejectWithUnavailableNonceJournal(id: Int) async throws -> (Fixture, RequestHandle, ExtensionBridge) {
+        let fixture = try makeTransactionFixture(id: id)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x7")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let sender = StorageBroadcastSender()
+        sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "insufficient funds"))))
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let result = try XCTUnwrap(sent)
+
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let writer = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: configurationUptime, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                if url == journal { throw Failure.injectedWrite }
+                try replace(data, url)
+            }
+        })
+        let completed = await completeReviewedExecution(execution, result: result, in: writer)
+        XCTAssertEqual(completed, .persisted)
+        XCTAssertEqual(sender.calls, 1)
+        return (fixture, handle, writer)
+    }
+
+    @MainActor
+    func testProfileOnlyRejectionSurvivesBytePressureAndExpiryUntilTheNonceJournalRecovers() async throws {
+        let (fixture, handle, writer) = try await rejectWithUnavailableNonceJournal(id: 77_790)
+        bridge = writer
+        let retained = try await fillCompletedByteCapacity(startingID: 78_000, host: fixture.request.host)
+        let oldest = try XCTUnwrap(retained.first)
+        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew))
+        _ = try accepted(await bridge.enqueue(ingress: makeFixture(id: 77_792, host: fixture.request.host).ingress, profileIdentifier: nil))
+        guard case .missing = await bridge.load(handle: oldest.handle),
+              case .found = await bridge.load(handle: handle) else {
+            return XCTFail("Admission must evict an ordinary response before the outstanding settlement")
+        }
+        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry + 1))
+        await bridge.performMaintenance(profileIdentifier: nil)
+        let records = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
+        XCTAssertTrue(records.contains { $0["id"] as? Int == handle.id })
+
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+        guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x7", id: 77_791) else {
+            return XCTFail("An expired response must preserve the definitive rejection until nonce reuse is safe")
+        }
+        permit.releaseLease()
+        await bridge.performMaintenance(profileIdentifier: nil)
+        guard case .missing = await bridge.load(handle: handle) else {
+            return XCTFail("The expired response should be evicted after the rejection reaches the journal")
+        }
+    }
+
+    @MainActor
+    func testProfileOnlySettlementSurvivesJournalRebuildUntilBothRecoveryClocksExpire() async throws {
+        let initialUptime: TimeInterval = 100
+        let uptime = LockedTestValue(initialUptime)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let (fixture, handle, writer) = try await rejectWithUnavailableNonceJournal(id: 77_794)
+        bridge = writer
+        let retained = try await fillCompletedByteCapacity(startingID: 78_000, host: fixture.request.host)
+        let oldest = try XCTUnwrap(retained.first)
+
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        try Data([0xff]).write(to: journal)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        uptime.value += horizon
+        clock.setDate(clock.date.addingTimeInterval(horizon))
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertTrue(try nonceReservations(in: Data(contentsOf: journal)).isEmpty)
+
+        _ = try accepted(await bridge.enqueue(ingress: makeFixture(id: 77_795, host: fixture.request.host).ingress, profileIdentifier: nil))
+        guard case .missing = await bridge.load(handle: oldest.handle) else { return XCTFail("Expected capacity eviction") }
+        let delivery = try await deliveredAuthority(handle)
+        let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
+        XCTAssertEqual(error["message"] as? String, "insufficient funds")
+
+        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        clock.setDate(expiry)
+        uptime.value = initialUptime + ExtensionBridge.responseExpiry - 1
+        guard case .found = await bridge.load(handle: handle) else { return XCTFail("Wall time alone retired the receipt") }
+        clock.setDate(expiry.addingTimeInterval(-1))
+        uptime.value += 1
+        guard case .found = await bridge.load(handle: handle) else { return XCTFail("Uptime alone retired the receipt") }
+        clock.setDate(expiry)
+        guard case .missing = await bridge.load(handle: handle) else { return XCTFail("The expired receipt remains") }
+    }
+
+    @MainActor
+    func testRestoredSettlementReceiptExpiresAfterItsJournalEntryWasPruned() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let (fixture, handle, _) = try await rejectWithUnavailableNonceJournal(id: 77_793)
+        let savedReceipt = try Data(contentsOf: defaultProfileURL)
+        let records = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
+        XCTAssertNotNil(records.first?["pendingEthereumSettlement"])
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        await bridge.performMaintenance(profileIdentifier: nil)
+        let settled = try nonceReservations(in: Data(contentsOf: journal))
+        XCTAssertEqual(settled.first?["phase"] as? String, "rejected")
+
+        let expiry = fixture.request.admissionDeadline.addingTimeInterval(ExtensionBridge.responseExpiry)
+        uptime.value += expiry.timeIntervalSince(clock.date)
+        clock.setDate(expiry)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertTrue(try nonceReservations(in: Data(contentsOf: journal)).isEmpty)
+        guard case .snapshot(let pruned) = await bridge.configurationSnapshot(configurationKey: fixture.request.configurationKey, profileIdentifier: nil)
+        else { throw Failure.expectedValue }
+        XCTAssertEqual(pruned.version.ethereumNonceEpoch, fixture.ingress.authority.ethereumNonceEpoch)
+        try savedReceipt.write(to: defaultProfileURL, options: .atomic)
+        guard case .missing = await bridge.load(handle: handle) else {
+            return XCTFail("The current prune watermark must retire an expired, restored receipt")
+        }
+
+        clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-1))
+        guard case .snapshot(let rotated) = await bridge.configurationSnapshot(configurationKey: fixture.request.configurationKey, profileIdentifier: nil)
+        else { throw Failure.expectedValue }
+        XCTAssertNotEqual(rotated.version.ethereumNonceEpoch, fixture.ingress.authority.ethereumNonceEpoch)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        try savedReceipt.write(to: defaultProfileURL, options: .atomic)
+        clock.setDate(expiry.addingTimeInterval(-1))
+        guard case .found = await bridge.load(handle: handle) else {
+            return XCTFail("A clock rewind must preserve the receipt within its recovery window")
+        }
+        clock.setDate(expiry)
+        guard case .missing = await bridge.load(handle: handle) else {
+            return XCTFail("The retired issuance watermark must allow the restored receipt to expire")
+        }
+    }
+
+    @MainActor
+    func testBroadcastKeepsItsResultWhenNeitherStoreCanConfirmPublication() async throws {
+        for (index, visibleAfterFailure) in [false, true].enumerated() {
+            let fixture = try makeTransactionFixture(id: 77_590 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let profile = defaultProfileURL
+            let pending = try Data(contentsOf: profile)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let sender = StorageBroadcastSender()
+            if visibleAfterFailure { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "insufficient funds")))) }
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatch = try XCTUnwrap(execution.dispatch)
+            let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            let expected = try XCTUnwrap(result.response(for: execution.permit))
+
+            let outage = LockedTestValue(true)
+            let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+            let store = removalStore(configureIO: { io in
+                let base = io
+                io.replace = { data, url in
+                    if outage.value && url == indexURL { throw Failure.injectedWrite }
+                    if outage.value && url == profile {
+                        if visibleAfterFailure { try base.replace(data, url) }
+                        throw Failure.injectedWrite
+                    }
+                    try base.replace(data, url)
+                }
+                io.synchronizePublishedFile = { url in
+                    if outage.value && url == profile { throw Failure.injectedWrite }
+                    try base.synchronizePublishedFile(url)
+                }
+            })
+            for _ in 0..<2 {
+                guard case .retry = store.attemptCompletion(permit: execution.permit, result: result) else {
+                    return XCTFail("The live broadcaster must retain the outcome until publication is durable")
+                }
+            }
+            let lock = AuthorityFileLock(fileURL: operationLockURL(handle))
+            XCTAssertFalse(try lock.tryAcquireExisting())
+            lock.release()
+            outage.value = false
+            let completed = await ExtensionBridge(store: store).complete(permit: execution.permit, result: result)
+            XCTAssertEqual(completed, .persisted)
+            try pending.write(to: profile, options: .atomic)
+            let delivery = try await deliveredAuthority(handle)
+            XCTAssertEqual(delivery.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+            XCTAssertNil(dispatch.consume())
+        }
+    }
+
+    @MainActor
+    func testManualEthereumReplacementsWaitForThePreviousOperationToFinish() async throws {
+        let first = try makeTransactionFixture(id: 77_100)
+        let handle = try accepted(await bridge.enqueue(ingress: first.ingress, profileIdentifier: nil)).handle
+        let owner = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(owner)
+
+        let profile = UUID()
+        let second = try makeTransactionFixture(id: 77_101, profileIdentifier: profile)
+        let secondHandle = try accepted(await bridge.enqueue(ingress: second.ingress, profileIdentifier: profile)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: secondHandle))
+        XCTAssertTrue(claim.adoptForExecution())
+        let replacement = try reviewedApproval(claim)
+
+        let whileSigning = await bridge.authorize(claim: claim, approval: replacement)
+        XCTAssertEqual(whileSigning, .nonceConflict)
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let whileBroadcasting = await bridge.authorize(claim: claim, approval: replacement)
+        XCTAssertEqual(whileBroadcasting, .nonceConflict)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+        let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(completed, .persisted)
+        guard case .authorized(let permit) = await bridge.authorize(claim: claim, approval: replacement) else {
+            return XCTFail("The completed operation should allow a manual replacement")
+        }
+        permit.releaseLease()
+    }
+
+    @MainActor
+    func testDisplacedOperationLockDirectoryStillFencesSigningAndBroadcast() async throws {
+        let fixture = try makeTransactionFixture(id: 78_841)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let primary = operationLockURL(handle)
+        let directory = primary.deletingLastPathComponent()
+        let alias = rootURL.appendingPathComponent("ethereum-owner-" + primary.lastPathComponent)
+        let saved = rootURL.appendingPathComponent("displaced-locks", isDirectory: true)
+        let manager = FileManager.default
+        let observer = ExtensionRequestStoreFiles(rootURL: rootURL, directoryBoundary: rootURL, dependencies: .init(messages: .testingEnglish))
+        func observedLocks() throws -> Set<String> {
+            try observer.withRequiredLock { try observer.observedHeldOperationLockNamesLocked() }
+        }
+        try manager.moveItem(at: directory, to: saved)
+        XCTAssertTrue(try observedLocks().contains(primary.lastPathComponent))
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        try Data().write(to: primary)
+        XCTAssertTrue(try observedLocks().contains(primary.lastPathComponent))
+
+        let profile = UUID()
+        let other = try makeTransactionFixture(id: 78_842, profileIdentifier: profile)
+        let replacementHandle = try accepted(await bridge.enqueue(ingress: other.ingress, profileIdentifier: profile)).handle
+        let replacementClaim = try approvalClaim(await bridge.claim(handle: replacementHandle))
+        XCTAssertTrue(replacementClaim.adoptForExecution())
+        let replacement = try reviewedApproval(replacementClaim)
+        let whileSigning = await bridge.authorize(claim: replacementClaim, approval: replacement)
+        XCTAssertEqual(whileSigning, .nonceConflict)
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        guard case .executing = await bridge.claim(handle: handle) else { return XCTFail("The displaced owner still holds the checkpoint") }
+        let automatic = try await authorizeAutomaticNonce("0x0", id: 78_843)
+        XCTAssertEqual(automatic, .nonceConflict)
+        let whileBroadcasting = await bridge.authorize(claim: replacementClaim, approval: replacement)
+        XCTAssertEqual(whileBroadcasting, .nonceConflict)
+
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sender = StorageBroadcastSender()
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let settled = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(settled, .persisted)
+        XCTAssertEqual(sender.calls, 1)
+        guard case .authorized(let permit) = await bridge.authorize(claim: replacementClaim, approval: replacement)
+        else { return XCTFail("Settlement releases the nonce for an explicit replacement") }
+        permit.releaseLease()
+        await bridge.performMaintenance()
+        XCTAssertFalse(manager.fileExists(atPath: alias.path))
+        XCTAssertFalse(try observedLocks().contains(primary.lastPathComponent))
+    }
+
+    func testMissingNonceOwnerPathsRequireProofOfForeignProcessExit() throws {
+        let files = ExtensionRequestStoreFiles(rootURL: rootURL, directoryBoundary: rootURL, dependencies: .init(messages: .testingEnglish))
+        let handle = RequestHandle(id: 78_846, token: .init(value: UUID()), profileIdentifier: nil)
+        func ownerStatus(pid: Int32) throws -> ExtensionRequestStoreFiles.OperationLockStatus {
+            let fields: [String: Any] = ["device": 1, "inode": 1, "processID": pid, "processInstance": UUID().uuidString]
+            let data = try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
+            let identity = try PropertyListDecoder().decode(ExtensionRequestStoreFiles.NonceLockIdentity.self, from: data)
+            return try files.withRequiredLock { files.nonceOwnerStatusLocked(handle: handle, identity: identity) }
+        }
+        XCTAssertEqual(try ownerStatus(pid: 1), .unavailable)
+        XCTAssertEqual(try ownerStatus(pid: .max), .unlocked)
+    }
+
+    @MainActor
+    func testMissingAdmissionWaitsForTheOriginalLockWhenBothNamesAreDisplaced() async throws {
+        let fixture = try makeTransactionFixture(id: 78_844)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let before = try Data(contentsOf: defaultProfileURL)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        try before.write(to: defaultProfileURL, options: .atomic)
+        let manager = FileManager.default
+        let primary = operationLockURL(handle)
+        let alias = rootURL.appendingPathComponent("ethereum-owner-" + primary.lastPathComponent)
+        let savedAlias = rootURL.appendingPathComponent("saved-owner")
+        try manager.removeItem(at: primary)
+        try manager.moveItem(at: alias, to: savedAlias)
+        try Data().write(to: primary)
+        let poller = pollerForMissingTransfer(bridge)
+        func poll() async -> ExtensionBridge.ResponseReadResult {
+            await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
+                              maintenance: .none, access: .document(document))
+        }
+        guard case .unavailable = await poll() else { return XCTFail("A replacement file cannot prove the live owner exited") }
+        let blocked = try await authorizeAutomaticNonce("0x0", id: 78_845)
+        XCTAssertEqual(blocked, .nonceConflict)
+        try manager.moveItem(at: savedAlias, to: alias)
+        guard case .pending = await poll() else { return XCTFail("The restored link must observe the original held flock") }
+        execution.releaseLease()
+        guard case .response = await poll() else { return XCTFail("A verified release must recover the checkpoint") }
+    }
+
+    @MainActor
+    func testOwnerReleaseDuringNonceReadWaitsForVerifiedRecovery() async throws {
+        let fixture = try makeTransactionFixture(id: 77_463)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let other = try makeTransactionFixture(id: 77_464)
+        _ = try accepted(await bridge.enqueue(ingress: other.ingress, profileIdentifier: nil))
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim)
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+
+        let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let observer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in
+                guard url == indexURL else { return read(url, limit) }
+                execution.releaseLease()
+                return .unavailable
+            }
+        })
+        func delivery() async -> ExtensionBridge.ResponseReadResult {
+            await observer.prepareResponseDelivery(
+                id: handle.id, configurationKey: fixture.request.configurationKey,
+                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            )
+        }
+        guard case .pending = await delivery() else { return XCTFail("The first observation saw a live owner") }
+        guard case .unavailable = await delivery() else { return XCTFail("The orphan needs readable nonce evidence") }
+        let delivered = try await deliveredAuthority(handle)
+        XCTAssertEqual(delivered.response as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+    }
+
+    @MainActor
+    func testMalformedEthereumNonceKeysAndDuplicateOwnersQuarantineTheIndex() async throws {
+        guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x5", id: 77_110) else {
+            return XCTFail("Expected a valid nonce reservation")
+        }
+        defer { permit.releaseLease() }
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let original = try Data(contentsOf: url)
+        let valid = try nonceReservations(in: original)
+        var stored = try XCTUnwrap(PropertyListSerialization.propertyList(from: original, format: nil) as? [String: Any])
+        let invalidFields: [(String, Any)] = [("chainID", 0), ("address", Data(count: 19)), ("nonce", Data(count: 31))]
+        var invalidIndexes = [("duplicate owner", valid + valid)]
+        var alias = try XCTUnwrap(valid.first)
+        alias["token"] = ["value": UUID().uuidString]
+        invalidIndexes.append(("duplicate enqueue attempt", valid + [alias]))
+        for (field, invalid) in invalidFields {
+            var entries = valid
+            var key = try XCTUnwrap(entries[0]["key"] as? [String: Any])
+            key[field] = invalid
+            entries[0]["key"] = key
+            invalidIndexes.append((field, entries))
+        }
+        for (field, entries) in invalidIndexes {
+            stored["reservations"] = entries
+            let data = try PropertyListSerialization.data(fromPropertyList: stored, format: .binary, options: 0)
+            try data.write(to: url)
+            for ext in ["sha256", "used"] {
+                try Data(SHA256.hash(data: data)).write(to: url.deletingPathExtension().appendingPathExtension(ext))
+            }
+            let result = try await authorizeAutomaticNonce("0x5", id: 77_111)
+            XCTAssertEqual(result, .retryablePersistenceFailure, field)
+            let marker = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+            XCTAssertNotNil(marker["nonceQuarantineStartUptime"], field)
+        }
+    }
+
+    @MainActor
+    func testOrphanedBroadcastCheckpointRecoversAcceptanceAfterTerminalProfileWriteFails() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_460)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let result = try XCTUnwrap(sent)
+
+        let profile = defaultProfileURL
+        let writer = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: { uptime.value }, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                if url == profile { throw Failure.injectedWrite }
+                try replace(data, url)
+            }
+        })
+        let completion = await writer.complete(permit: execution.permit, result: result)
+        XCTAssertEqual(completion, .retryablePersistenceFailure)
+        _ = try firstStoredState("broadcastPrepared")
+
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        uptime.value += horizon
+        clock.setDate(clock.date.addingTimeInterval(horizon))
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        guard case .authorized(let next) = try await authorizeAutomaticNonce("0x0", id: 77_466) else {
+            return XCTFail("An orphaned response must not extend the nonce hold")
+        }
+        next.releaseLease()
+        _ = try firstStoredState("broadcastPrepared")
+        let remaining = ExtensionBridge.responseExpiry - horizon + 1
+        uptime.value += remaining
+        clock.setDate(clock.date.addingTimeInterval(remaining))
+        await bridge.performMaintenance()
+        let delivered = try await deliveredAuthority(handle)
+        let expected = try XCTUnwrap(result.response(for: execution.permit))
+        XCTAssertEqual(delivered.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testNoncePruningRequiresDurableTerminalProfile() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        var executions = [(ReviewedExecution, ApprovedCompletion)]()
+        for index in 0..<2 {
+            let fixture = try makeTransactionFixture(id: 77_510 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let checkpoint = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(checkpoint, .persisted)
+            let sender = StorageBroadcastSender()
+            if index == 1 { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))) }
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            executions.append((execution, try XCTUnwrap(sent)))
+        }
+
+        let profileURL = defaultProfileURL
+        let checkpoints = try Data(contentsOf: profileURL)
+        var operations = DurableProfilePersistence.Operations.live
+        operations.syncDirectory = { _ in throw Failure.injectedWrite }
+        let failingProfile = DurableProfilePersistence(directoryBoundary: rootURL, operations: operations)
+        let profileSynchronizations = LockedTestValue(0)
+        let writer = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: { uptime.value }, configureIO: { io in
+            let base = io
+            io.replace = { data, url in
+                if url == profileURL { return try failingProfile.replace(data, at: url) }
+                try base.replace(data, url)
+            }
+            io.synchronizePublishedFile = { url in
+                if url == profileURL {
+                    profileSynchronizations.increment()
+                    return try failingProfile.synchronizePublishedFile(at: url)
+                }
+                try base.synchronizePublishedFile(url)
+            }
+        })
+        for (execution, result) in executions {
+            let completed = await writer.complete(permit: execution.permit, result: result)
+            XCTAssertEqual(completed, .retryablePersistenceFailure)
+        }
+        let records = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
+        for (execution, _) in executions {
+            let row = try XCTUnwrap(records.first { $0["id"] as? Int == execution.permit.handle.id })
+            XCTAssertNotNil((row["state"] as? [String: Any])?["completed"])
+        }
+        let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let evidence = try Data(contentsOf: indexURL)
+        let recoveryDeadline = try XCTUnwrap(executions.map { $0.0.permit.request.admissionDeadline }.max())
+            .addingTimeInterval(ExtensionBridge.responseExpiry)
+        uptime.value += recoveryDeadline.timeIntervalSince(clock.date)
+        clock.setDate(recoveryDeadline)
+        await writer.performMaintenance(profileIdentifier: nil)
+        XCTAssertEqual(profileSynchronizations.value, 1)
+        XCTAssertEqual(try Data(contentsOf: indexURL), evidence)
+
+        try checkpoints.write(to: profileURL, options: .atomic)
+        for (execution, result) in executions {
+            let delivery = try await deliveredAuthority(execution.permit.handle)
+            let expected = try XCTUnwrap(result.response(for: execution.permit))
+            XCTAssertEqual(delivery.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+        }
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertTrue(try nonceReservations(in: Data(contentsOf: indexURL)).isEmpty)
+    }
+
+    @MainActor
+    func testLiveBroadcastCompletesAfterProfileRollbackWithUnavailableNonceEvidence() async throws {
+        enum Rollback { case earlierClaim, currentClaim, pending }
+        for (index, snapshot) in [Rollback.earlierClaim, .currentClaim, .pending].enumerated() {
+            let profile = UUID()
+            let fixture = try makeTransactionFixture(id: 77_470 + index, profileIdentifier: profile)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profile)).handle
+            let url = profileURL(profile)
+            var rollback = try Data(contentsOf: url)
+            if snapshot == .earlierClaim {
+                let earlier = try approvalClaim(await bridge.claim(handle: handle))
+                rollback = try Data(contentsOf: url)
+                let abandoned = await bridge.abandon(claim: earlier)
+                XCTAssertEqual(abandoned, .persisted)
+            }
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            if snapshot == .currentClaim { rollback = try Data(contentsOf: url) }
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let sender = StorageBroadcastSender()
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            try rollback.write(to: url, options: .atomic)
+
+            let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+            if snapshot == .pending { try Data([0xff]).write(to: indexURL) }
+            let writer = removalStore(configureIO: { io in
+                if snapshot != .pending {
+                    let read = io.readSnapshot
+                    io.readSnapshot = { url, limit in url == indexURL ? .unavailable : read(url, limit) }
+                }
+            })
+            guard case .finished(.persisted) = writer.attemptCompletion(permit: execution.permit, result: result) else {
+                return XCTFail("The checkpoint owner must publish its RPC result while the index is unavailable")
+            }
+            let delivered = try await deliveredAuthority(handle)
+            let expected = try XCTUnwrap(result.response(for: execution.permit))
+            XCTAssertEqual(delivered.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+        }
+    }
+
+    func testJournalRejectionLimitCountsTheEntireEncodedResponse() throws {
+        let request = try makeTransactionFixture(id: 77_839).request
+        let encoder = ExtensionResponseEncoder(messages: .testingEnglish)
+        func rejection(messageLength: Int) -> ResponseToExtension {
+            EthereumDappRequestProcessor.transactionBroadcastResponse(to: request, expectedHash: "",
+                recoveryResponse: EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(to: request),
+                result: .rejected(.ethereum(.rpc(.serverError(-32_000, String(repeating: "x", count: messageLength))))))
+                .markingApprovalCommitted()
+        }
+        let overhead = try XCTUnwrap(encoder.exactResponseData(rejection(messageLength: 1))).count - 1
+        for size in [4096, 4097] {
+            let response = rejection(messageLength: size - overhead)
+            let full = try XCTUnwrap(encoder.boundedResponseData(response, request: request))
+            XCTAssertEqual(full.count, size)
+            let compact = try XCTUnwrap(encoder.journalRejectionData(response, responseData: full))
+            if size == 4096 {
+                XCTAssertEqual(compact, full)
+            } else {
+                let fallback = try XCTUnwrap(response.usingOversizedErrorFallback)
+                XCTAssertEqual(compact, encoder.exactResponseData(fallback))
+                XCTAssertLessThan(compact.count, 4096)
+            }
+        }
+    }
+
+    @MainActor
+    func testNonceJournalLeavesRoomForEveryAdmittedOutcome() async throws {
+        var executions = [ReviewedExecution]()
+        for index in 0..<2 {
+            let fixture = try makeTransactionFixture(id: 78_800 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            executions.append(try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true)))
+        }
+
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        var index = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+        var rows = try XCTUnwrap(index["reservations"] as? [[String: Any]])
+        let template = try XCTUnwrap(rows.first)
+        func rejectionData(id: Int, message: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["id": id, "provider": "ethereum", "name": "signTransaction", "kind": "error",
+                "approvalCommitted": true, "authorizationFailure": false, "error": ["code": -32_000, "message": message]])
+        }
+        let envelopeSize = try rejectionData(id: 79_000, message: "").count
+        let diagnostic = String(repeating: "x", count: ExtensionResponseEncoder.maximumJournalRejectionBytes - envelopeSize)
+        for offset in 0..<407 {
+            var row = template
+            var key = try XCTUnwrap(row["key"] as? [String: Any])
+            key["nonce"] = BigUInt(UInt64(100 + offset)).toData(minLength: 32)
+            row["key"] = key
+            let id = 79_000 + offset
+            row["requestID"] = id
+            row["token"] = ["value": UUID().uuidString]
+            row["claimID"] = UUID().uuidString
+            row["enqueueAttempt"] = attempt(for: id)
+            row["phase"] = "rejected"
+            row["requestFingerprint"] = Data(SHA256.hash(data: Data("request-\(id)".utf8)))
+            row["transactionHash"] = Data(SHA256.hash(data: Data(String(id).utf8)))
+            row["rejectionResponse"] = try rejectionData(id: id, message: diagnostic)
+            rows.append(row)
+        }
+        index["reservations"] = rows
+        let data = try PropertyListSerialization.data(fromPropertyList: index, format: .binary, options: 0)
+        try data.write(to: url, options: .atomic)
+        let digest = Data(SHA256.hash(data: data))
+        for ext in ["sha256", "used"] {
+            try digest.write(to: url.deletingPathExtension().appendingPathExtension(ext), options: .atomic)
+        }
+
+        let overflow = try await authorizeAutomaticNonce("0x2", id: 78_802)
+        XCTAssertEqual(overflow, .retryablePersistenceFailure)
+        let sender = StorageBroadcastSender()
+        sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender",
+            dataJSON: String(decoding: try JSONEncoder().encode(String(repeating: "x", count: 3_800)), as: UTF8.self)))))
+        for execution in executions {
+            let checkpoint = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(checkpoint, .persisted)
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let result = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let completion = try await completeReviewedExecution(execution, result: XCTUnwrap(result))
+            XCTAssertEqual(completion, .persisted)
+            sender.ethereumOutcome = nil
+        }
+        let settled = try nonceReservations(in: Data(contentsOf: url))
+        let rejected = try XCTUnwrap(settled.first { $0["requestID"] as? Int == 78_800 })
+        XCTAssertEqual(rejected["phase"] as? String, "rejected")
+        XCTAssertGreaterThan(try XCTUnwrap(rejected["rejectionResponse"] as? Data).count, 3_800)
+        XCTAssertEqual(settled.first { $0["requestID"] as? Int == 78_801 }?["phase"] as? String, "accepted")
+        guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x0", id: 78_803) else {
+            return XCTFail("Settlement must free both the rejected nonce and unused storage for another reservation")
+        }
+        permit.releaseLease()
+    }
+
+    @MainActor
+    func testLargeRejectedTransfersKeepFullProfileDiagnosticsAndReleaseTheSameNonce() async throws {
+        let count = 9
+        let nonce = "0x7"
+        let detail = String(repeating: "x", count: 240 * 1024)
+        let dataJSON = String(decoding: try JSONEncoder().encode(["detail": detail]), as: UTF8.self)
+        let sender = StorageBroadcastSender()
+        sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender", dataJSON: dataJSON))))
+        var rollback: (RequestHandle, Data)?
+        for index in 0..<count {
+            let fixture = try makeTransactionFixture(id: 77_840 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            if index == count - 1 { rollback = (handle, try Data(contentsOf: defaultProfileURL)) }
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatched = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let completed = try await completeReviewedExecution(execution, result: XCTUnwrap(dispatched))
+            XCTAssertEqual(completed, .persisted)
+            let delivered = try await deliveredAuthority(handle)
+            let error = try XCTUnwrap(delivered.response["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? Int, -32_000)
+            XCTAssertEqual(error["message"] as? String, "invalid sender")
+            XCTAssertEqual(error["data"] as? [String: String], ["detail": detail])
+        }
+
+        let journal = try Data(contentsOf: rootURL.appendingPathComponent("ethereum-nonce-reservations.state"))
+        XCTAssertEqual(try nonceReservations(in: journal).count, count)
+        XCTAssertLessThan(journal.count, count * ExtensionResponseEncoder.maximumJournalRejectionBytes)
+        let (handle, pendingProfile) = try XCTUnwrap(rollback)
+        try pendingProfile.write(to: defaultProfileURL, options: .atomic)
+        guard case .responded = await bridge.claim(handle: handle) else {
+            return XCTFail("Expected the journal to recover the rejection after profile rollback")
+        }
+        let recovered = try await deliveredAuthority(handle)
+        let error = try XCTUnwrap(recovered.response["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, -32_000)
+        XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.failedToSend])
+        XCTAssertNil(error["data"])
+        XCTAssertEqual(recovered.response["approvalCommitted"] as? Bool, true)
+        XCTAssertEqual(sender.calls, count)
+    }
+
+    @MainActor
+    func testRejectedBroadcastSurvivesTerminalProfileWriteFailureAndReleasesNonce() async throws {
+        let outcomes: [BroadcastResult] = [.rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))),
+                                           .notSubmitted(.ethereum(.rpc(.notSubmitted)))]
+        for (index, outcome) in outcomes.enumerated() {
+            let profile = UUID()
+            let fixture = try makeTransactionFixture(id: 77_480 + index, profileIdentifier: profile)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profile)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let nonce = String.hex(index, withPrefix: true)
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let sender = StorageBroadcastSender()
+            sender.ethereumOutcome = outcome
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+
+            let target = profileURL(profile)
+            let failing = removalStore(configureIO: { io in
+                let replace = io.replace
+                io.replace = { data, url in
+                    if url == target { throw Failure.injectedWrite }
+                    try replace(data, url)
+                }
+            })
+            guard case .finished(.retryablePersistenceFailure) = failing.attemptCompletion(permit: execution.permit, result: result)
+            else { return XCTFail("Expected terminal profile publication to fail") }
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .authorized(let next) = try await authorizeAutomaticNonce(nonce, id: 77_490 + index)
+            else { return XCTFail("A definitive rejection must release the nonce before profile recovery") }
+            next.releaseLease()
+            let delivered = try await deliveredAuthority(handle)
+            let expected = try XCTUnwrap(result.response(for: execution.permit))
+            XCTAssertEqual(delivered.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+        }
+    }
+
+    @MainActor
+    func testUnavailableNonceEvidenceDefersRejectionAndExpiryUntilAcceptanceCanBeRestored() async throws {
+        let fixture = try makeTransactionFixture(id: 77_461)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let unrelated = try makeFixture(id: 77_462, name: "requestAccounts")
+        let other = try accepted(await bridge.enqueue(ingress: unrelated.ingress, profileIdentifier: nil)).handle
+        let pending = try Data(contentsOf: defaultProfileURL)
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+        let result = try XCTUnwrap(sent)
+        let completed = await bridge.complete(permit: execution.permit, result: result)
+        XCTAssertEqual(completed, .persisted)
+        try pending.write(to: defaultProfileURL, options: .atomic)
+
+        let outage = LockedTestValue(true)
+        let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in
+                if url == indexURL && outage.value { return .unavailable }
+                return read(url, limit)
+            }
+        })
+        let rejection = await bridge.reject(handle: handle)
+        XCTAssertEqual(rejection, .retryablePersistenceFailure)
+        guard case .partial(let snapshots, let deferred) = await bridge.list(profileIdentifier: nil),
+              case .partial(let recoverable) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
+            return XCTFail("The unrelated request must remain visible during recovery")
+        }
+        XCTAssertEqual(deferred, [handle])
+        XCTAssertEqual(Set(snapshots.keys), [other])
+        XCTAssertEqual(recoverable.map(\.handle), [other])
+        let otherRejection = await bridge.reject(handle: other)
+        XCTAssertEqual(otherRejection, .persisted)
+        guard case .partial(let completedRequests) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
+            return XCTFail("The completed request must be recoverable while the transaction is deferred")
+        }
+        XCTAssertEqual(completedRequests.map(\.handle), [other])
+        XCTAssertEqual(completedRequests.map(\.state), [.completed])
+        let acknowledged = await bridge.acknowledgeResponse(handle: other, configurationKey: unrelated.request.configurationKey, access: .worker)
+        XCTAssertEqual(acknowledged, .persisted)
+        guard case .partial(let remaining) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
+            return XCTFail("A deferred transaction must keep the queue pending after acknowledgement")
+        }
+        XCTAssertTrue(remaining.isEmpty)
+        clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(1))
+        await bridge.performMaintenance(profileIdentifier: nil)
+        guard case .unavailable = await bridge.load(handle: handle) else { return XCTFail("Recovery must wait for nonce evidence") }
+        let status = await bridge.responseStatus(handle: handle, configurationKey: fixture.request.configurationKey, access: .worker)
+        XCTAssertEqual(status, .pending)
+
+        outage.value = false
+        let delivered = try await deliveredAuthority(handle)
+        let expected = try XCTUnwrap(result.response(for: execution.permit))
+        XCTAssertEqual(delivered.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+    }
+
+    @MainActor
+    func testCorruptNonceIndexAfterDispatchPreservesKnownBroadcastResult() async throws {
+        let testRoot = try XCTUnwrap(rootURL)
+        defer { rootURL = testRoot }
+        enum Damage { case corrupt, missingFile, missingEntry, previousSnapshot }
+        let cases: [(accepted: Bool, damage: Damage, contenderFirst: Bool)] = [
+            (false, .corrupt, false), (true, .corrupt, false), (true, .missingFile, false), (true, .missingEntry, false),
+            (true, .missingFile, true), (true, .missingEntry, true), (true, .previousSnapshot, true)
+        ]
+        for (index, scenario) in cases.enumerated() {
+            rootURL = testRoot.appendingPathComponent("scenario-\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+            let id = 77_070 + index * 2
+            var previousSnapshot: Data?
+            if scenario.damage == .previousSnapshot {
+                guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x9", id: 77_093) else {
+                    return XCTFail("Expected an independent reservation")
+                }
+                previousSnapshot = try Data(contentsOf: url)
+                permit.releaseLease()
+            }
+            let fixture = try makeTransactionFixture(id: id)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+            let checkpoint = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(checkpoint, .persisted)
+            let sender = StorageBroadcastSender()
+            if !scenario.accepted { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))) }
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+            let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+            switch scenario.damage {
+            case .corrupt: try Data([0xff]).write(to: url)
+            case .missingFile: try FileManager.default.removeItem(at: url)
+            case .missingEntry:
+                let stored = try Data(contentsOf: url)
+                var index = try XCTUnwrap(PropertyListSerialization.propertyList(from: stored, format: nil) as? [String: Any])
+                index["reservations"] = []
+                try PropertyListSerialization.data(fromPropertyList: index, format: .binary, options: 0).write(to: url)
+            case .previousSnapshot: try XCTUnwrap(previousSnapshot).write(to: url)
+            }
+            if scenario.contenderFirst {
+                bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+                let contender = try await authorizeAutomaticNonce("0x0", id: 77_090)
+                XCTAssertEqual(contender, .retryablePersistenceFailure)
+            }
+
+            let store = removalStore()
+            guard case .finished(.persisted) = store.attemptCompletion(permit: execution.permit, result: result) else {
+                return XCTFail("The response must remain publishable during nonce quarantine")
+            }
+            let delivery = try await deliveredAuthority(handle)
+            XCTAssertEqual(delivery.response as NSDictionary, expected as NSDictionary)
+            let reuse = try await authorizeAutomaticNonce("0x0", id: id + 1)
+            XCTAssertEqual(reuse, .retryablePersistenceFailure)
+        }
+    }
+
+    @MainActor
+    func testAutomaticEthereumNonceIsReservedAcrossProfilesAndAfterSuccessfulBroadcast() async throws {
+        let first = try makeTransactionFixture(id: 76_201)
+        let firstHandle = try accepted(await bridge.enqueue(ingress: first.ingress, profileIdentifier: nil)).handle
+        let secondProfile = UUID()
+        let account = authorityTestAccount()
+        let bare = WalletAccountDescriptor(walletID: account.walletID, coin: .ethereum,
+            normalizedAddress: account.normalizedAddress.cleanHex, derivationPath: account.derivationPath)
+        let second = try makeTransactionFixture(id: 76_202, profileIdentifier: secondProfile, sender: bare)
+        let secondHandle = try accepted(await bridge.enqueue(ingress: second.ingress, profileIdentifier: secondProfile)).handle
+        let secondClaim = try approvalClaim(await bridge.claim(handle: secondHandle))
+        XCTAssertTrue(secondClaim.adoptForExecution())
+        let stale = try reviewedApproval(secondClaim, automaticNonce: "0x00")
+        let firstClaim = try approvalClaim(await bridge.claim(handle: firstHandle))
+        let firstExecution = try await reviewedExecution(firstClaim, automaticNonce: "0x0")
+        let observer = makeBridge(clock: { [clock = clock!] in clock.date })
+        let whileSigning = await observer.authorize(claim: secondClaim, approval: stale)
+        XCTAssertEqual(whileSigning, .nonceConflict)
+
+        let checkpoint = await prepareReviewedBroadcast(firstExecution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let whileSending = await observer.authorize(claim: secondClaim, approval: stale)
+        XCTAssertEqual(whileSending, .nonceConflict)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(firstExecution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(firstExecution.dispatch), broadcaster: sender)
+        let completed = await completeReviewedExecution(firstExecution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(completed, .persisted)
+        XCTAssertEqual(sender.calls, 1)
+
+        let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+        let afterBroadcast = await restarted.authorize(claim: secondClaim, approval: stale)
+        XCTAssertEqual(afterBroadcast, .nonceConflict)
+        let replacement = try reviewedApproval(secondClaim)
+        guard case .authorized(let permit) = await restarted.authorize(claim: secondClaim, approval: replacement) else {
+            return XCTFail("An explicitly selected replacement nonce must remain usable")
+        }
+        let abandoned = await restarted.abandon(permit: permit)
+        XCTAssertEqual(abandoned, .persisted)
+    }
+
+    @MainActor
+    func testFirstManualPopupNonceSurvivesInterruptionBeforeConflictReturnsToReview() async throws {
+        enum Interruption: CaseIterable { case beforeReservation, afterConflict, failedReturn }
+        let manualNonce = "0x1234"
+        guard case .authorized(let owner) = try await authorizeAutomaticNonce(manualNonce, id: 76_286) else {
+            return XCTFail("Expected the competing reservation")
+        }
+        defer { owner.releaseLease() }
+        for (index, interruption) in Interruption.allCases.enumerated() {
+            let fixture = try makeTransactionFixture(id: 76_287 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            guard case .found(let original) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            let consent = try Self.reviewedConsent(original, approvedAt: clock.date, manualNonce: manualNonce)
+            let review = try Self.popupNonceReview(consent)
+            let claim = try approvalClaim(await bridge.claim(handle: handle, transactionReview: review))
+            XCTAssertTrue(claim.adoptForExecution())
+            XCTAssertEqual(claim.binding, consent.binding)
+            let profile = defaultProfileURL
+            let failing = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+                let base = io
+                io.replace = { data, url in
+                    if url == profile { throw Failure.injectedWrite }
+                    try base.replace(data, url)
+                }
+            })
+            if interruption != .beforeReservation {
+                let approval = try consent.resolve(context: approvalResolutionContextForTesting(
+                    action: consent.intent.action, decision: consent.decision)).get()
+                let result = await failing.authorize(claim: claim, approval: approval)
+                XCTAssertEqual(result, .nonceConflict)
+            }
+            if interruption == .failedReturn {
+                let returned = await failing.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: true)
+                XCTAssertEqual(returned, .retryablePersistenceFailure)
+            }
+            claim.releaseUnapproved()
+            let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .found(let recovered) = await restarted.load(handle: handle),
+                  case .queued(_, .unowned) = recovered.state, let binding = recovered.requestBinding else { throw Failure.expectedValue }
+            XCTAssertEqual(binding.replacementNonce?.nonce, manualNonce)
+            XCTAssertNotEqual(binding, consent.binding)
+            XCTAssertFalse(claim.adoptForExecution())
+            let rejected = await restarted.reject(handle: handle)
+            XCTAssertEqual(rejected, .persisted)
+        }
+    }
+
+    @MainActor
+    func testRestartedNonceConflictRestoresOnlyTheReviewedReplacement() async throws {
+        let nonce = "0xfffffffffffffffe"
+        guard case .authorized(let other) = try await authorizeAutomaticNonce(nonce, id: 76_281) else {
+            return XCTFail("Expected a conflicting reservation")
+        }
+        defer { other.releaseLease() }
+        let fixture = try makeTransactionFixture(id: 76_282)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        _ = try await recordNativeDelivery(handle: handle)
+        guard case .found(let original) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        let consent = try Self.reviewedConsent(original, approvedAt: clock.date, manualNonce: nonce)
+        guard case .claimed(let claim) = await bridge.claimNativeExecution(consent: consent) else { throw Failure.expectedValue }
+        XCTAssertTrue(claim.adoptForExecution())
+        let oldApproval = try consent.resolve(context: approvalResolutionContextForTesting(
+            action: consent.intent.action, decision: consent.decision)).get()
+        let conflict = await bridge.authorize(claim: claim, approval: oldApproval)
+        XCTAssertEqual(conflict, .nonceConflict)
+        let writer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let base = io
+            io.replace = { data, url in
+                try base.replace(data, url)
+                throw Failure.injectedWrite
+            }
+        })
+        let returned = await writer.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: true)
+        XCTAssertEqual(returned, .persisted)
+        XCTAssertFalse(consent.authorizationIsAvailable)
+        other.releaseLease()
+
+        let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+        guard case .found(let restored) = await restarted.load(handle: handle),
+              case .queued = restored.state, let binding = restored.requestBinding else { throw Failure.expectedValue }
+        XCTAssertEqual(binding.replacementNonce?.nonce, nonce)
+        XCTAssertNotEqual(restored.requestBinding, original.requestBinding)
+        XCTAssertEqual(restored.nativeDeliveryReceipt, original.nativeDeliveryReceipt)
+        XCTAssertEqual(restored.request?.admissionDeadline, original.request?.admissionDeadline)
+        let repeatedClaim = await restarted.claimNativeExecution(consent: consent)
+        XCTAssertEqual(repeatedClaim, .reviewRequired)
+        let otherOldConsent = try Self.reviewedConsent(original, approvedAt: clock.date, manualNonce: nonce)
+        let staleClaim = await restarted.claimNativeExecution(consent: otherOldConsent)
+        XCTAssertEqual(staleClaim, .ownershipLost)
+        let account = try XCTUnwrap(binding.request.authorizedAccount)
+        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [account.specificAccount])
+        let processor = requestProcessorForTesting()
+        guard case .approval(let intent) = await processor.prepare(binding, catalog: catalog) else { throw Failure.expectedValue }
+        let review = NativeApprovalReview(intent: intent, clock: { [clock = clock!] in clock.date }, receipt: restored.nativeDeliveryReceipt)
+        guard case .approveTransaction(let action) = review.action else { throw Failure.expectedValue }
+        XCTAssertTrue(review.isRetryingReplacementTransaction)
+        XCTAssertEqual(action.transaction.nonce, nonce)
+        XCTAssertFalse(action.transaction.nonceIsAutomatic)
+
+        let network = EthereumNetwork(chainId: action.chain.chainId, name: action.chain.name, symbol: action.chain.symbol,
+            nativeCurrencyDecimals: action.chain.nativeCurrencyDecimals,
+            rpcEndpoint: .unauthenticated(URL(string: "https://changed.example")!), isTestnet: false, mightShowPrice: false, explorer: nil)
+        let changed = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(.init(network: network, source: .custom)) })
+        guard case .immediate(.failure) = await changed.prepare(binding, catalog: catalog) else {
+            return XCTFail("The explicit replacement was accepted on a different endpoint")
+        }
+        let fresh = try Self.reviewedConsent(restored, approvedAt: clock.date)
+        guard case .claimed(let newClaim) = await restarted.claimNativeExecution(consent: fresh) else { throw Failure.expectedValue }
+        XCTAssertTrue(newClaim.adoptForExecution())
+        let stale = await restarted.authorize(claim: newClaim, approval: oldApproval)
+        XCTAssertEqual(stale, .ownershipLost)
+        let approval = try fresh.resolve(context: approvalResolutionContextForTesting(action: fresh.intent.action, decision: fresh.decision)).get()
+        guard case .authorized(let permit) = await restarted.authorize(claim: newClaim, approval: approval),
+              permit.consumeExecution(), let result = ApprovedCompletion.failure(.userRejected, permit: permit) else { throw Failure.expectedValue }
+        let complete = await restarted.complete(permit: permit, result: result)
+        XCTAssertEqual(complete, .persisted)
+        let repeated = await restarted.complete(permit: permit, result: result)
+        XCTAssertEqual(repeated, .persisted)
+        let records = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
+        XCTAssertNil(try XCTUnwrap(records.first { $0["id"] as? Int == handle.id })["replacementNonce"])
+    }
+
+    @MainActor
+    func testLaterReviewReturnsWithTheLatestNonceChoice() async throws {
+        let fixture = try makeTransactionFixture(id: 76_283)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let choices: [(manual: String?, automatic: String?, afterConflict: Bool)] = [
+            ("0x11", nil, true), ("0x12", nil, false), (nil, "0x19", false)
+        ]
+        for choice in choices {
+            guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date,
+                automaticNonce: choice.automatic, manualNonce: choice.manual)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            XCTAssertTrue(claim.adoptForExecution())
+            let returned = await bridge.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: choice.afterConflict)
+            XCTAssertEqual(returned, .persisted)
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .found(let reopened) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            XCTAssertEqual(reopened.requestBinding?.replacementNonce?.nonce, choice.manual)
+        }
+    }
+
+    func testMalformedReplacementNonceIsUnavailableAndPreservesStoredRequest() async throws {
+        let fixture = try makeTransactionFixture(id: 76_284)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        for (nonce, digestBytes) in [("0x00", 32), ("0x1", 31)] {
+            try mutateFirstStoredRecord { record in
+                record["replacementNonce"] = ["nonce": nonce, "networkDigest": Data(repeating: 0, count: digestBytes)]
+            }
+            let before = try Data(contentsOf: defaultProfileURL)
+            let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .unavailable = await restarted.load(handle: handle) else {
+                return XCTFail("A malformed replacement draft produced a review")
+            }
+            XCTAssertEqual(try Data(contentsOf: defaultProfileURL), before)
+        }
+    }
+
+    @MainActor
+    func testCancelledPopupCannotClearALaterClaimWithTheSameNonce() async throws {
+        let fixture = try makeTransactionFixture(id: 76_284)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let nonce = "0x11"
+        func popupClaim() async throws -> (ExtensionBridge.ApprovalClaim, ReviewConsent) {
+            guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date, manualNonce: nonce)
+            let review = try Self.popupNonceReview(consent)
+            let claim = try approvalClaim(await bridge.claim(handle: handle, transactionReview: review))
+            XCTAssertTrue(claim.adoptForExecution())
+            return (claim, consent)
+        }
+        let (cancelled, _) = try await popupClaim()
+        let released = await bridge.abandon(claim: cancelled, discardPopupNonce: true)
+        XCTAssertEqual(released, .persisted)
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+        guard case .found(let reset) = await bridge.load(handle: handle), let binding = reset.requestBinding else { throw Failure.expectedValue }
+        XCTAssertNil(binding.replacementNonce)
+
+        let (next, consent) = try await popupClaim()
+        let owned = await bridge.abandon(claim: cancelled, discardPopupNonce: true)
+        XCTAssertEqual(owned, .ownershipLost)
+        let returned = await bridge.returnToReview(claim: next, consent: consent, preservingReplacementNonce: true)
+        XCTAssertEqual(returned, .persisted)
+        let stale = await bridge.abandon(claim: cancelled, discardPopupNonce: true)
+        XCTAssertEqual(stale, .ownershipLost)
+        guard case .found(let pending) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        XCTAssertEqual(pending.requestBinding?.replacementNonce?.nonce, nonce)
+    }
+
+    @MainActor
+    func testInterruptedPopupDraftRebuildsOnAChangedEndpoint() async throws {
+        let fixture = try makeTransactionFixture(id: 76_284)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date, manualNonce: "0x11")
+        let review = try Self.popupNonceReview(consent)
+        let claim = try approvalClaim(await bridge.claim(handle: handle, transactionReview: review))
+        XCTAssertTrue(claim.adoptForExecution())
+
+        let url = defaultProfileURL
+        let failing = removalStore(configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, destination in
+                if destination == url { throw Failure.injectedWrite }
+                try replace(data, destination)
+            }
+        })
+        XCTAssertEqual(failing.abandon(claim: claim, discardPopupNonce: true), .retryablePersistenceFailure)
+        claim.releaseUnapproved()
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+        guard case .found(let pending) = await bridge.load(handle: handle), let binding = pending.requestBinding,
+              let account = binding.request.authorizedAccount else { throw Failure.expectedValue }
+        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [account.specificAccount])
+        guard case .approval(let original) = await requestProcessorForTesting().prepare(binding, catalog: catalog),
+              case .approveTransaction(let originalAction) = original.action else { throw Failure.expectedValue }
+        XCTAssertEqual(originalAction.transaction.nonce, "0x11")
+
+        let changedCatalog = WalletReviewCatalog(identity: .init(generation: UUID(), catalogData: catalog.identity.catalogData),
+                                                 orderedAccounts: catalog.orderedAccounts)
+        guard case .approval(let rebuilt) = await requestProcessorForTesting().prepare(binding, catalog: changedCatalog),
+              case .approveTransaction(let freshAction) = rebuilt.action else { throw Failure.expectedValue }
+        XCTAssertNil(freshAction.transaction.nonce)
+
+        let network = EthereumNetwork(chainId: originalAction.chain.chainId, name: "Updated", symbol: originalAction.chain.symbol,
+            nativeCurrencyDecimals: originalAction.chain.nativeCurrencyDecimals,
+            rpcEndpoint: .unauthenticated(URL(string: "https://changed.example")!), isTestnet: false, mightShowPrice: false, explorer: nil)
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(.init(network: network, source: .custom)) })
+        guard case .approval(let fresh) = await processor.prepare(binding, catalog: catalog),
+              case .approveTransaction(let action) = fresh.action else { return XCTFail("A draft must allow a fresh review on the new RPC") }
+        XCTAssertNil(action.transaction.nonce)
+        XCTAssertFalse(NativeApprovalReview(intent: fresh).isRetryingReplacementTransaction)
+    }
+
+    @MainActor
+    func testRetryingConfirmedNonceSurvivesAnInterruptedOrCancelledPopupClaim() async throws {
+        let fixture = try makeTransactionFixture(id: 76_292)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        guard case .found(let initial) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        let consent = try Self.reviewedConsent(initial, approvedAt: clock.date, manualNonce: "0x11")
+        let first = try approvalClaim(await bridge.claim(handle: handle, transactionReview: Self.popupNonceReview(consent)))
+        XCTAssertTrue(first.adoptForExecution())
+        let conflict = await bridge.returnToReview(claim: first, consent: consent, preservingReplacementNonce: true)
+        XCTAssertEqual(conflict, .persisted)
+        let retries: [(manual: String?, automatic: String?, cancel: Bool)] = [
+            ("0x11", nil, false), ("0x11", nil, true), ("0x12", nil, true), (nil, "0x19", true)
+        ]
+        for retryChoice in retries {
+            guard case .found(let confirmed) = await bridge.load(handle: handle), let binding = confirmed.requestBinding,
+                  let saved = binding.replacementNonce else { throw Failure.expectedValue }
+            XCTAssertNil(saved.popupDraft)
+            let retry = try Self.reviewedConsent(confirmed, approvedAt: clock.date,
+                automaticNonce: retryChoice.automatic, manualNonce: retryChoice.manual)
+            let claim = try approvalClaim(await bridge.claim(handle: handle, transactionReview: Self.popupNonceReview(retry)))
+            XCTAssertTrue(claim.adoptForExecution())
+            if retryChoice.cancel {
+                let released = await bridge.abandon(claim: claim, discardPopupNonce: true)
+                XCTAssertEqual(released, .persisted)
+            } else {
+                claim.releaseUnapproved()
+            }
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .found(let recovered) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            XCTAssertEqual(recovered.requestBinding?.replacementNonce, saved)
+        }
+    }
+
+    @MainActor
+    func testNativeRetryPreparesReplacementAgainWhenItsOriginalEndpointReturns() async throws {
+        let fixture = try makeTransactionFixture(id: 76_299)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        guard case .found(let initial) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        let consent = try Self.reviewedConsent(initial, approvedAt: clock.date, manualNonce: "0x11")
+        let claim = try approvalClaim(await bridge.claim(handle: handle, transactionReview: Self.popupNonceReview(consent)))
+        XCTAssertTrue(claim.adoptForExecution())
+        let returned = await bridge.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: true)
+        XCTAssertEqual(returned, .persisted)
+        _ = try await recordNativeDelivery(handle: handle)
+        guard case .found(let pending) = await bridge.load(handle: handle), let binding = pending.requestBinding,
+              let receipt = pending.nativeDeliveryReceipt, let account = binding.request.authorizedAccount else { throw Failure.expectedValue }
+
+        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [account.specificAccount])
+        let original = requestProcessorForTesting()
+        let network = EthereumNetwork(chainId: 1, name: "Changed RPC", symbol: "ETH", nativeCurrencyDecimals: 18,
+            rpcEndpoint: .unauthenticated(URL(string: "https://changed.example")!), isTestnet: false, mightShowPrice: false, explorer: nil)
+        let changed = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(.init(network: network, source: .custom)) })
+        let outage = LockedTestValue(true)
+        let failures = LockedTestValue(0)
+        let url = defaultProfileURL
+        let testClock = try XCTUnwrap(clock)
+        let writer = makeBridge(clock: { testClock.date }, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, destination in
+                if destination == url, outage.value { failures.increment(); throw Failure.injectedWrite }
+                try replace(data, destination)
+            }
+        })
+        var restored = false
+        var preparations = 0
+        let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: pending.nativeDeliveryNonce, store: writer,
+            environment: nativeApprovalEnvironmentForTesting(now: { testClock.date }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                wait: { _ in await Task.yield() }, prepare: { current, _ in
+                    XCTAssertEqual(current, binding)
+                    preparations += 1
+                    return await (restored ? original : changed).prepare(current, catalog: catalog)
+                }))
+        coordinator.start(nativeDeliveryOwner: receipt.owner)
+        guard await expectEventually({ coordinator.isAwaitingAuthentication }) else { return }
+        coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        guard await expectEventually({ coordinator.requiresExplicitReviewRetry }) else { return }
+        XCTAssertEqual(failures.value, 1)
+        restored = true
+        outage.value = false
+        coordinator.retryRecovery()
+        guard await expectEventually({ coordinator.phase == .reviewing }),
+              case .approval(let review) = coordinator.currentPresentation?.presentation,
+              case .approveTransaction(let action) = review.action else { return XCTFail("Expected the restored replacement review") }
+        XCTAssertEqual(action.transaction.nonce, "0x11")
+        XCTAssertEqual(preparations, 2)
+    }
+
+    @MainActor
+    func testImmediateReplacementRejectionRequiresItsOriginalBinding() async throws {
+        for (index, native) in [false, true].enumerated() {
+            let fixture = try makeTransactionFixture(id: 76_296 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            guard case .found(let initial) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            let manual = try Self.reviewedConsent(initial, approvedAt: clock.date, manualNonce: "0x11")
+            let first = try approvalClaim(await bridge.claim(handle: handle))
+            XCTAssertTrue(first.adoptForExecution())
+            let saved = await bridge.returnToReview(claim: first, consent: manual, preservingReplacementNonce: true)
+            XCTAssertEqual(saved, .persisted)
+            if native { _ = try await recordNativeDelivery(handle: handle) }
+            guard case .found(let pending) = await bridge.load(handle: handle), let binding = pending.requestBinding,
+                  let account = binding.request.authorizedAccount else { throw Failure.expectedValue }
+            let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [account.specificAccount])
+            let network = EthereumNetwork(chainId: 1, name: "Changed", symbol: "ETH", nativeCurrencyDecimals: 18,
+                rpcEndpoint: .unauthenticated(URL(string: "https://changed.example")!), isTestnet: false, mightShowPrice: false, explorer: nil)
+            let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(.init(network: network, source: .custom)) })
+            guard case .immediate(let stale) = await processor.prepare(binding, catalog: catalog) else { throw Failure.expectedValue }
+            let automatic = try Self.reviewedConsent(pending, approvedAt: clock.date, automaticNonce: "0x12", nativeReceipt: pending.nativeDeliveryReceipt)
+            let freshClaim: ExtensionBridge.ApprovalClaim
+            if native {
+                guard case .claimed(let claim) = await bridge.claimNativeExecution(consent: automatic) else { throw Failure.expectedValue }
+                freshClaim = claim
+            } else {
+                freshClaim = try approvalClaim(await bridge.claim(handle: handle, transactionReview: Self.popupNonceReview(automatic)))
+            }
+            XCTAssertTrue(freshClaim.adoptForExecution())
+            let reset = await bridge.returnToReview(claim: freshClaim, consent: automatic)
+            XCTAssertEqual(reset, .persisted)
+            let result: ExtensionBridge.StoreMutationResult
+            if native {
+                let receipt = try XCTUnwrap(pending.nativeDeliveryReceipt)
+                result = await bridge.completeNativeImmediate(handle: handle, nativeDeliveryNonce: receipt.nativeDeliveryNonce,
+                    runtimeInstanceIdentifier: receipt.owner.runtimeInstanceIdentifier, expectedBinding: binding, resolution: stale)
+            } else {
+                result = await bridge.completeImmediate(handle: handle, expectedBinding: binding, resolution: stale)
+            }
+            XCTAssertEqual(result, .ownershipLost)
+            guard case .found(let current) = await bridge.load(handle: handle), case .queued = current.state,
+                  let currentBinding = current.requestBinding,
+                  case .approval = await processor.prepare(currentBinding, catalog: catalog) else {
+                return XCTFail("A superseded replacement rejection must leave the new review usable")
+            }
+        }
+    }
+
+    @MainActor
+    func testInterruptedAuthorizedPopupRecoversItsLatestNonceChoice() async throws {
+        try await verifyRecoveredNonceChoice(abandonPermit: false)
+    }
+
+    @MainActor
+    func testAbandoningAuthorizedPopupPersistsItsLatestNonceChoice() async throws {
+        try await verifyRecoveredNonceChoice(abandonPermit: true)
+    }
+
+    @MainActor
+    private func verifyRecoveredNonceChoice(abandonPermit: Bool) async throws {
+        let fixture = try makeTransactionFixture(id: 76_285)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        guard case .found(let original) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        let originalConsent = try Self.reviewedConsent(original, approvedAt: clock.date, manualNonce: "0x11")
+        let first = try approvalClaim(await bridge.claim(handle: handle))
+        XCTAssertTrue(first.adoptForExecution())
+        let returned = await bridge.returnToReview(claim: first, consent: originalConsent, preservingReplacementNonce: true)
+        XCTAssertEqual(returned, .persisted)
+
+        let choices: [(manual: String?, automatic: String?)] = [("0x12", nil), (nil, "0x19")]
+        for choice in choices {
+            guard case .found(let snapshot) = await bridge.load(handle: handle),
+                  snapshot.requestBinding?.replacementNonce != nil else { throw Failure.expectedValue }
+            let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date,
+                automaticNonce: choice.automatic, manualNonce: choice.manual)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            XCTAssertTrue(claim.adoptForExecution())
+            let approval = try consent.resolve(context: approvalResolutionContextForTesting(
+                action: consent.intent.action, decision: consent.decision)).get()
+            guard case .authorized(let permit) = await bridge.authorize(claim: claim, approval: approval),
+                  permit.consumeExecution() else { throw Failure.expectedValue }
+            _ = try await preparedBroadcastForTesting(permit: permit, clock: { [clock = clock!] in clock.date })
+            if abandonPermit {
+                let result = await bridge.abandon(permit: permit)
+                XCTAssertEqual(result, .persisted)
+            } else {
+                permit.releaseLease()
+            }
+
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .found(let recovered) = await bridge.load(handle: handle),
+                  case .queued(_, .unowned) = recovered.state, let binding = recovered.requestBinding else { throw Failure.expectedValue }
+            XCTAssertEqual(binding.replacementNonce?.nonce, choice.manual)
+            XCTAssertNotEqual(recovered.requestBinding, snapshot.requestBinding)
+            XCTAssertFalse(consent.authorizationIsAvailable)
+            let fresh = try approvalClaim(await bridge.claim(handle: handle))
+            XCTAssertTrue(fresh.adoptForExecution())
+            let stale = await bridge.authorize(claim: fresh, approval: approval)
+            XCTAssertEqual(stale, .ownershipLost)
+            let abandoned = await bridge.abandon(claim: fresh)
+            XCTAssertEqual(abandoned, .persisted)
+        }
+    }
+
+    @MainActor
+    func testLiveNonceReservationSurvivesProfileRollbackUntilCheckpoint() async throws {
+        let fixture = try makeTransactionFixture(id: 77_563)
+        let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let pending = try Data(contentsOf: defaultProfileURL)
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        defer { execution.releaseLease() }
+        let claimed = try Data(contentsOf: defaultProfileURL)
+
+        try pending.write(to: defaultProfileURL, options: .atomic)
+        let competing = try await authorizeAutomaticNonce("0x0", id: 77_564)
+        XCTAssertEqual(competing, .nonceConflict)
+        try claimed.write(to: defaultProfileURL, options: .atomic)
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        XCTAssertNotNil(execution.dispatch)
+
+        let expected = execution.recoveryResponse.json(messages: .testingEnglish)
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+        guard case .document(let owner) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let poller = pollerForMissingTransfer(bridge)
+        let key = fixture.request.configurationKey
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: .document(owner))
+        else { return XCTFail("A live broadcaster can still publish a definitive result") }
+        execution.releaseLease()
+        guard case .response(let delivery) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(owner))
+        else { return XCTFail("The orphaned checkpoint must identify the possibly submitted transaction") }
+        XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
+    }
+
+    @MainActor
+    func testReclaimingAPopupRequestDoesNotReviveItsAbandonedNonce() async throws {
+        for (index, sameProfile) in [true, false].enumerated() {
+            let id = 76_270 + index * 3
+            let owner = try makeTransactionFixture(id: id)
+            let handle = try accepted(await bridge.enqueue(ingress: owner.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let original = try await reviewedExecution(claim, automaticNonce: sameProfile ? "0x0" : nil)
+            if sameProfile {
+                let abandoned = await bridge.abandon(permit: original.permit)
+                XCTAssertEqual(abandoned, .persisted)
+            } else {
+                original.releaseLease()
+            }
+
+            let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+            let retry = try approvalClaim(await restarted.claim(handle: handle))
+            XCTAssertTrue(retry.adoptForExecution())
+            let retryApproval = try reviewedApproval(retry, automaticNonce: "0x1")
+
+            let profile: UUID? = sameProfile ? nil : UUID()
+            let other = try makeTransactionFixture(id: id + 1, profileIdentifier: profile)
+            let otherHandle = try accepted(await restarted.enqueue(ingress: other.ingress, profileIdentifier: profile)).handle
+            let otherClaim = try approvalClaim(await restarted.claim(handle: otherHandle))
+            XCTAssertTrue(otherClaim.adoptForExecution())
+            let reuse = try reviewedApproval(otherClaim, automaticNonce: sameProfile ? nil : "0x0")
+            guard case .authorized(let reusedPermit) = await restarted.authorize(claim: otherClaim, approval: reuse) else {
+                return XCTFail("The new claim blocked the previous claim's nonce")
+            }
+            defer { reusedPermit.releaseLease() }
+            guard case .authorized(let retryPermit) = await restarted.authorize(claim: retry, approval: retryApproval) else {
+                return XCTFail("The new claim could not reserve its own nonce")
+            }
+            defer { retryPermit.releaseLease() }
+            let conflict = try await authorizeAutomaticNonce("0x1", id: id + 2)
+            XCTAssertEqual(conflict, .nonceConflict)
+        }
+    }
+
+    @MainActor
+    func testRolledBackPendingProfileRecoversItsBroadcastInsteadOfOfferingReview() async throws {
+        enum Owner { case live, stopped, completed }
+        for (index, owner) in [Owner.live, .stopped, .completed].enumerated() {
+            let profile = UUID()
+            let fixture = try makeTransactionFixture(id: 77_400 + index, profileIdentifier: profile)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profile)).handle
+            let url = profileURL(profile)
+            let pending = try Data(contentsOf: url)
+            if owner == .live {
+                guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+                let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date, manualNonce: "0x7")
+                let initial = try approvalClaim(await bridge.claim(handle: handle))
+                XCTAssertTrue(initial.adoptForExecution())
+                let returned = await bridge.returnToReview(claim: initial, consent: consent, preservingReplacementNonce: true)
+                XCTAssertEqual(returned, .persisted)
+            }
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let nonce = String.hex(index, withPrefix: true)
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let checkpoint = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(checkpoint, .persisted)
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+            let rpcCompletion = try XCTUnwrap(sent)
+            switch owner {
+            case .live: break
+            case .stopped:
+                execution.releaseLease()
+                clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(1))
+            case .completed:
+                let result = await completeReviewedExecution(execution, result: rpcCompletion)
+                XCTAssertEqual(result, .persisted)
+            }
+
+            try pending.write(to: url, options: .atomic)
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            let rejected = await bridge.reject(handle: handle)
+            XCTAssertEqual(rejected, .ownershipLost)
+            if owner == .live {
+                guard case .found(let snapshot) = await bridge.load(handle: handle), snapshot.phase == .approving,
+                      case .executing = await bridge.claim(handle: handle) else { return XCTFail("Expected the live broadcast") }
+                let completed = await completeReviewedExecution(execution, result: rpcCompletion)
+                XCTAssertEqual(completed, .persisted)
+            }
+            guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("Expected a terminal broadcast response") }
+            let delivery = try await deliveredAuthority(handle)
+            let expected = owner == .stopped ? execution.recoveryResponse : try XCTUnwrap(rpcCompletion.response(for: execution.permit))
+            XCTAssertEqual(delivery.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+            let independent = try await authorizeAutomaticNonce(nonce, id: 77_410 + index)
+            XCTAssertEqual(independent, .nonceConflict)
+        }
+    }
+
+    @MainActor
+    func testMaintenancePrunesExpiredEthereumNoncesAndKeepsLiveOwners() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let digestURL = url.deletingPathExtension().appendingPathExtension("sha256")
+        func requestIDs() throws -> [Int] {
+            let data = try Data(contentsOf: url)
+            XCTAssertEqual(try Data(contentsOf: digestURL), Data(SHA256.hash(data: data)))
+            return try nonceReservations(in: data).map { try XCTUnwrap($0["requestID"] as? Int) }
+        }
+
+        await bridge.performMaintenance()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: digestURL.path))
+        let fixture = try makeTransactionFixture(id: 77_420)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let checkpoint = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(checkpoint, .persisted)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+        let settled = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(settled, .persisted)
+        guard case .authorized(let live) = try await authorizeAutomaticNonce("0x1", id: 77_421) else {
+            return XCTFail("Expected an independent live reservation")
+        }
+
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        uptime.value += horizon - 1
+        await bridge.performMaintenance()
+        XCTAssertEqual(try requestIDs(), [77_420, 77_421])
+        uptime.value += 1
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertEqual(try requestIDs(), [77_420, 77_421])
+        clock.setDate(fixture.request.admissionDeadline)
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertEqual(try requestIDs(), [77_420, 77_421])
+        clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(ExtensionBridge.responseExpiry))
+        uptime.value += ExtensionBridge.responseExpiry
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertEqual(try requestIDs(), [77_421])
+        live.releaseLease()
+        uptime.value += horizon
+        await bridge.performMaintenance()
+        XCTAssertEqual(try requestIDs(), [])
+    }
+
+    @MainActor
+    func testExpiredEthereumNonceRetainsLiveDispatchDuringUnrelatedReservation() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 76_250)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon + 1
+        clock.setDate(clock.date.addingTimeInterval(ExtensionRequestStoreFiles.ethereumNonceHorizon + 1))
+        guard case .authorized(let other) = try await authorizeAutomaticNonce("0x1", id: 76_251) else {
+            return XCTFail("An unrelated nonce should remain available")
+        }
+        other.releaseLease()
+        let conflict = try await authorizeAutomaticNonce("0x0", id: 76_252)
+        XCTAssertEqual(conflict, .nonceConflict)
+
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(completed, .persisted)
+        XCTAssertEqual(sender.calls, 1)
+        let afterCompletion = try await authorizeAutomaticNonce("0x0", id: 76_253)
+        XCTAssertEqual(afterCompletion, .nonceConflict)
+    }
+
+    @MainActor
+    func testUnknownBroadcastDeliversOnlyTheVerifiedHashWhenTheProfileIsCorrupt() async throws {
+        let fixture = try makeTransactionFixture(id: 78_835)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let corrupt = Data([0xff])
+        try corrupt.write(to: defaultProfileURL, options: .atomic)
+        let key = fixture.request.configurationKey
+        let access = NativeRequestContext.ResponseAccess.document(document)
+        let poller = pollerForMissingTransfer(bridge)
+        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        else { return XCTFail("A live broadcaster can still settle") }
+        execution.releaseLease()
+        let expected = execution.recoveryResponse.json(messages: .testingEnglish)
+        for mode in [ResponseMaintenance.none, .interactive] {
+            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: access)
+            else { return XCTFail("The original document should receive the journal's broadcast hash") }
+            XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+        }
+        let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
+            documentID: document.documentID, documentSession: attempt(for: 78_836))
+        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign))
+        else { return XCTFail("A different document cannot recover this receipt") }
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), corrupt)
+    }
+
+    @MainActor
+    func testMissingAdmissionPollStartsNonceHoldOnceAfterBroadcasterExits() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 78_831)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+        XCTAssertNotNil(sent)
+
+        try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let broadcasting = try Data(contentsOf: journal)
+        let key = fixture.request.configurationKey
+        let access = NativeRequestContext.ResponseAccess.document(document)
+        let poller = pollerForMissingTransfer(bridge)
+        uptime.value += horizon + 1
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: access)
+        else { return XCTFail("The live broadcaster still owns the nonce") }
+        execution.releaseLease()
+        guard case .missing = await poller.poll(handle: handle, configurationKey: "https://other.example", maintenance: .none, access: access)
+        else { return XCTFail("Another origin cannot observe the broadcast") }
+        XCTAssertEqual(try Data(contentsOf: journal), broadcasting)
+        guard case .response(let first) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        else { return XCTFail("The original document must recover the broadcast outcome") }
+        XCTAssertEqual(first["response"] as? NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+
+        uptime.value += horizon - 1
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let restarted = pollerForMissingTransfer(bridge)
+        guard case .response(let repeated) = await restarted.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: access)
+        else { return XCTFail("The document must still recover its response after restart") }
+        XCTAssertEqual(repeated["response"] as? NSDictionary, first["response"] as? NSDictionary)
+        let blocked = try await authorizeAutomaticNonce("0x0", id: 78_832)
+        XCTAssertEqual(blocked, .nonceConflict)
+        uptime.value += 1
+        guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x0", id: 78_833) else {
+            return XCTFail("The automatic nonce must be reusable one hold after the first journal delivery")
+        }
+        permit.releaseLease()
+    }
+
+    @MainActor
+    func testCrashAfterDelayedBroadcastProtectsNonceFromFirstObservationOfLostOwner() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        for (index, corrupt) in [false, true].enumerated() {
+            let id = 76_360 + index * 5
+            let nonce = String.hex(index, withPrefix: true)
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            let fixture = try makeTransactionFixture(id: id)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            if corrupt {
+                try Data([0xff]).write(to: url)
+                let first = try await authorizeAutomaticNonce(nonce, id: id + 1)
+                XCTAssertEqual(first, .retryablePersistenceFailure)
+            }
+
+            uptime.value += horizon + 1
+            clock.setDate(clock.date.addingTimeInterval(horizon + 1))
+            let sender = StorageBroadcastSender()
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let dispatch = try XCTUnwrap(execution.dispatch)
+            let result = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            XCTAssertNotNil(result)
+            let journalReads = LockedTestValue(0)
+            let releaseUptime = uptime.value + 30
+            let observer = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: { uptime.value }, configureIO: { io in
+                let read = io.readSnapshot
+                io.readSnapshot = { file, limit in
+                    if file == url, journalReads.increment() == 1 {
+                        uptime.value = releaseUptime
+                        execution.releaseLease()
+                    }
+                    return read(file, limit)
+                }
+            })
+            await observer.performMaintenance(profileIdentifier: nil)
+            XCTAssertEqual(uptime.value, releaseUptime)
+            bridge = makeNonceReservationBridge(uptime: uptime)
+
+            let recovery = execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary
+            if corrupt {
+                guard case .unavailable = await bridge.load(handle: handle) else {
+                    return XCTFail("Broadcast recovery must wait for the nonce quarantine")
+                }
+            } else {
+                let delivery = try await deliveredAuthority(handle)
+                XCTAssertEqual(delivery.response as NSDictionary, recovery)
+            }
+            let expected: ExtensionBridge.AuthorizeExecutionResult = corrupt ? .retryablePersistenceFailure : .nonceConflict
+            uptime.value += horizon - 1
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            if corrupt {
+                guard case .unavailable = await bridge.load(handle: handle) else {
+                    return XCTFail("The original broadcast must remain deferred after restart")
+                }
+            }
+            let beforeExpiry = try await authorizeAutomaticNonce(nonce, id: id + 3)
+            XCTAssertEqual(beforeExpiry, expected)
+            uptime.value += 1
+            if corrupt {
+                let delivery = try await deliveredAuthority(handle)
+                XCTAssertEqual(delivery.response as NSDictionary, recovery)
+            }
+            guard case .authorized(let permit) = try await authorizeAutomaticNonce(nonce, id: id + 4) else {
+                return XCTFail("The hold must expire once after the lost owner was first observed")
+            }
+            permit.releaseLease()
+            XCTAssertEqual(sender.calls, 1)
+            XCTAssertNil(dispatch.consume())
+        }
+    }
+
+    @MainActor
+    func testSubmittedNonceReservationsSurviveClockJumpsUntilElapsedUptimeExpires() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        for (index, reboot) in [false, true].enumerated() {
+            let id = 76_310 + index * 6
+            let nonce = String.hex(index, withPrefix: true)
+            let oldClock = clock.date
+            uptime.value = 100
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            let fixture = try makeTransactionFixture(id: id)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let sender = StorageBroadcastSender()
+            if reboot { sender.ethereumOutcome = .submissionUnknown(.ethereum(.transport)) }
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            uptime.value = 110
+            let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+            XCTAssertEqual(completed, .persisted)
+
+            clock.setDate(oldClock.addingTimeInterval(-86_400))
+            let early = try await authorizeAutomaticNonce(nonce, id: id + 1)
+            XCTAssertEqual(early, .nonceConflict)
+            clock.setDate(oldClock.addingTimeInterval(86_400))
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            let baseline: TimeInterval = reboot ? 0 : 110
+            uptime.value = baseline + 2
+            let late = try await authorizeAutomaticNonce(nonce, id: id + 2)
+            XCTAssertEqual(late, .nonceConflict)
+            guard case .authorized(let other) = try await authorizeAutomaticNonce("0xff", id: id + 3) else {
+                return XCTFail("An unrelated nonce should remain available")
+            }
+            other.releaseLease()
+            uptime.value = baseline + horizon - 1
+            let beforeExpiry = try await authorizeAutomaticNonce(nonce, id: id + 4)
+            XCTAssertEqual(beforeExpiry, .nonceConflict)
+            uptime.value = baseline + horizon
+            guard case .authorized(let expired) = try await authorizeAutomaticNonce(nonce, id: id + 5) else {
+                return XCTFail("A nonce should become available after its full protection window")
+            }
+            expired.releaseLease()
+        }
+    }
+
+    @MainActor
+    private func authorizeAutomaticNonce(_ nonce: String, id: Int) async throws -> ExtensionBridge.AuthorizeExecutionResult {
+        let profile = UUID()
+        let fixture = try makeTransactionFixture(id: id, profileIdentifier: profile)
+        let admission = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profile)
+        if case .unavailable = admission { return .retryablePersistenceFailure }
+        let handle = try accepted(admission).handle
+        let result = await bridge.claim(handle: handle)
+        if case .unavailable = result { return .retryablePersistenceFailure }
+        let claim = try approvalClaim(result)
+        XCTAssertTrue(claim.adoptForExecution())
+        return try await bridge.authorize(claim: claim, approval: reviewedApproval(claim, automaticNonce: nonce))
+    }
+
+    func testInterruptedNonceBootstrapRecoversBeforeAndAfterIndexPublication() async throws {
+        let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let marker = index.deletingPathExtension().appendingPathExtension("sha256")
+        let witness = index.deletingPathExtension().appendingPathExtension("used")
+        let key = "https://wallet.example"
+        let writes = LockedTestValue([(URL, Data)]())
+        let writer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                try replace(data, url)
+                if url == index || url == marker || url == witness { writes.withValue { $0.append((url, data)) } }
+            }
+        })
+        guard case .snapshot(let initial) = await writer.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected initial authority")
+        }
+        let stages = writes.value
+        guard stages.map({ $0.0 }) == [marker, index, witness, marker] else { return XCTFail("Expected both digests to seal the journal") }
+        let original = try XCTUnwrap(initial.version.ethereumNonceEpoch)
+        XCTAssertEqual(stages[2].1, Data(SHA256.hash(data: stages[1].1)))
+
+        try stages[0].1.write(to: marker, options: .atomic)
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.removeItem(at: witness)
+        guard case .snapshot(let bootstrap) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected to resume an interrupted initial publication")
+        }
+        XCTAssertNotNil(bootstrap.version.ethereumNonceEpoch)
+        XCTAssertNotEqual(bootstrap.version.ethereumNonceEpoch, original)
+        let bootstrapped = try Data(contentsOf: index)
+        XCTAssertTrue(try nonceReservations(in: bootstrapped).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: marker), Data(SHA256.hash(data: bootstrapped)))
+
+        try stages[0].1.write(to: marker, options: .atomic)
+        try stages[1].1.write(to: index, options: .atomic)
+        try FileManager.default.removeItem(at: witness)
+        let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+        guard case .snapshot(let recovered) = await restarted.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected to seal the published initial index")
+        }
+        XCTAssertEqual(recovered.version.ethereumNonceEpoch, original)
+        XCTAssertEqual(try Data(contentsOf: marker), stages[3].1)
+        XCTAssertEqual(try Data(contentsOf: witness), stages[2].1)
+    }
+
+    @MainActor
+    func testInterruptedNonceUpdateRecoversOnlyTheMatchingIndexAndSealsIt() async throws {
+        let fixture = try makeTransactionFixture(id: 78_220)
+        let key = fixture.request.configurationKey
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let previousEpoch = try XCTUnwrap(fixture.ingress.authority.ethereumNonceEpoch)
+        let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let marker = index.deletingPathExtension().appendingPathExtension("sha256")
+        let before = try Data(contentsOf: index)
+        let markerWrites = LockedTestValue([Data]())
+        let writer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                try replace(data, url)
+                if url == marker { markerWrites.withValue { $0.append(data) } }
+            }
+        })
+        XCTAssertTrue(claim.adoptForExecution())
+        guard case .authorized(let permit) = await writer.authorize(claim: claim, approval: try reviewedApproval(claim, automaticNonce: "0x1"))
+        else { return XCTFail("Expected reservation") }
+        defer { permit.releaseLease() }
+        let after = try Data(contentsOf: index)
+        XCTAssertNotEqual(before, after)
+        XCTAssertEqual(markerWrites.value.count, 2)
+        let pending = try XCTUnwrap(markerWrites.value.first)
+
+        let observer = ExtensionRequestStoreFiles(rootURL: rootURL, directoryBoundary: rootURL, dependencies: .init(messages: .testingEnglish))
+        let witness = index.deletingPathExtension().appendingPathExtension("used")
+        for (state, witnessedState) in [(before, before), (after, before), (after, after)] {
+            try Data(SHA256.hash(data: witnessedState)).write(to: witness, options: .atomic)
+            try pending.write(to: marker, options: .atomic)
+            try state.write(to: index, options: .atomic)
+            let observation = try observer.withRequiredLock { try observer.observedNonceJournalLocked() }
+            XCTAssertEqual(observation.data, state)
+            XCTAssertEqual(observation.witnessed, state == witnessedState)
+            XCTAssertEqual(try Data(contentsOf: marker), pending)
+            let failedRecovery = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+                let base = io
+                io.replace = { data, url in
+                    if state == before, url == marker { throw Failure.injectedWrite }
+                    try base.replace(data, url)
+                }
+                io.synchronizePublishedFile = { url in
+                    if state == after, url == index { throw Failure.injectedWrite }
+                    try base.synchronizePublishedFile(url)
+                }
+            })
+            guard case .snapshot(let incomplete) = await failedRecovery.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+                return XCTFail("Expected permissions to remain readable during checksum recovery")
+            }
+            XCTAssertNil(incomplete.version.ethereumNonceEpoch)
+            XCTAssertEqual(try Data(contentsOf: marker), pending)
+            guard case .snapshot(let recovered) = await writer.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+                return XCTFail("Expected to recover each interrupted publication")
+            }
+            XCTAssertEqual(recovered.version.ethereumNonceEpoch, previousEpoch)
+            XCTAssertEqual(try Data(contentsOf: index), state)
+            XCTAssertEqual(try Data(contentsOf: marker), Data(SHA256.hash(data: state)))
+            if state == after { XCTAssertEqual(try Data(contentsOf: witness), Data(SHA256.hash(data: after))) }
+        }
+        guard case .snapshot = await writer.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected a warm configuration cache")
+        }
+        try before.write(to: index, options: .atomic)
+        guard case .snapshot(let quarantined) = await writer.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected permissions to remain readable during quarantine")
+        }
+        XCTAssertNotNil(quarantined.version.ethereumNonceEpoch)
+        XCTAssertNotEqual(quarantined.version.ethereumNonceEpoch, previousEpoch)
+        var unrelated = try XCTUnwrap(PropertyListSerialization.propertyList(from: after, format: nil) as? [String: Any])
+        unrelated["issuanceGeneration"] = 5
+        try pending.write(to: marker, options: .atomic)
+        try PropertyListSerialization.data(fromPropertyList: unrelated, format: .binary, options: 0).write(to: index, options: .atomic)
+        let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+        guard case .snapshot(let corrupted) = await restarted.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected quarantine for a file matching neither transition digest")
+        }
+        XCTAssertNotNil(corrupted.version.ethereumNonceEpoch)
+        XCTAssertNotEqual(corrupted.version.ethereumNonceEpoch, previousEpoch)
+    }
+
+    @MainActor
+    func testCoherentEarlierNonceIndexCannotReleaseASubmittedNonce() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let marker = index.deletingPathExtension().appendingPathExtension("sha256")
+        for (offset, complete) in [false, true].enumerated() {
+            let id = 78_230 + offset * 3
+            let nonce = String.hex(offset, withPrefix: true)
+            let profileID = UUID()
+            let fixture = try makeTransactionFixture(id: id, profileIdentifier: profileID)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profileID)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            var previous = try Data(contentsOf: index)
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            if complete { previous = try Data(contentsOf: index) }
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+            let result = try XCTUnwrap(sent)
+            if complete {
+                let completion = await completeReviewedExecution(execution, result: result)
+                XCTAssertEqual(completion, .persisted)
+            } else {
+                execution.releaseLease()
+            }
+
+            try previous.write(to: index, options: .atomic)
+            try Data(SHA256.hash(data: previous)).write(to: marker, options: .atomic)
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            let competing = try await authorizeAutomaticNonce(nonce, id: id + 1)
+            XCTAssertEqual(competing, .retryablePersistenceFailure)
+            uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon
+            await bridge.performMaintenance(profileIdentifier: profileID)
+            guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("The transfer returned to review") }
+            let delivery = try await deliveredAuthority(handle)
+            let expected = complete ? try XCTUnwrap(result.response(for: execution.permit)) : execution.recoveryResponse
+            XCTAssertEqual(delivery.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+            guard case .authorized(let next) = try await authorizeAutomaticNonce(nonce, id: id + 2) else {
+                return XCTFail("Independent transfers should resume after quarantine")
+            }
+            next.releaseLease()
+        }
+    }
+
+    func testMissingNonceWitnessInvalidatesACachedEpoch() async throws {
+        let key = "https://wallet.example"
+        guard case .snapshot(let original) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil),
+              case .snapshot = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected a warm authority snapshot")
+        }
+        try FileManager.default.removeItem(at: rootURL.appendingPathComponent("ethereum-nonce-reservations.used"))
+        guard case .snapshot(let current) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Permissions should remain readable")
+        }
+        XCTAssertNotNil(current.version.ethereumNonceEpoch)
+        XCTAssertNotEqual(current.version.ethereumNonceEpoch, original.version.ethereumNonceEpoch)
+    }
+
+    @MainActor
+    func testConfigurationStartsNonceQuarantineWithoutPendingRequestsAndPreservesItsHorizon() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let key = "https://wallet.example"
+        let before = try makeTransactionFixture(id: 78_221)
+        let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        try Data([0xff]).write(to: index)
+        guard case .snapshot(let current) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Configuration should start recovery without an Ethereum admission")
+        }
+        let stamp = try XCTUnwrap(current.version.ethereumNonceEpoch)
+        XCTAssertNotEqual(stamp, before.ingress.authority.ethereumNonceEpoch)
+        let quarantine = try Data(contentsOf: index)
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let observer = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: { uptime.value + 2 * horizon })
+        guard case .snapshot(let observed) = await observer.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
+            return XCTFail("Expected the verified quarantine epoch")
+        }
+        XCTAssertEqual(observed.version.ethereumNonceEpoch, stamp)
+        XCTAssertEqual(try Data(contentsOf: index), quarantine)
+        let fresh = try makeTransactionFixture(id: 78_222)
+        XCTAssertEqual(fresh.ingress.authority.ethereumNonceEpoch, stamp)
+        uptime.value += horizon - 1
+        guard case .unavailable = await bridge.enqueue(ingress: fresh.ingress, profileIdentifier: nil) else {
+            return XCTFail("Configuration reads must preserve the full quarantine")
+        }
+        uptime.value += 1
+        let admission = try accepted(await bridge.enqueue(ingress: fresh.ingress, profileIdentifier: nil))
+        XCTAssertEqual(admission.admissionKind, .new)
+    }
+
+    @MainActor
+    func testFailedEthereumNonceReservationWritePreventsAuthorization() async throws {
+        let fixture = try makeTransactionFixture(id: 76_205)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        XCTAssertTrue(claim.adoptForExecution())
+        let approval = try reviewedApproval(claim, automaticNonce: "0x0")
+        for name in ["ethereum-nonce-reservations.used", "ethereum-nonce-reservations.state", "ethereum-nonce-reservations.sha256"] {
+            let destination = rootURL.appendingPathComponent(name)
+            let writes = LockedTestValue(0)
+            let failing = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+                let baseIO = io
+                io.replace = { data, url in
+                    guard url == destination else { return try baseIO.replace(data, url) }
+                    writes.withValue { $0 += 1 }
+                    throw Failure.injectedWrite
+                }
+            })
+            let result = await failing.authorize(claim: claim, approval: approval)
+            XCTAssertEqual(result, .retryablePersistenceFailure)
+            XCTAssertEqual(writes.value, 1)
+        }
+        guard case .authorized(let permit) = await bridge.authorize(claim: claim, approval: approval) else {
+            return XCTFail("A failed reservation write must leave the claim and consent available")
+        }
+        permit.releaseLease()
+    }
+
+    @MainActor
+    func testEthereumDispatchRequiresADurableNonceCheckpoint() async throws {
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        for (index, scenario) in [(false, false), (false, true), (true, true)].enumerated() {
+            let (publishBeforeFailure, persistentFailure) = scenario
+            let id = 76_260 + index * 2
+            let nonce = String.hex(index, withPrefix: true)
+            let fixture = try makeTransactionFixture(id: id)
+            let beforeAdmission = try Data(contentsOf: defaultProfileURL)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let pending = try Data(contentsOf: defaultProfileURL)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: nonce)
+            let failures = LockedTestValue(0)
+            let failing = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+                let baseIO = io
+                io.replace = { data, destination in
+                    guard destination == url, persistentFailure || failures.increment() == 1 else { return try baseIO.replace(data, destination) }
+                    if publishBeforeFailure { try baseIO.replace(data, destination) }
+                    throw Failure.injectedWrite
+                }
+            })
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let checkpoint = await failing.prepareBroadcast(permit: execution.permit, broadcast: broadcast)
+            XCTAssertEqual(checkpoint, persistentFailure ? .retryablePersistenceFailure : .notSubmitted)
+            execution.releaseLease()
+            if persistentFailure && !publishBeforeFailure {
+                guard case .unavailable = await failing.load(handle: handle) else {
+                    return XCTFail("A final rejection must wait until the journal can preserve it")
+                }
+            }
+            let delivered = try await deliveredAuthority(handle)
+            if publishBeforeFailure {
+                XCTAssertEqual(delivered.response as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+            } else {
+                let error = try XCTUnwrap(delivered.response["error"] as? [String: Any])
+                XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
+                XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.failedToSend])
+                XCTAssertNil(error["data"])
+                XCTAssertEqual(delivered.response["approvalCommitted"] as? Bool, true)
+                let retried = await bridge.prepareBroadcast(permit: execution.permit, broadcast: broadcast)
+                XCTAssertEqual(retried, .ownershipLost)
+                try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
+                guard case .submissionRejected = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil) else {
+                    return XCTFail("A terminal attempt must not receive another handle")
+                }
+                try pending.write(to: defaultProfileURL, options: .atomic)
+                guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("The original approval reopened") }
+                let restored = try await deliveredAuthority(handle)
+                XCTAssertEqual(restored.response as NSDictionary, delivered.response as NSDictionary)
+            }
+            let next = try await authorizeAutomaticNonce(nonce, id: id + 1)
+            if publishBeforeFailure {
+                XCTAssertEqual(next, .nonceConflict)
+            } else {
+                guard case .authorized(let permit) = next else { return XCTFail("No dispatch permit was issued") }
+                permit.releaseLease()
+            }
+        }
+    }
+
+    @MainActor
+    func testCorruptEthereumNonceIndexWithOldModificationDateStartsFullUptimeQuarantine() async throws {
+        let uptime = LockedTestValue<TimeInterval>(1)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        try Data([0xff, 0x00]).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: clock.date], ofItemAtPath: url.path)
+        clock.setDate(clock.date.addingTimeInterval(86_400))
+        let blocked = try await authorizeAutomaticNonce("0x0", id: 76_340)
+        XCTAssertEqual(blocked, .retryablePersistenceFailure)
+        let firstQuarantine = try Data(contentsOf: url)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        uptime.value += horizon - 1
+        let beforeExpiry = try await authorizeAutomaticNonce("0x0", id: 76_341)
+        XCTAssertEqual(beforeExpiry, .retryablePersistenceFailure)
+        uptime.value += 1
+        guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x0", id: 76_342) else {
+            return XCTFail("A fresh reservation should succeed after the full quarantine")
+        }
+        permit.releaseLease()
+        try firstQuarantine.write(to: url)
+        let rolledBack = try await authorizeAutomaticNonce("0x0", id: 76_343)
+        XCTAssertEqual(rolledBack, .retryablePersistenceFailure)
+    }
+
+    @MainActor
+    func testFutureDatedCorruptNonceIndexWaitsOneHorizonAcrossRestartAndForLiveClaims() async throws {
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let uptime = LockedTestValue<TimeInterval>(5_000)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        for (index, size) in [2, 2 * 1_024 * 1_024 + 1].enumerated() {
+            let start = clock.date
+            let startUptime = uptime.value
+            let id = 76_280 + index * 5
+            try Data(repeating: 0xff, count: size).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: start.addingTimeInterval(86_400)], ofItemAtPath: url.path)
+            let first = try await authorizeAutomaticNonce("0x1", id: id)
+            XCTAssertEqual(first, .retryablePersistenceFailure)
+
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            uptime.value = startUptime + horizon - 1
+            clock.setDate(start.addingTimeInterval(horizon - 1))
+            let beforeExpiry = try await authorizeAutomaticNonce("0x1", id: id + 1)
+            XCTAssertEqual(beforeExpiry, .retryablePersistenceFailure)
+
+            let fixture = try makeFixture(id: id + 2)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let live = try approvalClaim(await bridge.claim(handle: handle))
+            uptime.value = startUptime + horizon + 1
+            clock.setDate(start.addingTimeInterval(horizon + 1))
+            let whileHeld = try await authorizeAutomaticNonce("0x1", id: id + 3)
+            XCTAssertEqual(whileHeld, .retryablePersistenceFailure)
+            live.releaseUnapproved()
+            guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x1", id: id + 4) else {
+                return XCTFail("An expired quarantine with no competing owner should allow authorization")
+            }
+            permit.releaseLease()
+        }
+    }
+
+    @MainActor
+    func testExpiredQuarantineNeverReopensARolledBackTransferAfterOwnerExit() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        for (index, deadlineStillOpen) in [false, true].enumerated() {
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            let profile = UUID()
+            let fixture = try makeTransactionFixture(id: 78_100 + index, profileIdentifier: profile)
+            guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profile)).handle
+            let url = profileURL(profile)
+            let pending = try Data(contentsOf: url)
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+            let prepared = await prepareReviewedBroadcast(execution)
+            XCTAssertEqual(prepared, .persisted)
+            let checkpoint = try Data(contentsOf: url)
+            let sender = StorageBroadcastSender()
+            let broadcast = try XCTUnwrap(execution.broadcast)
+            let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+            XCTAssertNotNil(sent)
+            execution.releaseLease()
+
+            try pending.write(to: url, options: .atomic)
+            try Data([0xff]).write(to: indexURL)
+            guard case .unavailable = await bridge.load(handle: handle) else { return XCTFail("Expected quarantine") }
+            uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon + 1
+            clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(deadlineStillOpen ? -1 : 1))
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            await bridge.performMaintenance(profileIdentifier: UUID())
+            guard case .authorized(let fresh) = try await authorizeAutomaticNonce("0x0", id: 78_110 + index) else {
+                return XCTFail("A fresh request should be able to reuse the nonce after quarantine")
+            }
+            fresh.releaseLease()
+            let lock = AuthorityFileLock(fileURL: operationLockURL(handle))
+            XCTAssertTrue(try lock.tryAcquire())
+            let (_, poller) = unavailableLedgerPoller()
+            let live = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .none, access: .document(document))
+            lock.release()
+            guard case .pending = live else { return XCTFail("Polling must wait while the restored request has a live owner") }
+            try await assertUnknownReceiptAfterProfileRestore(execution: execution, document: document, checkpoint: checkpoint, pending: pending)
+            guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("A prior transfer cannot be reapproved") }
+            let replay = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: profile))
+            XCTAssertEqual(replay.handle, handle)
+            XCTAssertFalse(replay.approvalRequired)
+            let delivery = try await deliveredAuthority(handle)
+            let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
+            XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.transactionSubmissionUnknownWithoutID])
+            XCTAssertNil(error["data"])
+            XCTAssertEqual(sender.calls, 1)
+        }
+    }
+
+    @MainActor
+    func testCorruptNonceQuarantineSurvivesWallClockReboundAndReboot() async throws {
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let uptime = LockedTestValue<TimeInterval>(100)
+        for (index, reboot) in [false, true].enumerated() {
+            uptime.value = 100
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            let id = 76_300 + index * 3
+            let originalTime = clock.date.addingTimeInterval(86_400)
+            try Data([0xff]).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: originalTime], ofItemAtPath: url.path)
+            let blocked = try await authorizeAutomaticNonce("0x1", id: id)
+            XCTAssertEqual(blocked, .retryablePersistenceFailure)
+
+            clock.setDate(originalTime)
+            let baseline: TimeInterval = reboot ? 0 : 100
+            uptime.value = baseline + 2
+            bridge = makeNonceReservationBridge(uptime: uptime)
+            let afterCorrection = try await authorizeAutomaticNonce("0x1", id: id + 1)
+            XCTAssertEqual(afterCorrection, .retryablePersistenceFailure)
+            uptime.value = baseline + horizon + 1
+            guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x1", id: id + 2) else {
+                return XCTFail("A full horizon of elapsed uptime should allow recovery")
+            }
+            permit.releaseLease()
+        }
+    }
+
+    private func nonceReservations(in data: Data) throws -> [[String: Any]] {
+        let index = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        return try XCTUnwrap(index["reservations"] as? [[String: Any]])
+    }
+
+    private func makeNonceReservationBridge(uptime: LockedTestValue<TimeInterval>) -> ExtensionBridge {
+        configurationUptime = { uptime.value }
+        return makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: configurationUptime)
+    }
+
+    @MainActor
+    func testFutureDatedCorruptNonceIndexLeavesLinkedFilesUntouched() async throws {
+        let files = FileManager.default
+        let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let target = rootURL.appendingPathComponent("independent-file")
+        let contents = Data([0xff, 0x00])
+        try contents.write(to: target)
+        let future = clock.date.addingTimeInterval(86_400)
+        try files.setAttributes([.modificationDate: future], ofItemAtPath: target.path)
+        for symbolic in [true, false] {
+            if symbolic { try files.createSymbolicLink(at: url, withDestinationURL: target) }
+            else { try files.linkItem(at: target, to: url) }
+            let result = try await authorizeAutomaticNonce("0x1", id: symbolic ? 76_290 : 76_291)
+            XCTAssertEqual(result, .retryablePersistenceFailure)
+            XCTAssertEqual(try Data(contentsOf: url), contents)
+            XCTAssertEqual(try Data(contentsOf: target), contents)
+            XCTAssertEqual(try files.attributesOfItem(atPath: target.path)[.modificationDate] as? Date, future)
+            try files.removeItem(at: url)
+        }
+    }
+
+    @MainActor
+    func testAutomaticEthereumNonceRemainsAvailableOnlyWhenPreviousSubmissionIsRuledOut() async throws {
+        let outcomes: [BroadcastResult?] = [nil, .notSubmitted(.ethereum(.rpc(.notSubmitted))),
+            .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))),
+            .submissionUnknown(.ethereum(.transport))]
+        for (index, outcome) in outcomes.enumerated() {
+            let nonce = String.hex(index, withPrefix: true)
+            let first = try makeTransactionFixture(id: 76_220 + index * 2, host: "first-\(index).example")
+            let second = try makeTransactionFixture(id: 76_221 + index * 2, host: "second-\(index).example")
+            let firstHandle = try accepted(await bridge.enqueue(ingress: first.ingress, profileIdentifier: nil)).handle
+            let secondHandle = try accepted(await bridge.enqueue(ingress: second.ingress, profileIdentifier: nil)).handle
+            let firstClaim = try approvalClaim(await bridge.claim(handle: firstHandle))
+            let execution = try await reviewedExecution(firstClaim, automaticNonce: nonce)
+            if let outcome {
+                let checkpoint = await prepareReviewedBroadcast(execution)
+                XCTAssertEqual(checkpoint, .persisted)
+                let sender = StorageBroadcastSender()
+                sender.ethereumOutcome = outcome
+                let broadcast = try XCTUnwrap(execution.broadcast)
+                let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+                let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+                XCTAssertEqual(completed, .persisted)
+            } else {
+                let abandoned = await bridge.abandon(permit: execution.permit)
+                XCTAssertEqual(abandoned, .persisted)
+            }
+            var profile = try storedProfile()
+            let records = try XCTUnwrap(profile["records"] as? [[String: Any]])
+            profile["records"] = records.filter { $0["id"] as? Int != firstHandle.id }
+            try PropertyListSerialization.data(fromPropertyList: profile, format: .binary, options: 0)
+                .write(to: defaultProfileURL, options: .atomic)
+            guard case .missing = await bridge.load(handle: firstHandle) else { return XCTFail("Owner record was retained") }
+            let secondClaim = try approvalClaim(await bridge.claim(handle: secondHandle))
+            XCTAssertTrue(secondClaim.adoptForExecution())
+            let secondApproval = try reviewedApproval(secondClaim, automaticNonce: nonce)
+            let result = await bridge.authorize(claim: secondClaim, approval: secondApproval)
+            if case .submissionUnknown? = outcome {
+                XCTAssertEqual(result, .nonceConflict)
+                let next = try reviewedApproval(secondClaim, automaticNonce: "0x100")
+                guard case .authorized(let permit) = await bridge.authorize(claim: secondClaim, approval: next) else {
+                    return XCTFail("A different pending nonce is independent")
+                }
+                permit.releaseLease()
+            } else {
+                guard case .authorized(let permit) = result else { return XCTFail("Expected a reusable nonce") }
+                permit.releaseLease()
+            }
+        }
     }
 
     @MainActor
@@ -10051,6 +14017,102 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeInterruptionVerifiesReservedNonceBeforeCompletingLiveCheckpoint() async throws {
+        let execution = try await makeExecutableNativePermit(id: 77_465)
+        defer { execution.permit.releaseLease() }
+        guard case .found(let snapshot) = await bridge.load(handle: execution.handle) else {
+            return XCTFail("Expected native execution")
+        }
+        let receipt = try XCTUnwrap(snapshot.nativeDeliveryReceipt)
+        let profileURL = defaultProfileURL
+        let writer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                try replace(data, url)
+                if url == profileURL { throw Failure.injectedWrite }
+            }
+        })
+        let prepared = await prepareReviewedBroadcast(execution.permit, in: writer)
+        XCTAssertEqual(prepared, .retryablePersistenceFailure)
+        XCTAssertNil(execution.permit.dispatch)
+
+        let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let observer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in url == indexURL ? .unavailable : read(url, limit) }
+        })
+        func interrupt(_ store: ExtensionBridge, runtime: UUID) async -> ExtensionBridge.NativeInterruptionResult {
+            await store.interruptNativeApproval(handle: execution.handle, nativeDeliveryNonce: receipt.nativeDeliveryNonce,
+                                                runtimeInstanceIdentifier: runtime)
+        }
+        let wrongOwner = await interrupt(observer, runtime: UUID())
+        XCTAssertEqual(wrongOwner, .ownershipLost)
+        let deferred = await interrupt(observer, runtime: receipt.owner.runtimeInstanceIdentifier)
+        XCTAssertEqual(deferred, .retryablePersistenceFailure)
+        _ = try firstStoredState("broadcastPrepared")
+        let interrupted = await interrupt(bridge, runtime: receipt.owner.runtimeInstanceIdentifier)
+        XCTAssertEqual(interrupted, .responseReady)
+        let delivered = try await deliveredAuthority(execution.handle)
+        XCTAssertEqual(delivered.response as NSDictionary, notSubmittedResponse(for: execution.request).json(messages: .testingEnglish) as NSDictionary)
+        let retried = await prepareReviewedBroadcast(execution.permit)
+        XCTAssertEqual(retried, .ownershipLost)
+        XCTAssertNil(execution.permit.dispatch)
+    }
+
+    @MainActor
+    func testLateNativeBroadcastOutcomeSurvivesAnAlreadyDeliveredInterruption() async throws {
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        for (index, scenario) in [(false, false), (true, false), (false, true), (true, true)].enumerated() {
+            let (rejected, journalUnavailable) = scenario
+            let execution = try await makeExecutableNativePermit(id: 77_780 + index)
+            guard case .found(let snapshot) = await bridge.load(handle: execution.handle) else { throw Failure.expectedValue }
+            let receipt = try XCTUnwrap(snapshot.nativeDeliveryReceipt)
+            let owner = execution.permit
+            let checkpointed = await prepareReviewedBroadcast(owner)
+            XCTAssertEqual(checkpointed, .persisted)
+            let checkpoint = try Data(contentsOf: defaultProfileURL)
+            let sender = StorageBroadcastSender()
+            if rejected { sender.ethereumOutcome = .rejected(.ethereum(.rpc(.serverError(-32_000, "insufficient funds")))) }
+            let broadcast = try XCTUnwrap(owner.broadcast)
+            let dispatch = try XCTUnwrap(owner.dispatch)
+            let sent = await broadcast.dispatch(using: dispatch, broadcaster: sender)
+            let result = try XCTUnwrap(sent)
+
+            let interruption = await bridge.interruptNativeApproval(handle: execution.handle, nativeDeliveryNonce: receipt.nativeDeliveryNonce,
+                                                                    runtimeInstanceIdentifier: receipt.owner.runtimeInstanceIdentifier)
+            XCTAssertEqual(interruption, .responseReady)
+            let delivered = try await deliveredAuthority(execution.handle)
+            XCTAssertEqual(delivered.response as NSDictionary, owner.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+            let acknowledged = await bridge.acknowledgeResponse(handle: execution.handle, configurationKey: execution.request.configurationKey, access: .worker)
+            XCTAssertEqual(acknowledged, .persisted)
+            let writer = removalStore(configureIO: { io in
+                let replace = io.replace
+                io.replace = { data, url in
+                    if journalUnavailable && url == journal { throw Failure.injectedWrite }
+                    try replace(data, url)
+                }
+            })
+            guard case .finished(.persisted) = writer.attemptCompletion(permit: owner.permit, result: result) else {
+                return XCTFail("The broadcaster must preserve the RPC outcome after interruption")
+            }
+
+            bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+            await bridge.performMaintenance(profileIdentifier: nil)
+            let repeated = try await deliveredAuthority(execution.handle)
+            XCTAssertEqual(repeated.response as NSDictionary, delivered.response as NSDictionary)
+            let rows = try nonceReservations(in: Data(contentsOf: journal))
+            let row = try XCTUnwrap(rows.first { $0["requestID"] as? Int == execution.handle.id })
+            XCTAssertEqual(row["phase"] as? String, rejected ? "rejected" : "accepted")
+            try checkpoint.write(to: defaultProfileURL, options: .atomic)
+            let recovered = try await deliveredAuthority(execution.handle)
+            let final = try XCTUnwrap(result.response(for: owner.permit))
+            XCTAssertEqual(recovered.response as NSDictionary, final.json(messages: .testingEnglish) as NSDictionary)
+            XCTAssertEqual(sender.calls, 1)
+            XCTAssertNil(dispatch.consume())
+        }
+    }
+
+    @MainActor
     func testOrphanedNativeBroadcastPreservesRecoveryResponse() async throws {
         let execution = try await makeExecutableNativePermit(id: 722)
 
@@ -10149,7 +14211,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x1",
-            gas: "0x5208",
+            gas: "0xc350",
             value: "0x3",
             data: "0x1234",
             preparedFee: .legacy(gasPrice: 10),
@@ -11760,6 +15822,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private func makeBridge(
         clock: @escaping @Sendable () -> Date = { Date() },
+        systemUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution,
         configureIO: (inout ExtensionRequestStoreFiles.IO) -> Void = { _ in }
     ) -> ExtensionBridge {
@@ -11767,7 +15830,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             rootURL: rootURL,
             directoryBoundary: rootURL,
             dependencies: storeDependenciesForTesting(
-                clock: clock, fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO),
+                clock: clock, systemUptime: systemUptime, fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO),
                 ethereumNetworkResolver: ethereumNetworkResolver)
         ))
     }
@@ -11943,7 +16006,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private func authorityVersion(_ configurationKey: String, profileIdentifier: UUID? = nil) throws -> RequestAuthorityVersion {
         let key = (profileIdentifier?.uuidString ?? "default") + configurationKey
         let store = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL,
-            dependencies: storeDependenciesForTesting(clock: { [clock = clock!] in clock.date },
+            dependencies: storeDependenciesForTesting(clock: { [clock = clock!] in clock.date }, systemUptime: configurationUptime,
             fileIO: approvalStoreIO(directoryBoundary: rootURL)
         ))
         if case .snapshot(let snapshot) = store.configurationSnapshot(configurationKey: configurationKey, profileIdentifier: profileIdentifier) {
@@ -12052,7 +16115,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     @discardableResult
-    private func seedTransactionAuthority(configurationKey: String, profileIdentifier: UUID? = nil) throws -> String {
+    private func seedTransactionAuthority(configurationKey: String, profileIdentifier: UUID? = nil,
+                                          sender: WalletAccountDescriptor? = nil) throws -> String {
         let version = try authorityVersion(configurationKey, profileIdentifier: profileIdentifier)
         let url = profileURL(profileIdentifier)
         var profile = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
@@ -12062,7 +16126,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             "ethereumChainId": "0x1",
         ]
         if origin["ethereumAccount"] == nil {
-            let accountData = try PropertyListEncoder().encode(authorityTestAccount())
+            let accountData = try PropertyListEncoder().encode(sender ?? authorityTestAccount())
             origin["ethereumAccount"] = try PropertyListSerialization.propertyList(from: accountData, format: nil)
             origins[configurationKey] = origin
             profile["origins"] = origins
@@ -12079,17 +16143,20 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         enqueueAttempt: String? = nil,
         admissionDeadline: Date? = nil,
         message: String = "0x",
-        replayOnly: Bool = false
+        replayOnly: Bool = false,
+        profileIdentifier: UUID? = nil,
+        sender: WalletAccountDescriptor? = nil
     ) throws -> Fixture {
         let configurationKey = configurationKey ?? "https://\(host)"
-        let account = authorityTestAccount()
-        let chainID = try seedTransactionAuthority(configurationKey: configurationKey)
+        let account = sender ?? authorityTestAccount()
+        let chainID = try seedTransactionAuthority(configurationKey: configurationKey, profileIdentifier: profileIdentifier, sender: account)
         let template = try makeFixture(
             id: id, host: host, configurationKey: configurationKey,
             enqueueAttempt: enqueueAttempt, admissionDeadline: admissionDeadline,
             message: message, replayOnly: replayOnly
         )
         var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        if let profileIdentifier { raw["authority"] = try authorityVersion(configurationKey, profileIdentifier: profileIdentifier).json }
         raw["name"] = "signTransaction"
         raw["body"] = [
             "address": account.normalizedAddress,
@@ -12149,11 +16216,21 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     @MainActor
+    private static func popupNonceReview(_ consent: ReviewConsent) throws -> ExtensionBridge.TransactionNonceReview {
+        guard case .transaction(let execution) = consent.decision else { throw Failure.expectedValue }
+        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [execution.approvedAccount.specificAccount])
+        return (consent.binding, execution, try XCTUnwrap(ReplacementNonce.catalogDigest(catalog)))
+    }
+
+    @MainActor
     private static func reviewedConsent(
         _ snapshot: ExtensionBridge.Snapshot,
         approvedAt: Date,
         accounts: [WalletAccountDescriptor]? = nil,
         chainID: String = "0x1",
+        automaticNonce: String? = nil,
+        manualNonce: String? = nil,
+        preflightDeadline: ContinuousClock.Instant? = TransactionApprovalOperations.decisionDeadline(for: .now),
         nativeReceipt: NativeDeliveryReceipt? = nil
     ) throws -> ReviewConsent {
         let request = try XCTUnwrap(snapshot.request)
@@ -12183,8 +16260,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 solanaCluster: message.solanaClusterOptions == nil ? nil : .mainnetBeta
             ))
         case .approveTransaction(let transaction):
+            var prepared = Self.preparedTransactionForStorage(transaction)
+            if let automaticNonce { prepared.setSuggestedNonce(automaticNonce) }
+            if let manualNonce { prepared.nonce = manualNonce }
+            if let preflightDeadline { prepared.recordPreflight(on: transaction.chain, deadline: preflightDeadline) }
             decision = .transaction(try XCTUnwrap(DappApprovalDecision.TransactionExecution(
-                Self.preparedTransactionForStorage(transaction), reviewedNetwork: transaction.resolvedNetwork,
+                prepared, reviewedNetwork: transaction.resolvedNetwork,
                 approvedAccount: .init(walletID: transaction.walletId, account: transaction.account)
             )))
         case .addEthereumChain: decision = .addEthereumChain
@@ -12199,7 +16280,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private func reviewedApproval(
         _ claim: ExtensionBridge.ApprovalClaim,
         accounts: [WalletAccountDescriptor]? = nil,
-        chainID: String = "0x1"
+        chainID: String = "0x1",
+        automaticNonce: String? = nil
     ) throws -> ResolvedDappApproval {
         let store = removalStore()
         guard case .found(let snapshot) = store.load(handle: claim.handle) else { throw Failure.expectedValue }
@@ -12210,7 +16292,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         if case .native = claim.authority {
             consent = try XCTUnwrap(nativeClaimConsents.value.first(where: { $0.claim == claim })?.consent)
         } else {
-            consent = try Self.reviewedConsent(snapshot, approvedAt: approvedAt, accounts: accounts, chainID: chainID)
+            consent = try Self.reviewedConsent(snapshot, approvedAt: approvedAt, accounts: accounts, chainID: chainID, automaticNonce: automaticNonce)
         }
         let descriptors = accounts ?? claim.request.authorizedAccount.map { [$0] } ?? []
         return try consent.resolve(
@@ -12226,10 +16308,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private func reviewedExecution(
         _ claim: ExtensionBridge.ApprovalClaim,
         accounts: [WalletAccountDescriptor]? = nil,
-        chainID: String = "0x1"
+        chainID: String = "0x1",
+        automaticNonce: String? = nil
     ) async throws -> ReviewedExecution {
         let store = removalStore()
-        let resolved = try reviewedApproval(claim, accounts: accounts, chainID: chainID)
+        let resolved = try reviewedApproval(claim, accounts: accounts, chainID: chainID, automaticNonce: automaticNonce)
         guard claim.adoptForExecution(),
               case .authorized(let permit) = store.authorize(claim: claim, approval: resolved),
               permit.consumeExecution() else { throw Failure.expectedValue }
@@ -12271,6 +16354,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         case .prepared(let dispatch):
             execution.dispatch = dispatch
             return .persisted
+        case .notSubmitted: return .persisted
         case .ownershipLost: return .ownershipLost
         case .retryablePersistenceFailure: return .retryablePersistenceFailure
         }
@@ -12285,6 +16369,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         case .prepared(let dispatch):
             execution.dispatch = dispatch
             return .persisted
+        case .notSubmitted: return .persisted
         case .ownershipLost: return .ownershipLost
         case .retryablePersistenceFailure: return .retryablePersistenceFailure
         }

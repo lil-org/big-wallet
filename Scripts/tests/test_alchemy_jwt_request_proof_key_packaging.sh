@@ -1106,6 +1106,12 @@ invoke_artifact_validator \
     "$ios_artifact" \
     "$valid_key_file"
 
+ios_missing_app_group="$test_root/iOS extension missing shared App Group"
+/usr/bin/ditto "$ios_artifact" "$ios_missing_app_group"
+/usr/libexec/PlistBuddy -c "Delete :com.apple.security.application-groups" \
+    "$ios_missing_app_group/Products/Applications/Big Wallet.app/PlugIns/Safari iOS.appex/SignedEntitlements.plist"
+invoke_artifact_validator ios-extension-missing-app-group failure IOS "$ios_missing_app_group" "$valid_key_file"
+
 ios_reordered_artifact="$test_root/iOS reordered keychain groups"
 /usr/bin/ditto "$ios_artifact" "$ios_reordered_artifact"
 reorder_mobile_keychain_groups \
@@ -1339,6 +1345,12 @@ vision_host_missing_approval_artifact="$test_root/visionOS host missing approval
 invoke_artifact_validator \
     visionos-host-missing-approval-group failure VISION_OS \
     "$vision_host_missing_approval_artifact" "$valid_key_file"
+
+vision_wrong_app_group="$test_root/visionOS host with different App Group"
+/usr/bin/ditto "$vision_artifact" "$vision_wrong_app_group"
+/usr/libexec/PlistBuddy -c "Set :com.apple.security.application-groups:0 group.org.lil.wrong" \
+    "$vision_wrong_app_group/Products/Applications/Big Wallet.app/SignedEntitlements.plist"
+invoke_artifact_validator visionos-host-wrong-app-group failure VISION_OS "$vision_wrong_app_group" "$valid_key_file"
 
 mac_artifact="$test_root/macOS release artifact"
 mac_app="$mac_artifact/Products/Applications/Big Wallet.app"

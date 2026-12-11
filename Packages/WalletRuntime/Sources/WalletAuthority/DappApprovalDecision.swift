@@ -88,6 +88,8 @@ enum DappApprovalDecision: Equatable, Sendable {
     struct TransactionExecution: Equatable, Sendable {
         let approvedAccount: WalletAccountDescriptor
         let nonce: BigUInt
+        let nonceIsAutomatic: Bool
+        let preflightDeadline: ContinuousClock.Instant?
         let gasLimit: BigUInt
         let fee: PreparedTransactionFee
         let feeProvenance: TransactionFeeProvenance
@@ -99,9 +101,7 @@ enum DappApprovalDecision: Equatable, Sendable {
             reviewedNetwork: ResolvedEthereumNetwork,
             approvedAccount: WalletAccountDescriptor
         ) {
-            guard let nonce = transaction.nonce.flatMap({
-                      EthereumQuantity.parseUInt256($0, allowPrefixless: true)
-                  }),
+            guard let nonce = transaction.nonceValue,
                   let gasLimit = transaction.gas.flatMap({
                       EthereumQuantity.parseUInt256($0, allowPrefixless: true)
                   }),
@@ -110,6 +110,8 @@ enum DappApprovalDecision: Equatable, Sendable {
                 return nil
             }
             self.nonce = nonce
+            nonceIsAutomatic = transaction.nonceIsAutomatic
+            preflightDeadline = transaction.preflightDeadline(on: reviewedNetwork.network)
             self.approvedAccount = approvedAccount
             self.gasLimit = gasLimit
             fee = preparedFee
@@ -126,7 +128,7 @@ enum DappApprovalDecision: Equatable, Sendable {
         func isApplicable(to action: SendTransactionAction) -> Bool {
             guard let currentNetwork = NetworkIdentity(action.resolvedNetwork),
                   reviewedNetwork == currentNetwork,
-                  !gasLimit.isZero,
+                  action.transaction.permitsGasLimit(gasLimit),
                   fee.isStructurallyValid,
                   feeBasisBaseFeePerGas.map(Transaction.isValidUInt256) != false else { return false }
             switch fee {
@@ -141,7 +143,9 @@ enum DappApprovalDecision: Equatable, Sendable {
 
         fileprivate func applyingValidatedFields(to transaction: Transaction) -> Transaction {
             var result = transaction
-            result.nonce = nonce.toHexString(withPrefix: true)
+            let encodedNonce = nonce.toHexString(withPrefix: true)
+            if nonceIsAutomatic { result.setSuggestedNonce(encodedNonce) }
+            else { result.nonce = encodedNonce }
             result.gas = gasLimit.toHexString(withPrefix: true)
             result.replacePreparedFee(
                 fee,
@@ -186,6 +190,10 @@ final class ApprovalReview {
 
     func renewed() -> ApprovalReview {
         ApprovalReview(intent: intent, hooks: hooks)
+    }
+
+    func renewed(binding: ExtensionBridge.RequestBinding, expectedReplacementNonce: ReplacementNonce?) -> ApprovalReview? {
+        intent.rebinding(to: binding, expectedReplacementNonce: expectedReplacementNonce).map { ApprovalReview(intent: $0, hooks: hooks) }
     }
 
     func invalidate() {
@@ -357,10 +365,18 @@ struct ResolvedDappApproval: Sendable {
 
     var signingAccount: WalletAccountDescriptor? { kind.signingAccount }
     var binding: ExtensionBridge.RequestBinding { consent.binding }
+    var replacementNonce: ReplacementNonce? { ReplacementNonce(consent: consent) }
+    var authorizationIsAvailable: Bool { consent.authorizationIsAvailable }
     var request: SafariRequest { consent.request }
     var nativeReceipt: NativeDeliveryReceipt? { consent.nativeReceipt }
     var approvedAt: Date { consent.approvedAt }
     var authorizationIdentifier: UUID { consent.authorizationIdentifier }
+
+    func preflightIsCurrent(at now: ContinuousClock.Instant) -> Bool {
+        guard case .transaction(let execution) = consent.decision else { return true }
+        guard let deadline = execution.preflightDeadline else { return false }
+        return now < deadline
+    }
 
     fileprivate init(
         consent: ReviewConsent,

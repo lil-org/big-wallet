@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtemp, rm, readFile, appendFile, writeFile, chmod, realpath, readdir, unlink, symlink, mkdir, rename} from "node:fs/promises";
 import {createServer, request as httpRequest} from "node:http";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import {createHash} from "node:crypto";
 import {tmpdir, userInfo} from "node:os";
 import {join} from "node:path";
 import {createRequire} from "node:module";
@@ -327,8 +330,11 @@ async function broadcastHarness(context, action, scenario = action === "solana-s
         assert.equal((await report({phase: "started", action, requestId})).status, 200);
         return requestId;
     };
-    const broadcast = async (requestId, {route = chain, ambiguous = false} = {}) => {
+    const defaultRoute = action === "ethereum-send-custom" ? `ethereum?chainId=${server.fixture.customNetwork.chainId}` : chain;
+    const defaultEndpoint = action === "ethereum-send-custom" ? server.fixture.customNetwork.rpcURL : "https://safari-fixture.invalid/rpc/ethereum";
+    const broadcast = async (requestId, {route = defaultRoute, reviewedEndpoint = defaultEndpoint, sentEndpoint = reviewedEndpoint, ambiguous = false} = {}) => {
         let method, params;
+        const headers = {"X-Big-Wallet-Test-Token": server.token};
         if (chain === "solana") {
             const response = await fetch(`${server.dappURL}/page-solana-transaction`, {method: "POST",
                 headers: {"X-Page-Token": server.pageToken, "Content-Type": "application/json"},
@@ -342,12 +348,13 @@ async function broadcastHarness(context, action, scenario = action === "solana-s
             const transaction = {...server.fixture.ethereumTransaction, from: server.fixture.addresses.ethereum,
                 data: "0x" + Buffer.from(requestId).toString("hex"),
                 chainId: action === "ethereum-send-custom" ? "0x" + server.fixture.customNetwork.chainId.toString(16) : "0x1"};
-            await append([{kind: "authorizedTransaction", transaction}]);
+            const endpointDigest = endpoint => createHash("sha256").update(endpoint).digest("hex");
+            await append([{kind: "authorizedTransaction", transaction, rpcEndpointDigest: endpointDigest(reviewedEndpoint)}]);
+            headers["X-Big-Wallet-Test-RPC-Digest"] = endpointDigest(sentEndpoint);
             method = "eth_sendRawTransaction";
             params = ["0x" + signedEthereumTransaction(transaction).toString("hex")];
         }
-        const submit = () => fetch(`${server.url}/rpc/${route}`, {method: "POST",
-            headers: {"X-Big-Wallet-Test-Token": server.token}, body: JSON.stringify({id: 1, method, params})});
+        const submit = () => fetch(`${server.url}/rpc/${route}`, {method: "POST", headers, body: JSON.stringify({id: 1, method, params})});
         if (ambiguous) { await assert.rejects(submit()); return; }
         const response = await submit();
         assert.equal(response.status, 200, await response.clone().text());
@@ -910,15 +917,17 @@ test("a later stage rejects a reoffered website port before serving any scenario
         if (index === 2) { server.once("listening", offered); }
         return server;
     }});
-    const lock = join(root, ".website-origins.lock");
-    await writeFile(lock, "", {mode: 0o600, flag: "wx"});
+    const acquired = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const holding = first.withOriginRegistry(() => { acquired.resolve(); return release.promise; });
+    await Promise.race([acquired.promise, holding]);
     const starting = startScenario(second);
     try {
         await offeredPort;
         const pending = await fetch(priorOrigins[0] + "/page-config");
         assert.equal(pending.status, 503);
         assert.deepEqual(await pending.json(), {error: "Website origin reservation is pending"});
-    } finally { await unlink(lock); }
+    } finally { release.resolve(); await holding; }
     assert.equal((await starting).status, 200);
     assert.ok(!priorOrigins.includes(second.dappURL));
     assert.ok(!priorOrigins.includes(second.secondURL));
@@ -1182,11 +1191,27 @@ test("Solana transactions are bound to unique requests and stable across allocat
     assert.notEqual(other.fixture.solanaBlockhash, server.fixture.solanaBlockhash);
 });
 
+test("custom Ethereum broadcast requires the reviewed endpoint even on the same chain", async context => {
+    const fixture = await broadcastHarness(context, "ethereum-send-custom");
+    const requestId = await fixture.start();
+    const {customNetwork, addresses} = fixture.server.fixture;
+    await assert.rejects(fixture.broadcast(requestId, {sentEndpoint: customNetwork.replacementRPCURL}), /wrong RPC endpoint/);
+    assert.equal(fixture.server.broadcasts.length, 0);
+    assert.equal(await fixture.server.ethereumTransactionCount(customNetwork.chainId, addresses.ethereum, "pending"), "0x0");
+    await fixture.broadcast(await fixture.start(), {reviewedEndpoint: customNetwork.replacementRPCURL});
+    assert.equal(fixture.server.broadcasts.length, 1);
+});
+
 for (const action of ["ethereum-send", "ethereum-send-custom", "ethereum-send-estimated", "solana-send"]) {
     test(`${action} accepts its verified broadcast result`, async context => {
         const fixture = await broadcastHarness(context, action);
         const requestId = await fixture.start();
         const sent = await fixture.broadcast(requestId);
+        if (action === "ethereum-send-custom") {
+            const {addresses, customNetwork} = fixture.server.fixture;
+            assert.equal(await fixture.server.ethereumTransactionCount(customNetwork.chainId, addresses.ethereum, "pending"), "0x1");
+            assert.equal(await fixture.server.ethereumTransactionCount(1, addresses.ethereum, "pending"), "0x0");
+        }
         const result = fixture.chain === "ethereum" ? "0x" + sent.hash.slice(2).toUpperCase() : sent.result;
         assert.equal((await fixture.settle(requestId, result)).status, 200);
         const response = await fixture.finish();
@@ -1195,16 +1220,25 @@ for (const action of ["ethereum-send", "ethereum-send-custom", "ethereum-send-es
     });
 
     const invalid = ["wrong-identifier", "missing-broadcast", "other-request", "other-chain",
-        ...(action === "solana-send" ? ["wrong-account"] : [])];
+        ...(action === "solana-send" ? ["wrong-account"] : ["wrong-ethereum-network"])];
     for (const kind of invalid) {
         test(`${action} rejects ${kind} broadcast results`, async context => {
             const fixture = await broadcastHarness(context, action);
             let requestId = await fixture.start();
             let result = fixture.chain === "ethereum" ? "0x" + "09".repeat(32)
                 : {publicKey: fixture.server.fixture.addresses.solana, signature: base58.encode(Buffer.alloc(64, 9))};
-            if (kind !== "missing-broadcast") {
-                const sent = await fixture.broadcast(requestId, {route: kind === "other-chain"
-                    ? fixture.chain === "ethereum" ? "solana" : "ethereum" : fixture.chain});
+            if (kind === "other-chain" || kind === "wrong-ethereum-network") {
+                const {server} = fixture;
+                const custom = server.fixture.customNetwork.chainId;
+                const route = kind === "other-chain" ? (fixture.chain === "ethereum" ? "solana" : "ethereum")
+                    : (action === "ethereum-send-custom" ? "ethereum" : `ethereum?chainId=${custom}`);
+                await assert.rejects(fixture.broadcast(requestId, {route}), /wrong RPC endpoint/);
+                assert.equal(server.broadcasts.length, 0);
+                for (const chainId of [1, custom]) {
+                    assert.equal(await server.ethereumTransactionCount(chainId, server.fixture.addresses.ethereum, "pending"), "0x0");
+                }
+            } else if (kind !== "missing-broadcast") {
+                const sent = await fixture.broadcast(requestId);
                 if (kind === "wrong-identifier") { assert.notDeepEqual(result, sent.result); }
                 else { result = sent.result; }
             }
@@ -1234,11 +1268,57 @@ for (const action of ["ethereum-send", "solana-send"]) {
     });
 }
 
+test("Safari keeps the sender's pending nonce across scenarios and a fixture crash during a nonce read", async context => {
+    const fixture = await broadcastHarness(context, "ethereum-send");
+    const {server} = fixture;
+    const count = async (chainId = 1, address = server.fixture.addresses.ethereum, target = server) => {
+        const response = await fetch(`${target.url}/rpc/ethereum?chainId=${chainId}`, {method: "POST",
+            headers: {"X-Big-Wallet-Test-Token": target.token},
+            body: JSON.stringify({id: 1, method: "eth_getTransactionCount", params: [address, "pending"]})});
+        assert.equal(response.status, 200);
+        return (await response.json()).result;
+    };
+    const peer = await new SafariFixtureServer({descriptor: server.descriptor, stageId: "safari.macos.peer",
+        artifacts: join(fixture.root, "peer-artifacts")}).start();
+    const sender = server.fixture.addresses.ethereum;
+    try {
+        assert.equal(await count(1, sender, peer), "0x0");
+        assert.equal(await count(), "0x0");
+        const requestId = await fixture.start();
+        const sent = await fixture.broadcast(requestId);
+        assert.equal((await fixture.settle(requestId, sent.result)).status, 200);
+        assert.equal((await fixture.finish()).status, 200);
+        assert.equal((await fixture.control("start", {scenario: "nonce-editor", iteration: 1})).status, 200);
+        assert.equal(await count(), "0x1");
+        assert.equal(await count(10), "0x0");
+        assert.equal(await count(1, server.fixture.alternateAddresses.ethereum), "0x0");
+        assert.equal(await count(1, sender, peer), "0x1");
+        await Promise.all([server.acceptEthereumNonce(1, {address: sender, nonce: 2n}),
+            peer.acceptEthereumNonce(1, {address: sender, nonce: 1n})]);
+        assert.equal(await count(), "0x3");
+        assert.equal(await count(1, sender, peer), "0x3");
+    } finally { await peer.close(); }
+    const crash = spawn(process.execPath, ["--input-type=module", "-e", `
+        import {SafariFixtureServer} from ${JSON.stringify(new URL("../fixture_server.mjs", import.meta.url).href)};
+        const server = await new SafariFixtureServer(JSON.parse(process.argv[1])).start();
+        server.readNonceHistory = () => process.kill(process.pid, "SIGKILL");
+        await server.ethereumTransactionCount(1, server.fixture.addresses.ethereum, "pending");
+        await server.close();
+    `, JSON.stringify({descriptor: server.descriptor, stageId: "safari.macos.crash", artifacts: join(fixture.root, "crash-artifacts")})],
+    {stdio: ["ignore", "ignore", "inherit"]});
+    assert.deepEqual(await once(crash, "exit"), [null, "SIGKILL"]);
+    const restarted = await new SafariFixtureServer({descriptor: server.descriptor, stageId: "safari.macos.next",
+        artifacts: join(fixture.root, "restarted-artifacts")}).start();
+    try { assert.equal(await count(1, sender, restarted), "0x3"); }
+    finally { await restarted.close(); }
+});
+
 test("ambiguous broadcast errors remain valid after a verified dispatch", async context => {
     const fixture = await broadcastHarness(context, "ethereum-send", "ambiguous-broadcast");
     const requestId = await fixture.start();
     assert.equal((await fixture.control("fault", {kind: "broadcast", mode: "ambiguous"})).status, 200);
     await fixture.broadcast(requestId, {ambiguous: true});
+    assert.equal((await fixture.server.state()).rpc.pendingNonce, "0x1");
     assert.equal((await fixture.report({phase: "settled", action: "ethereum-send", requestId,
         ok: false, error: {code: -32603, message: "Broadcast outcome is unknown"}, settlements: 1})).status, 200);
     const response = await fixture.finish();

@@ -47,6 +47,7 @@ public struct GasEstimate: Equatable, Sendable {
     public let support: EthereumFeeMarketSupport
     public let gasPrice: BigUInt?
     public let endpointChainID: BigUInt?
+    package var lookupWasTimely = true
 
     public init(
         info: GasPriceInfo?,
@@ -66,6 +67,17 @@ public struct GasEstimate: Equatable, Sendable {
 
     public var carriesBaseFeeData: Bool {
         currentBaseFee != nil || nextBaseFee != nil
+    }
+
+    package func hasFeeObservation(for transaction: Transaction, on network: EthereumNetwork) -> Bool {
+        guard lookupWasTimely, let fee = transaction.preparedFee else { return false }
+        switch support {
+        case .legacy:
+            guard case .legacy = fee, let gasPrice else { return false }
+            return Transaction.isValidGasPrice(gasPrice, on: network)
+        case .eip1559: return carriesBaseFeeData
+        case .unknown: return carriesBaseFeeData && transaction.feeProvenance.containsUserControlledValue(for: fee)
+        }
     }
 
     public func applyBaseFeeContext(to transaction: inout Transaction) {

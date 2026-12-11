@@ -10,6 +10,11 @@ final class ResponseDeliveryPollerTests: XCTestCase {
     private let modes: [ResponseMaintenance] = [.none, .quiet, .interactive]
     private nonisolated let configurationKey = "https://wallet.example"
 
+    private nonisolated static func unexpectedRecovery(_ handle: RequestHandle, _ key: String, _ access: NativeRequestContext.ResponseAccess) -> ExtensionBridge.ResponseReadResult {
+        XCTFail("Unexpected nonce journal recovery")
+        return .unavailable
+    }
+
     func testEachModeForwardsTheExactIdentityAndPreparesOnlyAfterReadiness() async {
         let expectedConfigurationKey = configurationKey
         let access = NativeRequestContext.ResponseAccess.document(.init(tabID: 7, frameID: 0,
@@ -47,7 +52,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                     XCTAssertEqual(receivedAccess, access)
                     calls.withValue { $0.append("prepare") }
                     return .response(expected)
-                }
+                },
+                recoverMissing: Self.unexpectedRecovery
             )
 
             let result = await poller.poll(
@@ -79,7 +85,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                     prepareDelivery: { _, _, _ in
                         XCTFail("A nonready request must not prepare delivery")
                         return .unavailable
-                    }
+                    },
+                    recoverMissing: Self.unexpectedRecovery
                 )
 
                 let result = await poller.poll(
@@ -109,12 +116,13 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                     return .missing
                 },
                 maintain: { _, _, _, _ in XCTFail("Unauthorized access must not maintain or launch approvals"); return .ready },
-                prepareDelivery: { _, _, _ in XCTFail("Unauthorized access must not prepare delivery"); return .unavailable }
+                prepareDelivery: { _, _, _ in XCTFail("Unauthorized access must not prepare delivery"); return .unavailable },
+                recoverMissing: { _, _, _ in calls.withValue { $0.append("recover") }; return .missing }
             )
             let result = await poller.poll(handle: makeHandle(), configurationKey: configurationKey,
                 maintenance: mode, access: access)
             assertResult(result, equals: .missing)
-            XCTAssertEqual(calls.value, [mode == .none ? "status" : "authorize"])
+            XCTAssertEqual(calls.value, [mode == .none ? "status" : "authorize", "recover"])
         }
     }
 
@@ -129,7 +137,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                     prepareDelivery: { _, _, _ in
                         preparations.withValue { $0 += 1 }
                         return prepared
-                    }
+                    },
+                    recoverMissing: Self.unexpectedRecovery
                 )
 
                 let result = await poller.poll(
@@ -158,7 +167,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 prepareDelivery: { _, _, _ in
                     XCTFail("Canceled polling must not prepare delivery")
                     return .pending
-                }
+                },
+                recoverMissing: Self.unexpectedRecovery
             )
             var result: ExtensionBridge.ResponseReadResult?
             let task = Task { @MainActor in
@@ -199,7 +209,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                     prepareDelivery: { _, _, _ in
                         XCTFail("Cancellation must prevent subsequent preparation")
                         return .pending
-                    }
+                    },
+                    recoverMissing: Self.unexpectedRecovery
                 )
                 var result: ExtensionBridge.ResponseReadResult?
                 let task = Task { @MainActor in
@@ -235,7 +246,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                     started.fulfill()
                     await gate.wait()
                     return .response(expected)
-                }
+                },
+                recoverMissing: Self.unexpectedRecovery
             )
             var result: ExtensionBridge.ResponseReadResult?
             let task = Task { @MainActor in
@@ -466,7 +478,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             },
             prepareDelivery: { handle, key, _ in
                 fixture.store.prepareResponseDelivery(handle: handle, configurationKey: key, access: .worker)
-            }
+            },
+            recoverMissing: { fixture.store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
         )
 
         let result = await poller.poll(
@@ -573,7 +586,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 XCTFail("Ordinary polling must not maintain requests")
                 return .unavailable
             },
-            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, access: $2) }
+            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, access: $2) },
+            recoverMissing: { store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
         )
     }
 }

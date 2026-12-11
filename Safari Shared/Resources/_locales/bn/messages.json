@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "ব্যক্তিগত ব্রাউজিংয়ে Big Wallet অনুরোধ উপলভ্য নয়।"
+    },
+    "transaction_submission_unknown": {
+        "message": "লেনদেন জমা দেওয়ার অবস্থা অজানা।"
     }
 }

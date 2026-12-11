@@ -15,6 +15,7 @@ enum EthereumTransactionSigner {
                            privateKey: WalletPrivateKey,
                            amount: Data,
                            data: Data) -> Data? {
+        guard let nonce = normalizedNonce(nonce) else { return nil }
         let to: Data
         if toAddress.isEmpty {
             to = Data()
@@ -65,7 +66,7 @@ enum EthereumTransactionSigner {
                             data: Data,
                             accessList: [EthereumAccessListEntry]) -> Data? {
         guard let chain = normalizedUInt256(chainID),
-              let normalizedNonce = normalizedUInt256(nonce),
+              let normalizedNonce = Self.normalizedNonce(nonce),
               let normalizedMaxPriorityFeePerGas = normalizedUInt256(maxPriorityFeePerGas),
               let normalizedMaxFeePerGas = normalizedUInt256(maxFeePerGas),
               let normalizedGasLimit = normalizedUInt256(gasLimit),
@@ -127,6 +128,11 @@ enum EthereumTransactionSigner {
     static func eip1559SignatureYParity(recovery: UInt64) -> Data? {
         guard recovery <= 1 else { return nil }
         return BigUInt(recovery).toData()
+    }
+
+    private static func normalizedNonce(_ value: Data) -> Data? {
+        guard let normalized = normalizedUInt256(value), BigUInt(data: normalized) <= Transaction.maximumNonce else { return nil }
+        return normalized
     }
 
     private static func normalizedUInt256(_ value: Data) -> Data? {

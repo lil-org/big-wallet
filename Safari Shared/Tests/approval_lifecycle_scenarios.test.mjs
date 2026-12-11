@@ -199,6 +199,7 @@ test("Mandatory corpus contains success, process competition, capability replay,
         assert.equal(cases.some(({mandatory}) => mandatory.kind === "retryRequiredFocus"), mode === "native");
         assert.equal(cases.some(({mandatory}) => mandatory.kind === "chainSwitchAuthentication"), mode === "native");
         assert.equal(cases.some(({mandatory}) => mandatory.kind === "manualSwitchCoalescing"), mode === "native");
+        assert.equal(cases.some(({mandatory}) => mandatory.kind === "signingReservationContention" && mandatory.provider === "ethereum"), mode === "native");
         assert.equal(cases.some(({mandatory}) => mandatory.kind === "editedReview"), mode === "popup");
         assert.equal(cases.some(({mandatory}) => mandatory.kind === "abandonedPopupReview"), mode === "popup");
         assert.equal(cases.some(({mandatory}) => mandatory.kind === "walletReconciliationAfterClockJump"), mode === "popup");

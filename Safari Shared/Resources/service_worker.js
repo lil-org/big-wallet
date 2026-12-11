@@ -128,10 +128,22 @@ async function handleDappRequest(request, nativeContext) {
         if (response.approvalRequired) { notifyPendingRequestAvailable(); cuePopup(); }
         return response;
     }
-    const delivery = decodedNativeDelivery(response, message.id);
+    const refusal = response?.admissionRefusal;
+    if (refusal !== undefined && (!WIRE.hasExactKeys(response, ["admissionRefusal", "reply"]) ||
+        !["expired", "unauthorized", "staleNonceEpoch"].includes(refusal))) { return undefined; }
+    const delivery = decodedNativeDelivery(refusal ? response.reply : response, message.id);
     if (!delivery) { return undefined; }
+    if (refusal) {
+        const {terminal, state} = delivery;
+        const ethereum = message.provider === "ethereum" && message.name === "signTransaction";
+        const solana = message.provider === "solana" && message.name === "signAndSendTransaction";
+        if (!(ethereum || solana) || terminal.provider !== message.provider || terminal.name !== message.name ||
+            terminal.kind !== "error" || terminal.approvalCommitted || terminal.authorizationFailure ||
+            (refusal === "expired") !== (state === null) || (refusal === "staleNonceEpoch" && !ethereum)) { return undefined; }
+    }
     if (delivery.state) { void broadcastConfigurationInvalidated(identity.configurationKey); }
-    return pageResponse(delivery);
+    const reply = pageResponse(delivery);
+    return refusal ? {admissionRefusal: refusal, reply} : reply;
 }
 
 async function handleGetResponse(request, nativeContext) {
@@ -154,10 +166,21 @@ async function acknowledgeCompletedResponse(request, nativeContext) {
     const response = await WIRE.withTimeout(sendNativeMessage({
         ...nativeRequestIdentity(request), subject: "acknowledgeResponse",
     }, nativeContext), TRANSPORT_TIMEOUT);
-    const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
-    if (rejection) { return rejection; }
-    return WIRE.isMessage("NativeAcknowledgementReply", response) && response.id === request.id &&
-        (response.acknowledged === true || response.missing === true);
+    return WIRE.decodeNativeAdmissionRejection(response, request.id) ||
+        (WIRE.isMessage("NativeAcknowledgementReply", response) && response.id === request.id &&
+            (response.acknowledged === true || response.missing === true));
+}
+
+function isBroadcastReceipt(receipt) {
+    const ethereum = receipt?.provider === "ethereum" && receipt.name === "signTransaction";
+    const solana = receipt?.provider === "solana" && receipt.name === "signAndSendTransaction";
+    if (!ethereum && !solana) { return false; }
+    if (receipt.kind === "error") {
+        const hashlessUnknown = ethereum && receipt.error.code === -32603 && receipt.error.data === undefined;
+        return !receipt.authorizationFailure && (receipt.approvalCommitted || hashlessUnknown);
+    }
+    return receipt.approvalCommitted && typeof receipt.result === "string" &&
+        (ethereum ? /^0x[0-9a-f]{64}$/i : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/).test(receipt.result);
 }
 
 async function pollStoredResponse(request, nativeContext, maintenance) {
@@ -167,23 +190,40 @@ async function pollStoredResponse(request, nativeContext, maintenance) {
     const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
     if (rejection) { return {rejection}; }
     const reply = WIRE.decodeMessage("NativeResponsePollReply", response);
+    if (!reply && nativeContext.source === "site") {
+        const terminal = WIRE.decodeNativeResponse(response, request.id);
+        if (terminal?.provider === "ethereum" && isBroadcastReceipt(terminal)) {
+            return {delivery: {terminal, state: null}};
+        }
+    }
     if (reply?.id !== request.id) { return undefined; }
     if (!reply.response) { return {status: reply}; }
     if (reply.response.id !== request.id) { return undefined; }
     return {delivery: {terminal: reply.response, state: reply.state}};
 }
 
-async function acknowledgePolledResponse(request, nativeContext, polled) {
-    if (!polled?.delivery) { return polled; }
-    const acknowledged = await acknowledgeCompletedResponse(request, nativeContext);
-    if (acknowledged?.nativeAdmissionRejected) { return {rejection: acknowledged}; }
-    if (!acknowledged) { return undefined; }
-    await broadcastConfigurationInvalidated(request.configurationKey);
-    return polled;
+async function markBroadcastSeen(request, nativeContext) {
+    const acknowledge = () => acknowledgeCompletedResponse(request, nativeContext).catch(() => false);
+    const result = await acknowledge();
+    if (result !== true) {
+        setTimeout(acknowledge, Math.max(REQUEST_MAINTENANCE_INTERVAL, result?.retryAfterMilliseconds || 0));
+    }
 }
 
 async function consumeStoredResponse(request, nativeContext, maintenance = "none") {
-    return acknowledgePolledResponse(request, nativeContext, await pollStoredResponse(request, nativeContext, maintenance));
+    const polled = await pollStoredResponse(request, nativeContext, maintenance);
+    if (!polled?.delivery?.state) { return polled; }
+    const terminal = polled.delivery.terminal;
+    if (nativeContext.source === "site" && isBroadcastReceipt(terminal)) {
+        void markBroadcastSeen(request, nativeContext);
+        void broadcastConfigurationInvalidated(request.configurationKey);
+        return terminal.approvalCommitted ? polled : {delivery: {terminal, state: null}};
+    }
+    const acknowledged = await acknowledgeCompletedResponse(request, nativeContext);
+    if (acknowledged?.nativeAdmissionRejected) { return {rejection: acknowledged}; }
+    if (!acknowledged) { return; }
+    await broadcastConfigurationInvalidated(request.configurationKey);
+    return polled;
 }
 
 async function applyCompletedResponse(request, nativeContext) {
@@ -316,7 +356,7 @@ function recoverRequests() {
         }
         if (ready.length) { await sendResponseReady({subject: "responseReady", ids: ready, workflowVersion: WORKFLOW_VERSION}); }
         if (hasConfiguredPopup()) {
-            Promise.resolve(setPendingBadge(activeCount > 0)).catch(() => {});
+            Promise.resolve(setPendingBadge(activeCount > 0 || response.hasDeferredRequests === true)).catch(() => {});
         }
     })();
     recoveryFlight = pending;

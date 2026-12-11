@@ -9,7 +9,7 @@ const expected = {handle, epoch: "approval-2", role: "approval", operation: "bro
     checkpoint: "persistence.write.after", label: "short-write", errno: 5, partialWriteBytes: 17};
 const fault = {type: "checkpoint", fault: true, handle, epoch: expected.epoch, role: expected.role,
     operation: expected.operation, name: expected.checkpoint, gateKey: `${expected.label}|${expected.checkpoint}|1`,
-    errno: 5, writtenBytes: 17, requestedBytes: 512};
+    requestProfileFile: "profile-one.state", errno: 5, writtenBytes: 17, requestedBytes: 512};
 const rejectsFault = events => assert.throws(() => requirePersistenceFailure(events, expected), error => error.invariant === "coverage");
 
 test("persistence recovery requires an observed failure at the exact request and process checkpoint", () => {
@@ -41,6 +41,7 @@ test("persistence failure evidence cannot be borrowed from another request, proc
         {epoch: "approval-1"}, {epoch: undefined},
         {role: "bridge"}, {role: undefined},
         {operation: "completion"}, {operation: undefined},
+        {requestProfileFile: "ethereum-nonce-reservations.state"}, {requestProfileFile: "profile-two.state"}, {requestProfileFile: undefined},
         {name: "persistence.write.before"},
         {gateKey: `other-label|${expected.checkpoint}|1`},
         {gateKey: `${expected.label}|persistence.rename.after|1`},

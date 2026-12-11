@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "طلبات Big Wallet غير متاحة في التصفح الخاص."
+    },
+    "transaction_submission_unknown": {
+        "message": "حالة إرسال المعاملة غير معروفة."
     }
 }

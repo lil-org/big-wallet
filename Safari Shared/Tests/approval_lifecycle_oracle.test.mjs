@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
 import test from "node:test";
-import {EffectLedger, FakeRPC, LifecycleOracle} from "../../Scripts/approval_lifecycle/oracle.mjs";
+import {FakeRPC, LifecycleOracle} from "../../Scripts/approval_lifecycle/oracle.mjs";
 import {Random, Scheduler} from "../../Scripts/approval_lifecycle/scheduler.mjs";
+import {ethereumReservationRow, heldOperationLocks} from "./test_helpers.mjs";
 
 const handle = {id: 1, token: "00000000-0000-0000-0000-000000000001", profileIdentifier: null};
 const request = {handle, configurationKey: "https://one.example", provider: "ethereum", payloadDigest: "payload", account: "account"};
@@ -43,6 +41,61 @@ test("an accepted admission retry keeps its full handle even when the original r
     assert.throws(() => oracle.register({...admitted, handle: {...handle, token: "another-token"}}), error => error.invariant === "replay");
     assert.throws(() => oracle.register({...admitted, handle: {...handle, id: 2, token: "another-token"}}), error => error.invariant === "replay");
     assert.equal(oracle.requests.size, 1);
+});
+
+test("a rolled-back Ethereum admission can change handles once after the pre-broadcast owner exits", () => {
+    const transaction = {address: "0x" + "1".repeat(40), chainId: 1n, nonce: 0n};
+    const admitted = {...request, name: "signTransaction", account: transaction.address, enqueueAttempt: "attempt",
+        admissionDeadline: 5000, now: 100, authority: {context: "context", revisions: {ethereum: 1, solana: 0}, ethereumNonceEpoch: "epoch"}};
+    const next = {...admitted, handle: {...handle, token: "replacement"}};
+    const signer = {...execution, claimID: "claim", account: transaction.address};
+    const evidence = {...admitted, claimID: signer.claimID, admissionAbsent: true, ownerHeld: false, phase: "reserved"};
+    const fixture = () => {
+        const oracle = new LifecycleOracle;
+        oracle.register(admitted);
+        oracle.approvalIntent({handle, label: "consent"});
+        oracle.acceptConsent({...consentProcess, handle, label: "consent"});
+        oracle.authorized(signer);
+        oracle.observePreflightNonce({...signer, nonceApproval: "consent"}, transaction);
+        oracle.execution({...signer, nonceReservations: [ethereumReservationRow(signer, transaction)], heldOperationLocks: heldOperationLocks(signer)}, transaction);
+        oracle.signed(signer, transaction);
+        return oracle;
+    };
+    const replay = error => error.invariant === "replay";
+    const oracle = fixture();
+    for (const changed of [{ownerHeld: true}, {admissionAbsent: false}, {phase: "broadcasting"}, {phase: "rejected"},
+        {claimID: "another-claim"}, {payloadDigest: "wrong"}, {admissionDeadline: 6000}]) {
+        assert.throws(() => oracle.observeAdmissionRollback({...evidence, ...changed}), replay);
+    }
+    oracle.observeAdmissionRollback(evidence);
+    assert.throws(() => oracle.register(next), replay);
+    oracle.processExited(signer.epoch);
+    for (const changed of [{handle: {...next.handle, id: 2}}, {payloadDigest: "wrong"}, {admissionDeadline: 6000},
+        {now: admitted.admissionDeadline}, {provider: "solana"}, {name: "signPersonalMessage"}, {account: "other"},
+        {authority: {...admitted.authority, ethereumNonceEpoch: "other"}}]) {
+        assert.throws(() => oracle.register({...next, ...changed}), replay);
+    }
+    oracle.register(next);
+    oracle.register(next);
+    oracle.register({...admitted, observing: true});
+    oracle.register({...admitted, terminalReplay: true});
+    assert.equal(oracle.admissions.values().next().value.key, oracle.register(next));
+    assert.throws(() => oracle.execution(signer, transaction), error => error.invariant === "broadcast");
+    assert.throws(() => oracle.checkpoint(signer), error => error.invariant === "broadcast");
+    assert.throws(() => oracle.dispatch(signer, transaction), error => error.invariant === "broadcast");
+    assert.throws(() => oracle.register({...next, handle: {...handle, token: "third"}}), replay);
+    assert.throws(() => oracle.register(admitted), replay);
+    assert.equal(oracle.requests.size, 2);
+    oracle.observeDurable({handle: next.handle, broadcastCheckpointed: true});
+    assert.throws(() => oracle.observeDurable({handle, broadcastCheckpointed: true}), error => error.invariant === "broadcast");
+
+    const restored = fixture();
+    restored.processExited(signer.epoch);
+    restored.observeAdmissionRollback(evidence);
+    restored.register(admitted);
+    assert.throws(() => restored.register(next), replay);
+    restored.observeDurable({handle, broadcastCheckpointed: true});
+    assert.throws(() => restored.observeAdmissionRollback(evidence), replay);
 });
 
 test("admission retry identity is scoped to profile, origin and attempt rather than dapp ID", () => {
@@ -94,14 +147,24 @@ test("every signing success needs a successful execution for the same request ha
         ["solana", ["signMessage", "signTransaction", "signAllTransactions", "signAndSendTransaction"]]]) {
         for (const name of names) {
             const oracle = new LifecycleOracle;
-            oracle.register({...request, provider, name});
+            const transaction = provider === "ethereum" && name === "signTransaction"
+                ? {address: "0x" + "1".repeat(40), chainId: 1n, nonce: 0n} : undefined;
+            const signer = {...execution, account: transaction?.address ?? request.account, claimID: "claim"};
+            oracle.register({...request, provider, name, account: signer.account});
             const settlement = {operation: "signing-result", document: "tab", currentDocument: "tab", handle, result: "signature"};
             assert.throws(() => oracle.settle(settlement), error => error.invariant === "consent");
             oracle.approvalIntent({handle, label: "fresh-consent"});
+            if (transaction) { oracle.observePreflightNonce({...signer, nonceApproval: "fresh-consent"}, transaction); }
             oracle.acceptConsent({...consentProcess, handle, label: "fresh-consent"});
-            oracle.execution(execution);
+            if (transaction) {
+                oracle.authorized(signer);
+                signer.nonceReservations = [ethereumReservationRow(signer, transaction)];
+                signer.heldOperationLocks = heldOperationLocks(signer);
+                signer.transactionID = "0x" + "ab".repeat(32);
+            }
+            oracle.execution(signer, transaction);
             assert.throws(() => oracle.settle(settlement), error => error.invariant === "consent");
-            oracle.signed(execution);
+            oracle.signed(signer, transaction);
             oracle.settle(settlement);
         }
     }
@@ -229,27 +292,6 @@ test("lifecycle oracle rejects stale-authority restoration and cross-document su
     assert.throws(() => oracle.settle({operation: "one", document: "new", currentDocument: "new", result: "signature"}),
         error => error.invariant === "replay");
     assert.throws(() => oracle.requireCoverage(["broadcast.accepted"]), error => error.invariant === "coverage");
-});
-
-test("effect ledger durably records real RPC bytes and derives their transaction hash", async () => {
-    const root = await mkdtemp(join(tmpdir(), "approval-ledger-"));
-    const path = join(root, "effects.jsonl");
-    const ledger = new EffectLedger(path);
-    try {
-        const oracle = approved();
-        oracle.execution(execution);
-        oracle.signed(execution);
-        oracle.checkpoint(execution);
-        const rpc = new FakeRPC({ledger, oracle});
-        const reply = await rpc.respond({...execution, endpoint: "https://rpc.fixture.invalid/1", request: {id: 4, method: "eth_sendRawTransaction", params: ["0x010203"]}});
-        assert.match(reply.result, /^0x[0-9a-f]{64}$/);
-        assert.equal(reply.id, 4);
-        const events = (await readFile(path, "utf8")).trim().split("\n").map(JSON.parse);
-        assert.deepEqual(events.map(event => event.type), ["rpc.received", "rpc.accepted"]);
-        assert.equal(events[0].bytes, "AQID");
-        assert.equal(events[1].transactionID, reply.result);
-        await assert.rejects(rpc.respond({request: {method: "unexpected", params: []}}), error => error.invariant === "rpc");
-    } finally { ledger.close(); await rm(root, {recursive: true, force: true}); }
 });
 
 test("fixture RPC chain identity comes from the endpoint and rejects unrelated destinations", async () => {

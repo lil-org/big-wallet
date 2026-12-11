@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "निजी ब्राउज़िंग में Big Wallet अनुरोध उपलब्ध नहीं हैं।"
+    },
+    "transaction_submission_unknown": {
+        "message": "लेनदेन सबमिशन की स्थिति अज्ञात है।"
     }
 }

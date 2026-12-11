@@ -2901,6 +2901,7 @@ final class WalletSigningScopeTests: XCTestCase {
             var final = original
             final.nonce = "0x7"
             final.replacePreparedFee(finalFee, provenance: original.feeProvenance)
+            final.recordPreflight(on: network.network, deadline: TransactionApprovalOperations.decisionDeadline(for: .now))
             var parameters: [String: Any] = [
                 "from": account.normalizedAddress,
                 "to": "0x0000000000000000000000000000000000000002",

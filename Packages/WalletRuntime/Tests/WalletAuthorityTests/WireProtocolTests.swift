@@ -262,10 +262,19 @@ final class WireProtocolTests: XCTestCase {
         ]
         guard case .popup(.applyTransactionEdits(_, .custom(let edits))) = try popupCommand("applyTransactionEdits", payload: custom).command,
               case .popup(.applyTransactionEdits(_, .suggested)) = try popupCommand("applyTransactionEdits", payload: ["mode": "suggested"]).command,
+              case .popup(.applyTransactionEdits(_, .resetNonce)) = try popupCommand("applyTransactionEdits", payload: ["mode": "resetNonce"]).command,
               case .popup(.retryTransaction(let retryIdentity)) = try popupCommand("retryTransaction").command else {
             return XCTFail("Expected mapped transaction commands")
         }
+        for field in ["nonce", "gasPriceGwei", "maxPriorityFeePerGasGwei", "maxFeePerGasGwei"] {
+            XCTAssertThrowsError(try popupCommand("applyTransactionEdits", payload: ["mode": "resetNonce", field: "1"]), field)
+        }
         XCTAssertEqual(edits.nonce, "001")
+        guard case .popup(.applyTransactionEdits(_, .custom(let feeOnly))) = try popupCommand(
+            "applyTransactionEdits", payload: ["mode": "custom", "gasPriceGwei": "2"]
+        ).command else { return XCTFail("Expected fee-only edits") }
+        XCTAssertNil(feeOnly.nonce)
+        XCTAssertEqual(feeOnly.gasPriceGwei, "2")
         XCTAssertEqual(edits.maxPriorityFeePerGasGwei, "0.123456789")
         XCTAssertEqual(edits.maxFeePerGasGwei, "2.000000001")
         XCTAssertNil(edits.gasPriceGwei)

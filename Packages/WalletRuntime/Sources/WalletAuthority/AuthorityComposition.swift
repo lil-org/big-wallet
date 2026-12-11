@@ -73,7 +73,8 @@ struct AuthorityComposition {
         let routingSnapshot = dependencies.routingCustomSnapshot
         let insertNetwork = dependencies.insertNetwork
         let store = ExtensionRequestFileStore(containerURL: configuration.storage.containerURL, dependencies: .init(
-            messages: configuration.messages, clock: dependencies.clock, fileIO: dependencies.fileIO,
+            messages: configuration.messages, clock: dependencies.clock, monotonicClock: dependencies.monotonicClock,
+            fileIO: dependencies.fileIO,
             accountAvailability: accountAvailability.acquire,
             ethereumNetworkResolver: networks.approvalResolution,
             completeChainAddition: { permit in

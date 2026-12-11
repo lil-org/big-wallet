@@ -4,8 +4,8 @@ import test from "node:test";
 import {BrowserLifecycle} from "../../Scripts/approval_lifecycle/browser.mjs";
 import {LifecycleSession} from "../../Scripts/approval_lifecycle/session.mjs";
 import {LifecycleFailure} from "../../Scripts/approval_lifecycle/scheduler.mjs";
-import {handleKey} from "../../Scripts/approval_lifecycle/oracle.mjs";
-import {deferred} from "./test_helpers.mjs";
+import {FakeRPC, handleKey} from "../../Scripts/approval_lifecycle/oracle.mjs";
+import {deferred, ethereumBroadcastRow, ethereumReservationRow, heldOperationLocks} from "./test_helpers.mjs";
 
 const require = createRequire(new URL("../Inpage Provider/package.json", import.meta.url));
 const {keccak_256} = require("@noble/hashes/sha3");
@@ -59,7 +59,7 @@ test("authority observations retain module events without substituting signing c
     await assert.rejects(session.nativeEvent({event: "authority.event", details: {kind: "unexpected"}}, child), error => error.invariant === "protocol");
 });
 
-test("consent and signing observations bind to their native process identities", async () => {
+test("consent, signing, and release observations bind to their native process identities", async () => {
     for (const role of ["approval", "bridge"]) {
         const session = new LifecycleSession({seed: 1, mode: role === "approval" ? "native" : "popup"});
         session.ledger = {append() {}};
@@ -75,6 +75,11 @@ test("consent and signing observations bind to their native process identities",
         assert.equal(session.oracle.executions.size, 0);
         await session.nativeEvent(signing, child);
         assert.equal(session.oracle.executions.size, 1);
+        const released = {event: "authority.event", details: {kind: "executionReleased", handle, executionID: "execution"}};
+        await assert.rejects(session.nativeEvent(released, {role, epoch: `${role}-2`}), error => error.invariant === "isolation");
+        assert.equal(session.oracle.executions.get("execution").ownerReleasedAt, null);
+        await session.nativeEvent(released, child);
+        assert.equal(session.oracle.executions.get("execution").ownerReleasedAt, session.scheduler.monotonic);
     }
 });
 
@@ -229,6 +234,462 @@ test("readiness recovery advances to transport timers more than one second away"
     await session.pumpUntil(() => delivered, {advance: true});
     assert.equal(session.scheduler.monotonic, 5000);
     assert.deepEqual(session.trace.filter(event => event.type === "clock").map(event => event.time - initialTime), [5000]);
+});
+
+test("a replacement worker receives elapsed uptime after a wall clock correction", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup"});
+    const start = session.scheduler.now;
+    const readings = [];
+    const child = {command: async (operation, payload) => {
+        assert.equal(operation, "clock");
+        readings.push(payload);
+    }};
+    session.children.set("bridge", child);
+    await session.advance(31_000);
+    await session.advance(-10_000);
+    const restored = [];
+    await session.syncClock({command: async (_, payload) => restored.push(payload)});
+    assert.deepEqual(readings, [
+        {nowMilliseconds: start + 31_000, uptimeMilliseconds: 31_000},
+        {nowMilliseconds: start + 21_000, uptimeMilliseconds: 31_000},
+    ]);
+    assert.deepEqual(restored, [readings[1]]);
+});
+
+for (const observation of ["lease release", "durable recovery", "nonce conflict"]) {
+    test(`an interrupted Ethereum callback keeps its nonce hold after ${observation}`, async () => {
+        const session = new LifecycleSession({seed: 1, mode: "popup"});
+        session.ledger = {append() {}};
+        const oracle = session.oracle;
+        const horizon = (15 * 60 + 60 + 150) * 1_000;
+        const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+        function submit(id) {
+            const details = signNonceClaim(oracle, id, signed, ethereumHash);
+            oracle.checkpoint(details);
+            return details;
+        }
+        const owner = submit(1);
+        await session.advance(horizon);
+        const conflicts = error => error.invariant === "broadcast";
+        const contender = authorizeNonceClaim(oracle, 2, signed, ethereumHash);
+        assert.throws(() => enterNonceClaim(oracle, contender, signed, [ethereumReservationRow(contender, signed)], owner), conflicts);
+        if (observation === "lease release") {
+            oracle.releaseExecution(owner);
+        } else {
+            oracle.processExited(owner.epoch);
+            await session.advance(horizon);
+            if (observation === "nonce conflict") {
+                const sample = session.scheduler.monotonic;
+                await session.advance(100);
+                await session.nativeEvent({event: "observation",
+                    details: {boundary: "ethereum.nonceIndexPublished", uptimeMilliseconds: sample}}, {role: "bridge", epoch: "bridge-2"});
+            } else {
+                oracle.observeDurable({handle: owner.handle, terminal: true, broadcastCheckpointed: true});
+            }
+        }
+        await session.advance(horizon - 1 - (observation === "nonce conflict" ? 100 : 0));
+        assert.throws(() => submit(3), conflicts);
+        oracle.observeDurable({handle: owner.handle, terminal: true, broadcastCheckpointed: true});
+        await session.advance(-60_000);
+        assert.throws(() => submit(4), conflicts);
+        await session.advance(1);
+        assert.doesNotThrow(() => submit(5));
+    });
+}
+
+function authorizeNonceClaim(oracle, id, transaction, transactionID, manualNonce) {
+    const handle = {id, token: String(id), profileIdentifier: "profile-" + id};
+    const details = {handle, executionID: "execution-" + id, claimID: "claim-" + id,
+        role: "bridge", epoch: "bridge-" + id, transactionID};
+    oracle.register({handle, provider: "ethereum", name: "signTransaction", account: transaction.address});
+    oracle.approvalIntent({handle, label: String(id), manualNonce});
+    oracle.recordPopupNonceClaim({...details, approvalLabel: String(id), manualNonce});
+    if (manualNonce == null) { oracle.observePreflightNonce({...details, nonceClaim: details.claimID}, transaction); }
+    oracle.acceptConsent({...details, label: String(id)});
+    oracle.authorized(details);
+    return details;
+}
+
+function enterNonceClaim(oracle, details, transaction, nonceReservations = [ethereumReservationRow(details, transaction)], ...otherHeld) {
+    oracle.execution({...details, nonceReservations, heldOperationLocks: heldOperationLocks(details, ...otherHeld)}, transaction);
+}
+
+function signNonceClaim(oracle, id, transaction, transactionID, manualNonce) {
+    const details = authorizeNonceClaim(oracle, id, transaction, transactionID, manualNonce);
+    enterNonceClaim(oracle, details, transaction);
+    oracle.signed(details, transaction);
+    return details;
+}
+
+test("Ethereum signer entry requires the claim's exclusive live reservation for its exact nonce", async () => {
+    const slot = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const other = {handle: {id: 2, token: "other", profileIdentifier: "profile-2"}, claimID: "other-claim"};
+    const otherRow = ethereumReservationRow(other, slot);
+    async function enter(reservations) {
+        const session = new LifecycleSession({seed: 1, mode: "popup"});
+        session.ledger = {append() {}};
+        const claim = authorizeNonceClaim(session.oracle, 1, slot, ethereumHash);
+        const row = ethereumReservationRow(claim, slot);
+        const nonceReservations = reservations(row);
+        const details = {...claim, name: "signer.before", ethereumTransaction: {chainId: row.chainId, address: row.address, nonce: row.nonce},
+            nonceReservations, heldOperationLocks: heldOperationLocks(...(nonceReservations ?? []).filter(entry => entry.ownerHeld))};
+        await session.nativeEvent({event: "checkpoint", details}, claim);
+    }
+    for (const reservations of [
+        () => null, () => [], row => [row, row], row => [{...row, ownerHeld: false}], row => [{...row, phase: "broadcasting"}],
+        row => [{...row, claimID: other.claimID}],
+        row => [{...row, handle: other.handle}], row => [{...row, chainId: "10"}],
+        row => [{...row, address: "0x" + "00".repeat(20)}], row => [{...row, nonce: "0x" + "a".padStart(64, "0")}],
+        row => [row, otherRow], row => [row, {...otherRow, phase: "retained", ownerHeld: false}],
+    ]) {
+        await assert.rejects(enter(reservations), error => error.invariant === "broadcast");
+    }
+    await enter(row => [row]);
+});
+
+test("automatic Ethereum signing requires the pending RPC reply from this approval, process, sender and chain", async () => {
+    const address = ethereumTransaction.from;
+    const slot = {address, chainId: 1n, nonce: 0n};
+    const {oracle} = new LifecycleSession({seed: 1, mode: "native"});
+    const rpc = new FakeRPC({oracle, ledger: {append() {}}});
+    const handle = {id: 1, token: "request", profileIdentifier: null};
+    const claim = {...consentProcess, handle, claimID: "claim", executionID: "permit"};
+    oracle.register({handle, provider: "ethereum", name: "signTransaction", account: address});
+    oracle.approvalIntent({handle, label: "cancelled"});
+    oracle.approvalIntent({handle, label: "approve"});
+    oracle.acceptConsent({...claim, label: "approve"});
+    oracle.authorized(claim);
+    const read = (change = {}) => rpc.respond({...claim, nonceApproval: "approve", endpoint: "https://rpc.fixture.invalid/1",
+        request: {method: "eth_getTransactionCount", params: [address, "pending"]}, ...change});
+    const fails = () => assert.throws(() => enterNonceClaim(oracle, claim, slot), error => error.invariant === "broadcast");
+    fails();
+    for (const change of [{nonceApproval: undefined}, {nonceApproval: "cancelled"}, {epoch: "approval-2"},
+        {endpoint: "https://rpc.fixture.invalid/10"}, {request: {method: "eth_getTransactionCount", params: ["0x" + "0".repeat(40), "pending"]}}]) {
+        await read(change);
+        fails();
+    }
+    await assert.rejects(read({handle: {...handle, id: 2}}), error => error.invariant === "consent");
+    await assert.rejects(read({request: {method: "eth_getTransactionCount", params: [address, "latest"]}}), error => error.invariant === "rpc");
+    assert.equal((await read()).result, "0x0");
+    assert.throws(() => enterNonceClaim(oracle, claim, {...slot, nonce: 9n}), error => error.invariant === "broadcast");
+    rpc.nonces.accept(1, {address, nonce: 0n});
+    assert.equal((await read()).result, "0x1");
+    fails();
+    enterNonceClaim(oracle, claim, {...slot, nonce: 1n});
+});
+
+test("popup Ethereum preflight belongs to the exact claim and request handle", async () => {
+    const slot = {address: ethereumTransaction.from, chainId: 1n, nonce: 0n};
+    const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+    const rpc = new FakeRPC({oracle, ledger: {append() {}}});
+    const handle = {id: 1, token: "request", profileIdentifier: null};
+    const claim = {handle, claimID: "current", executionID: "permit", role: "bridge", epoch: "bridge-1"};
+    oracle.register({handle, provider: "ethereum", name: "signTransaction", account: slot.address});
+    oracle.approvalIntent({handle, label: "click"});
+    oracle.recordPopupNonceClaim({...claim, approvalLabel: "click"});
+    const read = change => rpc.respond({...claim, nonceClaim: claim.claimID, endpoint: "https://rpc.fixture.invalid/1",
+        request: {method: "eth_getTransactionCount", params: [slot.address, "pending"]}, ...change});
+    await read({nonceClaim: "previous"});
+    await read({handle: {...handle, token: "other"}});
+    oracle.acceptConsent({...claim, label: "click"});
+    oracle.authorized(claim);
+    assert.throws(() => enterNonceClaim(oracle, claim, slot), error => error.invariant === "broadcast");
+    await read({});
+    enterNonceClaim(oracle, claim, slot);
+});
+
+test("popup Ethereum consent, authorization, and signing follow the claim published for the clicked review", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup"});
+    session.ledger = {append() {}};
+    const {oracle} = session;
+    const handle = {id: 1, token: "transfer", profileIdentifier: null};
+    const child = {role: "bridge", epoch: "bridge-1"};
+    const slot = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    oracle.register({handle, provider: "ethereum", name: "signTransaction", account: slot.address});
+    session.nativeRequests.set(handleKey(handle), {});
+    const clicks = ["first", "second"].map(label => ({
+        label, handle, claimID: "claim-" + label, executionID: "permit-" + label,
+    }));
+    for (const {label} of clicks) {
+        const reviewToken = "review-" + label;
+        await session.nativeEvent({event: "observation", details: {handle, reviewToken, transactionID: label, boundary: "ethereum.popupReview"}}, child);
+        oracle.approvalIntent({handle, label, manualNonce: "9", popupReviewToken: reviewToken});
+    }
+    const publish = click => session.nativeEvent({event: "observation", details: {handle, approvalLabel: click.label,
+        claimID: click.claimID, boundary: "ethereum.popupNonceClaim", manualNonce: "0x9", draftClaimID: click.claimID}}, child);
+    const consent = (click, process = child) => session.nativeEvent({event: "consent", details: click}, process);
+    const authorize = click => session.nativeEvent({event: "checkpoint", details: {...click, name: "authorize.after"}}, child);
+    const [first, second] = clicks;
+    const blocked = error => error.invariant === "consent";
+    await assert.rejects(consent(first), blocked);
+    await publish(first);
+    await assert.rejects(publish({...second, claimID: first.claimID}), blocked);
+    await assert.rejects(consent({...first, label: second.label}), blocked);
+    await assert.rejects(consent({...first, label: "unknown"}), blocked);
+    await assert.rejects(consent({...first, handle: {...handle, token: "other"}}), blocked);
+    await assert.rejects(consent(first, {...child, role: "approval"}), blocked);
+    await assert.rejects(consent(first, {...child, epoch: "bridge-2"}), blocked);
+    await consent(first);
+    await authorize(first);
+    await publish(second);
+    await assert.rejects(authorize(first), blocked);
+    assert.throws(() => enterNonceClaim(oracle, {...first, ...child}, slot), blocked);
+    await consent(second);
+    await assert.rejects(authorize({...first, claimID: second.claimID}), blocked);
+    await assert.rejects(authorize({...second, executionID: first.executionID}), blocked);
+    await authorize(second);
+    enterNonceClaim(oracle, {...second, ...child}, slot);
+    assert.equal(oracle.executions.get(second.executionID).approval, second.label);
+    assert.equal(oracle.approvals.get(first.label).consumed, false);
+});
+
+test("two live Ethereum signers cannot share a nonce before either reaches its broadcast checkpoint", () => {
+    const slot = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    for (const manualNonce of [undefined, "9"]) {
+        for (const release of ["lease", "exit", "late lease observation"]) {
+            const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+            const owner = authorizeNonceClaim(oracle, 1, slot, ethereumHash);
+            enterNonceClaim(oracle, owner, slot);
+            const contender = authorizeNonceClaim(oracle, 2, slot, ethereumHash, manualNonce);
+            assert.throws(() => enterNonceClaim(oracle, contender, slot, [ethereumReservationRow(contender, slot)], owner),
+                error => error.invariant === "broadcast");
+            if (release === "exit") { oracle.processExited(owner.epoch); }
+            if (release === "lease") { oracle.releaseExecution(owner); }
+            const next = authorizeNonceClaim(oracle, 3, slot, ethereumHash, manualNonce);
+            enterNonceClaim(oracle, next, slot);
+            if (release === "late lease observation") { oracle.releaseExecution(owner); }
+            oracle.signed(next, slot);
+        }
+    }
+});
+
+test("a new claim on the same handle can sign before the prior release event arrives", () => {
+    const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+    const slot = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const owner = signNonceClaim(oracle, 1, slot, ethereumHash);
+    const retry = {...owner, claimID: "new-claim", executionID: "new-permit", epoch: "bridge-2"};
+    oracle.approvalIntent({handle: retry.handle, label: "fresh review"});
+    oracle.recordPopupNonceClaim({...retry, approvalLabel: "fresh review"});
+    oracle.observePreflightNonce({...retry, nonceClaim: retry.claimID}, slot);
+    oracle.acceptConsent({...retry, label: "fresh review"});
+    oracle.authorized(retry);
+    enterNonceClaim(oracle, retry, slot);
+    oracle.releaseExecution(owner);
+    oracle.signed(retry, slot);
+    oracle.observeNonceCheckpoint(ethereumBroadcastRow(retry, slot));
+    oracle.dispatch(retry, slot);
+});
+
+test("verified Ethereum signing bytes must match the reserved chain, sender, and nonce", () => {
+    const slot = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    for (const change of [{chainId: 10n}, {address: "0x" + "00".repeat(20)}, {nonce: 10n}]) {
+        const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+        const claim = authorizeNonceClaim(oracle, 1, slot, ethereumHash);
+        enterNonceClaim(oracle, claim, slot);
+        assert.throws(() => oracle.signed(claim, {...slot, ...change}), error => error.invariant === "broadcast");
+    }
+});
+
+test("Ethereum dispatch requires a verified broadcasting row for the signed bytes", () => {
+    const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+    const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const claim = signNonceClaim(oracle, 1, signed, ethereumHash);
+    const row = ethereumBroadcastRow(claim, signed);
+    const broadcastFailure = error => error.invariant === "broadcast";
+    oracle.checkpoint(claim);
+    assert.throws(() => oracle.dispatch(claim, signed), broadcastFailure);
+    oracle.observeNonceCheckpoint(row);
+    assert.throws(() => oracle.dispatch({...claim, transactionID: "0x" + "cd".repeat(32)}, signed), broadcastFailure);
+    oracle.dispatch(claim, signed);
+});
+
+test("a verified journal recovers the signed nonce when the process exits before reporting its checkpoint", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup"});
+    session.ledger = {append() {}};
+    const oracle = session.oracle;
+    const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const horizon = (15 * 60 + 60 + 150) * 1_000;
+    const sign = (id, transaction = signed, transactionID = ethereumHash) => signNonceClaim(oracle, id, transaction, transactionID);
+    const owner = sign(1);
+    await session.advance(2007);
+    oracle.processExited(owner.epoch);
+    oracle.observeDurable({handle: owner.handle, terminal: false, broadcastCheckpointed: true});
+    assert.equal(oracle.ethereumNonceCheckpoints.size, 0, "A prepared profile alone does not prove the nonce checkpoint");
+    const row = {boundary: "ethereum.nonceCheckpoint", handle: owner.handle, claimID: owner.claimID,
+        transactionID: ethereumHash, chainId: "1", address: signed.address.toLowerCase(), nonce: "0x" + "9".padStart(64, "0"),
+        phase: "broadcasting", protectedAtMilliseconds: 2.007 * 1_000};
+    const observe = changes => session.nativeEvent({event: "observation", details: {...row, ...changes}}, {role: "bridge", epoch: "restarted"});
+    for (const mismatch of [{claimID: "wrong"}, {transactionID: "0x" + "cd".repeat(32)}, {chainId: "10"},
+        {address: "0x" + "00".repeat(20)}, {nonce: "0x" + "a".padStart(64, "0")}]) {
+        await assert.rejects(observe(mismatch), error => error.invariant === "broadcast");
+    }
+    await observe({});
+    await observe({});
+    assert.equal(oracle.ethereumNonceCheckpoints.size, 1);
+    assert.equal(oracle.coverage.has("broadcast.prepared"), false, "A recovered checkpoint is not a witnessed callback");
+    oracle.revoke({profileIdentifier: owner.handle.profileIdentifier, provider: "ethereum"});
+    assert.doesNotThrow(() => oracle.checkpoint(owner), "A later revocation cannot invalidate an already durable checkpoint");
+    const contender = authorizeNonceClaim(oracle, 2, signed, ethereumHash);
+    const conflicts = error => error.invariant === "broadcast";
+    await session.advance(horizon);
+    assert.throws(() => enterNonceClaim(oracle, contender, signed), conflicts);
+    const sample = session.scheduler.monotonic;
+    await session.advance(10);
+    await assert.rejects(observe({phase: "retained", protectedAtMilliseconds: 2007, maintenanceUptimeMilliseconds: sample}), conflicts);
+    const retained = {phase: "retained", protectedAtMilliseconds: sample};
+    await observe({...retained, maintenanceUptimeMilliseconds: sample});
+    await observe(retained);
+    assert.throws(() => oracle.dispatch(owner, signed), conflicts);
+    await session.advance(horizon - 11);
+    await observe(retained);
+    await observe({});
+    assert.throws(() => enterNonceClaim(oracle, contender, signed), conflicts);
+    await session.advance(1);
+    const next = sign(5);
+    oracle.checkpoint(next);
+    await observe(retained);
+    assert.equal(oracle.ethereumNonceCheckpoints.get("1|" + row.address + "|9").at(-1).identity, next.executionID);
+    const revokedSlot = {...signed, nonce: 11n};
+    const revoked = sign(3, revokedSlot);
+    oracle.revoke({profileIdentifier: revoked.handle.profileIdentifier, provider: "ethereum"});
+    await assert.rejects(observe(ethereumBroadcastRow(revoked, revokedSlot)), error => error.invariant === "revocation");
+    assert.throws(() => oracle.checkpoint(revoked), error => error.invariant === "revocation");
+});
+
+test("rejecting a signed transfer before the nonce checkpoint finalizes only that request", () => {
+    const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const broadcastFailure = error => error.invariant === "broadcast";
+    for (const observedProfile of [false, true]) {
+        const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+        const owner = signNonceClaim(oracle, 1, signed, ethereumHash);
+        const {handle} = owner;
+        const request = oracle.requests.get(handleKey(handle));
+        const row = ethereumBroadcastRow(owner, signed);
+        if (observedProfile) {
+            oracle.observeDurable({handle, terminal: false, broadcastCheckpointed: true});
+            oracle.revoke({profileIdentifier: handle.profileIdentifier, provider: "ethereum"});
+        }
+        for (const phase of ["rejected", "rejected", "broadcasting", "retained"]) {
+            oracle.observeNonceCheckpoint({...row, phase});
+        }
+        assert.equal(oracle.executions.get(owner.executionID).journalPhase, "rejected");
+        assert.equal(oracle.executions.get(owner.executionID).checkpoint, false);
+        assert.equal(request.broadcastExecution, undefined);
+        assert.ok(!request.broadcastCommitted);
+        assert.equal(oracle.ethereumNonceCheckpoints.size, 0);
+        assert.throws(() => oracle.dispatch(owner, signed), broadcastFailure);
+        const retry = {...owner, executionID: "new-execution", claimID: "new-claim"};
+        oracle.approvalIntent({handle, label: "second review"});
+        oracle.recordPopupNonceClaim({...retry, approvalLabel: "second review"});
+        oracle.acceptConsent({...retry, label: "second review"});
+        oracle.authorized(retry);
+        assert.throws(() => enterNonceClaim(oracle, retry, signed), broadcastFailure);
+        const settlement = {handle, operation: "page", document: "tab", currentDocument: "tab"};
+        assert.throws(() => oracle.settle({...settlement, result: ethereumHash}),
+            error => error.invariant === (observedProfile ? "revocation" : "broadcast"));
+        assert.throws(() => oracle.observeDurable({handle, terminal: true, terminalResponse: {kind: "result", result: ethereumHash}}),
+            broadcastFailure);
+        oracle.settle({...settlement, error: {code: -32603, message: "Failed to send"}});
+        const next = signNonceClaim(oracle, 2, signed, ethereumHash);
+        oracle.observeNonceCheckpoint(ethereumBroadcastRow(next, signed));
+        oracle.dispatch(next, signed);
+    }
+});
+
+test("a historical rejection cannot contradict a previously observed successful transfer", () => {
+    const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+    const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const owner = signNonceClaim(oracle, 1, signed, ethereumHash);
+    oracle.observeDurable({handle: owner.handle, terminal: true, terminalResponse: {kind: "result", result: ethereumHash}});
+    assert.throws(() => oracle.observeNonceCheckpoint({...ethereumBroadcastRow(owner, signed), phase: "rejected"}),
+        error => error.invariant === "broadcast");
+});
+
+test("rejecting a manual Ethereum replacement preserves the prior transfer's hold", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup"});
+    const {oracle, scheduler} = session;
+    const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const row = {address: signed.address.toLowerCase(), chainId: "1", nonce: "0x" + "9".padStart(64, "0")};
+    const original = signNonceClaim(oracle, 1, signed, ethereumHash);
+    oracle.observeNonceCheckpoint(ethereumBroadcastRow(original, signed));
+    oracle.checkpoint(original);
+    oracle.dispatch(original, signed);
+    oracle.accepted(original);
+    oracle.processExited(original.epoch);
+    await session.advance(2007);
+    oracle.observeNonceCheckpoint({...original, ...row, phase: "retained", protectedAtMilliseconds: 2007, maintenanceUptimeMilliseconds: 2007});
+
+    const replacement = signNonceClaim(oracle, 2, signed, "0x" + "cd".repeat(32), "9");
+    oracle.observeNonceCheckpoint(ethereumBroadcastRow(replacement, signed, scheduler.monotonic));
+    oracle.checkpoint(replacement);
+    oracle.dispatch(replacement, signed);
+    oracle.observeNonceCheckpoint({...replacement, ...row, phase: "rejected", protectedAtMilliseconds: scheduler.monotonic});
+    oracle.releaseExecution(replacement);
+    oracle.observeNonceCheckpoint({...original, ...row, phase: "accepted", protectedAtMilliseconds: 0});
+    const contender = authorizeNonceClaim(oracle, 3, signed, "0x" + "ef".repeat(32));
+    await session.advance((15 * 60 + 60 + 150) * 1_000 - 1);
+    assert.throws(() => enterNonceClaim(oracle, contender, signed), error => error.invariant === "broadcast");
+    await session.advance(1);
+    const automatic = signNonceClaim(oracle, 4, signed, "0x" + "ef".repeat(32));
+    oracle.checkpoint(automatic);
+    oracle.observeNonceCheckpoint(ethereumBroadcastRow(automatic, signed, scheduler.monotonic));
+    assert.doesNotThrow(() => oracle.dispatch(automatic, signed));
+});
+
+test("definitive Ethereum journal outcomes agree with the RPC receipt for the same execution", () => {
+    const {oracle} = new LifecycleSession({seed: 1, mode: "popup"});
+    const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    function submit(id, manualNonce, previousRows = []) {
+        const claim = authorizeNonceClaim(oracle, id, signed, ethereumHash, manualNonce);
+        enterNonceClaim(oracle, claim, signed, [ethereumReservationRow(claim, signed), ...previousRows]);
+        oracle.signed(claim, signed);
+        oracle.observeNonceCheckpoint(ethereumBroadcastRow(claim, signed));
+        oracle.checkpoint(claim);
+        oracle.dispatch(claim, signed);
+        return claim;
+    }
+    const observe = (claim, phase) => oracle.observeNonceCheckpoint({...claim, address: signed.address.toLowerCase(),
+        chainId: "1", nonce: "0x" + "9".padStart(64, "0"), phase, protectedAtMilliseconds: 0});
+    const broadcastFailure = error => error.invariant === "broadcast";
+
+    const first = submit(1);
+    assert.throws(() => observe(first, "accepted"), broadcastFailure);
+    assert.throws(() => oracle.accepted({...first, transactionID: "0x" + "ef".repeat(32)}), broadcastFailure);
+    oracle.accepted(first);
+    observe(first, "retained");
+    assert.throws(() => observe(first, "rejected"), broadcastFailure);
+    observe(first, "accepted");
+    const second = submit(2, "9", [{...ethereumReservationRow(first, signed, false), phase: "accepted"}]);
+    oracle.releaseExecution(first);
+    assert.throws(() => observe(second, "accepted"), broadcastFailure);
+    observe(second, "rejected");
+    observe(second, "rejected");
+    observe(second, "broadcasting");
+    observe(second, "retained");
+    assert.equal(oracle.executions.get(second.executionID).journalPhase, "rejected");
+    assert.equal(oracle.requests.get(handleKey(second.handle)).broadcastExecution, second.executionID);
+    assert.equal(oracle.requests.get(handleKey(second.handle)).broadcastCommitted, true);
+    assert.throws(() => oracle.accepted(second), broadcastFailure);
+});
+
+test("a historical acceptance discovered after restart keeps its original retention deadline", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup"});
+    const {oracle} = session;
+    const signed = {address: ethereumTransaction.from, chainId: 1n, nonce: 9n};
+    const owner = signNonceClaim(oracle, 1, signed, ethereumHash);
+    oracle.observeNonceCheckpoint(ethereumBroadcastRow(owner, signed));
+    oracle.checkpoint(owner);
+    oracle.dispatch(owner, signed);
+    oracle.accepted(owner);
+    await session.advance(10_000);
+    oracle.processExited(owner.epoch);
+    await session.advance((15 * 60 + 60 + 150) * 1_000);
+    const history = {...owner, address: signed.address.toLowerCase(), chainId: "1", nonce: "0x" + "9".padStart(64, "0"),
+        phase: "accepted", protectedAtMilliseconds: 0};
+    oracle.observeNonceCheckpoint(history);
+    oracle.observeNonceCheckpoint(history);
+    const next = signNonceClaim(oracle, 2, signed, "0x" + "cd".repeat(32));
+    assert.doesNotThrow(() => oracle.checkpoint(next));
 });
 
 test("browser-only readiness advances through unheld timers without consuming a held timer", async () => {
@@ -1871,7 +2332,7 @@ async function admittedBrowserRequest(provider, payload, state, mutate, {navigat
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
         if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
         assert.equal(message.subject, undefined);
-        const handle = {id: message.id, token: "request", profileIdentifier: null};
+        const handle = {id: message.id, token: "123e4567-e89b-42d3-a456-426614174001", profileIdentifier: null};
         if (navigateBeforeAdmission) { session.browser.navigate(tab.id, "https://other.example/page"); }
         try {
             await session.nativeEvent({event: "admission", details: {handle, enqueueAttempt: message.enqueueAttempt,
@@ -1896,6 +2357,71 @@ async function admittedBrowserRequest(provider, payload, state, mutate, {navigat
     session.browser.check();
     return {session, operation};
 }
+
+test("a historical native replay with a dropped acknowledgement preserves the replacement transfer receipt", async () => {
+    const address = ethereumTransaction.from;
+    const state = {...disconnected, ethereumNonceEpoch: "b".repeat(64), ethereum: {address, chainId: "0x1"}};
+    const {session, operation} = await admittedBrowserRequest("ethereum", {method: "eth_sendTransaction", params: [ethereumTransaction]}, state);
+    try {
+        const {browser, oracle, scheduler} = session;
+        const original = operation.handle;
+        const replacement = {...original, token: "123e4567-e89b-42d3-a456-426614174000"};
+        const {message} = [...session.admissions.values()][0];
+        const details = {handle: original, enqueueAttempt: message.enqueueAttempt, configurationKey: message.configurationKey,
+            name: message.name, provider: message.provider, payloadDigest: "native-digest"};
+        const authorize = (handle, epoch) => {
+            const claim = {handle, epoch, role: "approval", claimID: "claim-" + epoch, executionID: "execution-" + epoch};
+            oracle.approvalIntent({handle, label: epoch});
+            oracle.acceptConsent({...claim, label: epoch});
+            oracle.authorized(claim);
+            return claim;
+        };
+        const first = authorize(original, "approval-1");
+        oracle.processExited(first.epoch);
+        oracle.observeAdmissionRollback({...details, admissionDeadline: message.admissionDeadline, claimID: first.claimID,
+            admissionAbsent: true, ownerHeld: false, phase: "reserved"});
+
+        const terminal = deferred();
+        let polled, replayObserved = false;
+        browser.native = async request => {
+            if (request.subject === "pollResponse") { polled = request; return terminal.promise; }
+            if (request.subject === "acknowledgeResponse") { return {id: request.id, acknowledged: true}; }
+            if (request.subject === "getLatestConfiguration") { return {id: request.id, state}; }
+            if (request.subject === "getRecoveryRequests") { return {id: request.id, requests: []}; }
+            assert.equal(request.subject, undefined);
+            const historicalReplay = polled !== undefined;
+            const handle = historicalReplay ? original : replacement;
+            await session.nativeEvent({event: "admission", details: {...details, handle, terminalReplay: historicalReplay}},
+                {role: "bridge", epoch: "bridge-1"});
+            if (historicalReplay) { replayObserved = true; }
+            return {id: handle.id, requestToken: handle.token, approvalRequired: false, admissionKind: historicalReplay ? "replay" : "new", state};
+        };
+        await scheduler.until(() => polled, {advance: true});
+        assert.equal(polled.requestToken, replacement.token);
+        const claim = authorize(replacement, "approval-2");
+        const slot = session.verifySigning({handle: replacement, signedTransaction: ethereumSigned.toString("hex"),
+            encoding: "hex", transactionID: ethereumHash});
+        oracle.observePreflightNonce({...claim, nonceApproval: claim.epoch}, slot);
+        enterNonceClaim(oracle, claim, slot);
+        oracle.signed(claim, slot);
+        session.ledger = {events: [{type: "rpc.accepted", handle: replacement, transactionID: ethereumHash}]};
+
+        browser.addFault({channel: "native", subject: message.name, phase: "reply", action: "drop"});
+        void session.tabs[0].profile.worker.context.browser.runtime.sendNativeMessage("wallet", message);
+        await scheduler.drain();
+        assert.equal(replayObserved, true);
+        assert.equal(browser.faults.length, 0);
+        assert.deepEqual(operation.handle, replacement);
+
+        browser.onSettlement = settled => session.observeSettlement(settled);
+        terminal.resolve({id: polled.id, state, response: {id: polled.id, provider: "ethereum", name: message.name,
+            kind: "result", approvalCommitted: true, result: ethereumHash}});
+        await scheduler.until(() => operation.status !== "pending");
+        browser.check();
+        assert.equal(operation.result, ethereumHash);
+        assert.ok(session.coverage.has("crypto:ethereum:broadcast"));
+    } finally { session.browser.close(); }
+});
 
 test("native admission cannot change a public signing method or provider after document retirement", async () => {
     const address = "0x" + "1".repeat(40);
@@ -1927,7 +2453,8 @@ test("native signing admission requires a matching request transport", async () 
 test("Ethereum broadcast assertions retain the public transaction across worker payload substitution", async () => {
     for (const changed of [false, true]) {
         const transaction = {...ethereumTransaction, value: changed ? "0x1" : ethereumTransaction.value};
-        const state = {...disconnected, revisions: {ethereum: 1, solana: 0}, ethereum: {address: transaction.from, chainId: "0x1"}};
+        const state = {...disconnected, revisions: {ethereum: 1, solana: 0}, ethereum: {address: transaction.from, chainId: "0x1"},
+            ethereumNonceEpoch: "b".repeat(64)};
         const {session, operation} = await admittedBrowserRequest("ethereum", {method: "eth_sendTransaction", params: [transaction]}, state,
             message => { message.body.object.value = ethereumTransaction.value; });
         try {
@@ -1939,6 +2466,151 @@ test("Ethereum broadcast assertions retain the public transaction across worker 
             else { verify(); }
         } finally { session.browser.close(); }
     }
+});
+
+test("native approval keeps the displayed nonce and only accepts automatic selection without a nonce edit", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "native"});
+    const handle = {id: 1, token: "request", profileIdentifier: null};
+    const request = {handle, configurationKey: "https://one.example", provider: "ethereum", name: "signTransaction",
+        presentation: "review", revision: 2, reviewedNonce: "9", manualNonce: "9"};
+    const expectedBody = {object: {...ethereumTransaction, nonce: "0x0"}};
+    session.nativeRequests.set(handleKey(handle), {expectedBody});
+    session.oracle.register(request);
+    let issued;
+    session.children.set("approval", {command: async (_name, payload) => { issued = payload; }});
+    await assert.rejects(session.decide({}, "approve", request), error => error.invariant === "consent");
+    delete request.manualNonce;
+    await session.decide({}, "approve", request);
+    assert.equal(issued.reviewedNonce, "9");
+    assert.equal(issued.manualNonce, undefined);
+    assert.equal(session.oracle.approvals.get(issued.saveAs).manualNonce, undefined);
+    assert.deepEqual(session.nativeRequests.get(handleKey(handle)).reviewedBody.object, ethereumTransaction);
+    assert.equal(expectedBody.object.nonce, "0x0");
+});
+
+test("only a matching popup nonce edit acknowledged by the authority authorizes a manual replacement", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup"});
+    const handle = {id: 1, token: "request", profileIdentifier: null};
+    const request = {};
+    session.nativeRequests.set(handleKey(handle), request);
+    const review = (reviewToken, manualNonce) => ({kind: "sendTransaction", reviewToken, manualNonce, editor: {nonce: manualNonce ?? "0"}});
+    for (const [reviewToken, transactionID] of [["review", "original"], ["refreshed", "original"], ["rebuilt", "fresh"]]) {
+        session.observePopupNonceReview({handle, transactionID, reviewToken});
+    }
+    const message = {subject: "applyTransactionEdits", id: 1, requestToken: handle.token, reviewToken: "review",
+        payload: {mode: "custom", nonce: "7"}};
+    const observe = () => session.observeNativeMessage({owner: "popup", profileIdentifier: null, message});
+    assert.throws(observe, error => error.invariant === "consent");
+    session.popupNonceEdits.set("popup", {handle, token: "review", value: "7"});
+    delete message.payload.nonce;
+    assert.throws(observe, error => error.invariant === "consent");
+    message.payload.nonce = "7";
+    for (const [value, reply, expected] of [["8", {status: "ok"}, undefined], ["7", {status: "ignored"}, undefined],
+        ["7", {status: "ok", editsError: true}, undefined], ["7", {status: "ok"}, "7"]]) {
+        session.popupNonceEdits.set("popup", {handle, token: "review", value});
+        if (value !== message.payload.nonce) { assert.throws(observe, error => error.invariant === "consent"); continue; }
+        session.children.set("bridge", {command: async () => reply});
+        await session.sendNative(message, null, observe());
+        assert.equal(request.nonceEdits?.get("original"), expected);
+    }
+    assert.equal(session.popupApprovalNonce(handle, review("refreshed", "7")), "7");
+    assert.throws(() => session.popupApprovalNonce(handle, review("refreshed")), error => error.invariant === "consent");
+    assert.equal(session.popupApprovalNonce(handle, review("rebuilt")), undefined);
+    assert.throws(() => session.popupApprovalNonce(handle, review("rebuilt", "7")), error => error.invariant === "consent");
+    message.payload = {mode: "resetNonce"};
+    assert.throws(observe, error => error.invariant === "consent");
+    session.popupNonceEdits.set("popup", {handle, token: "review", value: undefined});
+    await session.sendNative(message, null, observe());
+    assert.equal(session.popupApprovalNonce(handle, review("refreshed")), undefined);
+    assert.throws(() => session.popupApprovalNonce(handle, review("refreshed", "7")), error => error.invariant === "consent");
+});
+
+test("a rebuilt popup restores only the latest published nonce claim for its review context", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup"});
+    session.ledger = {append() {}};
+    const handle = {id: 1, token: "request", profileIdentifier: null};
+    const request = {expectedBody: {object: {}}, nonceEdits: new Map()};
+    session.nativeRequests.set(handleKey(handle), request);
+    session.oracle.register({handle, provider: "ethereum", name: "signTransaction"});
+    const child = {role: "bridge", epoch: "bridge-1"};
+    const event = (boundary, fields) => session.nativeEvent({event: "observation", details: {handle, boundary, ...fields}}, child);
+    let serial = 0;
+    const render = (restoredNonce, scope = {}) => event("ethereum.popupReview", {transactionID: String(++serial),
+        reviewToken: "token-" + serial, restoredNonce, catalog: "catalog", network: ["chain"], ...scope});
+    const blocked = error => error.invariant === "consent";
+    await render();
+    const press = manualNonce => {
+        const label = "approve-" + serial;
+        const reviewToken = "token-" + serial;
+        const review = {kind: "sendTransaction", reviewToken, manualNonce, editor: {nonce: manualNonce ?? "0", gasPriceGwei: "1"}};
+        request.nonceEdits.set(String(serial), manualNonce);
+        session.oracle.approvalIntent({handle, label, manualNonce: session.popupApprovalNonce(handle, review), popupReviewToken: reviewToken});
+        session.popupApprovals.set("popup", {handle, label, review, payload: {}});
+        const message = {subject: "approveRequest", id: handle.id, requestToken: handle.token, reviewToken, payload: {}};
+        const observation = session.observeNativeMessage({owner: "popup", profileIdentifier: null, message});
+        return {approvalLabel: observation.popupApprovalLabel, claimID: "claim-" + serial, message, observation};
+    };
+    const publish = (approval, nonce, draft = true) => event("ethereum.popupNonceClaim", {approvalLabel: approval.approvalLabel,
+        claimID: approval.claimID, manualNonce: nonce, draftClaimID: draft && nonce != null ? approval.claimID : null});
+    const confirm = (approval, nonce) => event("ethereum.popupNonceConfirmed", {claimID: approval.claimID, manualNonce: nonce, draftClaimID: null});
+    const release = (approval, nonceDisposition, manualNonce, draftClaimID = null, writer = child) =>
+        session.nativeEvent({event: "observation", details: {boundary: "ethereum.popupClaimReleased", handle,
+            claimID: approval.claimID, nonceDisposition, manualNonce, draftClaimID}}, writer);
+    const permit = approval => ({handle, label: approval.approvalLabel, claimID: approval.claimID, executionID: "permit-" + approval.claimID});
+    const consent = approval => session.nativeEvent({event: "consent", details: permit(approval)}, child);
+    const authorize = approval => session.nativeEvent({event: "checkpoint", details: {...permit(approval), name: "authorize.after"}}, child);
+
+    const dropped = press("7");
+    await assert.rejects(render("7"), blocked);
+    session.children.set("bridge", {command: async (_, args) => {
+        assert.equal(args.popupApprovalLabel, dropped.approvalLabel);
+        return {status: "ignored"};
+    }});
+    await session.sendNative(dropped.message, null, dropped.observation);
+    await assert.rejects(render("7"), blocked);
+
+    await render();
+    const first = press("7");
+    await publish(first, "0x7");
+    await render("7");
+    await render(undefined, {catalog: "changed"});
+    await render(undefined, {network: ["other"]});
+    await confirm(first, "0x7");
+    await release(first, "confirmed", "0x7");
+    await assert.rejects(consent(first), blocked);
+    await assert.rejects(authorize(first), blocked);
+    await render("7", {catalog: "changed"});
+
+    const cancelled = press("9");
+    await publish(cancelled, "0x9");
+    await release(cancelled, "restored", "0x7");
+    await assert.rejects(consent(cancelled), blocked);
+    await assert.rejects(authorize(cancelled), blocked);
+    await assert.rejects(render("9"), blocked);
+    await render("7");
+    const abandoned = press("9");
+    await publish(abandoned, "0x9");
+    await release(abandoned, "preserved", "0x9", abandoned.claimID, {role: "approval", epoch: "approval-1"});
+    await assert.rejects(consent(abandoned), blocked);
+    await render(undefined, {catalog: "changed"});
+    await render("9");
+    const second = press("9");
+    await publish(second, "0x9");
+    await confirm(second, "0x9");
+    await consent(second);
+    await authorize(second);
+    await assert.rejects(release(second, "restored", "0x7"), blocked);
+    await release(second, "preserved", "0x9");
+    await assert.rejects(authorize(second), blocked);
+    await assert.rejects(render("7"), blocked);
+    await render("9");
+    const reset = press(undefined);
+    await publish(reset, null);
+    await confirm(reset, null);
+    child.epoch = "bridge-2";
+    await assert.rejects(render("9"), blocked);
+    await assert.rejects(render("7"), blocked);
+    await render();
 });
 
 test("popup review preserves approved fees and nonce across repeated native admissions", async () => {
@@ -1958,7 +2630,7 @@ test("popup review preserves approved fees and nonce across repeated native admi
     session.observeNativeMessage({profileIdentifier: null, owner: "popup", message: {subject: "approveRequest", id: handle.id,
         requestToken: handle.token, reviewToken: review.reviewToken, payload: {}}});
     const signed = {handle, signedTransaction: ethereumSigned.toString("hex"), encoding: "hex", transactionID: ethereumHash};
-    session.verifySigning(signed);
+    assert.deepEqual(session.verifySigning(signed), {chainId: 1n, address: ethereumTransaction.from, nonce: 9n});
     const reviewedBody = structuredClone(session.nativeRequests.get(handleKey(handle)).reviewedBody);
     await session.nativeEvent(event, child);
     session.verifySigning(signed);

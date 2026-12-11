@@ -43,7 +43,7 @@ extension ExtensionRequestFileStore {
     ) -> ExtensionBridge.StoreMutationResult {
         switch attemptCompletion(permit: permit, result: result) {
         case .finished(let completed): return completed
-        case .busy:
+        case .retry:
             XCTFail("This fixture requires asynchronous completion through ExtensionBridge", file: file, line: line)
             permit.releaseLease()
             return .retryablePersistenceFailure
@@ -974,7 +974,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
     private var nextLoadTransform: (@Sendable (ExtensionBridge.Snapshot) -> ExtensionBridge.Snapshot)?
     private var nextCompletionReceipt: NativeDeliveryReceipt?
     private var shouldFailNextCompletion = false
-    private var shouldFailNextAuthorization = false
+    private var nextAuthorizationFailure: ExtensionBridge.AuthorizeExecutionResult?
     private var checkpointFailureAfterWriting: Bool?
     private var authorizationHook: (@MainActor () -> Void)?
     private var permitCompletionHook: (@Sendable () -> Void)?
@@ -988,7 +988,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
     private var suspendCompletion = false
     private var completionGate: TestGate<ExtensionBridge.StoreMutationResult?>?
 
-    init(clock: @escaping @Sendable () -> Date = { Date() }) throws {
+    init(clock: @escaping @Sendable () -> Date = { Date() }, lockOperations: AuthorityFileLock.Operations? = nil) throws {
         rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "approval-store-\(UUID().uuidString)", isDirectory: true
         )
@@ -998,10 +998,12 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
         let writes = ApprovalStoreWrites(replace: io.replace)
         io.replace = writes.write
         self.writes = writes
+        let lockURL = rootURL.appendingPathComponent("bridge-v9.lock")
+        let lock = lockOperations.map { AuthorityFileLock(fileURL: lockURL, operations: $0) }
         bridge = ExtensionBridge(store: ExtensionRequestFileStore(
             rootURL: rootURL,
             directoryBoundary: rootURL,
-                dependencies: storeDependenciesForTesting(clock: clock, fileIO: io)
+            dependencies: storeDependenciesForTesting(clock: clock, crossProcessLock: lock, fileIO: io)
         ))
     }
 
@@ -1255,6 +1257,12 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
     func checkpointApprovalWasCommitted(handle: RequestHandle) -> Bool {
         committedCheckpoints.contains(handle)
     }
+    nonisolated func nonceOutcome(for handle: RequestHandle) -> ExtensionRequestStoreFiles.EthereumNonceEvidence.Outcome? {
+        let files = ExtensionRequestStoreFiles(rootURL: rootURL, directoryBoundary: rootURL, dependencies: .init(messages: .testingEnglish))
+        return files.withExistingStoreLock(unavailable: nil, missing: nil) {
+            files.recoveryNonceIndexLocked(at: clock())?.reservation(for: handle)?.outcome
+        }
+    }
     nonisolated(nonsending) func response(handle: RequestHandle) async -> [String: Any]? {
         guard let snapshot = try? await snapshot(handle: handle),
               case .response(let response) = await bridge.prepareResponseDelivery(
@@ -1272,7 +1280,9 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
     func forceNextClaimResult(_ result: ExtensionBridge.ApprovalClaimResult) { nextClaimResult = result }
     func forceNextCompletionOwnershipLoss(receipt: NativeDeliveryReceipt) { nextCompletionReceipt = receipt }
     func failNextCompletion() { shouldFailNextCompletion = true }
-    func failNextAuthorization() { shouldFailNextAuthorization = true }
+    func failNextAuthorization(with result: ExtensionBridge.AuthorizeExecutionResult = .retryablePersistenceFailure) {
+        nextAuthorizationFailure = result
+    }
     func failNextCheckpoint(afterWriting: Bool) { checkpointFailureAfterWriting = afterWriting }
     func setAuthorizationHook(_ hook: @escaping @MainActor () -> Void) { authorizationHook = hook }
     func setPermitCompletionHook(_ hook: @escaping @Sendable () -> Void) { permitCompletionHook = hook }
@@ -1317,7 +1327,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
         }
         return result
     }
-    func claim(handle: RequestHandle) async -> ExtensionBridge.ApprovalClaimResult {
+    func claim(handle: RequestHandle, transactionReview: ExtensionBridge.TransactionNonceReview? = nil) async -> ExtensionBridge.ApprovalClaimResult {
         guard !isClosing else { return .unavailable }
         activeOperations += 1
         defer { finishOperation() }
@@ -1333,7 +1343,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
             await gate.wait()
         }
         guard !isClosing else { return .unavailable }
-        let result = await bridge.claim(handle: handle)
+        let result = await bridge.claim(handle: handle, transactionReview: transactionReview)
         if case .claimed(let claim) = result {
             record("claim")
             let observer = nextClaimObserver
@@ -1368,7 +1378,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
             runtimeInstanceIdentifier: runtimeInstanceIdentifier
         )
     }
-    func completeImmediate(handle: RequestHandle, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult {
+    func completeImmediate(handle: RequestHandle, expectedBinding: ExtensionBridge.RequestBinding?, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult {
         guard !isClosing else { return .ownershipLost }
         activeOperations += 1
         defer { finishOperation() }
@@ -1377,7 +1387,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
             await setNativeDeliveryReceipt(receipt, handle: handle)
         }
         if let result = await beforeCompletion() { return result }
-        let result = await bridge.completeImmediate(handle: handle, resolution: resolution)
+        let result = await bridge.completeImmediate(handle: handle, expectedBinding: expectedBinding, resolution: resolution)
         recordCompletion(result)
         return result
     }
@@ -1392,7 +1402,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
         }
         return await bridge.reject(handle: handle)
     }
-    func abandon(claim: ExtensionBridge.ApprovalClaim) async -> ExtensionBridge.StoreMutationResult {
+    func abandon(claim: ExtensionBridge.ApprovalClaim, discardPopupNonce: Bool = false) async -> ExtensionBridge.StoreMutationResult {
         guard !isClosing else { return .ownershipLost }
         activeOperations += 1
         defer { finishOperation() }
@@ -1401,17 +1411,18 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
             nextAbandonResult = nil
             return result
         }
-        return await bridge.abandon(claim: claim)
+        return await bridge.abandon(claim: claim, discardPopupNonce: discardPopupNonce)
     }
     func returnToReview(
         claim: ExtensionBridge.ApprovalClaim,
-        consent: ReviewConsent
+        consent: ReviewConsent,
+        preservingReplacementNonce: Bool
     ) async -> ExtensionBridge.StoreMutationResult {
         guard !isClosing else { return .ownershipLost }
         activeOperations += 1
         defer { finishOperation() }
         record("returnToReview")
-        return await bridge.returnToReview(claim: claim, consent: consent)
+        return await bridge.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: preservingReplacementNonce)
     }
     func authorize(
         claim: ExtensionBridge.ApprovalClaim,
@@ -1421,9 +1432,9 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
         activeOperations += 1
         defer { finishOperation() }
         await authorizationHook?()
-        if shouldFailNextAuthorization {
-            shouldFailNextAuthorization = false
-            return .retryablePersistenceFailure
+        if let failure = nextAuthorizationFailure {
+            nextAuthorizationFailure = nil
+            return failure
         }
         return await bridge.authorize(claim: claim, approval: approval)
     }
@@ -1471,11 +1482,11 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
         }
         return result
     }
-    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit) async -> ExtensionBridge.StoreMutationResult {
+    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit, retryExpiredPreflight: Bool = false) async -> ExtensionBridge.StoreMutationResult {
         guard !isClosing else { return .ownershipLost }
         activeOperations += 1
         defer { finishOperation() }
-        let result = await bridge.abandon(permit: permit)
+        let result = await bridge.abandon(permit: permit, retryExpiredPreflight: retryExpiredPreflight)
         record("abandon")
         return result
     }

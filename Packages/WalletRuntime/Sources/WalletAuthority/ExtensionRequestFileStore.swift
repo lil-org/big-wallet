@@ -2,6 +2,7 @@ import WalletDomain
 import WalletStorageSupport
 // ∅ 2026 lil org
 
+import CryptoKit
 import Foundation
 import Synchronization
 
@@ -18,7 +19,11 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
 
     enum ApprovedCompletionAttempt: Sendable {
         case finished(ExtensionBridge.StoreMutationResult)
-        case busy
+        case retry
+
+        fileprivate static func storageUnavailable(for permit: ExtensionBridge.ApprovedExecutionPermit) -> Self {
+            permit.claim.lifecycle.checkpointedBroadcast == nil ? .finished(.retryablePersistenceFailure) : .retry
+        }
     }
 
     enum ImmediateResolutionError: Error {
@@ -96,6 +101,8 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     struct Dependencies: Sendable {
         let messages: AuthorityMessages
         let clock: @Sendable () -> Date
+        let monotonicClock: @Sendable () -> ContinuousClock.Instant
+        let systemUptime: @Sendable () -> TimeInterval
         let token: @Sendable () -> UUID
         let revocationEpoch: @Sendable () -> UUID
         let crossProcessLock: CrossProcessFileLock?
@@ -110,6 +117,8 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         init(
             messages: AuthorityMessages,
             clock: @escaping @Sendable () -> Date = { Date() },
+            monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+            systemUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
             token: @escaping @Sendable () -> UUID = { UUID() },
             revocationEpoch: @escaping @Sendable () -> UUID = { UUID() },
             crossProcessLock: CrossProcessFileLock? = nil,
@@ -123,6 +132,8 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         ) {
             self.messages = messages
             self.clock = clock
+            self.monotonicClock = monotonicClock
+            self.systemUptime = systemUptime
             self.token = token
             self.revocationEpoch = revocationEpoch
             self.crossProcessLock = crossProcessLock
@@ -141,6 +152,11 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         case missing
         case corrupt
         case unavailable
+
+        func accessing(_ handle: RequestHandle) -> Self {
+            if case .state(let profile) = self, profile.deferredEthereumRequests.contains(handle) { return .unavailable }
+            return self
+        }
     }
 
     private enum RevocationLedgerRead {
@@ -150,6 +166,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     }
 
     private let clock: @Sendable () -> Date
+    private let monotonicClock: @Sendable () -> ContinuousClock.Instant
     private let token: @Sendable () -> UUID
     private let revocationEpoch: @Sendable () -> UUID
     private let ethereumNetworkResolver: @Sendable (Int) -> ApprovalNetworkResolution
@@ -186,8 +203,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         dependencies: Dependencies
     ) {
         responses = ExtensionResponseEncoder(messages: dependencies.messages)
-        codec = Mutex(ExtensionRequestProfileCodec(messages: dependencies.messages))
+        codec = Mutex(ExtensionRequestProfileCodec())
         clock = dependencies.clock
+        monotonicClock = dependencies.monotonicClock
         token = dependencies.token
         revocationEpoch = dependencies.revocationEpoch
         ethereumNetworkResolver = dependencies.ethereumNetworkResolver
@@ -205,6 +223,11 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         case snapshot(RequestAuthoritySnapshot), missing, needsRepair, unavailable
     }
 
+    private func publishedAuthorityLocked(_ state: ProfileState, configurationKey: String) -> RequestAuthoritySnapshot {
+        ExtensionRequestProfile.authoritySnapshot(state, configurationKey: configurationKey,
+            ethereumNonceEpoch: files.ethereumNonceEpochForConfigurationLocked())
+    }
+
     private func observeAuthority(configurationKey: String, profileIdentifier: UUID?) -> AuthorityObservation {
         files.withExistingStoreLock(unavailable: .unavailable, missing: .missing) {
             let url = files.profileURL(profileIdentifier)
@@ -214,7 +237,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             case .unsafe, .unavailable: return .unavailable
             }
             switch observeProfileFileLocked(
-                at: url, profileIdentifier: profileIdentifier, now: clock()
+                at: url, profileIdentifier: profileIdentifier
             ) {
             case .state(let profile):
                 switch readRevocationLedgerLocked() {
@@ -227,7 +250,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 case .resetRequired: return .needsRepair
                 case .unavailable: return .unavailable
                 }
-                return .snapshot(ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey))
+                return .snapshot(publishedAuthorityLocked(profile.state, configurationKey: configurationKey))
             case .missing: return .missing
             case .corrupt: return .needsRepair
             case .unavailable: return .unavailable
@@ -253,7 +276,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             if case .missing = files.regularFileStatusLocked(at: url) {
                 guard writeProfileLocked(profile, failureRecovery: .readBack) else { return .unavailable }
             }
-            return .snapshot(ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey))
+            return .snapshot(publishedAuthorityLocked(profile.state, configurationKey: configurationKey))
         }
     }
 
@@ -273,7 +296,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                     profileIdentifier: profileIdentifier, now: now
             ) else { return .unavailable }
             guard persistProfileIdentityIfMissing(profile) else { return .unavailable }
-            let current = ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey)
+            let current = publishedAuthorityLocked(profile.state, configurationKey: configurationKey)
             if let receipt = profile.state.mutationReceipts.first(where: { $0.attempt == attempt }) {
                 guard receipt.configurationKey == configurationKey,
                       receipt.provider == provider, receipt.expected == expected,
@@ -287,7 +310,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 configurationKey: configurationKey, provider: provider,
                 attempt: attempt, expected: expected, now: now, responses: responses
             ), writeProfileLocked(profile, failureRecovery: .readBack) else { return .unavailable }
-            return .revoked(ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey))
+            return .revoked(publishedAuthorityLocked(profile.state, configurationKey: configurationKey))
         }
     }
 
@@ -376,22 +399,23 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             guard case .state(let profile) = recoverProfileLocked(
                 profileIdentifier: profileIdentifier, now: clock()
             ) else { return .unavailable }
-            let active = profile.state.records.filter(\.state.isActive)
+            let active = profile.state.records.filter { $0.state.isActive && !profile.deferredEthereumRequests.contains($0.handle) }
             let completed = profile.state.records.filter { !$0.state.isActive && !$0.responseAcknowledged }
             let manual = completed.filter { ExtensionRequestProfile.isManualSwitch($0, in: profile) }
             let ordinary = completed.reversed().filter { !ExtensionRequestProfile.isManualSwitch($0, in: profile) }
             let recovery = active + (manual + ordinary).prefix(max(0, ExtensionBridge.maximumRetainedRequests - active.count))
-            return .available(recovery.map { record in
-                .init(handle: record.handle, configurationKey: record.configurationKey,
-                      manual: ExtensionRequestProfile.isManualSwitch(record, in: profile), state: ExtensionRequestProfile.manualSwitchRequest(record).state)
-            })
+            let requests = recovery.map { record in
+                RecoveryRequest(handle: record.handle, configurationKey: record.configurationKey,
+                    manual: ExtensionRequestProfile.isManualSwitch(record, in: profile), state: ExtensionRequestProfile.manualSwitchRequest(record).state)
+            }
+            return profile.deferredEthereumRequests.isEmpty ? .available(requests) : .partial(requests)
         }
     }
 
     func authorityIsCurrent(handle: RequestHandle) -> Bool {
         files.withLock(or: false) {
             guard case .state(let profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier, now: clock()
+                handle: handle, now: clock()
             ), let record = profile.state.records.first(where: { $0.handle == handle }),
                record.state.isActive else { return false }
             return ExtensionRequestProfile.authorityIsCurrent(record, in: profile.state)
@@ -445,7 +469,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             guard ingress.responseOwner.isValid else { return .completed(.rejected) }
             switch observeProfileFileLocked(
                 at: files.profileURL(profileIdentifier), profileIdentifier: profileIdentifier,
-                now: now, recoverAuthority: true
+                recoverAuthority: true
             ) {
             case .state(let profile):
                 if let existing = profile.state.records.first(where: { $0.enqueueAttempt == ingress.request.enqueueAttempt }),
@@ -468,6 +492,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                       existing.requestFingerprint == ingress.fingerprint else {
                     return .completed(.rejected)
                 }
+                guard !profile.deferredEthereumRequests.contains(existing.handle) else { return .completed(.unavailable) }
                 if ingress.replayOnly {
                     switch existing.state {
                     case .pending:
@@ -488,12 +513,43 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 return .completed(.accepted(
                     handle: existing.handle,
                     approvalRequired: approvalRequired,
-                    authority: ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: existing.configurationKey),
+                    authority: publishedAuthorityLocked(profile.state, configurationKey: existing.configurationKey),
                     admissionKind: .replay,
                     nativeDeliveryNonce: existing.nativeDeliveryNonce
                 ))
             }
 
+            let currentAuthority: RequestAuthoritySnapshot
+            let nonceIssuanceGeneration: UInt64?
+            if case .ethereum(let body) = ingress.request.body, body.method == .signTransaction {
+                guard let snapshot = files.recoveryNonceIndexLocked(at: now) else {
+                    return .completed(.unavailable)
+                }
+                if let reservation = snapshot.reservation(for: ingress.request.enqueueAttempt, in: profileIdentifier) {
+                    guard reservation.requestFingerprint == ingress.fingerprint else { return .completed(.rejected) }
+                    if reservation.reachedCheckpoint {
+                        guard let digest = try? ingress.responseOwner.journalDigest(configurationKey: ingress.request.configurationKey),
+                              digest == reservation.responseOwnerDigest else {
+                            return .completed(.rejected)
+                        }
+                        if case .rejected = reservation.outcome { return .completed(.submissionRejected) }
+                        return .completed(.submissionUnknown)
+                    }
+                    guard let identity = reservation.activeLock,
+                          files.nonceOwnerStatusLocked(handle: reservation.owner, identity: identity) == .unlocked else { return .completed(.unavailable) }
+                }
+                let issued = ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: ingress.request.configurationKey,
+                    ethereumNonceEpoch: snapshot.issuanceEpoch)
+                guard ingress.authority.ethereumNonceEpoch == issued.version.ethereumNonceEpoch else {
+                    return .completed(.unauthorized(issued, staleNonceEpoch: ingress.authority.context == issued.version.context))
+                }
+                nonceIssuanceGeneration = snapshot.issuanceGeneration
+                currentAuthority = ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: ingress.request.configurationKey,
+                    ethereumNonceEpoch: snapshot.recoveryEpoch)
+            } else {
+                nonceIssuanceGeneration = nil
+                currentAuthority = ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: ingress.request.configurationKey)
+            }
             guard !ingress.replayOnly else { return .completed(.rejected) }
 
             switch ExtensionBridge.admissionDeadlineDisposition(
@@ -509,11 +565,10 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             }
 
             guard persistProfileIdentityIfMissing(profile) else { return .completed(.unavailable) }
-            let currentAuthority = ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: ingress.request.configurationKey)
             guard ExtensionRequestProfile.authorityMatches(ingress.authority, current: currentAuthority.version,
                                    provider: ingress.request.provider, requestName: ingress.request.name),
                   ExtensionRequestProfile.requestIsAuthorized(ingress.request, by: currentAuthority) else {
-                return .completed(.unauthorized(currentAuthority))
+                return .completed(.unauthorized(publishedAuthorityLocked(profile.state, configurationKey: ingress.request.configurationKey)))
             }
             if case .resolved(let resolved) = phase {
                 let admission = resolved.admission
@@ -521,7 +576,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                     admission.authority.version, current: currentAuthority.version, provider: .ethereum
                 ), admission.authority.ethereumAccount == currentAuthority.ethereumAccount,
                    admission.authority.ethereumChainId == currentAuthority.ethereumChainId else {
-                    return .completed(.unauthorized(currentAuthority))
+                    return .completed(.unauthorized(publishedAuthorityLocked(profile.state, configurationKey: ingress.request.configurationKey)))
                 }
             }
             guard ExtensionRequestProfile.pinOrigin(in: &profile.state, configurationKey: ingress.request.configurationKey, now: now) else {
@@ -539,7 +594,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 return .completed(.accepted(
                     handle: existing.handle,
                     approvalRequired: existing.state.isActive,
-                    authority: ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: existing.configurationKey),
+                    authority: publishedAuthorityLocked(profile.state, configurationKey: existing.configurationKey),
                     admissionKind: .coalesced,
                     nativeDeliveryNonce: existing.nativeDeliveryNonce
                 ))
@@ -612,6 +667,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 configurationKey: ingress.request.configurationKey,
                 requestFingerprint: ingress.fingerprint,
                 authority: currentAuthority.version,
+                nonceIssuanceGeneration: nonceIssuanceGeneration,
                 authorizedAccount: boundRequest.request.authorizedAccount,
                 admissionCreatedAt: admissionNow,
                 createdAt: admissionNow,
@@ -655,7 +711,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             return .completed(.accepted(
                 handle: record.handle,
                 approvalRequired: record.state.isActive,
-                authority: ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: record.configurationKey),
+                authority: publishedAuthorityLocked(profile.state, configurationKey: record.configurationKey),
                 admissionKind: .new,
                 nativeDeliveryNonce: record.nativeDeliveryNonce
             ))
@@ -673,13 +729,14 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             let completedCount = max(
                 0,
                 ExtensionBridge.maximumRetainedRequests -
-                    profile.state.records.filter(\.state.isActive).count
+                    profile.state.records.filter { $0.state.isActive && !profile.deferredEthereumRequests.contains($0.handle) }.count
             )
             let completedHandles = Set(profile.state.records.filter {
                 !$0.state.isActive && !$0.responseAcknowledged
             }.prefix(completedCount).map(\.handle))
             var snapshots = [RequestHandle: ExtensionBridge.Snapshot]()
             for item in profile.state.records.enumerated() {
+                guard !profile.deferredEthereumRequests.contains(item.element.handle) else { continue }
                 guard item.element.state.isActive ||
                     completedHandles.contains(item.element.handle) else { continue }
                 guard let snapshot = ExtensionRequestProfile.snapshot(
@@ -690,14 +747,16 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 ) else { return .unavailable }
                 snapshots[item.element.handle] = snapshot
             }
-            return .available(snapshots)
+            if profile.deferredEthereumRequests.isEmpty { return .available(snapshots) }
+            if snapshots.isEmpty { return .unavailable }
+            return .partial(snapshots, deferred: profile.deferredEthereumRequests)
         }
     }
 
     func load(handle: RequestHandle) -> ExtensionBridge.SnapshotResult {
         files.withLock(or: .unavailable) {
             guard case .state(let profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
+                handle: handle,
                 now: clock()
             ) else { return .unavailable }
             guard let index = profile.state.records.firstIndex(where: {
@@ -734,6 +793,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             return .missing
         }
         if case .completed = record.state { return .ready }
+        if case .document = access, record.nonceIssuanceGeneration != nil { return .ethereumTransfer }
         return .pending
     }
 
@@ -754,7 +814,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     ) -> ExtensionBridge.ResponseAccessResult {
         switch observeProfileFileLocked(
             at: files.profileURL(handle.profileIdentifier), profileIdentifier: handle.profileIdentifier,
-            now: clock(), recoverAuthority: true
+            recoverAuthority: true
         ) {
         case .state(let profile):
             guard let record = profile.state.records.first(where: {
@@ -767,11 +827,11 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     }
 
     func claim(
-        handle: RequestHandle
+        handle: RequestHandle, transactionReview: ExtensionBridge.TransactionNonceReview? = nil
     ) -> ExtensionBridge.ApprovalClaimResult {
         files.withLock(or: .unavailable) {
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
+                handle: handle,
                 now: clock()
             ) else { return .unavailable }
             guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else {
@@ -782,7 +842,8 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 guard case .unowned = approval else {
                     return .executing
                 }
-                guard let lease = files.acquireOperationLeaseLocked(handle: handle),
+                if let transactionReview, !transactionReview.binding.matches(profile.state.records[index]) { return .missing }
+                guard let lease = files.acquireOperationLeaseLocked(for: profile.state.records[index]),
                       let claimID = nextID(excluding: handle.token.value) else {
                     return .unavailable
                 }
@@ -792,7 +853,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                     return .missing
                 }
                 let deadline = min(clock().addingTimeInterval(ExtensionBridge.executionLifetime), parsed.admissionDeadline)
-                guard profile.state.records[index].claim(id: claimID, approval: .ordinary(deadline: deadline)),
+                guard profile.state.records[index].claim(id: claimID, approval: .ordinary(deadline: deadline), transactionReview: transactionReview),
                       writeProfileLocked(profile) else {
                     lease.release()
                     return .unavailable
@@ -822,7 +883,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         )
         return files.withLock(or: .retryablePersistenceFailure) {
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
+                handle: handle,
                 now: clock()
             ) else { return .retryablePersistenceFailure }
             guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else {
@@ -846,7 +907,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     ) -> ExtensionBridge.StoreMutationResult {
         return files.withLock(or: .retryablePersistenceFailure) {
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
+                handle: handle,
                 now: clock()
             ) else { return .retryablePersistenceFailure }
             guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else {
@@ -871,9 +932,16 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         runtimeInstanceIdentifier: UUID
     ) -> ExtensionBridge.NativeInterruptionResult {
         files.withLock(or: .retryablePersistenceFailure) {
+            func ownsReceipt(_ record: Record) -> Bool {
+                record.handle == handle && record.nativeDeliveryReceipt?.matches(
+                    nativeDeliveryNonce: nativeDeliveryNonce,
+                    runtimeInstanceIdentifier: runtimeInstanceIdentifier
+                ) == true
+            }
             guard case .state(var profile) = reconcileProfileAuthorityLocked(
-                profileIdentifier: handle.profileIdentifier,
-                now: clock()
+                handle: handle,
+                now: clock(),
+                interrupting: ownsReceipt
             ) else { return .retryablePersistenceFailure }
             guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else {
                 return .ownershipLost
@@ -889,19 +957,27 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 }
                 return .responseReady
             }
-            guard profile.state.records[index].nativeDeliveryReceipt?.matches(
-                nativeDeliveryNonce: nativeDeliveryNonce,
-                runtimeInstanceIdentifier: runtimeInstanceIdentifier
-            ) == true else { return .ownershipLost }
+            guard ownsReceipt(profile.state.records[index]) else { return .ownershipLost }
             let hasBroadcastCheckpoint: Bool
-            if case .broadcastPrepared = profile.state.records[index].state {
+            let record = profile.state.records[index]
+            if case .broadcastPrepared = record.state {
                 hasBroadcastCheckpoint = true
+                if files.operationLockStatusLocked(handle: handle) == .unlocked {
+                    observeReleasedBroadcastOwnerLocked(profile.state.records[index])
+                }
             } else {
                 hasBroadcastCheckpoint = false
             }
             guard profile.interruptNativeRecord(at: index, now: clock(), responses: responses),
                   writeProfileLocked(profile, failureRecovery: .readBack) else {
                 return .retryablePersistenceFailure
+            }
+            if case .broadcastPrepared(let claimID, let request, let stored, _) = record.state, request.provider == .ethereum,
+               let json = ExtensionRequestProfileCodec.responseJSON(stored, id: handle.id),
+               let hash = ExtensionRequestProfileCodec.checkpointHash(in: json),
+               responses.ethereumJournalResponse(.uncertain(hash), id: handle.id) == stored {
+                _ = updateBroadcastNonceLocked(.publishedUnknown(hash: hash, digest: Data(SHA256.hash(data: stored)),
+                    fingerprint: record.requestFingerprint), handle: handle, claimID: claimID)
             }
             files.removeOperationLockLocked(handle: handle)
 
@@ -914,7 +990,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         let approvedAt = consent.approvedAt
         return files.withLock(or: .unavailable) {
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
+                handle: handle,
                 now: clock()
             ) else { return .unavailable }
             guard let index = profile.state.records.firstIndex(where: {
@@ -924,8 +1000,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             case .pending(_, let pendingApproval):
                 guard case .delivered(let receipt) = pendingApproval,
                       receipt == consent.nativeReceipt,
-                      consent.binding.matches(profile.state.records[index]) else { return .ownershipLost }
+                      consent.binding.matchesRequest(profile.state.records[index]) else { return .ownershipLost }
                 guard consent.authorizationIsAvailable else { return .reviewRequired }
+                guard consent.binding.matches(profile.state.records[index]) else { return .ownershipLost }
                 let now = clock()
                 guard approvedAt.timeIntervalSince1970.isFinite,
                       approvedAt >= profile.state.records[index].createdAt,
@@ -954,7 +1031,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                     )
                 )
                 guard let claimID = nextID(excluding: handle.token.value),
-                      let lease = files.acquireOperationLeaseLocked(handle: handle) else {
+                      let lease = files.acquireOperationLeaseLocked(for: profile.state.records[index]) else {
                     return .unavailable
                 }
                 guard profile.state.records[index].claim(id: claimID, approval: .native(approval, context: executionContext)),
@@ -980,21 +1057,40 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     }
 
     func abandon(
-        claim: ExtensionBridge.ApprovalClaim
+        claim: ExtensionBridge.ApprovalClaim,
+        discardPopupNonce: Bool = false
     ) -> ExtensionBridge.StoreMutationResult {
+        if discardPopupNonce, claim.replacementNonceOnAbandon != claim.replacementNonceAfterAuthenticationCancellation {
+            return files.withLock(or: .retryablePersistenceFailure) {
+                guard claim.lifecycle.isPreparing, case .ordinary = claim.authority else { return .ownershipLost }
+                guard case .state(var profile) = recoverProfileLocked(handle: claim.handle, now: clock()) else {
+                    return .retryablePersistenceFailure
+                }
+                guard let index = boundRecordIndex(for: claim.binding, in: profile.state),
+                      case .claimed(let claimID, _, .ordinary) = profile.state.records[index].state,
+                      claim.matches(handle: claim.handle, value: claimID) else { return .ownershipLost }
+                profile.state.records[index].replacementNonce = claim.replacementNonceAfterAuthenticationCancellation
+                guard profile.state.records[index].restorePendingClaim(),
+                      writeProfileLocked(profile, failureRecovery: .readBack) else { return .retryablePersistenceFailure }
+                claim.releaseUnapproved()
+                files.removeOperationLockLocked(handle: claim.handle)
+                return .persisted
+            }
+        }
         guard claim.lifecycle.closeUnapproved() else { return .ownershipLost }
-        return recoverAbandoned(claim)
+        return recoverAbandoned(claim, pendingNonce: claim.replacementNonceOnAbandon)
     }
 
     func returnToReview(
         claim: ExtensionBridge.ApprovalClaim,
-        consent: ReviewConsent
+        consent: ReviewConsent,
+        preservingReplacementNonce: Bool = false
     ) -> ExtensionBridge.StoreMutationResult {
         files.withLock(or: .retryablePersistenceFailure) {
             guard claim.lifecycle.isPreparing, claim.lifecycle.wasNeverAuthorized,
                   claim.matchesConsent(consent) else { return .ownershipLost }
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: claim.handle.profileIdentifier, now: clock()
+                handle: claim.handle, now: clock()
             ) else { return .retryablePersistenceFailure }
             let now = clock()
             guard let index = boundRecordIndex(for: claim.binding, in: profile.state),
@@ -1004,6 +1100,13 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                       at: now, isCancelled: Task.isCancelled
                   ),
                   now < claim.request.admissionDeadline else { return .ownershipLost }
+            if preservingReplacementNonce || profile.state.records[index].replacementNonce != nil || profile.state.records[index].claimedReviewNonce != nil {
+                let replacement = ReplacementNonce(consent: consent)
+                guard case .transaction(let execution) = consent.decision,
+                      execution.approvedAccount == profile.state.records[index].authorizedAccount,
+                      execution.nonceIsAutomatic || replacement != nil else { return .ownershipLost }
+                profile.state.records[index].replacementNonce = replacement
+            }
             claim.lifecycle.nativeConsent?.invalidateAuthorization()
             consent.invalidateAuthorization()
             guard profile.state.records[index].returnToReview(),
@@ -1018,15 +1121,17 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
 
     func beginImmediateCompletion(
         handle: RequestHandle,
+        expectedBinding: ExtensionBridge.RequestBinding?,
         resolution: ImmediateResolution
     ) -> ImmediateCompletionStep {
-        beginImmediateCompletion(handle: handle, expectedReceipt: nil, resolution: resolution)
+        beginImmediateCompletion(handle: handle, expectedReceipt: nil, expectedBinding: expectedBinding, resolution: resolution)
     }
 
     func beginNativeImmediateCompletion(
         handle: RequestHandle,
         nativeDeliveryNonce: NativeDeliveryNonce,
         runtimeInstanceIdentifier: UUID,
+        expectedBinding: ExtensionBridge.RequestBinding?,
         resolution: ImmediateResolution
     ) -> ImmediateCompletionStep {
         beginImmediateCompletion(
@@ -1035,6 +1140,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 nativeDeliveryNonce: nativeDeliveryNonce,
                 runtimeInstanceIdentifier: runtimeInstanceIdentifier
             ),
+            expectedBinding: expectedBinding,
             resolution: resolution
         )
     }
@@ -1116,7 +1222,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         files.withLock(or: .retryablePersistenceFailure) {
             let now = clock()
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
+                handle: handle,
                 now: now
             ) else { return .retryablePersistenceFailure }
             guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }),
@@ -1172,14 +1278,14 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         approval: ResolvedDappApproval
     ) -> ExtensionBridge.AuthorizeExecutionResult {
         files.withLock(or: .retryablePersistenceFailure) {
-            guard claim.lifecycle.isPreparing,
+            guard claim.lifecycle.isPreparing, approval.authorizationIsAvailable,
                   approval.binding == claim.binding,
                   approval.approvedAt.timeIntervalSince1970.isFinite,
                   approval.nativeReceipt == claim.nativeReceipt,
                   claim.lifecycle.nativeConsent.map({ approval.sharesAuthorization(with: $0) }) ?? true
             else { return .ownershipLost }
-            guard case .state(let profile) = recoverProfileLocked(
-                profileIdentifier: claim.handle.profileIdentifier, now: clock()
+            guard case .state(var profile) = recoverProfileLocked(
+                handle: claim.handle, now: clock()
             ) else { return .retryablePersistenceFailure }
             let now = clock()
             guard let index = boundRecordIndex(for: claim.binding, in: profile.state) else { return .ownershipLost }
@@ -1195,9 +1301,45 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             else { return .ownershipLost }
             if case .native(let approvedAt, _) = claim.authority,
                approvedAt != approval.approvedAt { return .ownershipLost }
-            guard claim.lifecycle.authorize(approval) else { return .ownershipLost }
-            return .authorized(.init(claim: claim, approval: approval, clock: clock, authorityStore: self))
+            guard preflightIsCurrent(approval) else { return .preflightExpired }
+            if case .signing(let account, .ethereumTransaction(let transaction, let network)) = approval.kind {
+                guard let nonce = transaction.nonceValue,
+                      let address = EthereumCodec.parseAddress(account.normalizedAddress) else {
+                    return .ownershipLost
+                }
+                let latest = approval.replacementNonce
+                guard transaction.nonceIsAutomatic || latest != nil else { return .ownershipLost }
+                let key = ExtensionRequestStoreFiles.EthereumNonceKey(chainID: network.network.chainId, address: address, nonce: nonce.toData(minLength: 32))
+                guard let lockFile = claim.lifecycle.heldFileMetadata else { return .ownershipLost }
+                do {
+                    let reservation = ExtensionRequestStoreFiles.EthereumNonceOperation.reserve(
+                        key: key, automatic: transaction.nonceIsAutomatic, attempt: record.enqueueAttempt, fingerprint: record.requestFingerprint,
+                        responseOwnerDigest: try record.responseOwner.journalDigest(configurationKey: record.configurationKey),
+                        admissionDeadline: claim.request.admissionDeadline, authority: record.authority, lockFile: .init(lockFile))
+                    let acquired = try files.updateEthereumNonceLocked(reservation, handle: claim.handle, claimID: claim.lifecycle.value)
+                    if (!acquired || record.replacementNonce != nil || record.claimedReviewNonce != nil),
+                       record.replacementNonce != latest {
+                        profile.state.records[index].replacementNonce = latest
+                        if !writeProfileLocked(profile, failureRecovery: .readBack) {
+                            guard !acquired, let latest, let saved = record.replacementNonce,
+                                  saved.nonce == latest.nonce, saved.networkDigest == latest.networkDigest else { return .retryablePersistenceFailure }
+                        }
+                    }
+                    guard preflightIsCurrent(approval) else { return .preflightExpired }
+                    guard acquired else { return .nonceConflict }
+                } catch { return .retryablePersistenceFailure }
+            }
+            guard claim.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else { return .ownershipLost }
+            guard claim.lifecycle.authorize(approval, preflightIsCurrent: { self.preflightIsCurrent(approval) }) else {
+                return preflightIsCurrent(approval) ? .ownershipLost : .preflightExpired
+            }
+            return .authorized(.init(claim: claim, approval: approval, clock: clock, authorityStore: self,
+                replacementNonceOnAbandon: profile.state.records[index].replacementNonce))
         }
+    }
+
+    fileprivate func preflightIsCurrent(_ approval: ResolvedDappApproval) -> Bool {
+        approval.preflightIsCurrent(at: monotonicClock())
     }
 
     fileprivate func withCurrentAuthority<Result>(
@@ -1207,7 +1349,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         try files.withLockIfAvailable { () throws -> Result? in
             let claim = permit.claim
             guard case .state(let profile) = recoverProfileLocked(
-                profileIdentifier: claim.handle.profileIdentifier, now: clock()
+                handle: claim.handle, now: clock()
             ) else { return nil }
             let now = clock()
             guard claim.lifecycle.isSigningAuthorized(now: now),
@@ -1236,7 +1378,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 return .ownershipLost
             }
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: permit.handle.profileIdentifier, now: readTime
+                handle: permit.handle, now: readTime
             ) else { return .retryablePersistenceFailure }
             guard let index = boundRecordIndex(for: claim.binding, in: profile.state) else {
                 return .ownershipLost
@@ -1262,7 +1404,26 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             case .pending, .completed:
                 return .ownershipLost
             }
-            guard let dispatch = permit.checkpoint(broadcast: broadcast) else { return .ownershipLost }
+            var nonceLock: FileHandle?
+            if case .ethereum(_, let hash, _) = broadcast.transaction {
+                do {
+                    guard let lock = try files.nonceBroadcastLock(exclusive: false) else { throw CocoaError(.fileLocking) }
+                    nonceLock = lock
+                    _ = try files.updateEthereumNonceLocked(.checkpoint(transactionHash: hash), handle: permit.handle, claimID: claim.lifecycle.value)
+                } catch {
+                    guard let failure = persistNotSubmittedLocked(transactionHash: hash, record: profile.state.records[index])
+                    else { return .retryablePersistenceFailure }
+                    let completion = publishCompletionLocked(profile: &profile, index: index, responseData: failure, completedAt: clock()) {
+                        permit.releaseLease(includingCheckpoint: false)
+                    }
+                    switch completion {
+                    case .persisted: return .notSubmitted
+                    case .ownershipLost: return .ownershipLost
+                    case .retryablePersistenceFailure: return .retryablePersistenceFailure
+                    }
+                }
+            }
+            guard let dispatch = permit.checkpoint(broadcast: broadcast, nonceLock: nonceLock) else { return .ownershipLost }
             return .prepared(dispatch)
         }
     }
@@ -1279,11 +1440,10 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
 
     func attemptCompletion(
         permit: ExtensionBridge.ApprovedExecutionPermit,
-        result: ApprovedCompletion,
-        retryingCoordination: Bool = false
+        result: ApprovedCompletion
     ) -> ApprovedCompletionAttempt {
         guard let prepared = preparedApprovedCompletion(permit: permit, result: result) else { return .finished(.ownershipLost) }
-        return attemptCompletion(prepared, retryingCoordination: retryingCoordination)
+        return attemptCompletion(prepared)
     }
 
     @concurrent
@@ -1303,17 +1463,19 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             availability: prepareAvailability(for: response, request: permit.request))
     }
 
-    func attemptCompletion(
-        _ prepared: PreparedApprovedCompletion,
-        retryingCoordination: Bool
-    ) -> ApprovedCompletionAttempt {
+    func attemptCompletion(_ prepared: PreparedApprovedCompletion) -> ApprovedCompletionAttempt {
         defer { prepared.releaseAvailability() }
         guard prepared.store === self else { return .finished(.ownershipLost) }
         let permit = prepared.permit
         let availability = prepared.availability
-        let unavailable: ApprovedCompletionAttempt = availability.isBusy || retryingCoordination
-            ? .busy : .finished(.retryablePersistenceFailure)
-        let attempt = files.withLock(or: unavailable) {
+        let attempt: ApprovedCompletionAttempt = files.withExistingStoreLock(
+            unavailable: .storageUnavailable(for: permit),
+            missing: prepared.response.provider == .ethereum && permit.claim.lifecycle.checkpointedBroadcast != nil ? .retry : .finished(.ownershipLost),
+            busy: .retry, withoutProfileDirectory: { status in
+                let result: ApprovedCompletionAttempt = status == .missing ? .finished(.ownershipLost) : .storageUnavailable(for: permit)
+                return self.completeWithoutProfileLocked(permit: permit, response: prepared.response, otherwise: result)
+            }
+        ) {
             completeApprovedLocked(permit: permit, response: prepared.response,
                                    availability: availability.lease, availabilityBusy: availability.isBusy)
         }
@@ -1331,7 +1493,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             return observeClosedCompletionLocked(binding: claim.binding)
         }
         guard case .state(var profile) = recoverProfileLocked(
-            profileIdentifier: claim.handle.profileIdentifier, now: clock()
+            handle: claim.handle, now: clock()
         ) else { return .retryablePersistenceFailure }
         guard let index = boundRecordIndex(for: claim.binding, in: profile.state) else { return .ownershipLost }
         let record = profile.state.records[index]
@@ -1362,6 +1524,21 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         }
     }
 
+    private func completeWithoutProfileLocked(
+        permit: ExtensionBridge.ApprovedExecutionPermit, response: ResponseToExtension, otherwise result: ApprovedCompletionAttempt
+    ) -> ApprovedCompletionAttempt {
+        let claim = permit.claim
+        guard claim.lifecycle.checkpointedBroadcast != nil, response.provider == .ethereum,
+              let data = responses.boundedResponseData(response, request: permit.request),
+              let settlement = broadcastSettlement(response, data: data, permit: permit) else { return result }
+        do {
+            guard try files.settleVerifiedBroadcastLocked(settlement, handle: claim.handle, fingerprint: claim.binding.fingerprint)
+            else { return result }
+        } catch { return .retry }
+        if case .finished = result, permit.releaseLease() { files.removeOperationLockLocked(handle: claim.handle) }
+        return result
+    }
+
     private func completeApprovedLocked(
         permit: ExtensionBridge.ApprovedExecutionPermit,
         response: ResponseToExtension,
@@ -1372,11 +1549,31 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         if claim.lifecycle.isClosed {
             return .finished(observeClosedCompletionLocked(binding: claim.binding))
         }
-        guard case .state(var profile) = recoverProfileLocked(
-            profileIdentifier: claim.handle.profileIdentifier, now: clock()
-        ) else { return .finished(.retryablePersistenceFailure) }
-        guard let index = boundRecordIndex(for: claim.binding, in: profile.state) else { return .finished(.ownershipLost) }
-        let record = profile.state.records[index]
+        var profile: ValidatedProfile
+        switch recoverProfileLocked(profileIdentifier: claim.handle.profileIdentifier, now: clock()) {
+        case .state(let recovered): profile = recovered
+        case .unavailable: return completeWithoutProfileLocked(permit: permit, response: response, otherwise: .storageUnavailable(for: permit))
+        case .missing, .corrupt: return completeWithoutProfileLocked(permit: permit, response: response, otherwise: .finished(.retryablePersistenceFailure))
+        }
+        guard let index = profile.state.records.firstIndex(where: claim.binding.matchesRequest) else {
+            return completeWithoutProfileLocked(permit: permit, response: response, otherwise: .finished(.ownershipLost))
+        }
+        var record = profile.state.records[index]
+        if profile.deferredEthereumRequests.contains(claim.handle) {
+            guard let checkpoint = claim.lifecycle.checkpointedBroadcast else { return .finished(.retryablePersistenceFailure) }
+            guard profile.ethereumRequestsWithoutEvidence.contains(claim.handle) else { return .retry }
+            guard case .ethereum = checkpoint.transaction, let payload = record.state.request,
+                  let fallback = checkpoint.recoveryCompletion(for: permit)?.response(for: permit),
+                  let data = responses.exactResponseData(fallback) else { return .finished(.ownershipLost) }
+            switch record.state {
+            case .pending, .claimed:
+                record.state = .broadcastPrepared(claimID: claim.lifecycle.value, request: payload,
+                    recoveryResponse: data, approval: record.claimedApproval?.broadcast ?? .ordinary)
+            case .broadcastPrepared(let claimID, _, let recovery, _):
+                guard claimID == claim.lifecycle.value, recovery == data else { return .finished(.ownershipLost) }
+            case .completed: return .finished(.ownershipLost)
+            }
+        }
         switch record.state {
         case .claimed:
             let now = clock()
@@ -1387,7 +1584,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                       at: now, isCancelled: Task.isCancelled
                   ),
                   let request = profile.request(for: record) else { return .finished(.ownershipLost) }
-            guard !availabilityBusy else { return .busy }
+            guard !availabilityBusy else { return .retry }
             var response = checkedResponse(response, request: request, availability: availability)
             guard claim.lifecycle.hasActiveApprovedOwnership, permit.isExecuting,
                   authorizesCurrentClaim(claim, record: record, in: profile.state,
@@ -1395,7 +1592,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             if response.addsEthereumChain {
                 switch completeChainAddition(permit) {
                 case .completed: break
-                case .busy: return .busy
+                case .busy: return .retry
                 case .failed(let error):
                     guard let failure = ApprovedCompletion.failure(
                         error, permit: permit
@@ -1407,7 +1604,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             guard let responseData = responses.boundedResponseData(response, request: request),
                   profile.applyAuthorityEffect(response, record: record, now: completedAt, responses: responses) else { return .finished(.ownershipLost) }
             return .finished(publishCompletionLocked(profile: &profile, index: index, responseData: responseData, completedAt: completedAt) {
-                claim.lifecycle.closeApproved()
+                permit.releaseLease()
             })
         case .broadcastPrepared(let claimID, _, let recoveryResponse, _):
             guard claim.lifecycle.hasActiveApprovedOwnership,
@@ -1416,14 +1613,149 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                   let responseData = responses.boundedResponseData(
                       response, request: request, recoveryResponseData: recoveryResponse
                   ) else { return .finished(.ownershipLost) }
+            if request.provider == .ethereum, claim.lifecycle.checkpointedBroadcast != nil {
+                guard let settlement = broadcastSettlement(response, data: responseData, permit: permit) else { return .retry }
+                if !persistBroadcastOutcomeLocked(settlement, permit: permit) {
+                    profile.complete(at: index, response: responseData, date: clock())
+                    return savePendingSettlementLocked(settlement, in: &profile, at: index, permit: permit)
+                }
+            }
             return .finished(publishCompletionLocked(profile: &profile, index: index, responseData: responseData, completedAt: clock()) {
-                claim.lifecycle.closeApproved()
+                permit.releaseLease()
             })
-        case .completed:
-            return .finished(synchronizedMutationResultLocked(claim.handle.profileIdentifier))
+        case .completed(_, let stored, _):
+            var noncePersisted = false
+            if claim.lifecycle.checkpointedBroadcast != nil, response.provider == .ethereum {
+                guard let data = responses.boundedResponseData(response, request: permit.request),
+                      let settlement = broadcastSettlement(response, data: data, permit: permit, published: stored) else { return .retry }
+                noncePersisted = persistBroadcastOutcomeLocked(settlement, permit: permit)
+                if !noncePersisted {
+                    guard let terminal = ExtensionRequestProfileCodec.decodeResponseData(stored, id: record.id),
+                          settlement.matches(terminal, encoded: stored) else { return .retry }
+                    return savePendingSettlementLocked(settlement, in: &profile, at: index, permit: permit)
+                }
+            }
+            guard files.synchronizeProfileLocked(claim.handle.profileIdentifier) else {
+                return noncePersisted ? .finished(.retryablePersistenceFailure) : .storageUnavailable(for: permit)
+            }
+            if permit.releaseLease() { files.removeOperationLockLocked(handle: record.handle) }
+            return .finished(.persisted)
         case .pending:
             return .finished(.ownershipLost)
         }
+    }
+
+    private func savePendingSettlementLocked(_ settlement: ExtensionRequestStoreFiles.EthereumBroadcastSettlement,
+                                             in profile: inout ValidatedProfile, at index: Int,
+                                             permit: ExtensionBridge.ApprovedExecutionPermit) -> ApprovedCompletionAttempt {
+        if let stored = profile.state.records[index].pendingEthereumSettlement {
+            guard stored.settlement == settlement, files.synchronizeProfileLocked(permit.handle.profileIdentifier) else { return .retry }
+        } else {
+            guard let uptime = try? files.nonceUptime() else { return .retry }
+            profile.state.records[index].pendingEthereumSettlement = .init(settlement: settlement, protectedAtUptime: uptime)
+            guard writeProfileLocked(profile, failureRecovery: .readBack) else { return .retry }
+        }
+        if permit.releaseLease() { files.removeOperationLockLocked(handle: permit.handle) }
+        return .finished(.persisted)
+    }
+
+    private func broadcastSettlement(_ response: ResponseToExtension, data: Data, permit: ExtensionBridge.ApprovedExecutionPermit,
+                                     checkpoint: PreparedBroadcast? = nil, published: Data? = nil) -> ExtensionRequestStoreFiles.EthereumBroadcastSettlement? {
+        guard let checkpoint = checkpoint ?? permit.claim.lifecycle.checkpointedBroadcast, checkpoint.executionID == permit.executionID,
+              case .ethereum(_, let expectedHash, _) = checkpoint.transaction,
+              let hash = WalletEncoding.hexData(expectedHash), hash.count == 32 else { return nil }
+        let outcome: ExtensionRequestStoreFiles.EthereumBroadcastSettlement.Outcome
+        switch response.payload {
+        case .result(.string(let result)) where WalletEncoding.hexData(result) == hash: outcome = .accepted
+        case .result: return nil
+        case .error where response.ethereumSubmissionRuledOut:
+            guard let rejection = responses.journalRejectionData(response, responseData: data) else { return nil }
+            outcome = .rejected(rejection, fullResponseDigest: rejection == data ? nil : Data(SHA256.hash(data: data)))
+        case .error: outcome = .uncertain
+        }
+        var settlement = ExtensionRequestStoreFiles.EthereumBroadcastSettlement(claimID: permit.claim.lifecycle.value,
+            admissionDeadline: permit.request.admissionDeadline, transactionHash: hash, outcome: outcome)
+        if let published, let timeout = checkpoint.recoveryCompletion(for: permit)?.response(for: permit),
+           responses.exactResponseData(timeout) == published {
+            settlement.unknownResponseDigest = Data(SHA256.hash(data: published))
+        } else if outcome == .uncertain, published == nil || published == data {
+            settlement.unknownResponseDigest = Data(SHA256.hash(data: data))
+        }
+        return settlement
+    }
+
+    @concurrent
+    fileprivate func settleLateResult(_ result: ApprovedCompletion, dispatch: ExtensionBridge.BroadcastDispatchPermit) async {
+        let permit = dispatch.approvedPermit
+        guard case .ethereum = dispatch.broadcast.transaction, let response = result.response(for: permit),
+              let data = responses.boundedResponseData(response, request: permit.request),
+              let settlement = broadcastSettlement(response, data: data, permit: permit, checkpoint: dispatch.broadcast)
+        else { return }
+        guard settlement.outcome != .uncertain,
+              let timeout = dispatch.broadcast.recoveryCompletion(for: permit)?.response(for: permit),
+              let timeoutData = responses.exactResponseData(timeout) else { return }
+        let binding = permit.claim.binding
+        func settleJournal(_ value: ExtensionRequestStoreFiles.EthereumBroadcastSettlement) -> Bool? {
+            try? files.settleVerifiedBroadcastLocked(value, handle: binding.handle, fingerprint: binding.fingerprint)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(ExtensionBridge.executionLifetime))
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            let finished = files.withExistingStoreLock(unavailable: false, missing: false, withoutProfileDirectory: { _ in settleJournal(settlement) != nil }) {
+                guard case .state(var profile) = observeProfileFileLocked(at: files.profileURL(binding.handle.profileIdentifier),
+                        profileIdentifier: binding.handle.profileIdentifier),
+                      let index = profile.state.records.firstIndex(where: binding.matchesRequest),
+                      profile.state.records[index].nonceIssuanceGeneration != nil,
+                      case .completed(_, let stored, _) = profile.state.records[index].state
+                else { return settleJournal(settlement) != nil }
+                var confirmed = settlement
+                let prior = profile.state.records[index].pendingEthereumSettlement?.settlement
+                let digest = Data(SHA256.hash(data: stored))
+                let matchesPrior = prior?.outcome == .uncertain && prior?.unknownResponseDigest == digest &&
+                    prior?.claimID == settlement.claimID && prior?.transactionHash == settlement.transactionHash &&
+                    prior?.admissionDeadline == settlement.admissionDeadline
+                if matchesPrior || stored == timeoutData { confirmed.unknownResponseDigest = digest }
+                let journal = settleJournal(confirmed)
+                if journal == true { return true }
+                if let prior {
+                    if prior == confirmed { return files.synchronizeProfileLocked(binding.handle.profileIdentifier) }
+                    guard matchesPrior else { return journal != nil }
+                } else {
+                    guard journal == nil, stored == timeoutData else { return journal != nil }
+                }
+                guard let uptime = try? files.nonceUptime() else { return false }
+                profile.state.records[index].pendingEthereumSettlement = .init(settlement: confirmed, protectedAtUptime: uptime)
+                return writeProfileLocked(profile, failureRecovery: .readBack)
+            }
+            if finished { return }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+    }
+
+    private func persistBroadcastOutcomeLocked(_ settlement: ExtensionRequestStoreFiles.EthereumBroadcastSettlement,
+                                               permit: ExtensionBridge.ApprovedExecutionPermit) -> Bool {
+        updateBroadcastNonceLocked(.settle(settlement, fingerprint: permit.claim.binding.fingerprint),
+                                   handle: permit.handle, claimID: settlement.claimID)
+    }
+
+    private func observeReleasedBroadcastOwnerLocked(_ record: Record) {
+        guard case .broadcastPrepared(let claimID, let request, _, _) = record.state, request.provider == .ethereum else { return }
+        _ = updateBroadcastNonceLocked(.observeReleasedOwner, handle: record.handle, claimID: claimID)
+    }
+
+    private func persistNotSubmittedLocked(transactionHash: String, record: Record) -> Data? {
+        guard case .broadcastPrepared(let claimID, let payload, _, _) = record.state else { return nil }
+        let response = EthereumDappRequestProcessor.transactionNotSubmittedResponse(to: payload.request(for: record)).markingApprovalCommitted()
+        guard let data = responses.exactResponseData(response),
+              updateBroadcastNonceLocked(.notSubmitted(transactionHash: transactionHash, fingerprint: record.requestFingerprint, response: data),
+                                         handle: record.handle, claimID: claimID) else { return nil }
+        return data
+    }
+
+    private func updateBroadcastNonceLocked(_ operation: ExtensionRequestStoreFiles.EthereumNonceOperation, handle: RequestHandle, claimID: UUID) -> Bool {
+        for _ in 0..<2 {
+            if (try? files.updateEthereumNonceLocked(operation, handle: handle, claimID: claimID, failureRecovery: .readBack)) == true { return true }
+        }
+        return false
     }
 
     private func observeClosedCompletionLocked(
@@ -1431,7 +1763,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     ) -> ExtensionBridge.StoreMutationResult {
         guard case .state(let profile) = observeProfileFileLocked(
             at: files.profileURL(binding.handle.profileIdentifier),
-            profileIdentifier: binding.handle.profileIdentifier, now: clock()
+            profileIdentifier: binding.handle.profileIdentifier
         ) else { return .retryablePersistenceFailure }
         guard let index = boundRecordIndex(for: binding, in: profile.state),
               case .completed = profile.state.records[index].state else { return .ownershipLost }
@@ -1452,27 +1784,48 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         return .persisted
     }
 
-    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit) -> ExtensionBridge.StoreMutationResult {
-        guard permit.claim.lifecycle.closeApproved(includingCheckpoint: false) else { return .ownershipLost }
-        return recoverAbandoned(permit.claim)
+    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit, retryExpiredPreflight: Bool = false) -> ExtensionBridge.StoreMutationResult {
+        if retryExpiredPreflight {
+            return files.withLock(or: .retryablePersistenceFailure) {
+                let claim = permit.claim
+                guard !permit.preflightIsCurrent, claim.lifecycle.hasActiveApprovedOwnership else { return .ownershipLost }
+                guard case .state(var profile) = recoverProfileLocked(handle: claim.handle, now: clock())
+                else { return .retryablePersistenceFailure }
+                let now = clock()
+                guard let index = boundRecordIndex(for: claim.binding, in: profile.state),
+                      now < claim.request.admissionDeadline,
+                      profile.state.records[index].nativeDeliveryReceipt == claim.nativeReceipt,
+                      authorizesCurrentClaim(claim, record: profile.state.records[index], in: profile.state, at: now, isCancelled: Task.isCancelled)
+                else { return .ownershipLost }
+                profile.state.records[index].replacementNonce = permit.approval.replacementNonce
+                guard profile.state.records[index].returnToReview(), writeProfileLocked(profile, failureRecovery: .readBack)
+                else { return .retryablePersistenceFailure }
+                permit.releaseLease()
+                files.removeOperationLockLocked(handle: claim.handle)
+                return .persisted
+            }
+        }
+        guard permit.releaseLease(includingCheckpoint: false) else { return .ownershipLost }
+        return recoverAbandoned(permit.claim, pendingNonce: permit.replacementNonceOnAbandon)
     }
 
     private func recoverAbandoned(
-        _ claim: ExtensionBridge.ApprovalClaim
+        _ claim: ExtensionBridge.ApprovalClaim,
+        pendingNonce: ReplacementNonce?
     ) -> ExtensionBridge.StoreMutationResult {
         files.withLock(or: .retryablePersistenceFailure) {
             guard case .state(let profile) = recoverProfileLocked(
-                profileIdentifier: claim.handle.profileIdentifier, now: clock()
+                handle: claim.handle, now: clock()
             ) else { return .retryablePersistenceFailure }
-            guard let index = boundRecordIndex(for: claim.binding, in: profile.state) else { return .ownershipLost }
-            let record = profile.state.records[index]
+            guard let record = profile.state.records.first(where: claim.binding.matchesRequest) else { return .ownershipLost }
             switch record.state {
             case .pending:
-                guard record.nativeDeliveryReceipt == claim.nativeReceipt else { return .ownershipLost }
+                guard record.nativeDeliveryReceipt == claim.nativeReceipt,
+                      record.replacementNonce == pendingNonce else { return .ownershipLost }
             case .completed:
                 break
             case .claimed(let claimID, _, _), .broadcastPrepared(let claimID, _, _, _):
-                return claim.matches(handle: record.handle, value: claimID)
+                return claim.matches(handle: record.handle, value: claimID) && claim.binding.matches(record)
                     ? .retryablePersistenceFailure
                     : .ownershipLost
             }
@@ -1491,27 +1844,86 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             case .missing: return .missing
             case .unavailable: return .unavailable
             }
-            guard case .state(let profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
-                now: clock()
-            ) else { return .unavailable }
-            guard let record = profile.state.records.first(where: { $0.handle == handle }),
-                  record.configurationKey == configurationKey,
-                  access.authorizes(record.responseOwner) else { return .missing }
-            switch record.state {
-            case .pending, .claimed, .broadcastPrepared:
-                return .pending
-            case .completed(_, let responseData, _):
-                guard let response = ExtensionRequestProfileCodec.responseJSON(responseData, id: handle.id),
-                      files.synchronizeProfileLocked(handle.profileIdentifier) else {
-                    return .unavailable
+            return prepareResponseDeliveryLocked(handle: handle, configurationKey: configurationKey, access: access)
+        }
+    }
+
+    private func prepareResponseDeliveryLocked(handle: RequestHandle, configurationKey: String,
+                                              access: NativeRequestContext.ResponseAccess) -> ExtensionBridge.ResponseReadResult {
+        guard case .state(let profile) = recoverProfileLocked(handle: handle, now: clock()) else { return .unavailable }
+        guard let record = profile.state.records.first(where: { $0.handle == handle }),
+              record.configurationKey == configurationKey, access.authorizes(record.responseOwner) else { return .missing }
+        guard case .completed(_, let stored, _) = record.state else { return .pending }
+        if var retention = record.recoveredReceipt {
+            guard let expired = try? files.recoveredReceiptExpiredLocked(&retention, record: record, now: clock()) else { return .unavailable }
+            if expired { return .missing }
+        }
+        guard let response = ExtensionRequestProfileCodec.responseJSON(stored, id: handle.id),
+              files.synchronizeProfileLocked(handle.profileIdentifier),
+              let delivery = WireProtocol.JSONObject(["id": handle.id, "response": response,
+                  "state": publishedAuthorityLocked(profile.state, configurationKey: configurationKey).json])
+        else { return .unavailable }
+        return .response(delivery)
+    }
+
+    func recoverMissingEthereumResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) -> ExtensionBridge.ResponseReadResult {
+        guard case .document(let document) = access, document.isValid,
+              ExtensionRequestProfile.validConfigurationKey(configurationKey),
+              let digest = try? NativeRequestContext.ResponseOwner.document(document).journalDigest(configurationKey: configurationKey)
+        else { return .missing }
+        func recoverLocked(_ observed: ProfileRead) -> ExtensionBridge.ResponseReadResult {
+            let canRecoverProfile: Bool
+            var matching: Record?
+            switch observed {
+            case .state(let profile):
+                if let record = profile.state.records.first(where: { $0.handle == handle }) {
+                    guard record.configurationKey == configurationKey, access.authorizes(record.responseOwner) else { return .missing }
+                    guard record.nonceIssuanceGeneration != nil else { return .pending }
+                    if var retention = record.recoveredReceipt {
+                        guard let expired = try? files.recoveredReceiptExpiredLocked(&retention, record: record, now: clock()) else { return .unavailable }
+                        if expired { return .expired }
+                    }
+                    matching = record
                 }
-                guard let delivery = WireProtocol.JSONObject([
-                    "id": handle.id, "response": response,
-                    "state": ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey).json,
-                ]) else { return .unavailable }
+                canRecoverProfile = matching == nil
+            case .missing: canRecoverProfile = true
+            case .corrupt, .unavailable: canRecoverProfile = false
+            }
+            guard let decision = try? files.ethereumResponseLocked(handle: handle, ownerDigest: digest, matching: matching) else { return .unavailable }
+            let receipt: ExtensionRequestStoreFiles.EthereumReceipt
+            switch decision {
+            case .missing:
+                if matching != nil { return .pending }
+                return canRecoverProfile ? .missing : .unavailable
+            case .pending, .deferred, .checkpoint(_, _, .pending): return .pending
+            case .checkpoint(_, _, .unavailable), .releasedBroadcast: return .unavailable
+            case .undispatched(let hash):
+                guard let matching, let stored = persistNotSubmittedLocked(transactionHash: hash, record: matching) else { return .unavailable }
+                receipt = .stored(stored)
+            case .checkpoint(_, let outcome, .ready): receipt = .journal(outcome)
+            case .expired: return .expired
+            case .terminal(let verified, _):
+                if case .stored = verified {
+                    let delivery = prepareResponseDeliveryLocked(handle: handle, configurationKey: configurationKey, access: access)
+                    if case .response = delivery { return delivery }
+                }
+                receipt = verified
+            }
+            guard let data = responses.ethereumReceiptData(receipt, id: handle.id, record: matching),
+                  let response = ExtensionRequestProfileCodec.responseJSON(data, id: handle.id) else { return .unavailable }
+            if canRecoverProfile, case .state(let profile) = recoverProfileLocked(profileIdentifier: handle.profileIdentifier, now: clock()),
+               persistProfileIdentityIfMissing(profile),
+               let delivery = WireProtocol.JSONObject(["id": handle.id, "response": response,
+                   "state": publishedAuthorityLocked(profile.state, configurationKey: configurationKey).json]) {
                 return .response(delivery)
             }
+            guard let terminal = WireProtocol.JSONObject(response) else { return .unavailable }
+            return .journalReceipt(terminal)
+        }
+        return files.withExistingStoreLock(unavailable: .unavailable, missing: .missing, withoutProfileDirectory: { status in
+            recoverLocked(status == .missing ? .missing : .unavailable)
+        }) {
+            recoverLocked(observeProfileFileLocked(at: files.profileURL(handle.profileIdentifier), profileIdentifier: handle.profileIdentifier))
         }
     }
 
@@ -1527,7 +1939,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             case .unavailable: return .retryablePersistenceFailure
             }
             guard case .state(var profile) = recoverProfileLocked(
-                profileIdentifier: handle.profileIdentifier,
+                handle: handle,
                 now: clock()
             ) else { return .retryablePersistenceFailure }
             guard let index = profile.state.records.firstIndex(where: {
@@ -1547,18 +1959,20 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     private func beginImmediateCompletion(
         handle: RequestHandle,
         expectedReceipt: ReceiptIdentity?,
+        expectedBinding: ExtensionBridge.RequestBinding?,
         resolution: ImmediateResolution
     ) -> ImmediateCompletionStep {
         files.withLock(or: .completed(.retryablePersistenceFailure)) {
             guard !Task.isCancelled else { return .completed(.ownershipLost) }
             guard case .state(var profile) = reconcileProfileAuthorityLocked(
-                    profileIdentifier: handle.profileIdentifier,
+                    handle: handle,
                     now: clock()
             ) else { return .completed(.retryablePersistenceFailure) }
             guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else {
                 return .completed(.ownershipLost)
             }
             guard case .pending = profile.state.records[index].state,
+                  expectedBinding?.matches(profile.state.records[index]) != false,
                   ExtensionRequestProfile.receiptMatches(
                     profile.state.records[index].nativeDeliveryReceipt,
                     expected: expectedReceipt
@@ -1607,7 +2021,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         files.withLock(or: .retryablePersistenceFailure) {
             guard !Task.isCancelled else { return .ownershipLost }
             guard case .state(var profile) = reconcileProfileAuthorityLocked(
-                profileIdentifier: binding.handle.profileIdentifier, now: clock()
+                handle: binding.handle, now: clock()
             ) else { return .retryablePersistenceFailure }
             guard let index = boundRecordIndex(for: binding, in: profile.state),
                   case .pending = profile.state.records[index].state,
@@ -1703,7 +2117,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         return response
     }
 
-    private enum ProfileUpdateOperation {
+    private enum ProfileUpdateOperation: Equatable {
         case reconcileAuthority
         case recoverRequests
     }
@@ -1712,8 +2126,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         files.withExistingStoreLock(unavailable: .unavailable, missing: .missing) {
             observeProfileFileLocked(
                 at: files.profileURL(profileIdentifier),
-                profileIdentifier: profileIdentifier,
-                now: clock()
+                profileIdentifier: profileIdentifier
             )
         }
     }
@@ -1721,7 +2134,6 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     private func observeProfileFileLocked(
         at url: URL,
         profileIdentifier: UUID?,
-        now: Date,
         recoverAuthority: Bool = false
     ) -> ProfileRead {
         let data: Data
@@ -1733,22 +2145,28 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         }
         guard let decoded = codec.withLock({ $0.decodeProfile(
             data, expectedIdentifier: profileIdentifier,
-            recoverAuthority: recoverAuthority, now: now
+            recoverAuthority: recoverAuthority
         ) }) else { return .corrupt }
         return .state(decoded.profile)
     }
 
     private func reconcileProfileAuthorityLocked(
-        profileIdentifier: UUID?,
-        now: Date
+        handle: RequestHandle,
+        now: Date,
+        interrupting: (Record) -> Bool = { _ in false }
     ) -> ProfileRead {
         guard files.prepareDirectoriesLocked() else { return .unavailable }
         return updateProfileFileLocked(
-            at: files.profileURL(profileIdentifier),
-            profileIdentifier: profileIdentifier,
+            at: files.profileURL(handle.profileIdentifier),
+            profileIdentifier: handle.profileIdentifier,
             now: now,
-            operation: .reconcileAuthority
-        )
+            operation: .reconcileAuthority,
+            interrupting: interrupting
+        ).accessing(handle)
+    }
+
+    private func recoverProfileLocked(handle: RequestHandle, now: Date) -> ProfileRead {
+        recoverProfileLocked(profileIdentifier: handle.profileIdentifier, now: now).accessing(handle)
     }
 
     private func recoverProfileLocked(
@@ -1774,11 +2192,99 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         )
     }
 
+    private func restoreEthereumBroadcastsLocked(
+        in profile: inout ValidatedProfile,
+        now: Date,
+        ownerReleased: (RequestHandle) -> Bool,
+        recordOwnerRelease: (RequestHandle, Bool) -> Void,
+        interrupting: (Record) -> Bool,
+        locksToRemove: inout [RequestHandle]
+    ) -> Bool? {
+        let candidates = profile.state.records.indices.filter { index in
+            let record = profile.state.records[index]
+            guard let payload = record.state.request, case .ethereum(let body) = payload.body, body.method == .signTransaction else { return false }
+            if case .broadcastPrepared = record.state {
+                return ownerReleased(record.handle) || interrupting(record) || !files.nonceOwnerNamesMatchLocked(record.handle)
+            }
+            return true
+        }
+        guard !candidates.isEmpty else { return false }
+        guard var snapshot = files.recoveryNonceIndexLocked(at: now) else {
+            profile.deferredEthereumRequests = Set(candidates.map { profile.state.records[$0].handle })
+            profile.ethereumRequestsWithoutEvidence = profile.deferredEthereumRequests
+            return false
+        }
+        var changed = false
+        for index in candidates.reversed() {
+            let record = profile.state.records[index]
+            func decision() -> ExtensionRequestStoreFiles.EthereumRecovery {
+                do {
+                    return try files.ethereumRecoveryLocked(handle: record.handle, record: record, snapshot: snapshot, now: now,
+                        interrupting: interrupting(record), observeOwner: { recordOwnerRelease(record.handle, $0) })
+                } catch {
+                    return .deferred(withoutEvidence: snapshot.reservation(for: record.handle) == nil &&
+                        snapshot.reservation(for: record.enqueueAttempt, in: record.profileIdentifier) == nil)
+                }
+            }
+            var recovery = decision()
+            switch recovery {
+            case .undispatched, .releasedBroadcast:
+                guard let original = snapshot.reservation(for: record.handle) else { return nil }
+                if case .undispatched(let hash) = recovery {
+                    guard persistNotSubmittedLocked(transactionHash: hash, record: record) != nil else {
+                        profile.deferredEthereumRequests.insert(record.handle)
+                        continue
+                    }
+                } else {
+                    _ = updateBroadcastNonceLocked(.observeReleasedOwner, handle: record.handle, claimID: original.claimID)
+                }
+                guard let refreshed = files.recoveryNonceIndexLocked(at: now),
+                      let settled = refreshed.reservation(for: record.handle), settled.claimID == original.claimID,
+                      settled.receiptRetention != nil else {
+                    profile.deferredEthereumRequests.insert(record.handle)
+                    continue
+                }
+                snapshot = refreshed
+                recovery = decision()
+            default: break
+            }
+            switch recovery {
+            case .missing, .pending: continue
+            case .deferred(let withoutEvidence):
+                profile.deferredEthereumRequests.insert(record.handle)
+                if withoutEvidence { profile.ethereumRequestsWithoutEvidence.insert(record.handle) }
+            case .checkpoint(let claimID, let outcome, _):
+                if case .broadcastPrepared = record.state { continue }
+                guard let request = record.state.request, let data = responses.ethereumJournalResponse(outcome, id: record.id) else { return nil }
+                profile.state.records[index].state = .broadcastPrepared(claimID: claimID, request: request,
+                    recoveryResponse: data, approval: record.claimedApproval?.broadcast ?? .ordinary)
+                changed = true
+            case .expired:
+                guard ownerReleased(record.handle), ExtensionRequestProfile.canRetireAdmissionRecord(record, now: now) else {
+                    profile.deferredEthereumRequests.insert(record.handle)
+                    continue
+                }
+                profile.state.records.remove(at: index)
+                locksToRemove.append(record.handle)
+                changed = true
+            case .terminal(let receipt, let retention):
+                guard let data = responses.ethereumReceiptData(receipt, id: record.id, record: record) else { return nil }
+                profile.complete(at: index, response: data, date: now, retention: retention)
+                locksToRemove.append(record.handle)
+                changed = true
+            case .undispatched, .releasedBroadcast:
+                profile.deferredEthereumRequests.insert(record.handle)
+            }
+        }
+        return changed
+    }
+
     private func updateProfileFileLocked(
         at url: URL,
         profileIdentifier: UUID?,
         now: Date,
-        operation: ProfileUpdateOperation
+        operation: ProfileUpdateOperation,
+        interrupting: (Record) -> Bool = { _ in false }
     ) -> ProfileRead {
         guard let ledger = currentRevocationLedgerLocked() else { return .unavailable }
         let data: Data
@@ -1789,43 +2295,60 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         case .corrupt: return .corrupt
         case .unavailable: return .unavailable
         }
-        let decoded: ExtensionRequestProfileCodec.DecodedProfile?
-        switch operation {
-        case .reconcileAuthority:
-            decoded = codec.withLock { $0.decodeProfile(
-                data, expectedIdentifier: profileIdentifier, recoverAuthority: false, now: now
-            ) }
-        case .recoverRequests:
-            decoded = codec.withLock { $0.decodeProfile(
-                data, expectedIdentifier: profileIdentifier, recoverAuthority: true, now: now
-            ) }
-        }
-        guard let decoded else { return .corrupt }
+        guard let decoded = codec.withLock({ $0.decodeProfile(
+            data, expectedIdentifier: profileIdentifier, recoverAuthority: operation == .recoverRequests
+        ) }) else { return .corrupt }
         var profile = decoded.profile
-        guard let reconciled = profile.reconcileWalletAuthority(with: ledger, now: now, responses: responses) else {
-            return .unavailable
+        var locksToRemove = [RequestHandle]()
+        var releasedOwners = [RequestHandle: Bool]()
+        func ownerReleased(_ handle: RequestHandle) -> Bool {
+            if let released = releasedOwners[handle] { return released }
+            let released = files.operationLockStatusLocked(handle: handle) == .unlocked
+            releasedOwners[handle] = released
+            return released
         }
-        let requiresReadBack = decoded.requiresAuthorityPublication || reconciled
+        guard let restored = restoreEthereumBroadcastsLocked(
+            in: &profile, now: now, ownerReleased: ownerReleased, recordOwnerRelease: { releasedOwners[$0] = $1 },
+            interrupting: interrupting, locksToRemove: &locksToRemove
+        ) else { return .unavailable }
+        let staleOrigins = Set(profile.state.records.compactMap { record -> String? in
+            switch record.state {
+            case .pending, .claimed:
+                guard !profile.deferredEthereumRequests.contains(record.handle),
+                      !ExtensionRequestProfile.authorityIsCurrent(record, in: profile.state) else { return nil }
+                return record.configurationKey
+            case .completed, .broadcastPrepared: return nil
+            }
+        })
+        for origin in staleOrigins {
+            guard profile.invalidateStaleRequests(configurationKey: origin, excluding: nil, now: now, responses: responses) else { return .unavailable }
+        }
+        guard let reconciled = profile.reconcileWalletAuthority(with: ledger, now: now, responses: responses) else { return .unavailable }
+        let requiresReadBack = decoded.requiresAuthorityPublication || !staleOrigins.isEmpty || restored || reconciled
         let normalizedDates = profile.normalizeFutureDates(now: now)
         var changed = requiresReadBack || normalizedDates
-        var locksToRemove = [RequestHandle]()
         switch operation {
         case .reconcileAuthority:
             break
         case .recoverRequests:
+            if files.clearPublishedSettlementsLocked(in: &profile) { changed = true }
             let abandonedHandles = Set(profile.state.records.compactMap { record -> RequestHandle? in
+                guard !profile.deferredEthereumRequests.contains(record.handle) else { return nil }
                 switch record.state {
                 case .claimed, .broadcastPrepared:
-                    return files.operationLockStatusLocked(handle: record.handle) == .unlocked ? record.handle : nil
+                    guard ownerReleased(record.handle) else { return nil }
+                    observeReleasedBroadcastOwnerLocked(record)
+                    return record.handle
                 case .pending, .completed:
                     return nil
                 }
             })
-            guard let maintenance = profile.maintain(now: now, abandonedHandles: abandonedHandles, responses: responses) else {
+            guard let maintenance = profile.maintain(now: now, recoveredReceiptExpired: files.recoveredReceiptExpiredLocked,
+                                                    abandonedHandles: abandonedHandles, responses: responses) else {
                 return .unavailable
             }
             changed = changed || maintenance.changed
-            locksToRemove = maintenance.operationLocksToRemove
+            locksToRemove += maintenance.operationLocksToRemove
         }
         guard changed else { return .state(profile) }
         guard ExtensionRequestProfile.makeRoomForAuthority(in: &profile.state),
@@ -1841,6 +2364,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     func performMaintenance() {
         let candidates: [ExtensionRequestStoreFiles.ProfileFileCandidate] = files.withLock(or: []) {
             files.removeOrphanedTemporaryFilesLocked()
+            files.maintainEthereumNoncesLocked()
             return files.discoverProfileCandidates()
         }
         for candidate in candidates {
@@ -1860,6 +2384,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     func performMaintenance(profileIdentifier: UUID?) {
         _ = files.withLock(or: false) {
             files.removeOrphanedTemporaryFilesLocked()
+            files.maintainEthereumNoncesLocked()
             guard files.prepareDirectoriesLocked() else { return false }
             _ = recoverProfileFileLocked(
                 at: files.profileURL(profileIdentifier),
@@ -1981,22 +2506,32 @@ extension ExtensionBridge {
     struct RequestBinding: Equatable, Sendable {
         let handle: RequestHandle
         let request: SafariRequest
+        let replacementNonce: ReplacementNonce?
         fileprivate let fingerprint: Data
         fileprivate let authority: RequestAuthorityVersion
 
         fileprivate init(record: ExtensionRequestProfile.Record, request: SafariRequest) {
             handle = record.handle
             self.request = request
+            replacementNonce = record.boundReplacementNonce
             fingerprint = record.requestFingerprint
             authority = record.authority
         }
 
-        fileprivate func matches(_ record: ExtensionRequestProfile.Record) -> Bool {
+        fileprivate func matchesRequest(_ record: ExtensionRequestProfile.Record) -> Bool {
             handle == record.handle && fingerprint == record.requestFingerprint && authority == record.authority
         }
 
+        fileprivate func matches(_ record: ExtensionRequestProfile.Record) -> Bool {
+            matchesRequest(record) && (!record.state.isActive || replacementNonce == record.boundReplacementNonce)
+        }
+
+        func matchesRequestAndAuthority(_ other: Self) -> Bool {
+            handle == other.handle && fingerprint == other.fingerprint && authority == other.authority
+        }
+
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.handle == rhs.handle && lhs.fingerprint == rhs.fingerprint && lhs.authority == rhs.authority
+            lhs.matchesRequestAndAuthority(rhs) && lhs.replacementNonce == rhs.replacementNonce
         }
     }
 
@@ -2005,7 +2540,7 @@ extension ExtensionBridge {
         private enum DispatchSlot { case ready, consumed }
         private enum Phase {
             case claimed, preparing, authorized, executing
-            case checkpointed(PreparedBroadcast, DispatchSlot)
+            case checkpointed(PreparedBroadcast, DispatchSlot, BroadcastDispatchPermit.Lease)
             case closed(AuthorizationStage)
         }
         private enum SigningSlot {
@@ -2019,7 +2554,9 @@ extension ExtensionBridge {
         let nativeConsent: ReviewConsent?
         let executionID = UUID()
         let signingDeadline: Date
+        let replacementNonceOnAbandon: ReplacementNonce?
         private let lease: OperationLease
+        var heldFileMetadata: FileDescriptorMetadata? { lease.heldFileMetadata }
         private struct State {
             var phase = Phase.claimed
             var signing = SigningSlot.unissued
@@ -2035,6 +2572,7 @@ extension ExtensionBridge {
             nativeConsent: ReviewConsent?
         ) {
             binding = .init(record: record, request: request)
+            replacementNonceOnAbandon = record.replacementNonce
             self.authority = authority
             self.nativeConsent = nativeConsent
             self.value = value
@@ -2077,6 +2615,13 @@ extension ExtensionBridge {
             }
         }
 
+        var checkpointedBroadcast: PreparedBroadcast? {
+            state.withLock { state in
+                guard case .checkpointed(let broadcast, _, _) = state.phase else { return nil }
+                return broadcast
+            }
+        }
+
         var isClosed: Bool {
             state.withLock { state in
                 if case .closed = state.phase { return true }
@@ -2092,9 +2637,9 @@ extension ExtensionBridge {
             }
         }
 
-        func authorize(_ approval: ResolvedDappApproval) -> Bool {
+        func authorize(_ approval: ResolvedDappApproval, preflightIsCurrent: () -> Bool) -> Bool {
             state.withLock { state in
-                guard case .preparing = state.phase, approval.consumeAuthorization() else { return false }
+                guard case .preparing = state.phase, preflightIsCurrent(), approval.consumeAuthorization() else { return false }
                 state.phase = .authorized
                 return true
             }
@@ -2112,6 +2657,16 @@ extension ExtensionBridge {
             state.withLock { state in
                 guard case .executing = state.phase else { return false }
                 return executionTimeIsCurrent(now)
+            }
+        }
+
+        func canRetryCompletion(now: Date) -> Bool {
+            state.withLock { state in
+                switch state.phase {
+                case .executing: executionTimeIsCurrent(now)
+                case .checkpointed, .closed(.after): true
+                case .claimed, .preparing, .authorized, .closed(.before): false
+                }
             }
         }
 
@@ -2145,9 +2700,9 @@ extension ExtensionBridge {
             }
         }
 
-        func consumeSigningUse(now: Date) -> Bool {
+        func consumeSigningUse(now: Date, preflightIsCurrent: () -> Bool) -> Bool {
             state.withLock { state in
-                guard case .executing = state.phase, signingTimeIsCurrent(now),
+                guard case .executing = state.phase, signingTimeIsCurrent(now), preflightIsCurrent(),
                       case .signing = state.signing else { return false }
                 state.signing = .used
                 return true
@@ -2182,13 +2737,13 @@ extension ExtensionBridge {
             }
         }
 
-        func checkpoint(broadcast: PreparedBroadcast) -> Bool {
+        func checkpoint(broadcast: PreparedBroadcast, nonceLock: FileHandle?) -> Bool {
             state.withLock { state in
                 switch state.phase {
                 case .executing:
-                    state.phase = .checkpointed(broadcast, .ready)
+                    state.phase = .checkpointed(broadcast, .ready, .init(nonceLock: nonceLock))
                     return true
-                case .checkpointed(let checkpointed, _):
+                case .checkpointed(let checkpointed, _, _):
                     return checkpointed.hasSameIdentity(as: broadcast)
                 case .claimed, .preparing, .authorized, .closed:
                     return false
@@ -2196,12 +2751,12 @@ extension ExtensionBridge {
             }
         }
 
-        func consumeDispatch(broadcast: PreparedBroadcast) -> Bool {
+        func consumeDispatch(broadcast: PreparedBroadcast) -> BroadcastDispatchPermit.Lease? {
             state.withLock { state in
-                guard case .checkpointed(let checkpointed, .ready) = state.phase,
-                      checkpointed.hasSameIdentity(as: broadcast) else { return false }
-                state.phase = .checkpointed(checkpointed, .consumed)
-                return true
+                guard case .checkpointed(let checkpointed, .ready, let lease) = state.phase,
+                      checkpointed.hasSameIdentity(as: broadcast) else { return nil }
+                state.phase = .checkpointed(checkpointed, .consumed, lease)
+                return lease
             }
         }
 
@@ -2243,8 +2798,13 @@ extension ExtensionBridge {
 
     struct ApprovalClaim: Equatable, Sendable {
         fileprivate let lifecycle: ExecutionLifecycle
+        var claimID: UUID { lifecycle.value }
 
         var binding: RequestBinding { lifecycle.binding }
+        var replacementNonceOnAbandon: ReplacementNonce? { lifecycle.replacementNonceOnAbandon }
+        var replacementNonceAfterAuthenticationCancellation: ReplacementNonce? {
+            binding.replacementNonce?.popupDraft == nil ? binding.replacementNonce : nil
+        }
         var handle: RequestHandle { binding.handle }
         var request: SafariRequest { binding.request }
         var authority: ExecutionAuthority { lifecycle.authority }
@@ -2286,8 +2846,9 @@ extension ExtensionBridge {
 
     final class ApprovedExecutionPermit: Equatable, Sendable {
         fileprivate let claim: ApprovalClaim
+        fileprivate let replacementNonceOnAbandon: ReplacementNonce?
         let approval: ResolvedDappApproval
-        private let authorityStore: ExtensionRequestFileStore
+        fileprivate let authorityStore: ExtensionRequestFileStore
         private let clock: @Sendable () -> Date
 
         var executionID: UUID { claim.lifecycle.executionID }
@@ -2301,9 +2862,11 @@ extension ExtensionBridge {
             claim: ApprovalClaim,
             approval: ResolvedDappApproval,
             clock: @escaping @Sendable () -> Date,
-            authorityStore: ExtensionRequestFileStore
+            authorityStore: ExtensionRequestFileStore,
+            replacementNonceOnAbandon: ReplacementNonce?
         ) {
             self.claim = claim
+            self.replacementNonceOnAbandon = replacementNonceOnAbandon
             self.approval = approval
             self.clock = clock
             self.authorityStore = authorityStore
@@ -2316,16 +2879,23 @@ extension ExtensionBridge {
 
         func consumeExecution() -> Bool { claim.lifecycle.consumeExecution(now: clock()) }
         var isExecuting: Bool { claim.lifecycle.isExecuting(now: clock()) }
-        func releaseLease() { claim.lifecycle.closeApproved() }
-        func issueSigningOperation() -> Bool { claim.lifecycle.issueSigningOperation(now: clock()) }
-        func beginSigningAttempt() -> Bool { claim.lifecycle.beginSigningAttempt(now: clock()) }
-        func consumeSigningUse() -> Bool { claim.lifecycle.consumeSigningUse(now: clock()) }
+        var preflightIsCurrent: Bool { authorityStore.preflightIsCurrent(approval) }
+        var canRetryCompletion: Bool { claim.lifecycle.canRetryCompletion(now: clock()) }
+        @discardableResult
+        func releaseLease(includingCheckpoint: Bool = true) -> Bool {
+            guard claim.lifecycle.closeApproved(includingCheckpoint: includingCheckpoint) else { return false }
+            AuthorityExecutionHooks.emit(.init(.executionReleased, context: .init(permit: self)))
+            return true
+        }
+        func issueSigningOperation() -> Bool { preflightIsCurrent && claim.lifecycle.issueSigningOperation(now: clock()) }
+        func beginSigningAttempt() -> Bool { preflightIsCurrent && claim.lifecycle.beginSigningAttempt(now: clock()) }
+        func consumeSigningUse() -> Bool { claim.lifecycle.consumeSigningUse(now: clock(), preflightIsCurrent: { self.preflightIsCurrent }) }
         func finishSigningAttempt() { claim.lifecycle.finishSigningAttempt() }
         var isSigningAttemptCurrent: Bool { claim.lifecycle.isSigningAttemptCurrent(now: clock()) }
         var isSigningAuthorized: Bool { claim.lifecycle.isSigningAuthorized(now: clock()) }
 
-        fileprivate func checkpoint(broadcast: PreparedBroadcast) -> BroadcastDispatchPermit? {
-            guard claim.lifecycle.checkpoint(broadcast: broadcast) else { return nil }
+        fileprivate func checkpoint(broadcast: PreparedBroadcast, nonceLock: FileHandle?) -> BroadcastDispatchPermit? {
+            guard claim.lifecycle.checkpoint(broadcast: broadcast, nonceLock: nonceLock) else { return nil }
             return BroadcastDispatchPermit(broadcast: broadcast, approvedPermit: self)
         }
 
@@ -2335,6 +2905,10 @@ extension ExtensionBridge {
     }
 
     final class BroadcastDispatchPermit: Equatable, Sendable {
+        struct Lease: Sendable {
+            fileprivate let nonceLock: FileHandle?
+        }
+
         let broadcast: PreparedBroadcast
         let approvedPermit: ApprovedExecutionPermit
 
@@ -2343,8 +2917,12 @@ extension ExtensionBridge {
             self.approvedPermit = approvedPermit
         }
 
-        func consume() -> Bool {
+        func consume() -> Lease? {
             approvedPermit.claim.lifecycle.consumeDispatch(broadcast: broadcast)
+        }
+
+        func settleLateResult(_ result: ApprovedCompletion) async {
+            await approvedPermit.authorityStore.settleLateResult(result, dispatch: self)
         }
 
         static func == (lhs: BroadcastDispatchPermit, rhs: BroadcastDispatchPermit) -> Bool {

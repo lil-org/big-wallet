@@ -12,7 +12,7 @@ final class NativeExtensionResponderTests: XCTestCase {
             for index in 0..<100 {
                 group.addTask {
                     if index.isMultiple(of: 2) {
-                        responder.complete(with: response)
+                        responder.complete(with: .init(response))
                     } else {
                         responder.cancelRequest(withError: CocoaError(.userCancelled))
                     }

@@ -78,7 +78,7 @@ final class DurableApprovalExecutor {
         case ready(consent: ReviewConsent, signing: WalletSigningPreparation?)
         case rejected(ImmediateResolution)
         case abandon
-        case stopped(Stop)
+        case stopped(Stop, discardPopupNonce: Bool = false)
     }
 
     enum Resolution: Sendable {
@@ -93,6 +93,8 @@ final class DurableApprovalExecutor {
         case ownershipLost
         case retryablePersistenceFailure
         case reviewRequired
+        case nonceConflict
+        case preflightExpired
         case abandoned
     }
 
@@ -111,6 +113,7 @@ final class DurableApprovalExecutor {
         let hooks: AuthorityExecutionHooks
         let broadcastTimeoutNanoseconds: UInt64
         let clock: @MainActor @Sendable () -> Date
+        let monotonicClock: @Sendable () -> ContinuousClock.Instant
         let waitForExecutionDeadline: (@MainActor @Sendable (Date) async -> Void)?
         let waitForBroadcastTimeout: @Sendable (UInt64) async -> Void
 
@@ -121,6 +124,7 @@ final class DurableApprovalExecutor {
             broadcastTimeoutNanoseconds: UInt64 =
                 DurableApprovalExecutor.defaultBroadcastTimeoutNanoseconds,
             clock: @escaping @MainActor @Sendable () -> Date = Date.init,
+            monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
             waitForExecutionDeadline: (@MainActor @Sendable (Date) async -> Void)? = nil,
             waitForBroadcastTimeout: @escaping @Sendable (UInt64) async -> Void = {
                 try? await Task.sleep(nanoseconds: $0)
@@ -131,6 +135,7 @@ final class DurableApprovalExecutor {
             self.hooks = hooks
             self.broadcastTimeoutNanoseconds = broadcastTimeoutNanoseconds
             self.clock = clock
+            self.monotonicClock = monotonicClock
             self.waitForExecutionDeadline = waitForExecutionDeadline
             self.waitForBroadcastTimeout = waitForBroadcastTimeout
         }
@@ -195,8 +200,8 @@ final class DurableApprovalExecutor {
             return .finished(await complete(claim: claim, resolution: resolution))
         case .abandon:
             return .finished(await abandon(claim: claim))
-        case .stopped(let reason):
-            return .preparationStopped(reason: reason, release: await store.abandon(claim: claim))
+        case .stopped(let reason, let discardPopupNonce):
+            return .preparationStopped(reason: reason, release: await store.abandon(claim: claim, discardPopupNonce: discardPopupNonce))
         }
         defer { signing?.invalidate() }
         guard claim.matchesConsent(consent) else {
@@ -220,18 +225,22 @@ final class DurableApprovalExecutor {
             guard claim.authority.isDecisionFresh(for: claim.request, at: clock()) else {
                 return .finished(await complete(claim: claim, resolution: Self.staleResolution))
             }
-            return .finished(await executeApproved(claim: claim, approval: approval, signing: signing, context: context))
+            return .finished(await executeApproved(claim: claim, approval: approval, consent: consent, signing: signing, context: context))
         case .immediate(let resolution):
             return .finished(await complete(claim: claim, resolution: resolution))
         case .reviewRequired:
             signing?.invalidate()
-            switch await store.returnToReview(claim: claim, consent: consent) {
-            case .persisted: return .finished(.reviewRequired)
-            case .ownershipLost: return .finished(.ownershipLost)
-            case .retryablePersistenceFailure: return .finished(.retryablePersistenceFailure)
-            }
+            return .finished(await returnToReview(claim: claim, consent: consent, result: .reviewRequired))
         case .abandon:
             return .finished(await abandon(claim: claim))
+        }
+    }
+
+    private func returnToReview(claim: ExtensionBridge.ApprovalClaim, consent: ReviewConsent, result: Result) async -> Result {
+        switch await store.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: result == .nonceConflict || result == .preflightExpired) {
+        case .persisted: return result
+        case .ownershipLost: return .ownershipLost
+        case .retryablePersistenceFailure: return .retryablePersistenceFailure
         }
     }
 
@@ -255,6 +264,7 @@ final class DurableApprovalExecutor {
     private func executeApproved(
         claim: ExtensionBridge.ApprovalClaim,
         approval: ResolvedDappApproval,
+        consent: ReviewConsent,
         signing preparation: WalletSigningPreparation?,
         context: ClaimContext
     ) async -> Result {
@@ -265,6 +275,12 @@ final class DurableApprovalExecutor {
         switch await store.authorize(claim: claim, approval: approval) {
         case .authorized(let value):
             permit = value
+        case .preflightExpired:
+            preparation?.invalidate()
+            return await returnToReview(claim: claim, consent: consent, result: .preflightExpired)
+        case .nonceConflict:
+            preparation?.invalidate()
+            return await returnToReview(claim: claim, consent: consent, result: .nonceConflict)
         case .ownershipLost:
             return await abandon(claim: claim)
         case .retryablePersistenceFailure:
@@ -345,6 +361,9 @@ final class DurableApprovalExecutor {
             switch await store.prepareBroadcast(permit: permit, broadcast: prepared) {
             case .prepared(let value):
                 dispatch = value
+            case .notSubmitted:
+                AuthorityExecutionHooks.emit(.init(.completion))
+                return .persisted
             case .ownershipLost:
                 return await abandon(permit: permit)
             case .retryablePersistenceFailure:
@@ -355,11 +374,12 @@ final class DurableApprovalExecutor {
             catch { return .retryablePersistenceFailure }
             acquiredExecutionLease?.release()
             acquiredExecutionLease = nil
-            let delivered = await boundedBroadcast(dispatch, recovery: recovery)
-            return await complete(
-                permit: permit,
-                result: delivered
-            )
+            let completionFinished = ApprovalResolution<Void>()
+            let delivered = await boundedBroadcast(dispatch, recovery: recovery, completionFinished: completionFinished)
+            // The broadcast is committed. Finish publishing its outcome even if the caller cancels.
+            let result = await Task { await complete(permit: permit, result: delivered) }.value
+            await completionFinished.resolve(())
+            return result
         case .rollback:
             return await abandon(permit: permit)
         }
@@ -397,15 +417,16 @@ final class DurableApprovalExecutor {
     }
 
     private func abandon(permit: ExtensionBridge.ApprovedExecutionPermit) async -> Result {
-        switch await store.abandon(permit: permit) {
-        case .persisted: return .abandoned
+        let retryExpiredPreflight = !permit.preflightIsCurrent && permit.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled)
+        switch await store.abandon(permit: permit, retryExpiredPreflight: retryExpiredPreflight) {
+        case .persisted: return retryExpiredPreflight ? .preflightExpired : .abandoned
         case .ownershipLost: return .ownershipLost
         case .retryablePersistenceFailure: return .retryablePersistenceFailure
         }
     }
 
     private func abandon(claim: ExtensionBridge.ApprovalClaim) async -> Result {
-        switch await store.abandon(claim: claim) {
+        switch await store.abandon(claim: claim, discardPopupNonce: false) {
         case .persisted: return .abandoned
         case .ownershipLost: return .ownershipLost
         case .retryablePersistenceFailure: return .retryablePersistenceFailure
@@ -418,30 +439,27 @@ final class DurableApprovalExecutor {
 
     private func boundedBroadcast(
         _ dispatch: ExtensionBridge.BroadcastDispatchPermit,
-        recovery: ApprovedCompletion
+        recovery: ApprovedCompletion,
+        completionFinished: ApprovalResolution<Void>
     ) async -> ApprovedCompletion {
         do { try await AuthorityExecutionHooks.reach(.beforeDispatch) }
-        catch { return recovery }
-        return await bounded(
-            timeoutNanoseconds: broadcastTimeoutNanoseconds,
-            timeoutValue: recovery
+        catch { return dispatch.stopUndispatchedEthereumBroadcast() ?? recovery }
+        let timeout = broadcastTimeoutNanoseconds
+        let wait = waitForBroadcastTimeout
+        let delivered = await ApprovalResolution<ApprovedCompletion>().value(
+            timeoutValue: recovery,
+            callerCancellation: .ignore,
+            waitForTimeout: { await wait(timeout) },
+            onDiscardedValue: { late in
+                Task {
+                    await completionFinished.value()
+                    await dispatch.settleLateResult(late)
+                }
+            }
         ) {
             await dispatch.broadcast.dispatch(using: dispatch, broadcaster: self.broadcaster) ?? recovery
         }
-    }
-
-    private func bounded<Value: Sendable>(
-        timeoutNanoseconds: UInt64,
-        timeoutValue: Value,
-        operation: @escaping @MainActor () async -> Value
-    ) async -> Value {
-        let wait = waitForBroadcastTimeout
-        return await ApprovalResolution<Value>().value(
-            timeoutValue: timeoutValue,
-            callerCancellation: .ignore,
-            waitForTimeout: { await wait(timeoutNanoseconds) },
-            operation: { await operation() }
-        )
+        return dispatch.stopUndispatchedEthereumBroadcast() ?? delivered
     }
 }
 

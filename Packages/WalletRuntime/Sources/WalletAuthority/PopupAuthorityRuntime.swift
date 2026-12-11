@@ -50,7 +50,7 @@ public final class PopupAuthorityRuntime {
         composition.accountAvailability.bind(WalletAccountAvailability.vault(vault))
         let processor = composition.makeRequestProcessor(solanaEndpoints: solanaEndpoints)
         executionEnvironment = .init(requestProcessor: processor, broadcaster: broadcaster,
-            hooks: composition.dependencies.hooks, clock: composition.dependencies.clock)
+            hooks: composition.dependencies.hooks, clock: composition.dependencies.clock, monotonicClock: composition.dependencies.monotonicClock)
         admission = DappRequestAdmission(store: composition.requests, requestProcessor: processor,
             reviewCatalog: { await awaitBackgroundOperation { vault.reviewCatalog() } ?? nil })
     }

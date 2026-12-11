@@ -2,6 +2,7 @@ import {LifecycleFailure} from "./scheduler.mjs";
 import {EXPLORATION_BOUNDS, validateSchedule} from "./explorer.mjs";
 import {approveOnce, awaitReview} from "./mandatory.mjs";
 import {handleKey} from "./oracle.mjs";
+import {requestProfileFile} from "./persistence_recovery.mjs";
 
 const templates = Object.freeze([
     {name: "authentication-cancellation", gates: ["authentication.before"], interference: "cancel", method: "message"},
@@ -61,7 +62,9 @@ export async function runSystematic(session, scenario, explorer) {
     const arm = async () => {
         for (const [child, entries] of rules) {
             await child.command("checkpoints", {rules: entries.flatMap(value => value.entries.map(rule => ({...rule,
-                ...(value.operation?.handle ? {requestToken: value.operation.handle.token} : {})})))});
+                ...(value.operation?.handle ? {requestToken: value.operation.handle.token} : {}),
+                ...(value.operation?.handle && rule.name.startsWith("persistence.") ? {requestProfileFile: requestProfileFile(value.operation.handle)} : {}),
+            })))});
         }
     };
     const parked = (control, index = 0) => {

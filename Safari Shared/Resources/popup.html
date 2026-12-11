@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="popup.css">
 </head>
 <body>
+<div id="approval-announcement" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 <div id="screen-loading" class="screen">
     <div class="spinner"></div>
 </div>
@@ -67,6 +68,13 @@
         <div id="tx-account" class="account-row"></div>
         <div class="info-row"><span id="tx-network-label" data-string="network" class="info-label">Network</span><span id="tx-network" class="info-value inspectable-value" role="region" tabindex="0" aria-labelledby="tx-network-label"></span></div>
         <div class="info-row"><span id="tx-destination-label" data-string="to" class="info-label">To</span><span id="tx-destination" class="info-value inspectable-value" dir="auto" role="region" tabindex="0" aria-labelledby="tx-destination-label"></span></div>
+        <div id="tx-manual-nonce-row" class="info-row hidden">
+            <span id="tx-manual-nonce-label" data-string="customNonce" class="info-label">Custom nonce</span>
+            <div class="nonce-review-value">
+                <span id="tx-manual-nonce" class="info-value inspectable-value" dir="ltr" role="region" tabindex="0" aria-labelledby="tx-manual-nonce-label"></span>
+                <button id="tx-reset-nonce" type="button" data-string="resetNonce" class="button secondary hidden">Reset nonce</button>
+            </div>
+        </div>
         <div id="tx-balance-row" class="info-row hidden"><span data-string="balance" class="info-label">Balance</span><span id="tx-balance" class="info-value"></span></div>
         <div id="tx-value-row" class="info-row hidden"><span id="tx-value" class="info-value strong"></span></div>
         <div id="tx-fee-lines" class="fee-lines"></div>
@@ -101,7 +109,7 @@
                 <input type="text" id="edit-nonce" inputmode="numeric">
                 <div id="edits-error" data-string="invalidValues" class="error hidden">Invalid values</div>
                 <div class="editor-buttons">
-                    <button id="editor-suggested" data-string="reset" class="button secondary hidden">Reset</button>
+                    <button id="editor-suggested" data-string="resetFees" class="button secondary hidden">Reset fees</button>
                     <button id="editor-apply" data-string="apply" class="button secondary">Apply</button>
                 </div>
             </div>

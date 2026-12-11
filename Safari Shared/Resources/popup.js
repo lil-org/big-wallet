@@ -113,7 +113,10 @@ class PopupQueueController {
     }
 
     get canRefresh() {
-        return !["booting", "review", "closed"].includes(this.presentation.kind);
+        if (this.presentation.kind === "review") {
+            return this.currentRequest.interaction.storageUnavailable === true && !this.currentRequest.isSubmitting;
+        }
+        return !["booting", "closed"].includes(this.presentation.kind);
     }
 
     get showsUpdateRecovery() { return this.tab.recoveryTab !== null && this.isEmpty; }
@@ -202,9 +205,13 @@ class PopupQueueController {
     presentSnapshot() {
         hide("screen-loading");
         const requests = this.snapshot.kind === "ready" ? this.snapshot.requests : null;
+        if (this.presentation.kind === "review" && this.currentRequest.interaction.storageUnavailable && this.privateBrowsing === false) {
+            const current = this.currentRequest.request;
+            if (!requests || requests.some(request => request.id === current.id && request.requestToken === current.requestToken)) { return; }
+        }
         if (requests) { setPendingRequestBadge(requests.length); }
         if (!requests || requests.length === 0) {
-            this.replacePresentation({kind: "idle", token: {}, operation: null});
+            this.replacePresentation({kind: "idle", token: {}, operation: null, configurationFailed: false});
             void this.renderIdle();
             return;
         }
@@ -284,8 +291,8 @@ class PopupQueueController {
         document.getElementById("idle-switch-account").disabled = !canSwitch;
         setText("idle-check-status", this.showsUpdateRecovery
             ? localized("reloadWebsite", "Reload website") : localized("refresh", "Refresh"));
-        setHidden("idle-check-status", this.snapshot.kind !== "failed" && !this.showsUpdateRecovery &&
-            this.tab.activeTab !== null && this.privateBrowsing !== null);
+        setHidden("idle-check-status", this.snapshot.kind !== "failed" && !this.presentation.configurationFailed &&
+            !this.showsUpdateRecovery && this.tab.activeTab !== null && this.privateBrowsing !== null);
         document.getElementById("idle-check-status").disabled = this.presentation.operation !== null;
         setHidden("idle-pending-spinner", !this.isEmpty || !this.needsUpdateRecoveryCheck);
     }
@@ -324,6 +331,8 @@ class PopupQueueController {
         }
         const configuration = await readLatestConfiguration(tab);
         if (!this.ownsIdle(token, tab)) { return; }
+        this.presentation.configurationFailed = !configuration || configuration.kind === "configurationError";
+        this.renderIdleControls();
         let connectionText = localized("failedToLoad", "Failed to load");
         if (configuration?.kind === "configurationError") {
             if (configuration.error.code === -32005 && configuration.error.data?.reason === "busy") {
@@ -456,6 +465,7 @@ class PopupRequestController {
         this.command = null;
         this.read = {kind: "idle"};
         this.refreshDelay = TRANSACTION_REFRESH_INTERVAL;
+        this.awaitingApprovalFeedback = false;
     }
 
     get isActive() { return this.owner.isReviewing(this); }
@@ -531,7 +541,7 @@ class PopupRequestController {
 
     acceptReply(reply) {
         if (reply?.nativeAdmissionRejected) { this.failAdmission(reply); return null; }
-        if (!reply?.approval) { this.failTransport(); return null; }
+        if (!reply?.approval) { this.failTransport(reply?.status === "unavailable"); return null; }
         if (reply.approval.state === "missing") { void this.reconcile(); return null; }
         return reply;
     }
@@ -561,6 +571,13 @@ class PopupRequestController {
             interaction.kind === "dragging" && !state.review) {
             interaction = {kind: "viewing"};
         }
+        if (interaction.kind === "viewing" && interaction.draftNonce !== undefined) {
+            if (state.review?.kind !== "sendTransaction") {
+                interaction = {kind: "viewing"};
+            } else if (hasApprovalAction(state, "editTransaction")) {
+                interaction = this.editingInteraction(state, interaction.draftNonce);
+            }
+        }
         this.setInteraction(interaction);
         const unchanged = canonicalJSONString(state) === this.presentation.lastStateJSON;
         const revealNotice = state.review?.kind === "sendTransaction" && state.review.notice &&
@@ -576,13 +593,14 @@ class PopupRequestController {
         this.scheduleNextRead();
     }
 
-    failTransport() {
+    failTransport(storageUnavailable = false) {
         if (!this.isActive) { return; }
         this.stopRead();
         this.command = null;
-        this.setInteraction({kind: "failed"});
+        this.setInteraction({kind: "failed", storageUnavailable});
         this.renderTransportFailure();
         this.updateInteractionControls();
+        if (storageUnavailable) { this.owner.invalidate(); }
     }
 
     failAdmission(rejection) {
@@ -608,6 +626,10 @@ class PopupRequestController {
     beginCommand(kind) {
         this.stopRead();
         if (kind === "rejectRequest") { this.setInteraction({kind: "viewing"}); }
+        if (kind === "approveRequest") {
+            setText("approval-announcement", "");
+            document.getElementById("request-error").setAttribute("aria-hidden", "false");
+        }
         const command = {kind};
         this.command = command;
         hide("working-overlay");
@@ -627,8 +649,10 @@ class PopupRequestController {
 
     completeCommand(command, outcome) {
         if (!this.ownsCommand(command)) { return; }
-        const state = this.acceptReply(outcome)?.approval;
-        if (state) { this.finishCommand(command, state); }
+        const reply = this.acceptReply(outcome);
+        if (!reply) { return; }
+        if (command.kind === "approveRequest") { this.awaitingApprovalFeedback = reply.status === "ok"; }
+        this.finishCommand(command, reply.approval);
     }
 
     async retry() {
@@ -666,6 +690,22 @@ class PopupRequestController {
         this.completeCommand(command, outcome);
     }
 
+    get canResetNonce() {
+        return !this.isSubmitting && this.interaction.kind === "viewing" && this.allows("editTransaction") &&
+            this.state?.review?.editor?.canResetNonce === true;
+    }
+
+    async resetNonce() {
+        if (!this.canResetNonce) { return; }
+        const reviewToken = this.state.review.reviewToken;
+        if (document.activeElement === document.getElementById("tx-reset-nonce")) {
+            document.getElementById("tx-destination").focus();
+        }
+        const command = this.beginCommand("resetNonce");
+        const outcome = await this.sendCommand({subject: "applyTransactionEdits", payload: {mode: "resetNonce"}, reviewToken});
+        this.completeCommand(command, outcome);
+    }
+
     async setSpeed(payload, reviewToken) {
         if (this.isSubmitting || !this.allows("setTransactionSpeed") ||
             !["viewing", "dragging"].includes(this.interaction.kind) || !isRequestToken(reviewToken)) { return null; }
@@ -685,6 +725,7 @@ class PopupRequestController {
         const editing = this.editorDraft !== null;
         const busy = this.isSubmitting;
         document.getElementById("tx-slider").disabled = busy || editing || !this.allows("setTransactionSpeed");
+        document.getElementById("tx-reset-nonce").disabled = !this.canResetNonce;
         document.getElementById("editor-apply").disabled = busy || !this.allows("editTransaction");
         document.getElementById("editor-suggested").disabled = busy || !this.allows("editTransaction");
         for (const field of Object.values(TRANSACTION_EDITOR_FIELDS)) {
@@ -725,6 +766,7 @@ class PopupRequestController {
     release() {
         this.stopRead();
         this.command = null;
+        setText("approval-announcement", "");
         if (this.interaction.kind === "dragging") { ignoreSliderUntilRelease = true; }
     }
 
@@ -743,7 +785,12 @@ class PopupRequestController {
 
         setText("request-title", state.review?.title || "");
         setText("request-host", this.request.configurationKey);
+        const announcesError = Boolean(state.error && (this.awaitingApprovalFeedback ||
+            document.getElementById("approval-announcement").textContent === state.error));
+        this.awaitingApprovalFeedback = false;
+        setText("approval-announcement", announcesError ? state.error : "");
         setOptionalText("request-error", "request-error", state.error);
+        document.getElementById("request-error").setAttribute("aria-hidden", String(announcesError));
         const kind = state.review?.kind;
         setHidden("section-accounts", kind !== "accountSelection");
         setHidden("section-message", kind !== "signMessage");
@@ -1040,6 +1087,8 @@ class PopupRequestController {
         renderAccountRow("tx-account", review.account);
         setText("tx-network", review.networkName || "");
         setText("tx-destination", review.destination || localized("contractCreation", "Contract creation"));
+        setOptionalText("tx-manual-nonce", "tx-manual-nonce-row", review.manualNonce);
+        setHidden("tx-reset-nonce", review.editor.canResetNonce !== true);
         setOptionalText("tx-balance", "tx-balance-row", review.balance);
         setOptionalText("tx-value", "tx-value-row", review.valueLine);
         const feeLines = document.getElementById("tx-fee-lines");
@@ -1159,12 +1208,15 @@ class PopupRequestController {
         this.changeInteraction(this.editingInteraction(this.state));
     }
 
-    editingInteraction(state) {
+    editingInteraction(state, draftNonce) {
         const editor = state.review.editor;
+        const values = transactionEditorValues(editor);
+        if (draftNonce !== undefined) { values.nonce = draftNonce; }
         return {kind: "editing", draft: {
             reviewToken: state.review.reviewToken,
             usesEIP1559: editor.usesEIP1559,
-            values: transactionEditorValues(editor),
+            values,
+            nonceWasEdited: draftNonce !== undefined,
             error: null,
         }};
     }
@@ -1187,6 +1239,7 @@ class PopupRequestController {
         if (!this.isActive || this.isSubmitting || this.interaction.kind !== "editing" ||
             !Object.hasOwn(this.interaction.draft.values, name)) { return; }
         this.interaction.draft.values[name] = value;
+        if (name === "nonce") { this.interaction.draft.nonceWasEdited = true; }
     }
 
     beginSliderInteraction() {
@@ -1221,6 +1274,7 @@ class PopupRequestController {
         if (this.isSubmitting || !this.allows("editTransaction") || this.interaction.kind !== "editing") { return; }
         const draft = this.interaction.draft;
         const payload = suggested ? {mode: "suggested"} : {mode: "custom", ...draft.values};
+        if (!draft.nonceWasEdited) { delete payload.nonce; }
         const operation = this.beginCommand("edits");
         const outcome = await this.sendCommand({subject: "applyTransactionEdits", payload, reviewToken: draft.reviewToken});
         if (!this.ownsCommand(operation)) { return; }
@@ -1233,8 +1287,11 @@ class PopupRequestController {
         let next = {kind: "viewing"};
         if (preservesDraft && (reply.status === "ignored" || reply.editsError)) {
             draft.reviewToken = state.review.reviewToken;
+            if (!draft.nonceWasEdited) { draft.values.nonce = state.review.editor.nonce; }
             draft.error = reply.status === "ignored" ? "reviewChanged" : "invalidValues";
             next = {kind: "editing", draft};
+        } else if (suggested && draft.nonceWasEdited && reply.status === "ok" && !reply.editsError) {
+            next.draftNonce = draft.values.nonce;
         }
         this.finishCommand(operation, state, next);
     }
@@ -1700,6 +1757,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("message-next").addEventListener("click", () => popupQueue.currentRequest?.changeMessagePage(1));
     document.getElementById("idle-switch-account").addEventListener("click", () => popupQueue.switchAccountFromIdle());
     document.getElementById("idle-check-status").addEventListener("click", () => popupQueue.refreshIdleStatus());
+    document.getElementById("tx-reset-nonce").addEventListener("click", () => popupQueue.currentRequest?.resetNonce());
     document.getElementById("editor-apply").addEventListener("click", () => popupQueue.currentRequest?.applyEdits());
     document.getElementById("editor-suggested").addEventListener("click", () => popupQueue.currentRequest?.applySuggested());
     document.getElementById("network-select").addEventListener("change", () => {

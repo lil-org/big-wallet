@@ -317,6 +317,7 @@ public final class PopupApprovalStatePresenter {
             account: accountModel(walletId: action.walletId, account: action.account),
             networkName: ApprovalTextSanitizer.inline(chain.name),
             destination: transaction.to,
+            manualNonce: transaction.manualNonceDecimalString,
             balance: transactionSession.balance,
             valueLine: environment.transactionValue(transaction, action.resolvedNetwork, price),
             feeLines: feeLines,
@@ -327,7 +328,8 @@ public final class PopupApprovalStatePresenter {
                 position: snapshot.gasSliderPosition,
                 maximum: GasSpeedConfiguration.maximumSliderPosition
             ),
-            editor: editorModel(transaction: transaction, suggestedFee: snapshot.latestWalletSuggestedFee),
+            editor: editorModel(transaction: transaction, suggestedFee: snapshot.latestWalletSuggestedFee,
+                canResetNonce: snapshot.canResetNonce),
             notice: snapshot.notice.map(environment.transactionNotice)
         )
         review.rawTransactionData = transaction.data
@@ -336,7 +338,8 @@ public final class PopupApprovalStatePresenter {
 
     private func editorModel(
         transaction: Transaction,
-        suggestedFee: PreparedTransactionFee?
+        suggestedFee: PreparedTransactionFee?,
+        canResetNonce: Bool
     ) -> PopupTransactionEditor {
         let fields = transaction.editableFields
         let fee: PopupTransactionEditor.Fee = transaction.usesEIP1559Fees
@@ -353,7 +356,7 @@ public final class PopupApprovalStatePresenter {
                 )
             }
         }
-        return .init(nonce: fields.nonce, fee: fee, suggestedFee: suggested)
+        return .init(nonce: fields.nonce, fee: fee, suggestedFee: suggested, canResetNonce: canResetNonce)
     }
 
     private func accountModel(

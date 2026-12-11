@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "プライベートブラウズではBig Walletのリクエストを利用できません。"
+    },
+    "transaction_submission_unknown": {
+        "message": "トランザクションの送信状態が不明です。"
     }
 }

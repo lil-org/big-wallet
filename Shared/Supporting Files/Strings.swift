@@ -15,6 +15,8 @@ struct Strings {
     static let ok = loc("OK")
     static let apply = loc("Apply")
     static let approvalInterrupted = loc("Approval interrupted. Please try again from the website.")
+    static let nonceConflict = loc("Another transaction is using this nonce. Try again to refresh.")
+    static let preflightExpired = loc("The transaction was not sent because the review expired. Check the updated fees before approving again.")
     static let somethingWentWrong = loc("Something went wrong")
     static let failedToSend = loc("Failed to send")
     static let failedToSign = loc("Failed to sign")
@@ -101,6 +103,7 @@ struct Strings {
     static let solanaBlockhashNotFound = loc("Solana blockhash not found. Check the selected network and try again.")
     static let solanaConfirmationTimedOut = loc("Solana transaction was sent, but confirmation timed out.")
     static let transactionSubmissionStatusUnknown = loc("Transaction submission status is unknown. Check the transaction ID before trying again.")
+    static let transactionSubmissionUnknownWithoutID = loc("Transaction submission status is unknown.")
     static let unsupportedSolanaSendOptions = loc("Unsupported Solana send options")
     static let privateBrowsingUnsupported = loc("Big Wallet requests are unavailable in Private Browsing.")
     static let secureApprovalSetupRequired = loc("Safari approvals require a device passcode. Enable one in Settings if needed, then open Big Wallet and return to Safari to retry.")
@@ -119,10 +122,13 @@ struct Strings {
     static let customMaxPriorityFee = loc("Custom max priority fee")
     static let customMaxFee = loc("Custom max fee")
     static let reset = loc("Reset")
+    static let resetFees = loc("Reset fees")
+    static let resetNonce = loc("Reset nonce")
     static let resetTo = loc("Reset to")
     static let transactionSpeedHint = loc("Adjust how quickly the transaction is likely to be included.")
     static let feesUpdated = loc("Network fees updated")
     static let feesUpdatedReview = loc("Network conditions changed. Review the updated fees, then approve again.")
+    static let nonceChangedReview = loc("Review the updated nonce, then approve again.")
     static let unsafeFees = loc("Fee settings need attention")
     static let unsafeFeesEdit = loc("Network conditions changed. Edit the fees before approving.")
     static let editFees = loc("Edit Fees")
@@ -196,9 +202,11 @@ struct Strings {
             "maxPriorityFee": maxPriorityFee + " (" + gwei + ")",
             "maxFee": maxFee + " (" + gwei + ")",
             "nonce": nonce,
+            "customNonce": customNonce,
             "invalidValues": invalidValues,
             "reviewChanged": reviewChanged,
-            "reset": reset,
+            "resetFees": resetFees,
+            "resetNonce": resetNonce,
             "apply": apply,
             "tryAgain": tryAgain,
             "editFees": editFees,

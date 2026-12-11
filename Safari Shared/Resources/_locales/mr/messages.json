@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "खाजगी ब्राउझिंगमध्ये Big Wallet विनंत्या उपलब्ध नाहीत."
+    },
+    "transaction_submission_unknown": {
+        "message": "व्यवहार सबमिट केल्याची स्थिती अज्ञात आहे."
     }
 }

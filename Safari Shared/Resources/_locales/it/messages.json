@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Le richieste di Big Wallet non sono disponibili nella navigazione privata."
+    },
+    "transaction_submission_unknown": {
+        "message": "Lo stato di invio della transazione è sconosciuto."
     }
 }

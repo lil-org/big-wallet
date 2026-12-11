@@ -3,6 +3,7 @@ import WalletDomain
 
 struct AuthorityExecutionContext: Sendable {
     let handle: RequestHandle
+    let preparingClaimID: UUID?
     let executionID: UUID?
     let consentID: UUID?
     let enqueueAttempt: String
@@ -13,6 +14,7 @@ struct AuthorityExecutionContext: Sendable {
 
     init(binding: ExtensionBridge.RequestBinding) {
         handle = binding.handle
+        preparingClaimID = nil
         executionID = nil
         consentID = nil
         enqueueAttempt = binding.request.enqueueAttempt
@@ -24,6 +26,7 @@ struct AuthorityExecutionContext: Sendable {
 
     init(claim: ExtensionBridge.ApprovalClaim) {
         handle = claim.handle
+        preparingClaimID = claim.claimID
         executionID = nil
         consentID = nil
         enqueueAttempt = claim.request.enqueueAttempt
@@ -35,6 +38,7 @@ struct AuthorityExecutionContext: Sendable {
 
     init(permit: ExtensionBridge.ApprovedExecutionPermit) {
         handle = permit.handle
+        preparingClaimID = nil
         executionID = permit.executionID
         consentID = permit.approval.authorizationIdentifier
         enqueueAttempt = permit.request.enqueueAttempt
@@ -55,7 +59,7 @@ struct AuthorityExecutionContext: Sendable {
 struct AuthorityExecutionEvent: Sendable {
     enum Kind: String, Sendable {
         case requestAdmitted, consentAccepted, authorization, signingStarted, signingFinished
-        case broadcastCheckpoint, broadcastDispatch, completion, authenticationCompleted, protectedKeyRead, vaultPublication
+        case broadcastCheckpoint, broadcastDispatch, executionReleased, completion, authenticationCompleted, protectedKeyRead, vaultPublication
     }
 
     let kind: Kind

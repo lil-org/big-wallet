@@ -2,7 +2,7 @@ import {createServer} from "node:http";
 import {createRequire} from "node:module";
 import {randomBytes, randomUUID} from "node:crypto";
 import {constants} from "node:fs";
-import {readFile, writeFile, rename, mkdir, realpath, open, lstat, unlink} from "node:fs/promises";
+import {readFile, writeFile, rename, mkdir, realpath, open, lstat} from "node:fs/promises";
 import {dirname, join} from "node:path";
 import {userInfo} from "node:os";
 import {execFile} from "node:child_process";
@@ -11,6 +11,7 @@ import {SAFARI_SCENARIOS} from "./scenarios.mjs";
 import {NativeEvidenceReader} from "./native_evidence.mjs";
 import {expectedSynchronizationPolicy, auditSynchronizationSnapshot, auditSynchronizationProof} from "./synchronization.mjs";
 import {assertEthereumSignature, assertEthereumTransaction, assertSolanaSignature, assertSolanaTransaction} from "../approval_lifecycle/crypto_assertions.mjs";
+import {EthereumPendingNonces} from "../approval_lifecycle/oracle.mjs";
 
 const require = createRequire(new URL("../../Safari Shared/Inpage Provider/package.json", import.meta.url));
 const {keccak_256} = require("@noble/hashes/sha3");
@@ -24,6 +25,7 @@ const json = value => JSON.stringify(value);
 const maxBody = 4 * 1024 * 1024;
 const maximumWebsiteOrigins = SAFARI_SCENARIOS.length * 24;
 const maximumOriginRegistryBytes = 64 * 1024;
+const darwinOExlock = 0x20; // Darwin's O_EXLOCK is missing from node:fs constants.
 const canonicalUUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ethereumSendActions = new Set(["ethereum-send", "ethereum-send-custom", "ethereum-send-estimated"]);
 const lockProbeScenarios = new Set(["install-native-roundtrip", "ethereum-signing"]);
@@ -179,6 +181,7 @@ export class SafariFixtureServer {
         this.solanaRequests = new Map();
         this.solanaSigningRequests = new Map();
         this.solanaSequence = 0;
+        this.nonceFile = join(this.originRegistryRoot, "accepted-ethereum-nonces.json");
         this.broadcasts = [];
         this.processFaults = [];
         this.scenarios = [];
@@ -217,7 +220,10 @@ export class SafariFixtureServer {
         this.scenarioEventOffset = this.stageEventOffset;
         this.nativeReady = false;
         try {
-            await this.withOriginRegistry(() => this.readOriginRegistry());
+            await this.withOriginRegistry(async () => {
+                await this.readOriginRegistry();
+                await this.readNonceHistory();
+            });
             this.url = await this.listen();
             this.fixture.customNetwork = {chainId: 64001, name: "Safari Fixture Network", rpcURL: "https://safari-fixture.invalid/rpc/ethereum?chainId=64001&configuration=original", replacementRPCURL: "https://safari-fixture.invalid/rpc/ethereum?chainId=64001&configuration=replaced"};
             await atomicJSON(join(this.descriptor.root, "control.json"), {url: this.url, token: this.token});
@@ -326,31 +332,30 @@ export class SafariFixtureServer {
     withOriginRegistry(operation) {
         const pending = this.originRegistryQueue.then(async () => {
             const root = this.originRegistryRoot;
-            const directory = await lstat(root);
-            if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== process.getuid() ||
-                directory.mode & 0o077 || await realpath(root) !== root) { throw new Error("Unsafe website origin registry directory"); }
-            const path = join(root, ".website-origins.lock");
-            let lock;
+            if (process.platform !== "darwin") { throw new Error("Safari fixture locking requires macOS"); }
+            const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK | darwinOExlock;
             for (let attempt = 0; attempt < 50; attempt += 1) {
-                try { lock = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); break; }
-                catch (error) { if (error.code !== "EEXIST") { throw error; } }
-                let info;
-                try { info = await lstat(path); } catch (error) { if (error.code === "ENOENT") { continue; } throw error; }
-                if (!info.isFile() || info.isSymbolicLink() || info.uid !== process.getuid() || info.nlink !== 1 ||
-                    (info.mode & 0o7777) !== 0o600) { throw new Error("Unsafe website origin registry lock"); }
-                await new Promise(resolve => setTimeout(resolve, 20));
-            }
-            if (!lock) { throw new Error("Website origin registry is busy"); }
-            try { return await operation(); }
-            finally {
-                const held = await lock.stat();
-                await lock.close();
-                const current = await lstat(path);
-                if (!current.isFile() || current.isSymbolicLink() || current.dev !== held.dev || current.ino !== held.ino) {
-                    throw new Error("Website origin registry lock ownership changed");
+                let directory;
+                try { directory = await open(root, flags); }
+                catch (error) {
+                    if (error.code !== "EAGAIN") { throw error; }
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                    continue;
                 }
-                await unlink(path);
+                try {
+                    const held = await directory.stat();
+                    const verifyDirectory = async () => {
+                        const current = await lstat(root);
+                        if (current.uid !== process.getuid() || current.mode & 0o077 || current.dev !== held.dev ||
+                            current.ino !== held.ino || await realpath(root) !== root) { throw new Error("Unsafe website origin registry directory"); }
+                    };
+                    await verifyDirectory();
+                    const result = await operation();
+                    await verifyDirectory();
+                    return result;
+                } finally { await directory.close(); }
             }
+            throw new Error("Website origin registry is busy");
         });
         this.originRegistryQueue = pending.catch(() => {});
         return pending;
@@ -407,7 +412,8 @@ export class SafariFixtureServer {
             registrationRefreshes: this.registrationRefreshes,
             activationRequests: this.activationRequests,
             lockProbe: this.lockProbe,
-            rpc: {held: this.rpcWaiters.size, peak: this.rpcPeak, outcomes: this.rpcOutcomes, preparationHeld: this.preparationWaiters.size},
+            rpc: {held: this.rpcWaiters.size, peak: this.rpcPeak, outcomes: this.rpcOutcomes, preparationHeld: this.preparationWaiters.size,
+                pendingNonce: await this.ethereumTransactionCount(1, this.fixture.addresses.ethereum, "pending")},
             handshake: {provider: this.providerReady, native: events.some(event => this.isSiteIngress(event))}};
     }
 
@@ -914,6 +920,7 @@ export class SafariFixtureServer {
         if (!Array.isArray(payload.params) || noArguments && payload.params.length !== 0) { throw new Error("Invalid fixture RPC payload"); }
         if (this.rpcMode === "unavailable") { respond(response, 503, {jsonrpc: "2.0", id: payload.id, error: {code: -32000, message: "Injected RPC outage"}}); return; }
         const chain = url.pathname === "/rpc/solana" ? "solana" : "ethereum";
+        const chainId = url.searchParams.get("chainId") || "1";
         if (!this.closing && this.preparationMode === "hold" && payload.method === "eth_estimateGas") {
             await new Promise(resolve => {
                 const release = () => {
@@ -945,10 +952,10 @@ export class SafariFixtureServer {
         let result;
         const fee = amount => "0x" + (BigInt(amount) * BigInt(this.feeMultiplier)).toString(16);
         switch (payload.method) {
-        case "eth_chainId": result = "0x" + BigInt(url.searchParams.get("chainId") || 1).toString(16); break;
+        case "eth_chainId": result = "0x" + BigInt(chainId).toString(16); break;
         case "eth_blockNumber": result = "0x100"; break;
         case "eth_getBalance": result = "0xde0b6b3a7640000"; break;
-        case "eth_getTransactionCount": result = "0x0"; break;
+        case "eth_getTransactionCount": result = await this.ethereumTransactionCount(chainId, ...payload.params); break;
         case "eth_gasPrice": result = fee(2_000_000_000); break;
         case "eth_maxPriorityFeePerGas": result = fee(1_000_000_000); break;
         case "eth_getBlockByNumber": result = {number: "0x100", baseFeePerGas: fee(1_000_000_000)}; break;
@@ -986,9 +993,16 @@ export class SafariFixtureServer {
             for (const field of ["from", "to", "value", "data", "chainId"]) {
                 if (String(approved[field]).toLowerCase() !== expected[field].toLowerCase()) { throw new Error(`Approval changed fixture ${field}`); }
             }
-            assertEthereumTransaction(bytes, {address: this.fixture.addresses.ethereum, chainId: expected.chainId, object: approved});
+            const endpointDigest = authorization.rpcEndpointDigest;
+            if (url.pathname !== "/rpc/ethereum" || BigInt(chainId) !== BigInt(approved.chainId) ||
+                typeof endpointDigest !== "string" || !/^[0-9a-f]{64}$/.test(endpointDigest) ||
+                request.headers["x-big-wallet-test-rpc-digest"] !== endpointDigest) {
+                throw new Error("Ethereum broadcast sent to the wrong RPC endpoint");
+            }
+            const transaction = assertEthereumTransaction(bytes, {address: this.fixture.addresses.ethereum, chainId: expected.chainId, object: approved});
             result = hex(keccak_256(bytes));
             this.recordBroadcast(chain, result, bytes, requested.requestId);
+            await this.acceptEthereumNonce(chainId, transaction);
             if (this.broadcastMode === "ambiguous") { request.socket.destroy(); return; }
             break;
         }
@@ -997,6 +1011,7 @@ export class SafariFixtureServer {
         case "getBalance": result = {context: {slot: 256}, value: 1000000000}; break;
         case "getSignatureStatuses": result = {context: {slot: 256}, value: payload.params[0].map(() => ({slot: 256, confirmations: 1, err: null, confirmationStatus: "confirmed"}))}; break;
         case "sendTransaction": {
+            if (chain !== "solana") { throw new Error("Solana broadcast sent to the wrong RPC endpoint"); }
             const bytes = payload.params[1]?.encoding === "base64" ? Buffer.from(payload.params[0], "base64") : Buffer.from(base58.decode(payload.params[0]));
             const messageHash = hex(keccak_256(Transaction.from(bytes).serializeMessage()));
             const entry = [...this.solanaRequests].find(([, value]) => value.messageHash === messageHash);
@@ -1011,6 +1026,37 @@ export class SafariFixtureServer {
         default: respond(response, 200, {jsonrpc: "2.0", id: payload.id, error: {code: -32601, message: "Fixture method not implemented"}}); return;
         }
         respond(response, 200, {jsonrpc: "2.0", id: payload.id, result});
+    }
+
+    async readNonceHistory() {
+        let file;
+        try { file = await open(this.nonceFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+        catch (error) { if (error.code === "ENOENT") { return []; } throw error; }
+        try {
+            const info = await file.stat();
+            if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid()) { throw new Error("Invalid fixture nonce file"); }
+            const history = JSON.parse(await file.readFile("utf8"));
+            if (!Array.isArray(history)) { throw new Error("Invalid fixture nonce history"); }
+            return history;
+        } finally { await file.close(); }
+    }
+
+    ethereumTransactionCount(chainId, address, block) {
+        return this.withOriginRegistry(async () => {
+            const nonces = new EthereumPendingNonces();
+            for (const [chain, sender, nonce] of await this.readNonceHistory()) {
+                nonces.accept(chain, {address: sender, nonce: BigInt(nonce)});
+            }
+            return nonces.transactionCount(chainId, address, block);
+        });
+    }
+
+    acceptEthereumNonce(chainId, transaction) {
+        return this.withOriginRegistry(async () => {
+            const history = await this.readNonceHistory();
+            history.push([BigInt(chainId).toString(), transaction.address, transaction.nonce.toString()]);
+            await atomicJSON(this.nonceFile, history);
+        });
     }
 
     recordBroadcast(chain, hash, bytes, requestId) {

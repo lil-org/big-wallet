@@ -1492,6 +1492,41 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     }
 
 
+    func testResponseRetryPreparesAgainAfterThePendingBindingChanges() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        var preparations = 0
+        let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+            now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
+            wait: { _ in XCTFail("A superseded response must yield to a fresh review") },
+            prepare: { _, _ in
+                preparations += 1
+                return .immediate(.failure(.userRejected))
+            }))
+        let newer = try approvalSnapshot(handle: fixture.key.handle, nonce: fixture.key.nativeDeliveryNonce,
+            deadline: clock.date.addingTimeInterval(299),
+            receipt: .init(nativeDeliveryNonce: fixture.key.nativeDeliveryNonce, owner: nativeOwner(runtime: fixture.runtime)))
+        XCTAssertNotEqual(newer.requestBinding, fixture.store.snapshot?.requestBinding)
+        var writes = 0
+        fixture.store.completeHandler = { _, _, _, _ in
+            writes += 1
+            if writes == 1 {
+                fixture.store.snapshot = newer
+                return .ownershipLost
+            }
+            return .persisted
+        }
+        start(fixture)
+        await waitForState(fixture.coordinator, .awaitingAuthentication)
+        fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        await waitForState(fixture.coordinator, .paused)
+        XCTAssertTrue(fixture.coordinator.requiresExplicitReviewRetry)
+        fixture.coordinator.retryRecovery()
+        await waitForState(fixture.coordinator, .finished)
+        XCTAssertEqual(preparations, 2)
+        XCTAssertEqual(writes, 2)
+    }
+
     func testResponseOwnershipLossRepeatedlyPausesWithoutRepreparing() async throws {
         let clock = TestClock(uptimeNanoseconds: 0)
         var preparations = 0
@@ -1888,6 +1923,18 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
 
     func testTemporaryResolutionFailureRequiresExplicitRetryAndNewConsent() async throws {
+        try await verifyExplicitReviewRetry(after: .reviewRequired, message: .somethingWentWrong)
+    }
+
+    func testNonceConflictExplainsTheRetryAndRequiresNewConsent() async throws {
+        try await verifyExplicitReviewRetry(after: .nonceConflict, message: .nonceConflict)
+    }
+
+    func testExpiredPreflightExplainsTheRetryAndRequiresNewConsent() async throws {
+        try await verifyExplicitReviewRetry(after: .preflightExpired, message: .preflightExpired)
+    }
+
+    private func verifyExplicitReviewRetry(after result: NativeApprovalOperation.Result, message: AuthorityMessages.Key) async throws {
         let clock = TestClock(uptimeNanoseconds: 0)
         let waits = ScheduledWaits()
         var preparations = 0
@@ -1902,7 +1949,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 consents.append(consent)
                 if consents.count == 1 {
                     consent.invalidateAuthorization()
-                    return .reviewRequired
+                    return result
                 }
                 return .responseReady
             }
@@ -1923,9 +1970,10 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertFalse(consents[0].authorizationIsAvailable)
         XCTAssertEqual(fixture.store.recordCount, 1)
         XCTAssertEqual(fixture.store.interruptionCount, 0)
-        guard case .retryRequired? = fixture.coordinator.currentPresentation?.presentation else {
+        guard case .retryRequired(let reason)? = fixture.coordinator.currentPresentation?.presentation else {
             return XCTFail("Temporary resolution failure must offer a fresh review")
         }
+        XCTAssertEqual(reason, message)
         fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: nativeReview)
         XCTAssertEqual(consents.count, 1)
         fixture.coordinator.retryRecovery()

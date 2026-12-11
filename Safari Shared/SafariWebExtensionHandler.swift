@@ -34,7 +34,10 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
                     intent: .maintenance(allowDelivery: maintenance == .interactive)
                 )
                 switch result {
-                case .pending, .opened: return .pending
+                case .pending:
+                    guard case .document = access else { return .pending }
+                    return await bridge.responseStatus(handle: handle, configurationKey: configurationKey, access: access)
+                case .opened: return .pending
                 case .responseReady: return .ready
                 case .missing: return .missing
                 case .unavailable: return .unavailable
@@ -47,7 +50,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             prepareDelivery: { handle, configurationKey, access in
                 await bridge.prepareResponseDelivery(id: handle.id, configurationKey: configurationKey,
                     requestToken: handle.requestToken, profileIdentifier: handle.profileIdentifier, access: access)
-            }
+            },
+            recoverMissing: { await bridge.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
         )
 #if os(macOS)
         let policy = NativeMessageDispatcher.ApprovalPolicy.native
@@ -112,7 +116,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         do {
             ingress = try Self.ingressGate.admit(message, profileIdentifier: item.userInfo?[SFExtensionProfileKey] as? UUID)
         } catch NativeIngressGate.Failure.rejected(let rejection) {
-            if let response = rejection.response { responder.complete(with: response) }
+            if let response = rejection.response { responder.complete(with: .init(response)) }
             else { responder.cancelRequest(withError: NativeMessageDispatcher.Error.invalidMessage) }
             return
         } catch {

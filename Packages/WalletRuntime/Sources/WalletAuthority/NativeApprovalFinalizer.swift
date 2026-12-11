@@ -67,6 +67,10 @@ final class NativeApprovalFinalizer {
         switch outcome {
         case .finished(.persisted):
             return .responseReady
+        case .finished(.nonceConflict):
+            return .nonceConflict
+        case .finished(.preflightExpired):
+            return .preflightExpired
         case .finished(.reviewRequired):
             return .reviewRequired
         case .finished(.ownershipLost), .finished(.retryablePersistenceFailure), .finished(.abandoned):

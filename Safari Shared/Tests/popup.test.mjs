@@ -2502,6 +2502,54 @@ test("unavailable approval storage retains the request instead of reconciling a 
     assert.equal(harness.get("button-approve").textContent, "Refresh");
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getApprovalState"]);
     assert.deepEqual(harness.workerMessages, []);
+    await harness.fire(harness.queue.refresh.timer);
+    assert.equal(harness.controller, controller);
+    assert.equal(harness.timers.size, 0);
+    assert.equal(harness.model.closed, 0);
+});
+
+test("an open popup advances past a deferred transaction and restores its applied edits", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const original = harness.controller.request;
+    const other = {...pendingRequest(original.id, 2), provider: "solana"};
+    const edited = transactionState(original, {manualNonce: "7", editor: {
+        usesEIP1559: false, nonce: "7", gasPriceGwei: "5", canResetNonce: true,
+    }});
+    harness.controller.openEditor();
+    harness.controller.editField("nonce", "7");
+    harness.controller.editField("gasPriceGwei", "5");
+    harness.setState(original, edited);
+    await harness.controller.applyEdits();
+    let deferredOnly = true;
+    harness.handlers.native = (message, fallback) => {
+        if (message.subject === "getApprovalState" && message.requestToken === original.requestToken) {
+            return commandReply(null, "unavailable");
+        }
+        if (deferredOnly && message.subject === "getPendingRequests") { return {status: "unavailable"}; }
+        return fallback(message);
+    };
+    await harness.controller.readState({refresh: true});
+    await harness.fire(harness.queue.refresh.timer);
+    assert.equal(harness.controller.request.requestToken, original.requestToken);
+    assert.equal(harness.model.closed, 0);
+
+    deferredOnly = false;
+    harness.model.requests = [other];
+    harness.setState(other, messageState(other));
+    harness.notify();
+    await harness.fire(harness.queue.refresh.timer);
+    assert.equal(harness.controller.request.requestToken, other.requestToken);
+    assert.equal(harness.get("request-title").textContent, "Sign message");
+    harness.model.requests = [original];
+    harness.handlers.native = (message, fallback) => message.subject === "rejectRequest" ?
+        commandReply({id: other.id, state: "missing", actions: []}) : fallback(message);
+    await harness.controller.reject();
+    await flushPopup();
+    assert.equal(harness.controller.request.requestToken, original.requestToken);
+    assert.equal(harness.get("tx-manual-nonce").textContent, "7");
+    assert.equal(harness.get("edit-gas-price").value, "5");
+    assert.equal(harness.nativeMessages.filter(message => message.subject === "applyTransactionEdits").length, 1);
+    assert.equal(harness.nativeMessages.some(message => message.subject === "retryApproval"), false);
 });
 
 test("rejectable errors submit tokenless Reject without a refresh", async () => {
@@ -3020,7 +3068,55 @@ test("transaction refresh leaves rendered fees and slider value alone during a t
     }
 });
 
-test("Apply and Reset clear drafts so subsequent native values populate every field", async () => {
+test("Reset nonce works without suggested fees and uses the current review token after a stale reply", async () => {
+    const editor = {usesEIP1559: false, nonce: "7", gasPriceGwei: "2", canResetNonce: true};
+    const harness = await reviewedPopup(request => transactionState(request, {manualNonce: "7", editor}));
+    const {controller} = harness;
+    const reset = harness.get("tx-reset-nonce");
+    const fee = harness.get("edit-gas-price");
+    assert.equal(reset.tagName, "BUTTON");
+    assert.equal(reset.dataset.string, "resetNonce");
+    assert.equal(reset.classList.contains("hidden"), false);
+    assert.equal(harness.get("editor-suggested").classList.contains("hidden"), true);
+    controller.openEditor();
+    fee.value = "4";
+    fee.emit("input");
+    assert.equal(reset.disabled, true);
+    await reset.click();
+    assert.equal(fee.value, "4");
+    assert.deepEqual(harness.nativeMessages, []);
+    await harness.get("tx-editor-summary").click();
+
+    const ignored = deferred();
+    harness.handlers.native = (message, fallback) => message.subject === "applyTransactionEdits" ? ignored.promise : fallback(message);
+    reset.focus();
+    const pending = reset.click();
+    assert.equal(reset.disabled, true);
+    assert.equal(harness.document.activeElement, harness.get("tx-destination"));
+    await reset.click();
+    ignored.resolve(commandReply(transactionState(controller.request, {manualNonce: "7", editor, reviewToken: requestToken(102)}), "ignored"));
+    await pending;
+    assert.equal(reset.disabled, false);
+    assert.equal(harness.nativeMessages.length, 1);
+    assert.equal(harness.nativeMessages[0].reviewToken, requestToken(101));
+
+    const automatic = transactionState(controller.request, {
+        editor: {usesEIP1559: false, nonce: "9", gasPriceGwei: "2"}, reviewToken: requestToken(103),
+    });
+    harness.handlers.native = (message, fallback) => message.subject === "applyTransactionEdits" ? commandReply(automatic) : fallback(message);
+    await reset.click();
+    assert.equal(harness.nativeMessages[1].reviewToken, requestToken(102));
+    for (const message of harness.nativeMessages) {
+        assert.equal(message.subject, "applyTransactionEdits");
+        assert.deepEqual(message.payload, {mode: "resetNonce"});
+    }
+    assert.equal(reset.classList.contains("hidden"), true);
+    assert.equal(reset.disabled, true);
+    assert.equal(fee.value, "2");
+    assert.equal(harness.get("edit-nonce").value, "9");
+});
+
+test("completed edits clear the draft so subsequent native values populate every field", async () => {
     for (const button of ["editor-apply", "editor-suggested"]) {
         const editor = {
             usesEIP1559: true, nonce: "1",
@@ -3031,8 +3127,10 @@ test("Apply and Reset clear drafts so subsequent native values populate every fi
         const controller = harness.controller;
         harness.get("tx-editor").open = true;
         harness.get("tx-editor").emit("toggle");
-        harness.get("edit-nonce").value = "9";
-        harness.get("edit-nonce").emit("input");
+        if (button === "editor-apply") {
+            harness.get("edit-nonce").value = "9";
+            harness.get("edit-nonce").emit("input");
+        }
         harness.get("edit-max-priority").value = "5";
         harness.get("edit-max-priority").emit("input");
         harness.handlers.native = (message, fallback) => message.subject === "applyTransactionEdits"
@@ -3057,6 +3155,53 @@ test("Apply and Reset clear drafts so subsequent native values populate every fi
         assert.equal(harness.get("edit-nonce").value, "2");
         assert.equal(harness.get("edit-max-priority").value, "4");
         assert.equal(harness.get("edit-max-fee").value, "24");
+    }
+});
+
+test("Reset fees keeps the reviewed manual nonce available for a separate reset", async () => {
+    const editor = {usesEIP1559: false, nonce: "7", gasPriceGwei: "2", suggestedGasPriceGwei: "3", canResetNonce: true};
+    const harness = await reviewedPopup(request => transactionState(request, {manualNonce: "7", editor}));
+    const {controller} = harness;
+    controller.openEditor();
+    const resetFees = harness.get("editor-suggested");
+    assert.equal(resetFees.dataset.string, "resetFees");
+    assert.equal(resetFees.classList.contains("hidden"), false);
+    harness.handlers.native = (message, fallback) => message.subject === "applyTransactionEdits" ? commandReply(
+        transactionState(controller.request, {manualNonce: "7", editor: {...editor, gasPriceGwei: "3"}})
+    ) : fallback(message);
+    await resetFees.click();
+    assert.deepEqual(harness.nativeMessages[0].payload, {mode: "suggested"});
+    assert.equal(harness.get("edit-gas-price").value, "3");
+    assert.equal(harness.get("tx-manual-nonce").textContent, "7");
+    assert.equal(harness.get("tx-reset-nonce").disabled, false);
+});
+
+test("Reset fees preserves the typed nonce until Apply, including while gas is being estimated", async () => {
+    for (const preparing of [false, true]) {
+        const harness = await reviewedPopup(transactionState);
+        const {controller} = harness;
+        const editor = {...controller.state.review.editor, gasPriceGwei: "3"};
+        const ready = transactionState(controller.request, {editor, reviewToken: requestToken(103)});
+        const afterReset = preparing
+            ? transactionState(controller.request, {editor, reviewToken: requestToken(102)}, {actions: ["reject"]})
+            : ready;
+        harness.handlers.native = (message, fallback) => message.payload?.mode === "suggested"
+            ? commandReply(afterReset) : fallback(message);
+        controller.openEditor();
+        harness.get("edit-nonce").value = "9";
+        harness.get("edit-nonce").emit("input");
+        await harness.get("editor-suggested").click();
+        assert.deepEqual(harness.nativeMessages[0].payload, {mode: "suggested"});
+        if (preparing) {
+            harness.setState(controller.request, ready);
+            await controller.readState({refresh: true});
+        }
+        assert.equal(harness.get("tx-editor").open, true);
+        assert.equal(harness.get("edit-gas-price").value, "3");
+        assert.equal(harness.get("edit-nonce").value, "9");
+        await harness.get("editor-apply").click();
+        assert.deepEqual(harness.nativeMessages.at(-1).payload, {mode: "custom", gasPriceGwei: "3", nonce: "9"});
+        assert.equal(harness.nativeMessages.at(-1).reviewToken, requestToken(103));
     }
 });
 
@@ -3198,6 +3343,23 @@ test("transaction review shows the full destination or contract creation before 
     }
 });
 
+test("the approval summary shows the full manual nonce until a nonce reset", async () => {
+    for (const manualNonce of ["0", ((1n << 64n) - 2n).toString()]) {
+        const harness = await reviewedPopup(request => transactionState(request, {manualNonce,
+            editor: {usesEIP1559: false, nonce: manualNonce, gasPriceGwei: "2", canResetNonce: true},
+        }));
+        assert.equal(harness.get("tx-editor").open, false);
+        assert.equal(harness.get("tx-manual-nonce-row").classList.contains("hidden"), false);
+        assert.equal(harness.get("tx-manual-nonce").textContent, manualNonce);
+        harness.handlers.native = (message, fallback) => message.subject === "applyTransactionEdits"
+            ? commandReply(transactionState(harness.controller.request)) : fallback(message);
+        await harness.get("tx-reset-nonce").click();
+        assert.deepEqual(harness.nativeMessages[0].payload, {mode: "resetNonce"});
+        assert.equal(harness.get("tx-editor").open, false);
+        assert.equal(harness.get("tx-manual-nonce-row").classList.contains("hidden"), true);
+    }
+});
+
 test("a fee refresh preserves the displayed destination and calldata text nodes", async t => {
     const dataInterpretation = "Transfer 3 tokens";
     const harness = await reviewedPopup(request => transactionState(request, {dataInterpretation}));
@@ -3264,6 +3426,70 @@ test("each fee correction is revealed before reapproval without scrolling routin
         }
         assert.equal(approvalMessages(harness).length, 2);
     }
+});
+
+test("preflight expiry feedback is announced once for each approval in the open popup", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const {request} = harness.controller;
+    const primary = harness.get("button-approve");
+    const visible = harness.get("request-error");
+    const announcement = harness.get("approval-announcement");
+    const error = "Transaction checks expired. Review and approve again.";
+    const announcements = () => harness.textWrites.filter(write => write.id === announcement.id && write.text);
+    const working = {id: request.id, state: "working", actions: []};
+    assert.match(markup, /id="approval-announcement"[^>]*role="status"[^>]*aria-live="polite"/);
+    primary.focus();
+    const focusCount = harness.focusCalls.length;
+
+    for (const [attempt, viaPolling] of [false, true].entries()) {
+        const expired = transactionState(request, {reviewToken: requestToken(102 + attempt)}, {error});
+        harness.setState(request, viaPolling ? working : expired);
+        harness.handlers.native = (message, fallback) => message.subject === "approveRequest"
+            ? commandReply(viaPolling ? working : expired) : fallback(message);
+        await primary.click();
+        if (viaPolling) {
+            await harness.fire(harness.followUpTimerId());
+            assert.equal(announcement.textContent, "");
+            harness.setState(request, expired);
+            await harness.fire(harness.followUpTimerId());
+        }
+        assert.equal(announcement.textContent, error);
+        assert.equal(visible.textContent, error);
+        assert.equal(visible.classList.contains("hidden"), false);
+        assert.equal(visible["aria-hidden"], "true");
+        harness.setState(request, {...expired, review: {...expired.review, balance: "2 ETH"}});
+        await harness.fire(harness.followUpTimerId());
+        await harness.fire(harness.followUpTimerId());
+        assert.equal(announcements().length, attempt + 1);
+        assert.equal(harness.document.activeElement, primary);
+        assert.equal(harness.focusCalls.length, focusCount);
+    }
+
+    const ignored = deferred();
+    harness.handlers.native = (message, fallback) => message.subject === "approveRequest"
+        ? ignored.promise : fallback(message);
+    const staleApproval = primary.click();
+    assert.equal(announcement.textContent, "");
+    const current = transactionState(request, {reviewToken: requestToken(104)}, {error});
+    harness.setState(request, current);
+    ignored.resolve(commandReply(current, "ignored"));
+    await staleApproval;
+    await harness.fire(harness.followUpTimerId());
+    assert.equal(announcement.textContent, "");
+    assert.equal(visible.textContent, error);
+    assert.equal(visible["aria-hidden"], "false");
+    assert.equal(announcements().length, 2);
+
+    await harness.show([request]);
+    assert.equal(announcement.textContent, "");
+    assert.equal(visible.textContent, error);
+    assert.equal(visible["aria-hidden"], "false");
+    const replacement = pendingRequest(request.id, 2);
+    harness.setState(replacement, transactionState(replacement));
+    await harness.show([replacement]);
+    assert.equal(announcement.textContent, "");
+    assert.equal(visible.classList.contains("hidden"), true);
+    assert.equal(announcements().length, 2);
 });
 
 test("transaction notices update without stealing focus or opening the editor", async () => {
@@ -4292,6 +4518,29 @@ test("advanced editing pauses refresh and exclusively owns a complete draft", as
     assert.notEqual(harness.followUpTimerId(), null);
 });
 
+test("fee-only edits follow the refreshed nonce while retyping it submits an explicit nonce", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const controller = harness.controller;
+    controller.openEditor();
+    harness.get("edit-gas-price").value = "3";
+    harness.get("edit-gas-price").emit("input");
+    const fresh = transactionState(controller.request, {
+        reviewToken: requestToken(102),
+        editor: {usesEIP1559: false, nonce: "2", gasPriceGwei: "4"},
+    });
+    harness.handlers.native = (message, fallback) => message.subject === "applyTransactionEdits"
+        ? commandReply(fresh, "ignored") : fallback(message);
+    await harness.get("editor-apply").click();
+    assert.deepEqual(harness.nativeMessages[0].payload, {mode: "custom", gasPriceGwei: "3"});
+    assert.equal(harness.get("edit-nonce").value, "2");
+    harness.get("edit-nonce").value = "";
+    harness.get("edit-nonce").emit("input");
+    harness.get("edit-nonce").value = "2";
+    harness.get("edit-nonce").emit("input");
+    await harness.get("editor-apply").click();
+    assert.deepEqual(harness.nativeMessages[1].payload, {mode: "custom", gasPriceGwei: "3", nonce: "2"});
+});
+
 test("Advanced activation fences a pending read before the delayed toggle event", async () => {
     const harness = await reviewedPopup(transactionState);
     const controller = harness.controller;
@@ -4610,6 +4859,32 @@ test("idle connection text uses only the canonical decoded provider snapshot", a
     await harness.boot();
     assert.equal(harness.get("idle-connection").textContent,
         "0x0000000000000000000000000000000000000001\n11111111111111111111111111111111");
+});
+
+test("idle configuration failures can be refreshed without switching accounts", async () => {
+    for (const failure of ["busy", "transport"]) {
+        let reads = 0;
+        const harness = popupHarness({worker: (message, fallback) => {
+            if (message.subject === "getLatestConfiguration" && ++reads === 1) {
+                if (failure === "transport") { throw new Error("Unavailable"); }
+                return {kind: "configurationError", error: {code: -32005, message: "Busy", data: {reason: "busy"}}};
+            }
+            return fallback(message);
+        }});
+        await harness.boot();
+        const refresh = harness.get("idle-check-status");
+        assert.equal(harness.queue.isEmpty, true);
+        assert.equal(harness.get("idle-connection").textContent, failure === "busy"
+            ? "Big Wallet is busy. Try again shortly." : "Failed to load");
+        assert.equal(refresh.classList.contains("hidden"), false);
+        assert.equal(refresh.disabled, false);
+        await refresh.click();
+        await flushPopup();
+        assert.equal(reads, 2);
+        assert.equal(harness.get("idle-connection").textContent, "Not connected");
+        assert.equal(refresh.classList.contains("hidden"), true);
+        assert.equal(harness.tabMessages.length, 0);
+    }
 });
 
 test("idle tab changes clear old addresses while configuration reads are pending", async () => {

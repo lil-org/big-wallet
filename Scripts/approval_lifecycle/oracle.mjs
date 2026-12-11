@@ -8,6 +8,18 @@ const require = createRequire(new URL("../../Safari Shared/Inpage Provider/packa
 const {keccak_256} = require("@noble/hashes/sha3");
 const bs58Module = require("bs58");
 const bs58 = bs58Module.default || bs58Module;
+const {requestTTLMilliseconds} = require("../Resources/protocol.generated.js").constants.WORKFLOW_POLICY;
+const admissionDeadlineFutureSkewMilliseconds = 60_000;
+const executionLifetimeMilliseconds = 150_000;
+const ethereumNonceHorizon = requestTTLMilliseconds + admissionDeadlineFutureSkewMilliseconds + executionLifetimeMilliseconds;
+
+function ethereumNonceSlot({chainId, address, nonce}) {
+    return `${BigInt(chainId)}|${canonicalAccount(address)}|${BigInt(nonce)}`;
+}
+
+function operationLockName(handle) {
+    return `${handle.profileIdentifier?.toLowerCase() ?? "default"}-${handle.token.toLowerCase()}.lock`;
+}
 
 export function handleKey(handle) {
     if (!handle || !Number.isSafeInteger(handle.id) || typeof handle.token !== "string") {
@@ -38,6 +50,10 @@ function validProcessIdentity(epoch, role) {
         !/[\u0000-\u001f\u007f]/.test(epoch) && ["bridge", "approval"].includes(role);
 }
 
+function isEthereumTransfer(request) {
+    return request?.provider === "ethereum" && request.name === "signTransaction";
+}
+
 export class EffectLedger {
     constructor(path) {
         this.path = path;
@@ -64,12 +80,15 @@ export class EffectLedger {
 }
 
 export class LifecycleOracle {
-    constructor() {
+    constructor(monotonicNow = () => 0) {
+        this.monotonicNow = monotonicNow;
         this.requests = new Map;
         this.admissions = new Map;
         this.approvals = new Map;
         this.authorizations = new Map;
         this.executions = new Map;
+        this.ethereumNonceCheckpoints = new Map;
+        this.preflightNonceClaims = new Map;
         this.settlements = new Map;
         this.authorities = new Map;
         this.permissions = new Map;
@@ -132,38 +151,73 @@ export class LifecycleOracle {
         for (const ticket of permission.tickets) { ticket.generation = permission.generation; }
         permission.lastObserved = {context, revision, address: null};
     }
-    register({handle, configurationKey, provider, name, payloadDigest, account, enqueueAttempt, authority}) {
+    observeAdmissionRollback({handle, configurationKey, enqueueAttempt, payloadDigest, admissionDeadline, claimID, phase, admissionAbsent, ownerHeld}) {
         const key = handleKey(handle);
+        const attempt = JSON.stringify([handle.profileIdentifier ?? null, configurationKey, enqueueAttempt]);
+        const admitted = this.admissions.get(attempt);
+        const request = this.requests.get(key);
+        if (admitted?.key !== key || request?.provider !== "ethereum" || request.name !== "signTransaction" ||
+            !payloadDigest || admitted.payloadDigest !== payloadDigest || !Number.isSafeInteger(admissionDeadline) ||
+            admitted.admissionDeadline !== admissionDeadline || admissionAbsent !== true || ownerHeld !== false ||
+            phase !== "reserved" || !claimID || admitted.checkpointOwner || request.profileBroadcastPrepared || request.broadcastCommitted || request.rejectedExecution ||
+            ![...this.authorizations.values()].some(binding => binding.key === key && binding.claimID === claimID)) {
+            this.fail("replay", "Admission rollback lacks a released pre-broadcast reservation for the lost request", {handle, enqueueAttempt, phase, ownerHeld});
+        }
+        admitted.rollbackObserved = true;
+    }
+    register({handle, configurationKey, provider, name, payloadDigest, account, enqueueAttempt, authority, admissionDeadline, now,
+        observing = false, terminalReplay = false}) {
+        const key = handleKey(handle);
+        const previous = this.requests.get(key);
+        let attempt;
         if (enqueueAttempt !== undefined) {
-            const attempt = JSON.stringify([handle.profileIdentifier ?? null, configurationKey, enqueueAttempt]);
+            attempt = JSON.stringify([handle.profileIdentifier ?? null, configurationKey, enqueueAttempt]);
             const admitted = this.admissions.get(attempt);
-            if (admitted && admitted.key !== key) {
-                this.fail("replay", "An admission retry created another stored request", {enqueueAttempt, configurationKey, admitted: admitted.key, actual: key});
+            const historical = previous?.superseded && previous.admissionAttempt === attempt && (observing || terminalReplay);
+            if (admitted && admitted.key !== key && !historical) {
+                const original = this.requests.get(admitted.key);
+                if (!admitted.rollbackObserved || !original || this.requests.has(key) || handle.id !== original.handle.id ||
+                    provider !== original.provider || name !== original.name || canonicalAccount(account) !== original.account ||
+                    !payloadDigest || payloadDigest !== admitted.payloadDigest || admissionDeadline !== admitted.admissionDeadline ||
+                    !Number.isSafeInteger(now) || admissionDeadline <= now || admissionDeadline - now > requestTTLMilliseconds + admissionDeadlineFutureSkewMilliseconds ||
+                    !authority || JSON.stringify(canonical(authority)) !== JSON.stringify(canonical(original.authority)) ||
+                    admitted.checkpointOwner || original.profileBroadcastPrepared || original.broadcastCommitted || original.rejectedExecution ||
+                    [...this.executions.values()].some(execution => execution.key === admitted.key && (execution.checkpoint || execution.ownerReleasedAt === null))) {
+                    this.fail("replay", "An admission retry created another stored request", {enqueueAttempt, configurationKey, admitted: admitted.key, actual: key});
+                }
+                original.superseded = true;
             }
             if (admitted?.payloadDigest !== undefined && payloadDigest !== undefined && admitted.payloadDigest !== payloadDigest) {
                 this.fail("isolation", "An admission retry changed its payload", {enqueueAttempt, configurationKey, key});
             }
-            this.admissions.set(attempt, {key, payloadDigest: admitted?.payloadDigest ?? payloadDigest});
+            if (!historical) {
+                this.admissions.set(attempt, {...admitted, key, rollbackObserved: false, payloadDigest: admitted?.payloadDigest ?? payloadDigest,
+                    admissionDeadline: admitted?.admissionDeadline ?? admissionDeadline});
+            }
         }
         const value = {handle: {...handle, profileIdentifier: handle.profileIdentifier ?? null}, configurationKey, provider, name, payloadDigest,
             account: canonicalAccount(account), authority: authority && structuredClone(authority), approvals: [], terminal: null, revoked: false};
-        const previous = this.requests.get(key);
+        if (provider === "ethereum" && name === "signTransaction") { value.admissionAttempt = attempt; }
         if (previous) {
+            if (value.admissionAttempt && previous.admissionAttempt && previous.admissionAttempt !== value.admissionAttempt) {
+                this.fail("isolation", "An Ethereum transfer handle changed admission attempts", {key});
+            }
             const coalesced = enqueueAttempt !== undefined && previous.provider === "unknown" && previous.name === "switchAccount" &&
                 provider === "unknown" && name === "switchAccount";
             for (const field of ["configurationKey", "provider", "name", ...(coalesced ? [] : ["payloadDigest"])]) {
                 if (previous[field] !== undefined && value[field] !== undefined && previous[field] !== value[field]) { this.fail("isolation", "A request handle was rebound", {key, field}); }
             }
+            previous.admissionAttempt ??= value.admissionAttempt;
         } else { this.requests.set(key, value); }
         this.coverage.add(`request:${provider}`);
         return key;
     }
-    approvalIntent({handle, label, revision, account, payloadDigest, selectedAccounts}) {
+    approvalIntent({handle, label, revision, account, payloadDigest, selectedAccounts, manualNonce, popupReviewToken}) {
         const key = handleKey(handle);
         const request = this.requests.get(key);
         if (!request) { this.fail("consent", "Approval targets an unobserved request", {handle}); }
         if (this.approvals.has(label)) { this.fail("oracle-input", "Approval intent labels must be unique", {label}); }
-        const approval = {key, label, revision, account: canonicalAccount(account ?? request.account),
+        const approval = {key, label, revision, manualNonce, popupReviewToken, account: canonicalAccount(account ?? request.account),
             payloadDigest: payloadDigest ?? request.payloadDigest, accepted: false, consumed: false, revoked: request.revoked};
         approval.grantAccounts = {};
         if (["requestAccounts", "connect", "switchAccount"].includes(request.name)) {
@@ -185,15 +239,35 @@ export class LifecycleOracle {
         this.approvals.set(label, approval);
         request.approvals.push(label);
     }
-    acceptConsent({handle, label, revision, epoch, role}) {
+    recordPopupNonceClaim({handle, approvalLabel, claimID, epoch, role, manualNonce}) {
+        const key = handleKey(handle);
+        const request = this.requests.get(key);
+        const approval = this.approvals.get(approvalLabel);
+        if (!isEthereumTransfer(request) || role !== "bridge" || !validProcessIdentity(epoch, role) ||
+            typeof claimID !== "string" || !claimID || !approval || approval.label !== approvalLabel ||
+            approval.key !== key || approval.popupClaim || approval.accepted ||
+            approval.manualNonce !== (manualNonce == null ? undefined : BigInt(manualNonce).toString()) ||
+            request.approvals.some(label => this.approvals.get(label).popupClaim?.id === claimID)) {
+            this.fail("consent", "Popup nonce claim differs from its explicit approval", {handle, approvalLabel, claimID, epoch, role});
+        }
+        approval.popupClaim = {id: claimID, epoch};
+    }
+    acceptConsent({handle, label, revision, epoch, role, claimID, executionID}) {
         if (!validProcessIdentity(epoch, role)) {
             this.fail("oracle-input", "Consent omitted a valid process identity", {epoch, role});
         }
         const key = handleKey(handle);
         const request = this.requests.get(key);
-        const approval = (label ? this.approvals.get(label) : null) ||
-            request?.approvals.map(value => this.approvals.get(value)).findLast(value => !value.accepted);
+        const popupTransfer = isEthereumTransfer(request) && role === "bridge";
+        const approval = this.approvals.get(label) ?? (popupTransfer ? undefined :
+            request?.approvals.map(value => this.approvals.get(value)).findLast(value => !value.accepted));
         if (!approval || approval.key !== key) { this.fail("consent", "Native consent has no matching explicit user approval", {handle, label}); }
+        const claim = approval.popupClaim;
+        const requiresClaim = isEthereumTransfer(request) && (role === "bridge" || approval.popupReviewToken || claim);
+        if (requiresClaim && (role !== "bridge" || approval.label !== label || !claim || claim.released || claim.id !== claimID ||
+            claim.epoch !== epoch || typeof executionID !== "string" || !executionID)) {
+            this.fail("consent", "Popup consent has no matching published nonce claim", {handle, label, claimID, executionID, epoch, role});
+        }
         if (approval.accepted || approval.consumed) { this.fail("consent", "A consumed approval was accepted again", {label: approval.label}); }
         if (approval.revision !== undefined && revision !== undefined && approval.revision !== revision) {
             this.fail("consent", "Native consent changed the reviewed revision", {approval, revision});
@@ -201,6 +275,7 @@ export class LifecycleOracle {
         approval.accepted = true;
         approval.acceptedEpoch = epoch;
         approval.acceptedRole = role;
+        if (popupTransfer) { approval.popupExecutionID = executionID; }
         if (label && label !== approval.label) { this.approvals.set(label, approval); }
         if (!approval.revoked && ["requestAccounts", "connect", "switchAccount"].includes(request.name)) {
             for (const [provider, address] of Object.entries(approval.grantAccounts)) {
@@ -216,21 +291,24 @@ export class LifecycleOracle {
         this.coverage.add("consent");
         return approval;
     }
-    authorized({handle, executionID, epoch, role}) {
+    authorized({handle, executionID, claimID, epoch, role}) {
         if (!validProcessIdentity(epoch, role) || typeof executionID !== "string" || !executionID) {
             this.fail("oracle-input", "Authorization omitted its permit or process identity", {handle, executionID, epoch, role});
         }
         const key = handleKey(handle);
         const request = this.requests.get(key);
+        const popupTransfer = isEthereumTransfer(request) && role === "bridge";
         const approval = request?.approvals.map(label => this.approvals.get(label)).findLast(value =>
-            value.accepted && value.acceptedEpoch === epoch && value.acceptedRole === role);
+            value.accepted && !value.popupClaim?.released && value.acceptedEpoch === epoch && value.acceptedRole === role &&
+            (!popupTransfer || value.popupClaim?.id === claimID && value.popupExecutionID === executionID));
         if (!approval) { this.fail("consent", "Authorization has no matching accepted consent", {handle, executionID, epoch, role}); }
-        const binding = {key, label: approval.label, epoch, role};
+        const binding = {key, label: approval.label, epoch, role, claimID};
         const previous = this.authorizations.get(executionID);
         if (previous && JSON.stringify(previous) !== JSON.stringify(binding)) {
             this.fail("consent", "An execution permit was rebound to another approval", {executionID, previous, binding});
         }
         this.authorizations.set(executionID, binding);
+        if (request.provider === "ethereum" && request.name === "signTransaction") { this.observeReleasedNonceOwners(); }
     }
     recordGrantProof({handle, configurationKey, state, response, executionID, creatorEpoch, creatorRole, profileSHA256}) {
         const key = handleKey(handle);
@@ -314,16 +392,21 @@ export class LifecycleOracle {
         request.completedBeforeRevocation = true;
         return true;
     }
-    execution({handle, executionID, epoch, role, consentLabel, account, payloadDigest}) {
+    execution(details, ethereumTransaction) {
+        const {handle, executionID, epoch, role, consentLabel, account, payloadDigest} = details;
         if (!validProcessIdentity(epoch, role)) {
             this.fail("oracle-input", "Signing omitted a valid process identity", {epoch, role});
         }
         const key = handleKey(handle);
         const request = this.requests.get(key);
-        if (request?.broadcastCommitted) { this.fail("broadcast", "A committed request entered signing again", {handle, executionID}); }
-        const approval = consentLabel ? this.approvals.get(consentLabel) :
+        if (request?.superseded || this.admissions.get(request?.admissionAttempt)?.checkpointOwner ||
+            request?.profileBroadcastPrepared || request?.broadcastCommitted || request?.rejectedExecution) {
+            this.fail("broadcast", "A prepared or finalized request entered signing again", {handle, executionID});
+        }
+        const approvedLabel = consentLabel ?? (isEthereumTransfer(request) && role === "bridge" ? this.authorizations.get(executionID)?.label : undefined);
+        const approval = approvedLabel ? this.approvals.get(approvedLabel) :
             request?.approvals.map(value => this.approvals.get(value)).findLast(value => value.accepted);
-        if (!approval || approval.key !== key || !approval.accepted) {
+        if (!approval || approval.key !== key || !approval.accepted || approval.popupClaim?.released) {
             this.fail("consent", "Signing entered without fresh matching consent", {handle, consentLabel});
         }
         if (approval.acceptedEpoch !== epoch || approval.acceptedRole !== role) {
@@ -338,12 +421,13 @@ export class LifecycleOracle {
             this.fail("consent", "Signing payload differs from reviewed payload", {payloadDigest, expected: approval.payloadDigest});
         }
         const identity = executionID || `${epoch}|${key}|${approval.label}`;
+        const reservedSlot = isEthereumTransfer(request) ? this.verifySigningReservation(details, ethereumTransaction, approval) : undefined;
         let execution = this.executions.get(identity);
         if (!execution) {
             if (approval.consumed) { this.fail("consent", "Consumed consent started another execution", {label: approval.label}); }
             approval.consumed = true;
-            execution = {identity, key, approval: approval.label, epoch, entered: 0, returned: 0, checkpoint: false, dispatches: 0,
-                accepted: false, revokedBeforeSigning: approval.revoked === true || request.revoked === true};
+            execution = {identity, key, approval: approval.label, epoch, reservedSlot, entered: 0, returned: 0, checkpoint: false, dispatches: 0,
+                acceptedTransactionID: null, ownerReleasedAt: null, revokedBeforeSigning: approval.revoked === true || request.revoked === true};
             this.executions.set(identity, execution);
         }
         if (execution.epoch !== epoch || execution.key !== key) {
@@ -353,6 +437,95 @@ export class LifecycleOracle {
         if (execution.entered > 1) { this.fail("consent", "An approved single-signature execution signed twice", {identity}); }
         this.coverage.add("signer.before");
         return execution;
+    }
+    observePreflightNonce({handle, nonceApproval, nonceClaim, epoch, role}, transaction) {
+        const observation = {slot: ethereumNonceSlot(transaction), key: handleKey(handle), epoch, role};
+        if (!validProcessIdentity(epoch, role)) { this.fail("oracle-input", "Preflight omitted its process identity", {epoch, role}); }
+        if (role === "bridge") {
+            if (typeof nonceClaim !== "string" || !nonceClaim) { this.fail("consent", "Popup preflight omitted its claim", {handle}); }
+            this.preflightNonceClaims.set(nonceClaim, observation);
+            return;
+        }
+        const approval = this.approvals.get(nonceApproval);
+        if (!approval || approval.label !== nonceApproval || approval.key !== observation.key) {
+            this.fail("consent", "Pending nonce read has no matching approval action", {handle, nonceApproval, epoch, role});
+        }
+        approval.preflightNonce = observation;
+    }
+    verifySigningReservation(details, transaction, approval) {
+        const binding = this.authorizations.get(details.executionID);
+        const key = handleKey(details.handle);
+        if (!binding?.claimID || binding.key !== key || binding.epoch !== details.epoch || binding.role !== details.role ||
+            binding.label !== approval.label || !Array.isArray(details.nonceReservations) ||
+            !Array.isArray(details.heldOperationLocks) || !transaction) {
+            this.fail("broadcast", "Ethereum signing has no verified reservation for its authorized claim", details);
+        }
+        const heldLocks = new Set(details.heldOperationLocks);
+        let slot, nonce;
+        try {
+            slot = ethereumNonceSlot(transaction);
+            nonce = BigInt(transaction.nonce).toString();
+        } catch {
+            this.fail("oracle-input", "Ethereum signer entry omitted a valid chain or nonce", details);
+        }
+        if (approval.account != null && canonicalAccount(transaction.address) !== approval.account) {
+            this.fail("broadcast", "Ethereum signing reservation differs from the approved sender", {slot, key});
+        }
+        const manual = approval.manualNonce === nonce;
+        if (approval.manualNonce != null && !manual) {
+            this.fail("broadcast", "Ethereum signing reservation differs from the approved manual nonce", {slot, key});
+        }
+        const preflight = details.role === "bridge" ? this.preflightNonceClaims.get(binding.claimID) : approval.preflightNonce;
+        if (!manual && (preflight?.slot !== slot || preflight.key !== key || preflight.epoch !== details.epoch || preflight.role !== details.role)) {
+            this.fail("broadcast", "Automatic Ethereum signing nonce differs from its approval's pending RPC observation", {slot, key});
+        }
+        let ownsReservation = false;
+        for (const row of details.nonceReservations) {
+            if (!/^[1-9][0-9]*$/.test(row.chainId) || !/^0x[0-9a-f]{40}$/.test(row.address) || !/^0x[0-9a-f]{64}$/.test(row.nonce) ||
+                typeof row.ownerHeld !== "boolean" || typeof row.claimID !== "string" || !row.claimID ||
+                !["reserved", "broadcasting", "retained", "accepted", "rejected"].includes(row.phase)) {
+                this.fail("oracle-input", "Invalid Ethereum signing reservation snapshot", {row});
+            }
+            if (ethereumNonceSlot(row) !== slot) { this.fail("broadcast", "Ethereum signing reservation has a different slot", {slot, row}); }
+            if (row.ownerHeld !== heldLocks.has(operationLockName(row.handle))) {
+                this.fail("broadcast", "Ethereum reservation disagrees with its operation lock", {slot, row});
+            }
+            if (row.claimID === binding.claimID) {
+                if (ownsReservation || handleKey(row.handle) !== key || row.phase !== "reserved" || !row.ownerHeld) {
+                    this.fail("broadcast", "Ethereum signer does not hold a unique pre-broadcast reservation", {slot, row});
+                }
+                ownsReservation = true;
+            } else if (row.phase !== "rejected") {
+                const settled = row.phase === "retained" || row.phase === "accepted";
+                if (settled && (!Number.isFinite(row.protectedAtMilliseconds) || row.protectedAtMilliseconds < 0)) {
+                    this.fail("oracle-input", "Ethereum nonce hold has no protection time", {row});
+                }
+                if (row.ownerHeld || !manual && (row.phase === "broadcasting" ||
+                    settled && this.monotonicNow() < row.protectedAtMilliseconds + ethereumNonceHorizon)) {
+                    this.fail("broadcast", "Ethereum signer entered while another claim held the nonce", {slot, row, key});
+                }
+            }
+        }
+        if (!ownsReservation) { this.fail("broadcast", "Ethereum signer entered without its own verified nonce reservation", {slot, key}); }
+        for (const owner of this.executions.values()) {
+            if (owner.identity === details.executionID || owner.reservedSlot !== slot || owner.journalPhase === "rejected") { continue; }
+            if (owner.key === key && this.authorizations.get(owner.identity)?.claimID === binding.claimID) {
+                this.fail("broadcast", "Two Ethereum signing permits used the same nonce reservation", {slot, key, claimID: binding.claimID});
+            }
+            if (owner.ownerReleasedAt === null) {
+                const previousHandle = this.requests.get(owner.key).handle;
+                if (owner.key !== key && heldLocks.has(operationLockName(previousHandle))) {
+                    this.fail("broadcast", "Ethereum signer entered before the prior signer released the nonce", {slot, previousRequest: owner.key, key});
+                }
+                owner.ownerReleasedAt = this.monotonicNow();
+            }
+        }
+        this.observeReleasedNonceOwners();
+        if (!manual && this.ethereumNonceCheckpoints.get(slot)?.some(owner =>
+            owner.journalPhase !== "rejected" && this.monotonicNow() < owner.nonceProtectedUntil)) {
+            this.fail("broadcast", "Ethereum signer entered during a prior nonce hold", {slot, key});
+        }
+        return slot;
     }
     findExecution(details) {
         const key = handleKey(details.handle);
@@ -364,33 +537,124 @@ export class LifecycleOracle {
         }
         return execution;
     }
-    signed(details) {
+    signed(details, ethereumTransaction) {
         const execution = this.findExecution(details);
         if (details.succeeded === false) { execution.failed = true; return; }
         if (execution.revokedBeforeSigning) { this.fail("revocation", "A request revoked before signing produced a signature", details); }
+        if (execution.reservedSlot !== undefined && (!ethereumTransaction || ethereumNonceSlot(ethereumTransaction) !== execution.reservedSlot)) {
+            this.fail("broadcast", "Ethereum signed bytes differ from the nonce reservation at signer entry", details);
+        }
         if (++execution.returned !== 1) { this.fail("consent", "Signing returned repeatedly", details); }
+        if (ethereumTransaction) {
+            execution.nonceSlot = ethereumNonceSlot(ethereumTransaction);
+            execution.signedNonce = ethereumTransaction.nonce.toString();
+            execution.signedTransactionID = details.transactionID;
+        }
         this.coverage.add("signer.after");
     }
     checkpoint(details) {
-        const execution = this.findExecution(details);
+        this.recordCheckpoint(this.findExecution(details), details);
+        this.coverage.add("broadcast.prepared");
+    }
+    recordCheckpoint(execution, details) {
         if (execution.returned !== 1) { this.fail("broadcast", "Broadcast checkpoint precedes successful signing", details); }
         const approval = this.approvals.get(execution.approval);
         if (approval.revoked) { this.fail("revocation", "Revoked approval acquired a broadcast checkpoint", details); }
+        if (execution.checkpoint) { return; }
         const request = this.requests.get(execution.key);
+        if (request.superseded) { this.fail("broadcast", "A superseded Ethereum admission acquired a checkpoint", details); }
+        if (request.rejectedExecution) { this.fail("broadcast", "A rejected request acquired a broadcast checkpoint", details); }
         if (request.broadcastExecution && request.broadcastExecution !== execution.identity) {
             this.fail("broadcast", "Another execution already committed this request", details);
+        }
+        if (request.provider === "ethereum" && request.name === "signTransaction") {
+            if (!execution.nonceSlot) { this.fail("broadcast", "Ethereum checkpoint lacks verified signing fields", details); }
+            this.observeReleasedNonceOwners();
+            const checkpoints = this.ethereumNonceCheckpoints.get(execution.nonceSlot) ?? [];
+            const replacement = approval.manualNonce === execution.signedNonce;
+            const previous = checkpoints.find(owner => owner.journalPhase !== "rejected" && (owner.ownerReleasedAt === null ||
+                !replacement && this.monotonicNow() < owner.nonceProtectedUntil));
+            if (previous) {
+                this.fail("broadcast", "Ethereum checkpoint conflicts with a prior request for the same nonce", {
+                    slot: execution.nonceSlot, previousRequest: previous.key, request: execution.key, replacement,
+                });
+            }
+            this.noteAdmissionCheckpoint(request);
+            checkpoints.push(execution);
+            this.ethereumNonceCheckpoints.set(execution.nonceSlot, checkpoints);
         }
         execution.checkpoint = true;
         request.broadcastCommitted = true;
         request.broadcastExecution = execution.identity;
-        this.coverage.add("broadcast.prepared");
     }
-    dispatch(details) {
+    observeNonceCheckpoint(details) {
+        const {handle, claimID, transactionID, chainId, address, nonce, phase, protectedAtMilliseconds, maintenanceUptimeMilliseconds} = details;
+        const key = handleKey(handle);
+        const protectedAt = Math.round(protectedAtMilliseconds * 1_000_000) / 1_000_000;
+        if (typeof claimID !== "string" || !claimID || !/^0x[0-9a-f]{64}$/.test(transactionID) ||
+            !/^[1-9][0-9]*$/.test(chainId) || !/^0x[0-9a-f]{40}$/.test(address) || !/^0x[0-9a-f]{64}$/.test(nonce) ||
+            !["broadcasting", "retained", "accepted", "rejected"].includes(phase) || !Number.isFinite(protectedAtMilliseconds) ||
+            protectedAtMilliseconds < 0 || protectedAt > Math.ceil(this.monotonicNow())) {
+            this.fail("oracle-input", "Invalid durable Ethereum nonce checkpoint", details);
+        }
+        if (maintenanceUptimeMilliseconds !== undefined) {
+            const sampledAt = Math.round(maintenanceUptimeMilliseconds * 1_000_000) / 1_000_000;
+            if (!["retained", "accepted"].includes(phase) || !Number.isFinite(maintenanceUptimeMilliseconds) ||
+                maintenanceUptimeMilliseconds < 0 || sampledAt > Math.ceil(this.monotonicNow())) {
+                this.fail("oracle-input", "Invalid live nonce maintenance sample", details);
+            }
+            if (protectedAt < sampledAt) {
+                this.fail("broadcast", "Ethereum nonce hold predates the maintenance that established it", details);
+            }
+        }
+        const execution = [...this.executions.values()].find(value => value.key === key && this.authorizations.get(value.identity)?.claimID === claimID);
+        const slot = ethereumNonceSlot({chainId, address, nonce: BigInt(nonce)});
+        if (!execution || execution.signedTransactionID !== transactionID || execution.nonceSlot !== slot) {
+            this.fail("broadcast", "Nonce journal entry does not match the independently verified signing execution", details);
+        }
+        if (phase === "accepted" && execution.acceptedTransactionID !== transactionID) {
+            this.fail("broadcast", "Nonce journal acceptance has no matching RPC acceptance", details);
+        }
+        if (phase === "rejected" && execution.acceptedTransactionID !== null) {
+            this.fail("broadcast", "Nonce journal rejected an RPC-accepted transfer", details);
+        }
+        if (execution.journalPhase && phase === "broadcasting") { return; }
+        if (["accepted", "rejected"].includes(execution.journalPhase)) {
+            if (phase === "retained") { return; }
+            if (phase !== execution.journalPhase) { this.fail("broadcast", "Nonce journal changed a definitive Ethereum outcome", details); }
+        }
+        if (phase === "rejected") {
+            const request = this.requests.get(key);
+            if (request.terminal === "result") { this.fail("broadcast", "Nonce journal rejected a successful transfer", details); }
+            const finalized = request.broadcastExecution ?? request.rejectedExecution;
+            if (finalized && finalized !== execution.identity) {
+                this.fail("broadcast", "Nonce journal rejected a request finalized by another execution", details);
+            }
+            request.rejectedExecution = execution.identity;
+            execution.journalPhase = phase;
+            return;
+        }
+        this.recordCheckpoint(execution, details);
+        const until = phase === "broadcasting" ? Infinity : protectedAt + ethereumNonceHorizon;
+        execution.nonceProtectedUntil = execution.journalPhase && execution.journalPhase !== "broadcasting"
+            ? Math.max(execution.nonceProtectedUntil, until) : until;
+        execution.journalPhase = phase;
+    }
+    dispatch(details, ethereumTransaction) {
         const execution = this.findExecution(details);
-        if (!execution.checkpoint) { this.fail("broadcast", "RPC submission preceded the durable broadcast checkpoint", details); }
         const request = this.requests.get(execution.key);
+        if (request.superseded || request.admissionAttempt && this.admissions.get(request.admissionAttempt)?.checkpointOwner !== execution.key) {
+            this.fail("broadcast", "Ethereum submission does not own its admission checkpoint", details);
+        }
+        if (!execution.checkpoint) { this.fail("broadcast", "RPC submission preceded the durable broadcast checkpoint", details); }
         if (request.broadcastExecution !== execution.identity || request.broadcastDispatched) {
             this.fail("broadcast", "Committed request submitted through another or repeated dispatch", details);
+        }
+        const ethereumDispatch = execution.nonceSlot || ethereumTransaction || details.request?.method === "eth_sendRawTransaction";
+        if (ethereumDispatch && (execution.journalPhase !== "broadcasting" ||
+            execution.signedTransactionID !== details.transactionID || !ethereumTransaction || ethereumNonceSlot(ethereumTransaction) !== execution.nonceSlot ||
+            this.ethereumNonceCheckpoints.get(execution.nonceSlot)?.at(-1) !== execution)) {
+            this.fail("broadcast", "Ethereum dispatch lacks a matching verified broadcasting journal entry", details);
         }
         if (++execution.dispatches !== 1) { this.fail("broadcast", "Committed execution submitted more than once", details); }
         request.broadcastDispatched = true;
@@ -399,9 +663,31 @@ export class LifecycleOracle {
     accepted(details) {
         const execution = this.findExecution(details);
         if (execution.dispatches !== 1) { this.fail("broadcast", "Remote acceptance has no submission", details); }
-        execution.accepted = true;
-        execution.transactionID = details.transactionID;
+        if (execution.journalPhase === "rejected") { this.fail("broadcast", "RPC acceptance contradicts a definitive Ethereum rejection", details); }
+        if (execution.signedTransactionID !== undefined && execution.signedTransactionID !== details.transactionID) {
+            this.fail("broadcast", "RPC accepted a different transaction from the signed execution", details);
+        }
+        execution.acceptedTransactionID = details.transactionID;
         this.coverage.add("broadcast.accepted");
+    }
+    releaseExecution(details) {
+        if (!this.executions.has(details.executionID)) { return; }
+        const execution = this.findExecution(details);
+        execution.ownerReleasedAt ??= this.monotonicNow();
+        execution.nonceProtectedUntil ??= this.monotonicNow() + ethereumNonceHorizon;
+    }
+    processExited(epoch) {
+        for (const execution of this.executions.values()) {
+            if (execution.epoch === epoch) { execution.ownerReleasedAt ??= this.monotonicNow(); }
+        }
+    }
+    observeReleasedNonceOwners(observedAt = this.monotonicNow()) {
+        for (const execution of this.executions.values()) {
+            if (execution.nonceSlot && execution.checkpoint && !execution.journalPhase &&
+                execution.ownerReleasedAt !== null && execution.ownerReleasedAt <= observedAt) {
+                execution.nonceProtectedUntil = Math.min(execution.nonceProtectedUntil ?? Infinity, observedAt + ethereumNonceHorizon);
+            }
+        }
     }
     revoke({profileIdentifier, configurationKey, provider, account, attempt, definite = true, beforeSigning = false, definiteHandles, beforeSigningHandles}) {
         const removedAccount = canonicalAccount(account);
@@ -508,6 +794,7 @@ export class LifecycleOracle {
         if (!error && request?.definitelyRevoked && !request.completedBeforeRevocation && !request.broadcastCommitted) {
             this.fail("revocation", "Revoked uncommitted request published success", {operation, handle});
         }
+        if (request && !error) { this.observeSuccessfulResult(request, {operation, handle}); }
         this.settlements.set(operation, {result, error});
         this.coverage.add(error ? "browser.rejected" : "browser.fulfilled");
     }
@@ -515,12 +802,32 @@ export class LifecycleOracle {
         const request = this.requests.get(handleKey(handle));
         if (request && !request.revoked) { request.completedBeforeRevocation = true; }
     }
+    observeSuccessfulResult(request, details) {
+        if (request.rejectedExecution) { this.fail("broadcast", "A rejected transfer published a successful result", details); }
+        request.terminal = "result";
+    }
+    noteAdmissionCheckpoint(request) {
+        const admission = this.admissions.get(request.admissionAttempt);
+        if (!admission) { return; }
+        const key = handleKey(request.handle);
+        if (admission.checkpointOwner && admission.checkpointOwner !== key) {
+            this.fail("broadcast", "Two handles checkpointed the same Ethereum admission", {handle: request.handle, previous: admission.checkpointOwner});
+        }
+        admission.checkpointOwner = key;
+    }
     observeDurable({handle, broadcastCheckpointed, terminal, terminalResponse, recoveryResponse}) {
         const request = this.requests.get(handleKey(handle));
         if (!request) { return; }
-        if (broadcastCheckpointed === true) {
-            request.broadcastCommitted = true;
+        const execution = this.executions.get(request.broadcastExecution);
+        if (terminal === true && request.provider === "ethereum" && execution?.ownerReleasedAt != null && execution.nonceProtectedUntil === undefined) {
+            this.observeReleasedNonceOwners();
         }
+        if (broadcastCheckpointed === true) {
+            this.noteAdmissionCheckpoint(request);
+            if (request.provider === "ethereum" && request.name === "signTransaction") { request.profileBroadcastPrepared = true; }
+            else { request.broadcastCommitted = true; }
+        }
+        if (terminal && terminalResponse?.kind === "result") { this.observeSuccessfulResult(request, {handle, terminalResponse}); }
         if (terminal === true && !request.definitelyRevoked && (terminalResponse ?? recoveryResponse)?.approvalCommitted === true) {
             request.completedBeforeRevocation = true;
         }
@@ -532,6 +839,26 @@ export class LifecycleOracle {
     }
 }
 
+export class EthereumPendingNonces {
+    accounts = new Map();
+
+    account(chainId, address) {
+        const key = `${BigInt(chainId)}|${canonicalAccount(address)}`;
+        if (!this.accounts.has(key)) { this.accounts.set(key, {pending: 0n, queued: new Set()}); }
+        return this.accounts.get(key);
+    }
+
+    transactionCount(chainId, address, block) {
+        return block === "pending" ? "0x" + this.account(chainId, address).pending.toString(16) : "0x0";
+    }
+
+    accept(chainId, {address, nonce}) {
+        const account = this.account(chainId, address);
+        if (nonce >= account.pending) { account.queued.add(nonce); }
+        while (account.queued.delete(account.pending)) { account.pending += 1n; }
+    }
+}
+
 export class FakeRPC {
     constructor({ledger, oracle, requestBody = () => null, onReceipt = async () => {}, onAccepted = async () => {}}) {
         this.ledger = ledger;
@@ -539,6 +866,7 @@ export class FakeRPC {
         this.onReceipt = onReceipt;
         this.onAccepted = onAccepted;
         this.requestBody = requestBody;
+        this.nonces = new EthereumPendingNonces();
     }
     async respond(details) {
         const request = details.request;
@@ -555,7 +883,17 @@ export class FakeRPC {
         switch (request.method) {
         case "eth_chainId": return reply(network.chainId);
         case "eth_getBalance": return reply("0x56bc75e2d63100000");
-        case "eth_getTransactionCount": return reply("0x0");
+        case "eth_getTransactionCount": {
+            const [address, block] = request.params;
+            const nonce = this.nonces.transactionCount(network.chainId, address, block);
+            if (details.nonceApproval || details.nonceClaim) {
+                if (block !== "pending" || request.params.length !== 2 || typeof address !== "string" || !/^0x[0-9a-f]{40}$/i.test(address)) {
+                    throw new LifecycleFailure("rpc", "Preflight must read the sender's pending nonce", details);
+                }
+                this.oracle.observePreflightNonce(details, {chainId: network.chainId, address, nonce});
+            }
+            return reply(nonce);
+        }
         case "eth_estimateGas": return reply("0x5208");
         case "eth_gasPrice": return reply("0x77359400");
         case "eth_maxPriorityFeePerGas": return reply("0x3b9aca00");
@@ -587,9 +925,10 @@ export class FakeRPC {
             }
             const effect = {...details, bytes: bytes.toString("base64"), bytesDigest: digest(bytes.toString("base64")), transactionID};
             const body = this.requestBody(details);
+            let ethereumTransaction;
             if (body) {
                 if (request.method === "eth_sendRawTransaction") {
-                    assertEthereumTransaction(bytes, body);
+                    ethereumTransaction = assertEthereumTransaction(bytes, body);
                     if (BigInt(body.object?.chainId ?? body.chainId) !== BigInt(network.chainId)) {
                         throw new LifecycleFailure("broadcast", "Ethereum broadcast endpoint differs from the reviewed chain", {endpoint: details.endpoint, chainId: network.chainId});
                     }
@@ -602,10 +941,11 @@ export class FakeRPC {
                     }
                 }
             }
-            this.oracle.dispatch(effect);
+            this.oracle.dispatch(effect, ethereumTransaction);
             this.ledger.append({type: "rpc.received", ...effect});
             await this.onReceipt(effect);
             this.oracle.accepted(effect);
+            if (ethereumTransaction) { this.nonces.accept(network.chainId, ethereumTransaction); }
             this.ledger.append({type: "rpc.accepted", ...effect});
             await this.onAccepted(effect);
             return reply(transactionID);

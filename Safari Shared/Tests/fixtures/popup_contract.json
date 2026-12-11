@@ -280,6 +280,7 @@
         },
         "networkName": "Ethereum",
         "destination": "0x2222222222222222222222222222222222222222",
+        "manualNonce": "2",
         "feeLines": [
           "Fee: 0.001 ETH"
         ],

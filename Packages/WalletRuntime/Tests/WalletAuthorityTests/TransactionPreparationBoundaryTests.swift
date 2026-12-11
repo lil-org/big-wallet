@@ -70,7 +70,10 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
     }
 
     func testPreparationMayUpdateNonceGasFeesAndInterpretationBeforeApproval() async throws {
-        let fixture = makeCoordinator()
+        var input = Self.transaction
+        input.nonce = nil
+        input.gas = "0x6000"
+        let fixture = makeCoordinator(transaction: input)
         defer { fixture.coordinator.invalidate(); fixture.continuation.finish() }
         let original = fixture.coordinator.snapshot.transaction
         var updated = original
@@ -80,6 +83,7 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         updated.interpretation = "Decoded immutable call"
         fixture.coordinator.startPreparation(forceGasCheck: false)
         fixture.continuation.yield(.nonce("0x7"))
+        fixture.continuation.yield(.gasLimit("0x5208"))
         fixture.continuation.yield(.gasLimit("0x6000"))
         fixture.continuation.yield(.resolvedFee(.init(preparedFee: .legacy(gasPrice: 20), provenance: .init(gasPrice: .automatic))))
         fixture.continuation.yield(.interpretation("Decoded immutable call"))
@@ -101,6 +105,35 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         XCTAssertEqual(approved.gas, updated.gas)
         XCTAssertEqual(approved.preparedFee, updated.preparedFee)
         XCTAssertEqual(fixture.preflightCalls.count, 1)
+    }
+
+    func testNonceEchoKeepsTheManualSelection() async throws {
+        let fixture = makeCoordinator()
+        defer { fixture.coordinator.invalidate(); fixture.continuation.finish() }
+        fixture.coordinator.startPreparation(forceGasCheck: true)
+        fixture.continuation.yield(.nonce("0x00"))
+        fixture.continuation.yield(.ready)
+        await expectEventually { fixture.coordinator.snapshot.canApprove }
+        let reservation = try XCTUnwrap(fixture.coordinator.reserveForPreflight())
+        guard case .approved(let approved) = await fixture.coordinator.preflight(reservation) else {
+            return XCTFail("Expected the echoed manual nonce to remain approvable")
+        }
+        XCTAssertEqual(approved.nonce, "0x0")
+        XCTAssertEqual(approved.manualNonceDecimalString, "0")
+    }
+
+    func testPreparationRejectsAConflictingManualNonceOrGasAboveTheOriginalCap() async {
+        for event in [TransactionPreparationEvent.nonce("0x1"), .gasLimit("0x5209")] {
+            let fixture = makeCoordinator()
+            defer { fixture.coordinator.invalidate(); fixture.continuation.finish() }
+            fixture.coordinator.startPreparation(forceGasCheck: true)
+            fixture.continuation.yield(event)
+            fixture.continuation.yield(.ready)
+            await expectEventually { fixture.coordinator.snapshot.phase == .failed }
+            XCTAssertEqual(fixture.coordinator.snapshot.transaction.manualNonceDecimalString, "0")
+            XCTAssertEqual(fixture.coordinator.snapshot.transaction.gas, "0x5208")
+            XCTAssertNil(fixture.coordinator.reserveForPreflight())
+        }
     }
 
     func testEditedTransactionCanReprepareAndApproveWithItsNewIdentity() async throws {
@@ -161,9 +194,10 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         }
         var edited = ready
         XCTAssertTrue(edited.apply(.init(gasPrice: 20, nonce: 7)))
-        edited.gas = "0x6000"
         XCTAssertNotEqual(edited.id, ready.id)
         XCTAssertNotNil(review.makeTransactionAuthenticationChallenge(transaction: edited, reviewedNetwork: network))
+        edited.gas = "0x6000"
+        XCTAssertNil(review.makeTransactionAuthenticationChallenge(transaction: edited, reviewedNetwork: network))
     }
 
     @MainActor

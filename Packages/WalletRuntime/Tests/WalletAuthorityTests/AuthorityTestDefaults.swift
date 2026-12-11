@@ -100,6 +100,7 @@ func resolveApprovalForTesting(
 func storeDependenciesForTesting(
     messages: AuthorityMessages = .testingEnglish,
     clock: @escaping @Sendable () -> Date = Date.init,
+    systemUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
     token: @escaping @Sendable () -> UUID = UUID.init,
     revocationEpoch: @escaping @Sendable () -> UUID = UUID.init,
     crossProcessLock: AuthorityFileLock? = nil,
@@ -113,7 +114,7 @@ func storeDependenciesForTesting(
         $0.response(for: $1, networkResolver: AuthorityTestNetworks.resolver.resolution)
     }
 ) -> ExtensionRequestFileStore.Dependencies {
-    .init(messages: messages, clock: clock, token: token, revocationEpoch: revocationEpoch,
+    .init(messages: messages, clock: clock, systemUptime: systemUptime, token: token, revocationEpoch: revocationEpoch,
         crossProcessLock: crossProcessLock,
         crossProcessLockTimeoutNanoseconds: crossProcessLockTimeoutNanoseconds,
         crossProcessLockPollNanoseconds: crossProcessLockPollNanoseconds, fileIO: fileIO,

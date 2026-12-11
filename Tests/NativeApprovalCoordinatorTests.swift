@@ -1867,6 +1867,36 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertEqual(controller.okButton.title, Strings.ok)
     }
 
+    func testTransactionRetryExplanationLeavesRoomForTheRetryButton() throws {
+        var retries = 0
+        let controller = WaitingViewController.with(reason: Strings.sendTransaction, detail: Strings.preflightExpired,
+            isWorking: false, retryAction: { retries += 1 })
+        let view = controller.view
+        view.setFrameSize(NSSize(width: 250, height: 350))
+        view.layoutSubtreeIfNeeded()
+        let scroll = controller.detailScrollView
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertEqual(text.string, Strings.preflightExpired)
+        XCTAssertFalse(scroll.isHidden)
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        XCTAssertGreaterThan(scroll.contentSize.height, 0)
+        let button = try XCTUnwrap(controller.okButton)
+        let buttonFrame = button.convert(button.bounds, to: view)
+        XCTAssertTrue(view.bounds.contains(buttonFrame))
+        XCTAssertFalse(scroll.frame.intersects(buttonFrame))
+        XCTAssertEqual(button.title, Strings.tryAgain)
+        button.performClick(nil)
+        XCTAssertEqual(retries, 1)
+
+        controller.update(reason: Strings.sendTransaction, detail: Strings.nonceConflict, isWorking: false,
+                          retryAction: { retries += 1 })
+        XCTAssertEqual(text.string, Strings.nonceConflict)
+        controller.update(reason: Strings.loading)
+        XCTAssertTrue(scroll.isHidden)
+        XCTAssertEqual(text.string, "")
+        XCTAssertFalse(controller.progressIndicator.isHidden)
+    }
+
 
     func testClosingUnapprovedRecoveryWindowRejectsTheRequest() async throws {
         let clock = TestClock(uptimeNanoseconds: 0)

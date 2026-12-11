@@ -22,7 +22,12 @@ public final class PopupRequestSessions {
     }
 
     public func dispatch(request: InternalSafariRequest, profileIdentifier: UUID?) async -> PopupResponse {
+        await dispatch(request: request, profileIdentifier: profileIdentifier, observe: { _ in })
+    }
+
+    func dispatch(request: InternalSafariRequest, profileIdentifier: UUID?, observe: (PopupAuthorityResponse) -> Void) async -> PopupResponse {
         let response = await authority.dispatch(request: request, profileIdentifier: profileIdentifier)
+        observe(response)
         let accountPage: Int
         let networkPage: Int
         let messagePage: Int

@@ -59,7 +59,7 @@ public extension EthereumFeeRPCClient {
 public protocol EthereumRPCClient: EthereumFeeRPCClient {
     func getBalance(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String
     func fetchNonce(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String
-    func estimateGas(endpoint: EthereumRPCEndpoint, transaction: Transaction) async throws -> String
+    func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String
     func sendRawTransaction(endpoint: EthereumRPCEndpoint, signedTxData: String) async throws -> String
 }
 
@@ -75,6 +75,9 @@ private struct RPCResponse<ResultValue: Decodable & Sendable>: Decodable, Sendab
 
 public final class EthereumRPC: EthereumRPCClient {
     private static let requestID = 1
+    private static let harmonyChainIDs: Set<Int> = [
+        1_666_600_000, 1_666_600_001, 1_666_700_000, 1_666_700_001, 1_666_900_000, 1_666_900_001,
+    ]
 
     private enum RetryPolicy: Sendable {
         case transientFailures
@@ -86,6 +89,10 @@ public final class EthereumRPC: EthereumRPCClient {
 
         func failureBeforeDispatch(_ failure: Error) -> Error {
             self == .never ? EthereumRPCError.notSubmitted : failure
+        }
+
+        func checkCancellationBeforeDispatch() throws {
+            if Task.isCancelled { throw failureBeforeDispatch(CancellationError()) }
         }
     }
 
@@ -152,15 +159,153 @@ public final class EthereumRPC: EthereumRPCClient {
     }
 
     public func fetchNonce(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String {
-        try await request(
-            body: Self.body(method: "eth_getTransactionCount", params: [address, "pending"]), endpoint: endpoint,
-            retryPolicy: .transientFailures)
+        try await transactionCount(endpoint: endpoint, address: address, block: "pending")
     }
 
-    public func estimateGas(endpoint: EthereumRPCEndpoint, transaction: Transaction) async throws -> String {
-        try await request(
-            body: Self.body(method: "eth_estimateGas", params: [Self.estimateGasTransactionObject(for: transaction)]),
-            endpoint: endpoint, retryPolicy: .transientFailures)
+    private func transactionCount(endpoint: EthereumRPCEndpoint, address: String, block: String) async throws -> String {
+        try await request(body: Self.body(method: "eth_getTransactionCount", params: [address, block]), endpoint: endpoint,
+                          retryPolicy: .transientFailures)
+    }
+
+    public func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
+        guard let nonce = transaction.nonceValue else {
+            throw TransactionPreparationFailure.gasEstimationFailed
+        }
+        let endpoint = network.rpcEndpoint
+        if Self.usesOfficialLatestOnlyRPC(network) {
+            return try await estimateGasAtVerifiedLatest(endpoint: endpoint, transaction: transaction, nonce: nonce, defaultIsLatest: true)
+        }
+        let block: String
+        do {
+            block = try await gasEstimationBlock(transaction: transaction, nonce: nonce, endpoint: endpoint)
+        } catch let error as EthereumRPCError where Self.requiresLatestState(error, requestingPending: false) {
+            block = "latest"
+        }
+        if block == "latest" {
+            return try await estimateGasAtVerifiedLatest(endpoint: endpoint, transaction: transaction, nonce: nonce)
+        }
+        do {
+            return try await estimateGas(endpoint: endpoint, transaction: transaction, nonce: nonce, block: block)
+        } catch let error as EthereumRPCError {
+            if block == "pending", Self.harmonyChainIDs.contains(network.chainId), case .serverError(-32_000, "not implemented", _) = error {
+                let confirmed = try await confirmedEstimationBlock(endpoint: endpoint, sender: transaction.from, nonce: nonce)
+                return try await estimateGas(endpoint: endpoint, transaction: transaction, nonce: nonce, block: confirmed)
+            }
+            guard Self.requiresLatestState(error, requestingPending: block == "pending") else { throw error }
+            return try await estimateGasAtVerifiedLatest(endpoint: endpoint, transaction: transaction, nonce: nonce)
+        }
+    }
+
+    private static func usesOfficialLatestOnlyRPC(_ network: EthereumNetwork) -> Bool {
+        let url = network.rpcEndpoint.url
+        guard url.scheme?.lowercased() == "https", url.port == nil || url.port == 443,
+              url.path == "/evm" || url.path == "/evm/" else { return false }
+        switch (network.chainId, url.host?.lowercased()) {
+        case (999, "rpc.hyperliquid.xyz"), (998, "rpc.hyperliquid-testnet.xyz"): return true
+        default: return false
+        }
+    }
+
+    private static func requiresLatestState(_ error: EthereumRPCError, requestingPending: Bool) -> Bool {
+        guard case .serverError(let code, let message, _) = error, code == -32_000 || code == -32_602 || code == -32_603 else {
+            return false
+        }
+        switch message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "only the latest block is supported": return true
+        case "pending state is not available", "pending block is not supported": return requestingPending
+        default: return false
+        }
+    }
+
+    private func estimateGasAtVerifiedLatest(endpoint: EthereumRPCEndpoint, transaction: Transaction, nonce: BigUInt,
+                                             defaultIsLatest: Bool = false) async throws -> String {
+        try await verifySenderNonce(nonce, endpoint: endpoint, sender: transaction.from, block: "latest")
+        return try await estimateGas(endpoint: endpoint, transaction: transaction, nonce: nonce, block: "latest",
+                                     defaultIsLatest: defaultIsLatest)
+    }
+
+    private func gasEstimationBlock(transaction: Transaction, nonce: BigUInt, endpoint: EthereumRPCEndpoint) async throws -> String {
+        if transaction.to.isEmpty {
+            return try await confirmedEstimationBlock(endpoint: endpoint, sender: transaction.from, nonce: nonce)
+        }
+        if transaction.nonceIsAutomatic { return "pending" }
+        let pending: BigUInt
+        do {
+            pending = try await senderNonce(endpoint: endpoint, sender: transaction.from, block: "pending")
+        } catch let error as EthereumRPCError where Self.requiresLatestState(error, requestingPending: true) {
+            return "latest"
+        }
+        if nonce < pending {
+            return try await confirmedEstimationBlock(endpoint: endpoint, sender: transaction.from, nonce: nonce)
+        }
+        return "pending"
+    }
+
+    private func confirmedEstimationBlock(endpoint: EthereumRPCEndpoint, sender: String, nonce: BigUInt) async throws -> String {
+        let head: String = try await request(body: Self.body(method: "eth_blockNumber", params: []),
+                                             endpoint: endpoint, retryPolicy: .transientFailures)
+        guard let height = EthereumQuantity.parseUInt256(head) else { throw TransactionPreparationFailure.gasEstimationFailed }
+        let block = height.toHexString(withPrefix: true)
+        try await verifySenderNonce(nonce, endpoint: endpoint, sender: sender, block: block)
+        return block
+    }
+
+    private func estimateGas(endpoint: EthereumRPCEndpoint, transaction: Transaction, nonce: BigUInt, block: String,
+                             defaultIsLatest: Bool = false) async throws -> String {
+        let object = Self.estimateGasTransactionObject(for: transaction)
+        let gas: String
+        do {
+            gas = try await request(body: Self.body(method: "eth_estimateGas", params: [object, block]),
+                                    endpoint: endpoint, retryPolicy: .transientFailures)
+        } catch EthereumRPCError.serverError(-32_600, "fetching the pending header is not supported", _) where block == "pending" {
+            return try await estimateGasAtVerifiedLatest(endpoint: endpoint, transaction: transaction, nonce: nonce)
+        } catch let error as EthereumRPCError where Self.rejectsGasEstimateBlockArgument(error) {
+            guard defaultIsLatest || block == "pending" || (transaction.nonceIsAutomatic && !transaction.to.isEmpty)
+            else { throw TransactionPreparationFailure.gasEstimationFailed }
+            if !defaultIsLatest { try await verifyDefaultEstimationNonce(nonce, endpoint: endpoint, sender: transaction.from) }
+            gas = try await request(body: Self.body(method: "eth_estimateGas", params: [object]),
+                                    endpoint: endpoint, retryPolicy: .transientFailures)
+            if !defaultIsLatest {
+                try await verifyDefaultEstimationNonce(nonce, endpoint: endpoint, sender: transaction.from)
+                return gas
+            }
+        }
+        if block != "pending" {
+            try await verifySenderNonce(nonce, endpoint: endpoint, sender: transaction.from, block: block)
+        } else if !transaction.nonceIsAutomatic {
+            guard try await senderNonce(endpoint: endpoint, sender: transaction.from, block: block) <= nonce else {
+                throw TransactionPreparationFailure.gasEstimationFailed
+            }
+        }
+        return gas
+    }
+
+    private static func rejectsGasEstimateBlockArgument(_ error: EthereumRPCError) -> Bool {
+        guard case .serverError(-32_602, let message, _) = error else { return false }
+        let detail = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if detail == "invalid params" { return true }
+        let reason = detail.trimmingPrefix(#/invalid (?:params|parameters):\s*/#)
+        return reason.hasPrefix("too many arguments") || reason.hasPrefix("too many parameters") ||
+            reason.hasPrefix("invalid length 2, expected fewer elements in array") ||
+            reason.prefixMatch(of: #/expected (?:exactly |at most )?(?:1|one) (?:argument|parameter)\b/#) != nil
+    }
+
+    private func verifyDefaultEstimationNonce(_ nonce: BigUInt, endpoint: EthereumRPCEndpoint, sender: String) async throws {
+        for block in ["latest", "pending"] {
+            try await verifySenderNonce(nonce, endpoint: endpoint, sender: sender, block: block)
+        }
+    }
+
+    private func verifySenderNonce(_ nonce: BigUInt, endpoint: EthereumRPCEndpoint, sender: String, block: String) async throws {
+        guard try await senderNonce(endpoint: endpoint, sender: sender, block: block) == nonce else {
+            throw TransactionPreparationFailure.gasEstimationFailed
+        }
+    }
+
+    private func senderNonce(endpoint: EthereumRPCEndpoint, sender: String, block: String) async throws -> BigUInt {
+        let encoded = try await transactionCount(endpoint: endpoint, address: sender, block: block)
+        guard let nonce = EthereumQuantity.parseUInt256(encoded) else { throw TransactionPreparationFailure.gasEstimationFailed }
+        return nonce
     }
 
     public func sendRawTransaction(endpoint: EthereumRPCEndpoint, signedTxData: String) async throws -> String {
@@ -179,7 +324,7 @@ public final class EthereumRPC: EthereumRPCClient {
         endpoint: EthereumRPCEndpoint,
         retryPolicy: RetryPolicy
     ) async throws -> Value {
-        try Task.checkCancellation()
+        try retryPolicy.checkCancellationBeforeDispatch()
         guard endpoint.url.scheme != nil else {
             throw retryPolicy.failureBeforeDispatch(EthereumRPCError.unknown)
         }
@@ -191,7 +336,7 @@ public final class EthereumRPC: EthereumRPCClient {
         )
 
         while true {
-            try Task.checkCancellation()
+            try retryPolicy.checkCancellationBeforeDispatch()
             var authorization: AlchemyAuthorization?
             var failure: Error = EthereumRPCError.unknown
             do {
@@ -200,7 +345,7 @@ public final class EthereumRPC: EthereumRPCClient {
                     guard authorization != nil else { throw EthereumRPCError.unknown }
                 }
             } catch {
-                try Task.checkCancellation()
+                try retryPolicy.checkCancellationBeforeDispatch()
                 failure = retryPolicy.failureBeforeDispatch(error)
                 guard retryPolicy == .transientFailures, retryCount <= 3 else { throw failure }
                 retryCount += 1
@@ -209,13 +354,33 @@ public final class EthereumRPC: EthereumRPCClient {
             }
 
             attempt: while true {
-                try Task.checkCancellation()
+                try retryPolicy.checkCancellationBeforeDispatch()
                 var request = URLRequest(url: endpoint.url)
-                try authorizeRequest(&request)
+                do { try authorizeRequest(&request) } catch { throw retryPolicy.failureBeforeDispatch(error) }
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = body
                 authorization?.apply(to: &request)
+                if retryPolicy == .never {
+                    let transfer = HTTPResponseTransfer(policy: .nativeRPC, timing: .live)
+                    let transport: HTTPTransportResponse
+                    do { transport = try await transfer.response(for: request, session: urlSession, receiptGrace: .seconds(30)) }
+                    catch { throw transfer.wasDispatched ? error : EthereumRPCError.notSubmitted }
+                    guard transfer.wasDispatched else { throw EthereumRPCError.notSubmitted }
+                    guard let response = transport.response as? HTTPURLResponse else { throw EthereumRPCError.unknown }
+                    if response.statusCode == 401, let rejected = authorization {
+                        await requestAuthorization.invalidate(afterUnauthorized: rejected)
+                    }
+                    guard transport.error == nil, let data = transport.data else { throw EthereumRPCError.unknown }
+                    // Once the transfer finishes, validate its receipt even if the caller has timed out.
+                    return try await Task<Value, Error> {
+                        guard let decoded = try? NativeRPCResponseDecoder.decode(RPCResponse<Value>.self, from: data, expectedID: Self.requestID)
+                        else { throw EthereumRPCError.unknown }
+                        if let result = decoded.result { return result }
+                        guard let error = decoded.error else { throw EthereumRPCError.unknown }
+                        throw Self.serverError(code: error.code, message: error.message, responseData: data)
+                    }.value
+                }
                 let transport = try await urlSession.responsePreservingTransportError(for: request)
                 try Task.checkCancellation()
                 let response = transport.response as? HTTPURLResponse
@@ -239,17 +404,6 @@ public final class EthereumRPC: EthereumRPCClient {
                     break attempt
                 }
                 try Task.checkCancellation()
-                if response.statusCode == 401, retryPolicy == .never {
-                    if let rejected = authorization {
-                        await requestAuthorization.invalidate(afterUnauthorized: rejected)
-                        try Task.checkCancellation()
-                    }
-                    if let result = decoded?.result { return result }
-                    if let error = decoded?.error {
-                        throw Self.serverError(code: error.code, message: error.message, responseData: data)
-                    }
-                    throw EthereumRPCError.unknown
-                }
                 if response.statusCode == 401, let rejected = authorization {
                     guard requestAuthorization.reserveUnauthorizedRecovery() else {
                         await requestAuthorization.invalidate(afterUnauthorized: rejected)
@@ -300,6 +454,9 @@ public final class EthereumRPC: EthereumRPCClient {
     public static func estimateGasTransactionObject(for transaction: Transaction) -> [String: Any] {
         var dict: [String: Any] = ["from": transaction.from, "data": transaction.data]
         if !transaction.to.isEmpty { dict["to"] = transaction.to }
+        if let nonce = transaction.nonceValue {
+            dict["nonce"] = nonce.toHexString(withPrefix: true)
+        }
         switch transaction.preparedFee {
         case .legacy(let gasPrice):
             dict["gasPrice"] = gasPrice.toHexString(withPrefix: true)

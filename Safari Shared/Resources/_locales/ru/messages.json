@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Запросы Big Wallet недоступны в режиме частного просмотра."
+    },
+    "transaction_submission_unknown": {
+        "message": "Статус отправки транзакции неизвестен."
     }
 }

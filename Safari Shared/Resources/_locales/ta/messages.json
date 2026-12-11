@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "தனிப்பட்ட உலாவலில் Big Wallet கோரிக்கைகள் கிடைக்காது."
+    },
+    "transaction_submission_unknown": {
+        "message": "பரிவர்த்தனை சமர்ப்பிப்பு நிலை தெரியவில்லை."
     }
 }

@@ -9,12 +9,6 @@ struct ExtensionRequestProfileCodec: Sendable {
     typealias OriginState = ExtensionRequestProfile.OriginState
     typealias ValidatedProfile = ExtensionRequestProfile
 
-    private let responses: ExtensionResponseEncoder
-
-    init(messages: AuthorityMessages) {
-        responses = ExtensionResponseEncoder(messages: messages)
-    }
-
     private var cachedProfile: (data: Data, profile: ValidatedProfile)?
 
     func bind(_ request: SafariRequest, data: Data, authority: RequestAuthoritySnapshot) -> (request: SafariRequest, payload: ExtensionRequestProfile.ActiveRequestPayload)? {
@@ -46,15 +40,10 @@ struct ExtensionRequestProfileCodec: Sendable {
 
     private func resetAuthority(
         _ stored: ProfileState,
-        expectedIdentifier: UUID?,
-        now: Date
+        expectedIdentifier: UUID?
     ) -> ValidatedProfile? {
-        guard let state = ExtensionRequestProfile.resetAuthorityState(stored, expectedIdentifier: expectedIdentifier),
-              var profile = validate(state, expectedIdentifier: expectedIdentifier) else { return nil }
-        for key in profile.state.origins.keys {
-            guard profile.invalidateStaleRequests(configurationKey: key, excluding: nil, now: now, responses: responses) else { return nil }
-        }
-        return profile
+        guard let state = ExtensionRequestProfile.resetAuthorityState(stored, expectedIdentifier: expectedIdentifier) else { return nil }
+        return validate(state, expectedIdentifier: expectedIdentifier)
     }
 
     private func permissionsAreValid(_ profile: ProfileState) -> Bool {
@@ -146,8 +135,24 @@ struct ExtensionRequestProfileCodec: Sendable {
                   }) ?? true else {
                 return nil
             }
+            if let claimed = record.claimedReviewNonce {
+                switch record.state {
+                case .claimed, .broadcastPrepared: break
+                default: return nil
+                }
+                guard claimed.isValid, claimed.popupDraft != nil || record.replacementNonce.map({ $0.networkDigest == claimed.networkDigest }) != false else {
+                    return nil
+                }
+            }
+            if record.claimedReviewNonce != nil || record.replacementNonce != nil {
+                guard record.replacementNonce?.isValid != false, record.authorizedAccount?.coin == .ethereum,
+                      let payload = record.state.request, case .ethereum(let body) = payload.body,
+                      body.method == .signTransaction else { return nil }
+            }
             if let payload = record.state.request {
-                guard let object = payload.wireObject(for: record),
+                let ethereumTransaction = payload.provider == .ethereum && payload.name == SafariRequest.Ethereum.Method.signTransaction.rawValue
+                guard (record.nonceIssuanceGeneration != nil) == ethereumTransaction,
+                      let object = payload.wireObject(for: record),
                       let data = ExtensionBridge.payloadData(object, options: [.sortedKeys]),
                       data.count <= ExtensionBridge.maximumPayloadBytes,
                       ExtensionBridge.correlationFingerprint(object) == record.requestFingerprint,
@@ -158,9 +163,20 @@ struct ExtensionRequestProfileCodec: Sendable {
                     return nil
                 }
             }
-            if let responseData = record.state.responseData,
-               Self.decodeResponseData(responseData, id: record.id) == nil {
-                return nil
+            if let receipt = record.pendingEthereumSettlement {
+                guard record.nonceIssuanceGeneration != nil, case .completed = record.state,
+                      receipt.protectedAtUptime.isFinite, receipt.protectedAtUptime >= 0,
+                      ExtensionBridge.admissionDeadlineDisposition(receipt.settlement.admissionDeadline, now: record.admissionCreatedAt) == .admissible
+                else { return nil }
+            }
+            if let retention = record.recoveredReceipt {
+                guard record.nonceIssuanceGeneration != nil, case .completed = record.state,
+                      retention.protectedAtUptime.map({ $0.isFinite && $0 >= 0 }) != false,
+                      ExtensionBridge.admissionDeadlineDisposition(retention.admissionDeadline, now: record.admissionCreatedAt) == .admissible else { return nil }
+            }
+            if let responseData = record.state.responseData {
+                guard let decoded = Self.decodeResponseData(responseData, id: record.id),
+                      record.pendingEthereumSettlement?.settlement.matches(decoded, encoded: responseData) != false else { return nil }
             }
             switch record.state {
             case .completed(let since, _, _):
@@ -176,6 +192,23 @@ struct ExtensionRequestProfileCodec: Sendable {
         guard decodeResponseData(data, id: id) != nil,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return object
+    }
+
+    static func checkpointHash(in response: [String: Any], allowResult: Bool = true) -> String? {
+        guard response["provider"] as? String == InpageProvider.ethereum.rawValue,
+              response["name"] as? String == SafariRequest.Ethereum.Method.signTransaction.rawValue,
+              response["approvalCommitted"] as? Bool == true else { return nil }
+        let value: String?
+        if let error = response["error"] as? [String: Any] {
+            guard error["code"] as? Int == ProviderResponseError.transactionSubmissionUnknownCode,
+                  let context = error["data"] as? [String: Any] else { return nil }
+            value = context["transactionHash"] as? String
+        } else {
+            value = allowResult ? response["result"] as? String : nil
+        }
+        guard let hash = value?.lowercased(), hash.hasPrefix("0x"), hash.utf8.count == 66,
+              WalletEncoding.hexData(hash)?.count == 32 else { return nil }
+        return hash
     }
 
     static func decodeResponseData(_ data: Data, id: Int) -> ResponseToExtension? {
@@ -200,8 +233,7 @@ struct ExtensionRequestProfileCodec: Sendable {
     mutating func decodeProfile(
         _ data: Data,
         expectedIdentifier: UUID?,
-        recoverAuthority: Bool,
-        now: Date
+        recoverAuthority: Bool
     ) -> DecodedProfile? {
         if let cachedProfile,
            cachedProfile.profile.state.profileIdentifier == expectedIdentifier,
@@ -220,7 +252,7 @@ struct ExtensionRequestProfileCodec: Sendable {
             return DecodedProfile(profile: profile, requiresAuthorityPublication: false)
         }
         guard recoverAuthority, !permissionsAreValid(state),
-              let repaired = resetAuthority(state, expectedIdentifier: expectedIdentifier, now: now) else {
+              let repaired = resetAuthority(state, expectedIdentifier: expectedIdentifier) else {
             return nil
         }
         return DecodedProfile(profile: repaired, requiresAuthorityPublication: true)
@@ -237,7 +269,47 @@ struct ExtensionRequestProfileCodec: Sendable {
 
 
 struct ExtensionResponseEncoder: Sendable {
+    static let maximumJournalRejectionBytes = 4 * 1024
     let messages: AuthorityMessages
+
+    func ethereumReceiptData(_ receipt: ExtensionRequestStoreFiles.EthereumReceipt, id: Int, record: ExtensionRequestProfile.Record?) -> Data? {
+        switch receipt {
+        case .stored(let data): return data
+        case .journal(let outcome): return ethereumJournalResponse(outcome, id: id)
+        case .unknown(let useCheckpoint):
+            guard let record else { return nil }
+            return ethereumSubmissionUnknown(for: record, useCheckpoint: useCheckpoint)
+        }
+    }
+
+    func ethereumSubmissionUnknown(for record: ExtensionRequestProfile.Record, useCheckpoint: Bool) -> Data? {
+        if useCheckpoint, let stored = record.state.responseData,
+           let json = ExtensionRequestProfileCodec.responseJSON(stored, id: record.id),
+           let hash = ExtensionRequestProfileCodec.checkpointHash(in: json, allowResult: record.state.isActive) {
+            return ethereumJournalResponse(.uncertain(hash), id: record.id)
+        }
+        return exactResponseData(.init(recoveredEthereumTransaction: record.id, payload: .error(.ethereumSubmissionUnknown(hash: nil)), approvalCommitted: false))
+    }
+
+    func ethereumJournalResponse(_ outcome: ExtensionRequestStoreFiles.EthereumNonceEvidence.Outcome, id: Int) -> Data? {
+        let payload: ResponseToExtension.Payload
+        switch outcome {
+        case .reserved: return nil
+        case .accepted(let hash): payload = .result(.string(hash))
+        case .rejected(_, let response): return response
+        case .uncertain(let hash):
+            payload = .error(.ethereumSubmissionUnknown(hash: hash))
+        }
+        return exactResponseData(.init(recoveredEthereumTransaction: id, payload: payload))
+    }
+
+    func journalRejectionData(_ response: ResponseToExtension, responseData: Data) -> Data? {
+        guard response.ethereumSubmissionRuledOut else { return nil }
+        if responseData.count <= Self.maximumJournalRejectionBytes { return responseData }
+        guard let fallback = response.usingOversizedErrorFallback, let data = exactResponseData(fallback),
+              data.count <= Self.maximumJournalRejectionBytes else { return nil }
+        return data
+    }
 
     func interruptionResponseData(for request: SafariRequest?) -> Data? {
         guard let request else { return nil }

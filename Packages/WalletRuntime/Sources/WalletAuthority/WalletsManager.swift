@@ -126,6 +126,11 @@ final class WalletStoreValidity: Sendable {
 
         var isCurrent: Bool { store.accepts(self) }
 
+        fileprivate var isRecovery: Bool {
+            if case .recovery = mode { return true }
+            return false
+        }
+
         func acceptsExport(_ binding: WalletSecretExportBinding) -> Bool {
             binding.storeEpoch == epoch && isCurrent
         }
@@ -271,7 +276,8 @@ public final class WalletsManager: NSObject {
 
     public func canExport(_ wallet: WalletSnapshot) -> Bool {
         let presentation = walletPresentation
-        return presentation.isAvailable && !wallet.accounts.isEmpty && presentation.contains(wallet)
+        return presentation.isAvailable && presentation.contains(wallet) &&
+            (!wallet.accounts.isEmpty || (wallet.isMnemonic && presentation.offersRecovery))
     }
 
     public func canUsePublicAccount(_ account: WalletAccount, wallet: WalletSnapshot) -> Bool {
@@ -897,9 +903,8 @@ actor WalletRepository {
             throw error
         }
         if foundCorruption {
-            let recoveryWallets: [WalletStoreValidity.RecoveryWallet] = loaded.compactMap { record in
-                guard record.wallet.key.accountCount > 0 else { return nil }
-                return .init(wallet: WalletSnapshot(record.wallet), sourceDigest: Data(SHA256.hash(data: record.data)))
+            let recoveryWallets: [WalletStoreValidity.RecoveryWallet] = loaded.map { record in
+                .init(wallet: WalletSnapshot(record.wallet), sourceDigest: Data(SHA256.hash(data: record.data)))
             }
             revision &+= 1
             validity.recordLoad(.corrupt(recoveryWallets: recoveryWallets), revision: revision, observedExternalChange: observed)
@@ -1153,7 +1158,8 @@ actor WalletRepository {
         if case .recovery(let digest) = token.mode, digest != sourceDigest {
             throw WalletsManager.Error.keychainAccessFailure
         }
-        guard let current = WalletContainer(validating: wallet.id, data: data), current.key.accountCount > 0 else {
+        guard let current = WalletContainer(validating: wallet.id, data: data),
+              current.key.accountCount > 0 || (token.isRecovery && current.isMnemonic && kind == .mnemonic) else {
             try validity.validate(token)
             throw WalletsManager.Error.unreadableBackup
         }
@@ -1547,7 +1553,14 @@ private enum WalletKeyPreparation {
         try Task.checkCancellation()
         guard let hdWallet = WalletHDWallet(mnemonic: mnemonic, passphrase: "") else { throw WalletKeyStoreError.invalidKey }
         defer { hdWallet.invalidate() }
-        guard try WalletSnapshotValidation.visitMnemonicAccountKeys(wallet.accounts, wallet: hdWallet,
+        var accounts = wallet.accounts
+        if accounts.isEmpty {
+            guard binding.validity.isRecovery, let preview = hdWallet.ethereumPreviewAccounts(accountRange: 0..<1) else {
+                throw WalletKeyStoreError.invalidKey
+            }
+            accounts = preview
+        }
+        guard try WalletSnapshotValidation.visitMnemonicAccountKeys(accounts, wallet: hdWallet,
                   checkCancellation: { try Task.checkCancellation() }, visit: { _, _ in }) else {
             throw WalletKeyStoreError.invalidKey
         }

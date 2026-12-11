@@ -182,12 +182,13 @@ public enum TransactionPreflightOutcome: Sendable {
 public enum TransactionReviewNotice: Equatable, Sendable {
     case preparationFailed(TransactionPreparationFailure)
     case feesUpdated
+    case nonceChanged(BigUInt, feesUpdated: Bool = false)
     case unsafeFees
     case feesUnavailable
 
     var allowsRetry: Bool {
         switch self {
-        case .preparationFailed(.unsafeFees), .unsafeFees, .feesUpdated: false
+        case .preparationFailed(.unsafeFees), .unsafeFees, .feesUpdated, .nonceChanged: false
         case .preparationFailed, .feesUnavailable: true
         }
     }
@@ -198,6 +199,7 @@ public struct TransactionApprovalSnapshot {
     public let phase: TransactionPreparationState.Phase
     public let attemptID: Int
     public let suggestedNonce: String?
+    public let canResetNonce: Bool
     public let latestWalletSuggestedFee: PreparedTransactionFee?
     public let hasVerifiedFeeEstimate: Bool
     public let hasGasSpeedInfo: Bool
@@ -231,7 +233,8 @@ public final class TransactionApprovalCoordinator {
         var suggestedNonce: String?
         var verifiedFeeEstimate: GasEstimate?
         var gasSpeedConfiguration = GasSpeedConfiguration()
-        var preparationForceGasCheck = false
+        var requiresGasCheck = false
+        var requiresFeeObservation = false
         var isSliderInteractionActive = false
         var notice: TransactionReviewNotice?
     }
@@ -294,17 +297,32 @@ public final class TransactionApprovalCoordinator {
 
     private var state: State
     private let operations: TransactionApprovalOperations
+    private let monotonicClock: @Sendable () -> ContinuousClock.Instant
     private var activeRequest: ActiveRequest?
     public var onSnapshot: (TransactionApprovalSnapshot) -> Void
 
-    public init(
+    public convenience init(
         transaction: Transaction,
         network: EthereumNetwork,
         operations: TransactionApprovalOperations,
         onSnapshot: @escaping (TransactionApprovalSnapshot) -> Void = { _ in }
     ) {
+        self.init(transaction: transaction, network: network, operations: operations, monotonicClock: { .now }, onSnapshot: onSnapshot)
+    }
+
+    init(
+        transaction: Transaction,
+        network: EthereumNetwork,
+        operations: TransactionApprovalOperations,
+        monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant,
+        onSnapshot: @escaping (TransactionApprovalSnapshot) -> Void = { _ in }
+    ) {
         state = State(transaction: transaction, network: network)
+        if transaction.nonceIsAutomatic {
+            state.suggestedNonce = transaction.decimalNonceString
+        }
         self.operations = operations
+        self.monotonicClock = monotonicClock
         self.onSnapshot = onSnapshot
     }
 
@@ -327,6 +345,7 @@ public final class TransactionApprovalCoordinator {
             phase: state.preparation.phase,
             attemptID: state.preparation.attemptID,
             suggestedNonce: state.suggestedNonce,
+            canResetNonce: transaction.nonce != nil && !transaction.nonceIsAutomatic,
             latestWalletSuggestedFee: state.verifiedFeeEstimate?.suggestedFee(
                 for: transaction.feeIntent
             ),
@@ -390,14 +409,14 @@ public final class TransactionApprovalCoordinator {
         state.hasPendingSliderPreparation = false
         state.isSliderInteractionActive = false
         state.verifiedFeeEstimate = nil
-        state.preparationForceGasCheck = forceGasCheck
+        state.requiresGasCheck = state.requiresGasCheck || forceGasCheck || state.transaction.requiresGasReestimation
         let transaction = state.transaction
         let attemptID = state.preparation.beginPreparation(for: transaction.id)
         let token = RequestToken(attemptID: attemptID, transactionID: transaction.id, kind: .preparation)
         cancelActiveRequest()
         publishSnapshot()
         guard isCurrent(token) else { return }
-        runPreparation(token: token, transaction: transaction, forceGasCheck: forceGasCheck)
+        runPreparation(token: token, transaction: transaction, forceGasCheck: state.requiresGasCheck)
     }
 
     public func reserveForPreflight() -> TransactionApprovalReservation? {
@@ -468,13 +487,7 @@ public final class TransactionApprovalCoordinator {
     @discardableResult
     public func retryPreparation() -> Bool {
         guard snapshot.canRetryPreparation else { return false }
-        let forceGasCheck: Bool
-        if case .preparationFailed = state.notice {
-            forceGasCheck = state.preparationForceGasCheck
-        } else {
-            forceGasCheck = false
-        }
-        startPreparation(forceGasCheck: forceGasCheck)
+        startPreparation(forceGasCheck: false)
         return true
     }
 
@@ -482,6 +495,7 @@ public final class TransactionApprovalCoordinator {
     public func apply(edits: Transaction.Edits) -> Bool {
         let previousTransaction = state.transaction
         guard snapshot.canEdit, state.transaction.apply(edits) else { return false }
+        if state.transaction.nonce == nil { state.suggestedNonce = nil }
         state.gasSpeedConfiguration.commitAppliedEdits(edits, from: previousTransaction, to: state.transaction)
         state.notice = nil
         state.hasPendingSliderPreparation = false
@@ -573,9 +587,22 @@ public final class TransactionApprovalCoordinator {
             guard isCurrent(token) else { return }
             switch event {
             case .nonce(let nonce):
-                state.transaction.nonce = nonce
+                guard let suggested = Transaction.parseNonce(nonce, allowPrefixless: true) else {
+                    rejectPreparation(token)
+                    return
+                }
+                if state.transaction.nonce != nil, !state.transaction.nonceIsAutomatic {
+                    if state.transaction.nonceValue != suggested { rejectPreparation(token) }
+                    return
+                }
+                state.transaction.setSuggestedNonce(nonce)
+                state.suggestedNonce = suggested.description
             case .gasLimit(let gas):
-                state.transaction.gas = gas
+                guard let limit = EthereumQuantity.parseUInt256(gas, allowPrefixless: true), state.transaction.permitsGasLimit(limit) else {
+                    rejectPreparation(token)
+                    return
+                }
+                state.transaction.estimatedGasLimit = gas
             case .resolvedFee(let update):
                 if state.transaction.preparedFee == update.preparedFee {
                     state.transaction.replaceFeeProvenance(update.provenance)
@@ -586,7 +613,6 @@ public final class TransactionApprovalCoordinator {
                 return
             }
         }
-        state.suggestedNonce = state.suggestedNonce ?? state.transaction.decimalNonceString
         publishSnapshot()
     }
 
@@ -597,7 +623,10 @@ public final class TransactionApprovalCoordinator {
             rejectPreparation(token)
             return
         }
-        install(estimate)
+        if !install(estimate) {
+            guard markFeesUnavailable(token) else { return }
+            cancelActiveRequest()
+        }
         publishSnapshot()
     }
 
@@ -607,21 +636,29 @@ public final class TransactionApprovalCoordinator {
         guard token.kind == .preparation, isCurrent(token) else { return }
         switch result {
         case .success:
+            if state.requiresFeeObservation,
+               state.verifiedFeeEstimate?.hasFeeObservation(for: state.transaction, on: state.network) != true {
+                guard markFeesUnavailable(token) else { return }
+                cancelActiveRequest()
+                break
+            }
             guard state.transaction.isReadyForApproval(on: state.network) else {
                 rejectPreparation(token)
                 return
             }
             guard state.preparation.markReady(attemptID: token.attemptID, transactionID: token.transactionID) else { return }
-            state.suggestedNonce = state.suggestedNonce ?? state.transaction.decimalNonceString
+            state.requiresGasCheck = false
         case .failure(let failure):
-            guard state.preparation.markFailed(attemptID: token.attemptID, transactionID: token.transactionID) else {
-                return
+            if failure == .gasPriceUnavailable {
+                guard markFeesUnavailable(token) else { return }
+            } else {
+                guard state.preparation.markFailed(attemptID: token.attemptID, transactionID: token.transactionID) else { return }
+                if failure == .gasEstimationFailed { discardAutomaticNonce() }
+                state.notice = .preparationFailed(failure)
             }
             if state.verifiedFeeEstimate == nil {
-                state.transaction.currentBaseFeePerGas = nil
-                state.transaction.nextBaseFeePerGas = nil
+                clearFeeEstimate()
             }
-            state.notice = .preparationFailed(failure)
             clearActiveRequest(token)
         }
         publishSnapshot()
@@ -637,10 +674,30 @@ public final class TransactionApprovalCoordinator {
         publishSnapshot()
     }
 
-    private func install(_ estimate: GasEstimate) {
+    private func install(_ estimate: GasEstimate) -> Bool {
+        guard estimate.lookupWasTimely else {
+            state.requiresFeeObservation = true
+            clearFeeEstimate()
+            return false
+        }
         state.verifiedFeeEstimate = estimate
         estimate.applyBaseFeeContext(to: &state.transaction)
         state.gasSpeedConfiguration.applyFetchedEstimate(estimate)
+        return true
+    }
+
+    private func clearFeeEstimate() {
+        state.verifiedFeeEstimate = nil
+        state.transaction.currentBaseFeePerGas = nil
+        state.transaction.nextBaseFeePerGas = nil
+        state.gasSpeedConfiguration.applyFetchedEstimate(.init(info: nil, nextBaseFee: nil))
+    }
+
+    private func markFeesUnavailable(_ token: RequestToken) -> Bool {
+        guard state.preparation.markFailed(attemptID: token.attemptID, transactionID: token.transactionID) else { return false }
+        state.requiresFeeObservation = true
+        state.notice = .feesUnavailable
+        return true
     }
 
     private func publishSnapshot() {
@@ -714,12 +771,11 @@ public final class TransactionApprovalCoordinator {
             clearActiveRequest(token)
             return
         }
-        guard preflightMatchesNetwork(result) else {
-            guard state.preparation.markFailed(attemptID: token.attemptID, transactionID: token.transactionID) else {
+        guard acceptPreflightEstimate(from: result) else {
+            guard markFeesUnavailable(token) else {
                 clearActiveRequest(token)
                 return
             }
-            state.notice = .feesUnavailable
             let resolution = PreflightResolution(attemptID: snapshot.attemptID, outcome: .reviewRequired)
             publishSnapshot()
             guard isActive(request) else { return }
@@ -729,36 +785,58 @@ public final class TransactionApprovalCoordinator {
         }
         let outcome: TransactionPreflightOutcome
         switch result {
-        case .safe(let estimate):
-            install(estimate)
+        case .safe(_, let observedAt):
             state.notice = nil
             state.hasPendingSliderPreparation = false
             state.preparation.finish()
-            outcome = .approved(state.transaction)
-        case .walletManagedUpdated(let update, let estimate):
+            var transaction = state.transaction
+            let observation = min(observedAt, monotonicClock())
+            transaction.recordPreflight(on: state.network, deadline: TransactionApprovalOperations.decisionDeadline(for: observation))
+            outcome = .approved(transaction)
+        case .nonceChanged(let nonce, _, let gas, let feeUpdate) where nonce <= Transaction.maximumNonce:
+            guard state.transaction.nonceIsAutomatic else {
+                guard markFeesUnavailable(token) else { clearActiveRequest(token); return }
+                outcome = .reviewRequired
+                break
+            }
+            state.transaction.setSuggestedNonce(nonce.toHexString(withPrefix: true))
+            state.suggestedNonce = nonce.description
+            if let feeUpdate { state.transaction.replacePreparedFee(feeUpdate.preparedFee, provenance: feeUpdate.provenance) }
+            if updateEstimatedGasAfterNonceChange(gas) {
+                guard state.preparation.returnToReview(attemptID: token.attemptID, transactionID: token.transactionID)
+                else { clearActiveRequest(token); return }
+                state.notice = .nonceChanged(nonce, feesUpdated: feeUpdate != nil)
+            } else {
+                guard state.preparation.markFailed(attemptID: token.attemptID, transactionID: token.transactionID)
+                else { clearActiveRequest(token); return }
+                state.requiresGasCheck = true
+                discardAutomaticNonce()
+                state.notice = .preparationFailed(.gasEstimationFailed)
+            }
+            outcome = .reviewRequired
+        case .nonceUnavailable, .nonceChanged:
+            guard state.preparation.markFailed(attemptID: token.attemptID, transactionID: token.transactionID)
+            else { clearActiveRequest(token); return }
+            discardAutomaticNonce()
+            state.notice = .preparationFailed(.nonceUnavailable)
+            outcome = .reviewRequired
+        case .walletManagedUpdated(let update, _):
             guard state.preparation.returnToReview(
                     attemptID: token.attemptID, transactionID: token.transactionID
                 )
             else { clearActiveRequest(token); return }
             state.transaction.replacePreparedFee(update.preparedFee, provenance: update.provenance)
-            install(estimate)
             state.notice = .feesUpdated
             outcome = .reviewRequired
-        case .userControlledUnsafe(let estimate):
+        case .userControlledUnsafe:
             guard state.preparation.beginUnsafeFeeEditing(
                     attemptID: token.attemptID, transactionID: token.transactionID
                 )
             else { clearActiveRequest(token); return }
-            install(estimate)
             state.notice = .unsafeFees
             outcome = .reviewRequired
-        case .unavailable(let estimate):
-            guard state.preparation.markFailed(
-                    attemptID: token.attemptID, transactionID: token.transactionID
-                )
-            else { clearActiveRequest(token); return }
-            install(estimate)
-            state.notice = .feesUnavailable
+        case .unavailable:
+            guard markFeesUnavailable(token) else { clearActiveRequest(token); return }
             outcome = .reviewRequired
         }
         let resolution = PreflightResolution(attemptID: snapshot.attemptID, outcome: outcome)
@@ -768,15 +846,43 @@ public final class TransactionApprovalCoordinator {
         request.resolve(resolution)
     }
 
-    private func preflightMatchesNetwork(_ result: TransactionFeePreflightResult) -> Bool {
+    private func discardAutomaticNonce() {
+        guard state.transaction.nonceIsAutomatic else { return }
+        state.transaction.nonce = nil
+        state.suggestedNonce = nil
+    }
+
+    private func updateEstimatedGasAfterNonceChange(_ gas: String?) -> Bool {
+        guard state.transaction.requiresGasReestimation else { return true }
+        guard let gas, EthereumQuantity.parseUInt256(gas) != nil else { return false }
+        var updated = state.transaction
+        updated.estimatedGasLimit = gas
+        guard updated.isReadyForApproval(on: state.network) else { return false }
+        state.transaction = updated
+        return true
+    }
+
+    private func acceptPreflightEstimate(from result: TransactionFeePreflightResult) -> Bool {
         let estimate: GasEstimate
+        let requiresTimelyEstimate: Bool
         switch result {
-        case .safe(let value), .walletManagedUpdated(_, let value),
-             .userControlledUnsafe(let value), .unavailable(let value):
+        case .safe(let value, _), .nonceChanged(_, let value, _, _), .walletManagedUpdated(_, let value), .userControlledUnsafe(let value):
             estimate = value
+            requiresTimelyEstimate = true
+        case .nonceUnavailable(let value), .unavailable(let value):
+            estimate = value
+            requiresTimelyEstimate = false
         }
-        return state.network.chainId > 0 &&
-            estimate.endpointChainID.map({ $0 == BigUInt(UInt64(state.network.chainId)) }) != false
+        guard state.network.chainId > 0,
+              estimate.endpointChainID.map({ $0 == BigUInt(UInt64(state.network.chainId)) }) != false else {
+            clearFeeEstimate()
+            return false
+        }
+        if case .safe = result, !estimate.hasFeeObservation(for: state.transaction, on: state.network) {
+            clearFeeEstimate()
+            return false
+        }
+        return install(estimate) || !requiresTimelyEstimate
     }
 
     private func isActive(_ request: PreflightRequest) -> Bool {

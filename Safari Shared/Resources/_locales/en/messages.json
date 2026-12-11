@@ -18,5 +18,9 @@
     "toolbar_reload_required": {
         "message": "Big Wallet was updated. Reload this website to switch accounts.",
         "description": "toolbar tooltip when an open website still runs the previous extension version"
+    },
+    "transaction_submission_unknown": {
+        "message": "Transaction submission status is unknown.",
+        "description": "error returned when the outcome of an Ethereum submission is unknown"
     }
 }

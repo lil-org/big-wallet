@@ -1,6 +1,12 @@
 import Foundation
 
 public struct TransactionApprovalOperations: Sendable {
+    package static let maximumDecisionAge: TimeInterval = 30
+
+    package static func decisionDeadline(for observation: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        observation.advanced(by: .seconds(maximumDecisionAge))
+    }
+
     public typealias Prepare =
         @MainActor (Transaction, Bool, EthereumNetwork) -> AsyncThrowingStream<TransactionPreparationEvent, Error>
     public typealias Preflight = @MainActor @Sendable (Transaction, EthereumNetwork) async throws -> TransactionFeePreflightResult

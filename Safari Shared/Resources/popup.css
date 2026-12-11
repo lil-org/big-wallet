@@ -292,6 +292,18 @@ button.cluster-row:focus-visible {
     outline-offset: 2px;
 }
 
+.nonce-review-value {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
+    min-width: 0;
+}
+
+#tx-reset-nonce {
+    padding: 6px 10px;
+    font-size: 14px;
+}
+
 .info-value.strong {
     font-size: 20px;
     font-weight: 700;

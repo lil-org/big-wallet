@@ -1,6 +1,7 @@
 import WalletDomain
 // ∅ 2026 lil org
 
+import CryptoKit
 import Foundation
 
 public struct NativeRequestContext: Sendable {
@@ -59,6 +60,16 @@ public struct NativeRequestContext: Sendable {
         var isValid: Bool {
             if case .document(let identity) = self { return identity.isValid }
             return true
+        }
+
+        func journalDigest(configurationKey: String) throws -> Data {
+            struct Identity: Encodable {
+                let configurationKey: String
+                let owner: ResponseOwner
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return Data(SHA256.hash(data: try encoder.encode(Identity(configurationKey: configurationKey, owner: self))))
         }
     }
 

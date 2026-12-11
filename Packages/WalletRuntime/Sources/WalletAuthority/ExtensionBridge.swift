@@ -143,7 +143,9 @@ public actor ExtensionBridge {
     public enum AuthorityReadResult: Sendable { case snapshot(RequestAuthoritySnapshot), unavailable }
     public enum AuthorityMutationResult: Sendable { case revoked(RequestAuthoritySnapshot), stale(RequestAuthoritySnapshot), unavailable }
 
-    public enum RecoveryRequestsResult: Sendable { case available([RecoveryRequest]), unavailable }
+    public enum RecoveryRequestsResult: Sendable {
+        case available([RecoveryRequest]), partial([RecoveryRequest]), unavailable
+    }
 
     enum ExecutionAuthority: Equatable, Sendable {
         case ordinary(deadline: Date)
@@ -216,6 +218,7 @@ public actor ExtensionBridge {
     final class OperationLease: Sendable {
         let fileURL: URL
         private let lock: CrossProcessFileLock
+        var heldFileMetadata: FileDescriptorMetadata? { lock.heldFileMetadata }
 
         init(fileURL: URL, lock: CrossProcessFileLock) {
             self.fileURL = fileURL
@@ -240,8 +243,8 @@ public actor ExtensionBridge {
             admissionKind: AdmissionKind,
             nativeDeliveryNonce: NativeDeliveryNonce
         )
-        case unauthorized(RequestAuthoritySnapshot)
-        case expired, rejected, manualSwitchCapacityReached, unavailable
+        case unauthorized(RequestAuthoritySnapshot, staleNonceEpoch: Bool = false)
+        case expired, rejected, submissionUnknown, submissionRejected, manualSwitchCapacityReached, unavailable
     }
 
     public enum AdmissionDeadlineDisposition: Equatable, Sendable {
@@ -250,7 +253,11 @@ public actor ExtensionBridge {
 
     public enum DappIngressResult: Sendable { case accepted(Ingress), payloadTooLarge, invalid }
     public enum SnapshotResult: Sendable { case found(Snapshot), missing, unavailable }
-    public enum SnapshotsResult: Sendable { case available([RequestHandle: Snapshot]), unavailable }
+    public enum SnapshotsResult: Sendable {
+        case available([RequestHandle: Snapshot])
+        case partial([RequestHandle: Snapshot], deferred: Set<RequestHandle>)
+        case unavailable
+    }
 
     enum ApprovalClaimResult: Equatable, Sendable {
         case claimed(ApprovalClaim), executing, responded, missing, unavailable
@@ -270,15 +277,15 @@ public actor ExtensionBridge {
     }
 
     enum AuthorizeExecutionResult: Equatable, Sendable {
-        case authorized(ApprovedExecutionPermit), ownershipLost, retryablePersistenceFailure
+        case authorized(ApprovedExecutionPermit), nonceConflict, preflightExpired, ownershipLost, retryablePersistenceFailure
     }
 
     enum BroadcastPreparationResult: Equatable, Sendable {
-        case prepared(BroadcastDispatchPermit), ownershipLost, retryablePersistenceFailure
+        case prepared(BroadcastDispatchPermit), notSubmitted, ownershipLost, retryablePersistenceFailure
     }
 
-    public enum ResponseReadResult: Sendable { case response(WireProtocol.JSONObject), pending, missing, unavailable }
-    public enum ResponseStatusResult: Equatable, Sendable { case pending, ready, missing, unavailable }
+    public enum ResponseReadResult: Sendable { case response(WireProtocol.JSONObject), journalReceipt(WireProtocol.JSONObject), pending, expired, missing, unavailable }
+    public enum ResponseStatusResult: Equatable, Sendable { case pending, ethereumTransfer, ready, missing, unavailable }
     public enum ResponseAccessResult: Equatable, Sendable { case authorized, missing, unavailable }
 
     public static let workflowVersion = WireProtocol.workflowVersion
@@ -294,7 +301,7 @@ public actor ExtensionBridge {
     public static let maximumRetainedBytesPerOrigin =
         maximumRetainedRequestsPerOrigin * maximumStoredRecordBytes
     public static let executionLifetime: TimeInterval = 150
-    public static let maximumTransactionDecisionAge: TimeInterval = 30
+    public static let maximumTransactionDecisionAge = TransactionApprovalOperations.maximumDecisionAge
     public static let requestTTL: TimeInterval = TimeInterval(WireProtocol.requestTTLMilliseconds) / 1_000
     public static let admissionDeadlineFutureSkew: TimeInterval = 60
     public static let responseExpiry: TimeInterval = TimeInterval(WireProtocol.responseExpiryMilliseconds) / 1_000
@@ -510,7 +517,11 @@ public actor ExtensionBridge {
     }
 
     public func load(handle: RequestHandle) -> SnapshotResult { store.load(handle: handle) }
-    func claim(handle: RequestHandle) -> ApprovalClaimResult { store.claim(handle: handle) }
+    typealias TransactionNonceReview = (binding: RequestBinding, execution: DappApprovalDecision.TransactionExecution, catalogDigest: Data?)
+
+    func claim(handle: RequestHandle, transactionReview: TransactionNonceReview? = nil) -> ApprovalClaimResult {
+        store.claim(handle: handle, transactionReview: transactionReview)
+    }
     func claimNativeExecution(consent: ReviewConsent) -> NativeExecutionClaimResult {
         store.claimNativeExecution(consent: consent)
     }
@@ -555,12 +566,14 @@ public actor ExtensionBridge {
         handle: RequestHandle,
         nativeDeliveryNonce: NativeDeliveryNonce,
         runtimeInstanceIdentifier: UUID,
+        expectedBinding: RequestBinding? = nil,
         resolution: ImmediateResolution
     ) async -> StoreMutationResult {
         await completeImmediate(store.beginNativeImmediateCompletion(
             handle: handle,
             nativeDeliveryNonce: nativeDeliveryNonce,
             runtimeInstanceIdentifier: runtimeInstanceIdentifier,
+            expectedBinding: expectedBinding,
             resolution: resolution
         ))
     }
@@ -577,14 +590,16 @@ public actor ExtensionBridge {
         )
     }
 
-    func abandon(claim: ApprovalClaim) -> StoreMutationResult { store.abandon(claim: claim) }
-
-    func returnToReview(claim: ApprovalClaim, consent: ReviewConsent) -> StoreMutationResult {
-        store.returnToReview(claim: claim, consent: consent)
+    func abandon(claim: ApprovalClaim, discardPopupNonce: Bool = false) -> StoreMutationResult {
+        store.abandon(claim: claim, discardPopupNonce: discardPopupNonce)
     }
 
-    func completeImmediate(handle: RequestHandle, resolution: ImmediateResolution) async -> StoreMutationResult {
-        await completeImmediate(store.beginImmediateCompletion(handle: handle, resolution: resolution))
+    func returnToReview(claim: ApprovalClaim, consent: ReviewConsent, preservingReplacementNonce: Bool = false) -> StoreMutationResult {
+        store.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: preservingReplacementNonce)
+    }
+
+    func completeImmediate(handle: RequestHandle, expectedBinding: RequestBinding? = nil, resolution: ImmediateResolution) async -> StoreMutationResult {
+        await completeImmediate(store.beginImmediateCompletion(handle: handle, expectedBinding: expectedBinding, resolution: resolution))
     }
 
     private func completeImmediate(_ step: ExtensionRequestFileStore.ImmediateCompletionStep) async -> StoreMutationResult {
@@ -630,23 +645,23 @@ public actor ExtensionBridge {
     func complete(permit: ApprovedExecutionPermit, result: ApprovedCompletion) async -> StoreMutationResult {
         let retryDeadline = ContinuousClock.now.advanced(by: .seconds(Self.executionLifetime))
         var retryDelay = Duration.milliseconds(10)
-        var waitingForCoordination = false
-        defer { if waitingForCoordination { permit.releaseLease() } }
+        var retryingCompletion = false
+        defer { if retryingCompletion { permit.releaseLease() } }
         while true {
-            if waitingForCoordination && (Task.isCancelled || !permit.isExecuting || ContinuousClock.now >= retryDeadline) {
+            if retryingCompletion && (Task.isCancelled || !permit.canRetryCompletion || ContinuousClock.now >= retryDeadline) {
                 return .ownershipLost
             }
             guard let prepared = await store.prepareApprovedCompletion(permit: permit, result: result) else {
                 return .ownershipLost
             }
-            if waitingForCoordination && (Task.isCancelled || !permit.isExecuting || ContinuousClock.now >= retryDeadline) {
+            if retryingCompletion && (Task.isCancelled || !permit.canRetryCompletion || ContinuousClock.now >= retryDeadline) {
                 prepared.releaseAvailability()
                 return .ownershipLost
             }
-            switch store.attemptCompletion(prepared, retryingCoordination: waitingForCoordination) {
+            switch store.attemptCompletion(prepared) {
             case .finished(let completed): return completed
-            case .busy:
-                waitingForCoordination = true
+            case .retry:
+                retryingCompletion = true
                 do { try await Task.sleep(for: retryDelay) }
                 catch { return .ownershipLost }
                 retryDelay = min(retryDelay * 2, .milliseconds(250))
@@ -654,8 +669,8 @@ public actor ExtensionBridge {
         }
     }
 
-    func abandon(permit: ApprovedExecutionPermit) -> StoreMutationResult {
-        store.abandon(permit: permit)
+    func abandon(permit: ApprovedExecutionPermit, retryExpiredPreflight: Bool = false) -> StoreMutationResult {
+        store.abandon(permit: permit, retryExpiredPreflight: retryExpiredPreflight)
     }
 
     public func prepareResponseDelivery(
@@ -671,6 +686,11 @@ public actor ExtensionBridge {
             profileIdentifier: profileIdentifier
         ) else { return .missing }
         return store.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: access)
+    }
+
+    public func recoverMissingEthereumResponse(handle: RequestHandle, configurationKey: String,
+                                              access: NativeRequestContext.ResponseAccess) -> ResponseReadResult {
+        store.recoverMissingEthereumResponse(handle: handle, configurationKey: configurationKey, access: access)
     }
 
     public func acknowledgeResponse(
@@ -691,13 +711,14 @@ protocol PopupRequestStore: AnyObject, Sendable {
     func authorityIsCurrent(handle: RequestHandle) async -> Bool
     func list(profileIdentifier: UUID?) async -> ExtensionBridge.SnapshotsResult
     func load(handle: RequestHandle) async -> ExtensionBridge.SnapshotResult
-    func claim(handle: RequestHandle) async -> ExtensionBridge.ApprovalClaimResult
-    func completeImmediate(handle: RequestHandle, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult
+    func claim(handle: RequestHandle, transactionReview: ExtensionBridge.TransactionNonceReview?) async -> ExtensionBridge.ApprovalClaimResult
+    func completeImmediate(handle: RequestHandle, expectedBinding: ExtensionBridge.RequestBinding?, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult
     func reject(handle: RequestHandle) async -> ExtensionBridge.StoreMutationResult
-    func abandon(claim: ExtensionBridge.ApprovalClaim) async -> ExtensionBridge.StoreMutationResult
+    func abandon(claim: ExtensionBridge.ApprovalClaim, discardPopupNonce: Bool) async -> ExtensionBridge.StoreMutationResult
     func returnToReview(
         claim: ExtensionBridge.ApprovalClaim,
-        consent: ReviewConsent
+        consent: ReviewConsent,
+        preservingReplacementNonce: Bool
     ) async -> ExtensionBridge.StoreMutationResult
     func authorize(
         claim: ExtensionBridge.ApprovalClaim,
@@ -715,7 +736,7 @@ protocol PopupRequestStore: AnyObject, Sendable {
         permit: ExtensionBridge.ApprovedExecutionPermit,
         result: ApprovedCompletion
     ) async -> ExtensionBridge.StoreMutationResult
-    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit) async -> ExtensionBridge.StoreMutationResult
+    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit, retryExpiredPreflight: Bool) async -> ExtensionBridge.StoreMutationResult
 }
 
 extension ExtensionBridge: PopupRequestStore {}

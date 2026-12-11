@@ -198,8 +198,10 @@ final class TransactionPreparationRaceTests: XCTestCase {
     }
 
     private func transaction() -> Transaction {
-        Transaction(from: "0x0000000000000000000000000000000000000001", to: "0x0000000000000000000000000000000000000002",
-            nonce: "0x0", gas: "0x5208", value: "0x0", data: "0x", feeIntent: .legacy(gasPrice: 10), preparedFee: .legacy(gasPrice: 10), feeSource: .automatic)
+        var transaction = Transaction(from: "0x0000000000000000000000000000000000000001", to: "0x0000000000000000000000000000000000000002",
+            gas: "0x5208", value: "0x0", data: "0x", feeIntent: .legacy(gasPrice: 10), preparedFee: .legacy(gasPrice: 10), feeSource: .automatic)
+        transaction.setSuggestedNonce("0x0")
+        return transaction
     }
 
     private func network() -> EthereumNetwork {

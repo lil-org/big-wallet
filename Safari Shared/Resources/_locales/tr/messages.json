@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Big Wallet istekleri Özel Dolaşma'da kullanılamaz."
+    },
+    "transaction_submission_unknown": {
+        "message": "İşlem gönderim durumu bilinmiyor."
     }
 }

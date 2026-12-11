@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Permintaan Big Wallet tidak tersedia dalam Pelayaran Peribadi."
+    },
+    "transaction_submission_unknown": {
+        "message": "Status penghantaran transaksi tidak diketahui."
     }
 }

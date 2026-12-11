@@ -765,9 +765,11 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-send-estimated", control: control)
             try await self.showApproval(control: control)
-            try self.require(try self.transactionNonce() == "0", "The initial estimated transaction nonce is unexpected")
+            let pending = try await control.ethereumPendingNonce()
+            let replacement = pending + 2
+            try self.require(try self.transactionNonce() == String(pending), "The initial estimated transaction nonce is unexpected")
             try await control.fault("rpc-preparation", parameters: ["mode": "hold"])
-            try self.editTransaction(nonce: "7")
+            try self.editTransaction(nonce: String(pending + 1))
             try await control.waitForPreparationHold()
             try self.closeApproval()
 #if os(iOS)
@@ -779,25 +781,25 @@ final class SafariLifecycleTests: XCTestCase {
             _ = try await control.result("ethereum-send-estimated", success: false)
             try await self.perform("ethereum-send-estimated", control: control)
             try await self.showApproval(control: control)
-            try self.require(try self.transactionNonce() == "0", "A replacement request inherited the closed request's nonce")
+            try self.require(try self.transactionNonce() == String(pending), "A replacement request inherited the closed request's nonce")
 #else
             try await self.showApproval(control: control)
             if ["Try again", "Refresh"].contains(self.approvalButton.label) {
                 try self.click(self.approvalButton, "retry interrupted transaction preparation")
             }
-            try self.require(try self.transactionNonce() == "0", "The restarted extension restored a stale nonce edit from interrupted preparation")
+            try self.require(try self.transactionNonce() == String(pending), "The restarted extension restored a stale nonce edit from interrupted preparation")
 #endif
-            try self.editTransaction(nonce: "9")
+            try self.editTransaction(nonce: String(replacement))
             try await control.gate("authentication", "cancel")
             try await self.pressApprove(control: control)
             try await control.waitForPoint("beforeAuthentication")
             try await control.assertNoSigningOrBroadcast()
             try await control.gate("authentication", "release")
             try await self.showApproval(control: control)
-            try self.require(try self.transactionNonce() == "9", "Authentication cancellation discarded the current nonce edit")
+            try self.require(try self.transactionNonce() == String(replacement), "Authentication cancellation discarded the current nonce edit")
             try await self.approve(control: control)
             _ = try await control.result("ethereum-send-estimated")
-            try await control.assertAuthorizedTransaction(nonce: "0x9")
+            try await control.assertAuthorizedTransaction(nonce: "0x" + String(replacement, radix: 16))
             try await control.assertBroadcasts(chain: "ethereum", count: 1)
         }
     }
@@ -3483,6 +3485,13 @@ private final class SafariUIControl {
             try await Task.sleep(for: .milliseconds(100))
         }
         throw SafariUIFailure("Transaction estimation never reached the held RPC boundary")
+    }
+
+    func ethereumPendingNonce() async throws -> UInt64 {
+        guard let rpc = try await state()["rpc"] as? [String: Any],
+              let encoded = rpc["pendingNonce"] as? String, encoded.hasPrefix("0x"),
+              let nonce = UInt64(encoded.dropFirst(2), radix: 16) else { throw SafariUIFailure("Missing fixture pending nonce") }
+        return nonce
     }
 
     func assertAuthorizedTransaction(nonce: String) async throws {

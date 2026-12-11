@@ -174,7 +174,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         _ = speedSlider.sendAction(on: [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
         setSpeedConfigurationViews(enabled: false)
         updateInterface()
-        coordinator.startPreparation(forceGasCheck: false)
+        coordinator.startPreparation(forceGasCheck: review.isRetryingReplacementTransaction)
         
         let network = chain
         let address = account.address
@@ -379,6 +379,9 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         }
         result.append("🌐 " + ApprovalTextSanitizer.inline(chain.name))
         result.append("\(Strings.to): " + (transaction.to.isEmpty ? Strings.contractCreation : transaction.to))
+        if let nonce = transaction.manualNonceDecimalString {
+            result.append("\(Strings.customNonce): \(nonce)")
+        }
         if let value = transaction.valueWithSymbol(
             network: network,
             price: price,
@@ -470,9 +473,8 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         let editTransactionView = EditTransactionView(
             initialTransaction: snapshot.transaction,
             chain: chain,
-            suggestedNonce:
-                snapshot.suggestedNonce ??
-                snapshot.transaction.decimalNonceString,
+            suggestedNonce: snapshot.suggestedNonce,
+            canResetNonce: snapshot.canResetNonce,
             suggestedFee: snapshot.latestWalletSuggestedFee,
             completion: { [weak self] edits in
                 guard let self,

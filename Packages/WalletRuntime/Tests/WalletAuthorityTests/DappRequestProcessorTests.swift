@@ -587,7 +587,7 @@ final class DappRequestProcessorTests: XCTestCase {
             id: 44, name: "signTransaction", provider: .ethereum,
             body: ["address": account.address, "chainId": "0x1", "object": [
                 "from": account.address, "to": "0x0000000000000000000000000000000000000002",
-                "value": "0x1", "data": "0x", "nonce": "0x0", "gas": "0x5208", "gasPrice": "0x1"
+                "value": "0x1", "data": "0x", "nonce": "0x0", "gas": "0xea60", "gasPrice": "0x1"
             ]]
         )
         guard case .approval(let preparedIntent) = prepareRequestSynchronouslyForTesting(requestProcessorForTesting(), binding:
@@ -596,7 +596,7 @@ final class DappRequestProcessorTests: XCTestCase {
               case .approveTransaction(let prepared) = preparedIntent.action else { throw CocoaError(.coderInvalidValue) }
         var transaction = prepared.transaction
         transaction.nonce = "0x0"
-        transaction.gas = "0x5208"
+        transaction.estimatedGasLimit = "0x5208"
         transaction.currentBaseFeePerGas = 1
         transaction.replacePreparedFee(.legacy(gasPrice: 2), provenance: .init(gasPrice: .dapp))
         let action = SendTransactionAction(
@@ -1705,7 +1705,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let account = processorAccount(privateKey: key, coin: .ethereum)
         let network = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
         let original = Transaction(
-            from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
+            from: account.address, to: account.address, nonce: "0x1",
             value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)
         )
         let action = SendTransactionAction(
@@ -1719,7 +1719,7 @@ final class DappRequestProcessorTests: XCTestCase {
         ]
         for fee in fees {
             var reviewed = original
-            reviewed.nonce = "0x00" + maximum.toHexString()
+            reviewed.nonce = "0x00fffffffffffffffe"
             reviewed.gas = "0x00" + maximum.toHexString()
             reviewed.replacePreparedFee(fee, provenance: .init(source: .manual, for: fee))
             reviewed.currentBaseFeePerGas = 1
@@ -1729,7 +1729,7 @@ final class DappRequestProcessorTests: XCTestCase {
                 approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
             ))
             let rebuilt = try XCTUnwrap(execution.applying(to: action))
-            XCTAssertEqual(rebuilt.nonce, maximum.toHexString(withPrefix: true))
+            XCTAssertEqual(rebuilt.nonce, "0xfffffffffffffffe")
             XCTAssertEqual(rebuilt.gas, maximum.toHexString(withPrefix: true))
             XCTAssertEqual(rebuilt.preparedFee, fee)
             XCTAssertEqual(rebuilt.feeProvenance, reviewed.feeProvenance)
@@ -1752,6 +1752,14 @@ final class DappRequestProcessorTests: XCTestCase {
             "-1",
             (Transaction.maximumUInt256 + 1).toHexString(withPrefix: true),
         ]
+        for nonce in ["0xffffffffffffffff", "0x10000000000000000"] {
+            var invalid = transaction
+            invalid.nonce = nonce
+            XCTAssertFalse(invalid.isReadyForApproval(on: network.network))
+            XCTAssertNil(DappApprovalDecision.TransactionExecution(
+                invalid, reviewedNetwork: network, approvedAccount: .init(walletID: "wallet", account: account)
+            ))
+        }
         for quantity in invalidQuantities {
             for field in [\Transaction.nonce, \Transaction.gas] {
                 var invalid = transaction
@@ -3257,6 +3265,11 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertEqual(inferredLegacy.feeProvenance.gasPrice, .dapp)
         XCTAssertNil(inferredLegacy.feeProvenance.maxPriorityFeePerGas)
         XCTAssertNil(inferredLegacy.feeProvenance.maxFeePerGas)
+    }
+
+    func testEthereumTransactionLeavesNonceSelectionToTheWallet() throws {
+        let transaction = try XCTUnwrap(ethereumTransfer(parameters: ["nonce": "0x9"]))
+        XCTAssertNil(transaction.nonce)
     }
 
     func testEthereumTransactionParsesCompleteAndPartialEIP1559Fees() throws {

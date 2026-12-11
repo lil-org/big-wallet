@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Big Wallet 请求在私密浏览中不可用。"
+    },
+    "transaction_submission_unknown": {
+        "message": "交易提交状态未知。"
     }
 }

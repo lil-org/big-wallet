@@ -6,7 +6,7 @@ import {nativeSiteContext} from "./browser.mjs";
 import {LifecycleFailure} from "./scheduler.mjs";
 import {handleKey} from "./oracle.mjs";
 import {profiles} from "./scenarios.mjs";
-import {persistenceRecoveryScenarios, runPersistenceRecovery} from "./persistence_recovery.mjs";
+import {assertRecoveredBroadcast, assertRecoveredOperation, persistenceRecoveryScenarios, requestProfileFile, runPersistenceRecovery} from "./persistence_recovery.mjs";
 
 const persistenceStages = ["write", "fileSync", "rename", "directorySync", "finalSync"];
 const semanticStages = ["admission.after", "claim.after", "authorize.after", "signer.before", "signer.after",
@@ -15,8 +15,9 @@ const semanticStages = ["admission.after", "claim.after", "authorize.after", "si
 export function mandatoryScenarios(mode, seed = 1) {
     const cases = [
         {kind: "success"}, {kind: "competition"}, {kind: "networkInsertionContention"}, {kind: "consentReplay"}, {kind: "revocationCrash"},
-        {kind: "authenticationCancellation"}, {kind: "revocationBeforeSigning"},
-        ...(mode === "native" ? [{kind: "retryRequiredFocus"}, {kind: "chainSwitchAuthentication"}, {kind: "manualSwitchCoalescing"}] : []),
+        {kind: "authenticationCancellation"}, {kind: "revocationBeforeSigning"}, {kind: "admissionRollback", provider: "ethereum"},
+        ...(mode === "native" ? [{kind: "retryRequiredFocus"}, {kind: "chainSwitchAuthentication"}, {kind: "manualSwitchCoalescing"},
+            {kind: "signingReservationContention", provider: "ethereum"}] : []),
         ...(mode === "popup" ? [{kind: "editedReview"}, {kind: "abandonedPopupReview"}, {kind: "walletReconciliationAfterClockJump"},
             {kind: "contenderDuringBroadcast"}] : []),
     ];
@@ -141,6 +142,20 @@ async function success(session) {
     await session.quiesce();
 }
 
+function expectedCrashOutcome(provider, operation, checkpoint) {
+    if (["completion.after", "delivery.after", "acknowledgement.after"].includes(checkpoint) || operation === "acknowledgement") {
+        return "accepted";
+    }
+    if (operation === "completion") {
+        return provider === "ethereum" || checkpoint === "persistence.rename.after" ? "accepted" : "unknown";
+    }
+    if (operation === "broadcast.prepare" && ["persistence.rename.after", "persistence.directorySync.before",
+        "persistence.directorySync.after", "persistence.finalSync.before", "persistence.finalSync.after"].includes(checkpoint)) {
+        return provider === "ethereum" ? "notSubmitted" : "unknown";
+    }
+    return ["broadcast.prepared", "broadcast.dispatch", "rpc.received", "rpc.accepted"].includes(checkpoint) ? "unknown" : null;
+}
+
 async function crash(session, specification) {
     const {provider, checkpoint, operation: storeOperation} = specification;
     await session.connect(0, provider);
@@ -149,10 +164,13 @@ async function crash(session, specification) {
     const role = bridgeCheckpoint || session.mode === "popup" ? "bridge" : "approval";
     const child = session.child(role);
     const early = checkpoint === "admission.after" || checkpoint === "receipt.after";
-    const arm = async () => {
+    const arm = async request => {
         if (checkpoint.startsWith("rpc.")) { session.externalRule = {name: checkpoint}; }
         else {
-            await child.command("checkpoints", {rules: [{name: checkpoint, operation: storeOperation, occurrence: 1, action: "hold"}],
+            const target = checkpoint.startsWith("persistence.") ? {
+                requestProfileFile: requestProfileFile(request.handle), requestToken: request.handle.token,
+            } : {};
+            await child.command("checkpoints", {rules: [{name: checkpoint, operation: storeOperation, occurrence: 1, action: "hold", ...target}],
                 partialWriteBytes: specification.partialWriteBytes});
         }
     };
@@ -161,7 +179,7 @@ async function crash(session, specification) {
     let request;
     if (!early) {
         request = await awaitReview(session, provider);
-        await arm();
+        await arm(request);
         await approveOnce(session, request);
     }
     await session.pumpUntil(() => [...session.gates.values()].some(gate => gate.details.name === checkpoint), {advance: true});
@@ -170,6 +188,7 @@ async function crash(session, specification) {
     if (!gate.external) {
         assert.equal(gate.child, child, "Checkpoint must belong to the targeted process incarnation");
         if (storeOperation) { assert.equal(gate.details.operation, storeOperation); }
+        if (checkpoint.startsWith("persistence.")) { assert.equal(gate.details.requestProfileFile, requestProfileFile(handle)); }
         assert.equal(handleKey(gate.details.handle || gate.details.identity), handleKey(handle));
         if (specification.partialWriteBytes) {
             assert.equal(gate.details.writtenBytes, specification.partialWriteBytes);
@@ -190,21 +209,14 @@ async function crash(session, specification) {
     assert.equal(session.snapshots.get(handle.profileIdentifier)?.durableObservationAvailable, true,
         "Recovery assertions require a readable authoritative profile");
     assert.ok(recovered, "The admitted request must remain observable after restart");
-    const knownCommitted = ["broadcast.prepared", "broadcast.dispatch", "rpc.received", "rpc.accepted",
-        "completion.after", "delivery.after", "acknowledgement.after"].includes(checkpoint) ||
-        ["completion", "acknowledgement"].includes(storeOperation) ||
-        storeOperation === "broadcast.prepare" && ["persistence.rename.after", "persistence.directorySync.before",
-            "persistence.directorySync.after", "persistence.finalSync.before", "persistence.finalSync.after"].includes(checkpoint);
-    if (knownCommitted) {
-        assert.equal(recovered.broadcastCheckpointed, true, "A published broadcast checkpoint must survive process death");
+    const outcome = expectedCrashOutcome(provider, storeOperation, checkpoint);
+    if (outcome) {
         assert.equal(typeof signedIdentity, "string", "The parent must record the signed transaction identity before crashing");
-        assert.equal(recovered.transactionID, signedIdentity, "Recovery must retain the exact signed transaction identity");
-        const knownTerminal = ["completion.after", "delivery.after", "acknowledgement.after"].includes(checkpoint) ||
-            storeOperation === "acknowledgement" || storeOperation === "completion" && checkpoint === "persistence.rename.after";
-        assert.equal(recovered.terminalResponse?.kind, knownTerminal ? "result" : "error",
-            "Recovery must distinguish a published result from an uncertain submission");
-    }
-    if (recovered?.broadcastCheckpointed) {
+        assert.equal(recovered.broadcastCheckpointed, outcome !== "notSubmitted");
+        assert.equal(recovered.transactionID, outcome === "notSubmitted" ? null : signedIdentity);
+        assertRecoveredBroadcast(recovered.terminalResponse, provider, signedIdentity, outcome);
+        assertRecoveredOperation(operation, signedIdentity, outcome);
+    } else if (recovered.broadcastCheckpointed) {
         assert.ok(recovered.transactionID, "Committed broadcast must retain its transaction identity");
         const response = recovered.terminalResponse || recovered.recoveryResponse;
         assert.ok(response, "Committed broadcast must have a recoverable response");
@@ -216,12 +228,6 @@ async function crash(session, specification) {
         assert.equal(before.accepted, 1, "Remote acceptance must happen before the deliberate crash");
         assert.equal(after.accepted, 1);
     }
-    if (knownCommitted) {
-        const browserIdentity = operation.status === "fulfilled" ?
-            (typeof operation.result === "string" ? operation.result : operation.result?.signature) :
-            operation.error?.data?.transactionHash || operation.error?.data?.signature;
-        assert.equal(browserIdentity, signedIdentity, "The surviving page must receive the original transaction identity");
-    }
     assert.notEqual(operation.status, "pending", "Surviving browser request must settle after recovery");
     session.coverage.add(`crash:${checkpoint}:${storeOperation || "semantic"}`);
 }
@@ -232,7 +238,7 @@ async function grantPublicationCrash(session, {provider, checkpoint}) {
     const role = session.mode === "native" ? "approval" : "bridge";
     const writer = session.child(role);
     await writer.command("checkpoints", {rules: [{name: checkpoint, operation: "completion",
-        requestToken: request.handle.token, occurrence: 1, action: "hold"}]});
+        requestProfileFile: requestProfileFile(request.handle), requestToken: request.handle.token, occurrence: 1, action: "hold"}]});
     await approveOnce(session, request);
     const matching = event => (event.handle || event.identity) && handleKey(event.handle || event.identity) === handleKey(request.handle);
     await session.pumpUntil(() => [...session.gates.values()].some(gate => gate.child === writer &&
@@ -263,6 +269,38 @@ async function grantPublicationCrash(session, {provider, checkpoint}) {
     }
     assert.deepEqual(countEffects(session), {signing: 0, submissions: 0, accepted: 0});
     session.coverage.add(`grant-publication:${provider}:${published ? "after" : "before"}`);
+}
+
+async function signingReservationContention(session) {
+    await session.connect(0, "ethereum");
+    const operation = session.request({tab: 0, provider: "ethereum", method: "broadcast"});
+    const request = await awaitReview(session, "ethereum", {name: "signTransaction"});
+    const {handle} = request;
+    const owner = session.child("approval");
+    const bridge = session.child("bridge");
+    const gate = (child, name) => [...session.gates.values()].find(value => value.child === child && value.details.name === name);
+    const release = value => {
+        value.child.release(value.event.gate);
+        session.gates.delete(`${value.child.epoch}:${value.event.gate}`);
+    };
+    await owner.command("checkpoints", {rules: [{name: "authorize.after", requestToken: handle.token, action: "hold"}]});
+    await approveOnce(session, request);
+    await session.pumpUntil(() => gate(owner, "authorize.after"));
+    await bridge.command("checkpoints", {rules: [{name: "persistence.read.before", action: "hold"}]});
+    const inspection = bridge.command("inspect", {profileIdentifier: handle.profileIdentifier});
+    session.track(inspection);
+    await session.pumpUntil(() => gate(bridge, "persistence.read.before"));
+    try {
+        release(gate(owner, "authorize.after"));
+        await session.pumpUntil(() => session.ledger.events.some(event => event.boundary === "ethereum.nonceEvidenceDelayed" &&
+            event.epoch === owner.epoch && handleKey(event.handle) === handleKey(handle)));
+        assert.equal(countEffects(session).signing, 0);
+    } finally {
+        release(gate(bridge, "persistence.read.before"));
+    }
+    await inspection;
+    await session.complete(operation, {approve: false, expectedSuccess: true});
+    assert.deepEqual(countEffects(session), {signing: 1, submissions: 1, accepted: 1});
 }
 
 async function networkInsertionContention(session) {
@@ -599,11 +637,16 @@ async function editedReview(session) {
     const request = await awaitReview(session, "ethereum");
     const original = structuredClone(session.browser.popupState(profiles[0]));
     assert.equal(typeof original?.review?.reviewToken, "string");
-    await session.action({kind: "editFees", tab: 0, selector: 0});
-    await session.pumpUntil(() => {
-        const state = session.browser.popupState(profiles[0]);
-        return state?.review?.reviewToken && state.review.reviewToken !== original.review.reviewToken && state.actions.includes("approve");
-    }, {advance: true});
+    const editNonce = async nonce => {
+        const previousToken = session.browser.popupState(profiles[0]).review.reviewToken;
+        await session.action({kind: "editFees", tab: 0, selector: 0, nonce});
+        await session.pumpUntil(() => {
+            const state = session.browser.popupState(profiles[0]);
+            return state?.review?.reviewToken && state.review.reviewToken !== previousToken && state.actions.includes("approve");
+        }, {advance: true});
+        assert.equal(session.browser.popupState(profiles[0]).review.manualNonce ?? null, nonce);
+    };
+    for (const nonce of ["3", null, "7"]) { await editNonce(nonce); }
     await session.child("bridge").command("native", {profileIdentifier: profiles[0], message: {
         subject: "approveRequest", id: request.handle.id, requestToken: request.handle.token,
         reviewToken: original.review.reviewToken, payload: {}, workflowVersion: 4,
@@ -611,7 +654,39 @@ async function editedReview(session) {
     }});
     await session.pump();
     assert.equal(countEffects(session).signing, 0, "Old review tokens must not approve edited fees");
+    await session.child("bridge").command("authenticate", {success: false});
+    await approveOnce(session, request);
+    const published = boundary => session.ledger.events.findLast(event => event.boundary === boundary &&
+        handleKey(event.handle) === handleKey(request.handle));
+    await session.pumpUntil(() => published("ethereum.popupClaimReleased")?.nonceDisposition === "restored", {advance: true});
+    const released = published("ethereum.popupClaimReleased");
+    const claim = published("ethereum.popupNonceClaim");
+    assert.equal(claim.manualNonce, "0x7");
+    assert.equal(released.claimID, claim.claimID);
+    assert.equal(released.manualNonce, null);
+    session.browser.closePopup(profiles[0]);
+    await session.restart("bridge");
+    await awaitReview(session, "ethereum");
+    assert.equal(session.browser.popupState(profiles[0]).review.manualNonce ?? null, null);
+    const bridge = session.child("bridge");
+    const checkpoint = "persistence.rename.before";
+    await bridge.command("checkpoints", {rules: [{name: checkpoint, operation: "abandon", requestToken: request.handle.token,
+        requestProfileFile: requestProfileFile(request.handle), action: "fail", errno: 5}]});
+    await bridge.command("authenticate", {success: false});
+    await approveOnce(session, request);
+    await session.pumpUntil(() => bridge.events.some(event => event.details?.name === checkpoint && event.details.fault === true));
+    const failed = published("ethereum.popupNonceClaim");
+    assert.equal(failed.epoch, bridge.epoch);
+    await bridge.command("inspect", {profileIdentifier: request.handle.profileIdentifier});
+    await session.pumpUntil(() => published("ethereum.popupClaimReleased")?.claimID === failed.claimID);
+    assert.equal(published("ethereum.popupClaimReleased").nonceDisposition, "preserved");
+    assert.throws(() => session.oracle.acceptConsent({...failed, label: failed.approvalLabel, executionID: "stale-permit"}),
+        error => error.invariant === "consent");
+    await bridge.command("authenticate", {success: true});
+    await awaitReview(session, "ethereum");
+    await editNonce("9");
     await session.complete(operation, {expectedSuccess: true});
+    assert.equal(published("ethereum.popupNonceConfirmed").manualNonce, "0x9");
     assert.equal(countEffects(session).submissions, 1);
     session.coverage.add("edited-review-token");
 }
@@ -699,6 +774,59 @@ async function walletReconciliationAfterClockJump(session) {
     session.coverage.add("wallet-reconciliation-after-clock-jump");
 }
 
+async function admissionRollback(session) {
+    await session.connect(0, "ethereum");
+    const profileIdentifier = session.tabs[0].profile.id;
+    const profileFile = join(session.storeRoot, "bridge", "profiles-v9", requestProfileFile({profileIdentifier}));
+    const restoreProfile = (await readFile(profileFile)).toString("base64");
+    const transport = session.browser.native;
+    let first;
+    session.browser.native = async (message, ...args) => {
+        const reply = await transport(message, ...args);
+        if (message.name === "signTransaction" && reply?.requestToken && (!first || reply.requestToken === first.handle.token)) {
+            session.record({type: "lost-admission-acknowledgement", enqueueAttempt: message.enqueueAttempt, token: reply.requestToken});
+            return new Promise(() => {});
+        }
+        return reply;
+    };
+    const operation = session.request({tab: 0, provider: "ethereum", method: "broadcast"});
+    first = await awaitReview(session, "ethereum", {name: "signTransaction"});
+    await session.pumpUntil(() => session.trace.some(event => event.type === "lost-admission-acknowledgement" && event.token === first.handle.token));
+    const role = session.mode === "native" ? "approval" : "bridge";
+    const owner = session.child(role);
+    await owner.command("checkpoints", {rules: [{name: "signer.before", requestToken: first.handle.token, occurrence: 1, action: "hold"}]});
+    await approveOnce(session, first);
+    await session.pumpUntil(() => [...session.gates.values()].some(gate =>
+        gate.child === owner && gate.details.name === "signer.before" && handleKey(gate.details.handle) === handleKey(first.handle)), {advance: true});
+    const target = {handle: first.handle, configurationKey: first.configurationKey, enqueueAttempt: first.enqueueAttempt};
+    const bridge = () => session.child("bridge");
+    const live = await bridge().command("observeAdmissionRollback", {...target, restoreProfile});
+    assert.equal(live.admissionAbsent, true);
+    assert.equal(live.ownerHeld, true);
+    assert.equal(live.phase, "reserved");
+    const original = session.admissions.get(first.enqueueAttempt).message;
+    await assert.rejects(bridge().command("native", {profileIdentifier, message: original}),
+        error => error.native === true && /bridgeUnavailable|bridge is unavailable/i.test(error.message));
+    await session.restart(role);
+    const released = await bridge().command("observeAdmissionRollback", target);
+    session.oracle.observeAdmissionRollback(released);
+    session.record({type: "admission-rollback", evidence: released});
+    await session.pumpUntil(() => operation.handle && handleKey(operation.handle) !== handleKey(first.handle), {advance: true});
+    assert.equal(operation.handle.id, first.handle.id);
+    const admitted = await bridge().command("native", {profileIdentifier, message: original});
+    assert.equal(admitted.admissionKind, "replay");
+    assert.equal(admitted.requestToken, operation.handle.token);
+    if (session.mode === "popup") {
+        session.browser.closePopup(profileIdentifier);
+        await session.browser.openPopup(profileIdentifier);
+    }
+    await session.complete(operation, {expectedSuccess: true});
+    session.browser.native = transport;
+    assert.equal(session.ledger.events.filter(event => event.type === "rpc.received" && handleKey(event.handle) === handleKey(first.handle)).length, 0);
+    assert.equal(session.ledger.events.filter(event => event.type === "rpc.received" && handleKey(event.handle) === handleKey(operation.handle)).length, 1);
+    session.coverage.add("released-admission-rollback");
+}
+
 async function manualSwitchCoalescing(session) {
     const tab = session.tabs[0];
     const child = session.child("bridge");
@@ -731,6 +859,7 @@ export async function runMandatory(session, scenario) {
     case "grantPublicationCrash": await grantPublicationCrash(session, specification); break;
     case "persistenceRecovery": await runPersistenceRecovery(session, specification, {awaitReview, approveOnce}); break;
     case "competition": await competition(session); break;
+    case "signingReservationContention": await signingReservationContention(session); break;
     case "networkInsertionContention": await networkInsertionContention(session); break;
     case "contenderDuringBroadcast": await contenderDuringBroadcast(session); break;
     case "consentReplay": await consentReplay(session); break;
@@ -743,6 +872,7 @@ export async function runMandatory(session, scenario) {
     case "abandonedPopupReview": await abandonedPopupReview(session); break;
     case "walletReconciliationAfterClockJump": await walletReconciliationAfterClockJump(session); break;
     case "manualSwitchCoalescing": await manualSwitchCoalescing(session); break;
+    case "admissionRollback": await admissionRollback(session); break;
     default: throw new Error("Unknown mandatory scenario");
     }
     session.check();

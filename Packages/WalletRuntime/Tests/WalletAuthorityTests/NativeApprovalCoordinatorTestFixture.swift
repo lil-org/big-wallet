@@ -175,6 +175,7 @@ extension NativeApprovalCoordinatorTests {
             handle: RequestHandle,
             nativeDeliveryNonce: NativeDeliveryNonce,
             runtimeInstanceIdentifier: UUID,
+            expectedBinding: ExtensionBridge.RequestBinding?,
             resolution: ImmediateResolution
         ) async -> ExtensionBridge.StoreMutationResult {
             beginWrite()

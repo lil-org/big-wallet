@@ -126,7 +126,9 @@ public struct TransactionFeeUpdate: Equatable, Sendable {
 }
 
 public enum TransactionFeePreflightResult: Sendable {
-    case safe(GasEstimate)
+    case safe(GasEstimate, observedAt: ContinuousClock.Instant = .now)
+    case nonceChanged(BigUInt, GasEstimate, estimatedGasLimit: String? = nil, feeUpdate: TransactionFeeUpdate? = nil)
+    case nonceUnavailable(GasEstimate)
     case walletManagedUpdated(TransactionFeeUpdate, GasEstimate)
     case userControlledUnsafe(GasEstimate)
     case unavailable(GasEstimate)

@@ -94,7 +94,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(coordinator.snapshot.attemptID, initial.attemptID)
         XCTAssertEqual(coordinator.snapshot.transaction.id, transaction.id)
         XCTAssertEqual(stub.preparationCalls.count, 2)
-        XCTAssertFalse(stub.preparationCalls[1].forceGasCheck)
+        XCTAssertTrue(stub.preparationCalls[1].forceGasCheck)
         await waitForCancellation(stub.preparationCalls[0].cancellation)
     }
 
@@ -437,8 +437,46 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.snapshot.notice)
         XCTAssertEqual(stub.preparationCalls.count, 2)
         XCTAssertTrue(stub.preparationCalls[1].forceGasCheck)
+        XCTAssertEqual(stub.preparationCalls[1].transaction.nonce, transaction.nonce)
+        XCTAssertNil(coordinator.snapshot.suggestedNonce)
     }
 
+
+    func testInitialFeeTimeoutRequiresAUsableQuoteBeforeRetryCanEnableApproval() async throws {
+        let request = Self.makeReadyTransaction()
+        let fee = PreparedTransactionFee.eip1559(maxPriorityFeePerGas: 2, maxFeePerGas: 200)
+        let transaction = Transaction(from: request.from, to: request.to, gas: request.gas, value: request.value,
+                                      data: request.data, preparedFee: fee, feeSource: .dapp)
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        coordinator.startPreparation(forceGasCheck: false)
+        let initial = try XCTUnwrap(stub.preparationCalls.last)
+        initial.yield(.nonce("0x1"))
+        initial.fail(.gasPriceUnavailable)
+        await waitForSnapshot(coordinator) { $0.canRetryPreparation }
+
+        XCTAssertTrue(coordinator.retryPreparation())
+        let missingBaseFee = try XCTUnwrap(stub.preparationCalls.last)
+        missingBaseFee.onFeeEstimate(Self.makeUnknownEstimate())
+        missingBaseFee.ready()
+        await waitForSnapshot(coordinator) { $0.phase != .preparing }
+        guard coordinator.snapshot.phase == .failed else { return XCTFail("The supplied fee caps still need a live base fee") }
+        XCTAssertTrue(coordinator.snapshot.canEdit)
+        XCTAssertFalse(coordinator.snapshot.canApprove)
+        XCTAssertNil(coordinator.reserveForPreflight())
+        XCTAssertTrue(stub.preflightCalls.isEmpty)
+
+        XCTAssertTrue(coordinator.retryPreparation())
+        let recovered = try XCTUnwrap(stub.preparationCalls.last)
+        recovered.onFeeEstimate(Self.makeUnknownEstimate(currentBaseFee: 100))
+        recovered.ready()
+        await waitForSnapshot(coordinator) { $0.phase != .preparing }
+        XCTAssertTrue(coordinator.snapshot.canApprove)
+        XCTAssertEqual(coordinator.snapshot.transaction.preparedFee, fee)
+        XCTAssertNotNil(coordinator.reserveForPreflight())
+        XCTAssertTrue(stub.preflightCalls.isEmpty)
+    }
 
     func testEstimateBeforeFailurePreservesVerifiedBaseFees() async {
         let stub = ApprovalOperationsStub()
@@ -601,6 +639,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         let preparation = try XCTUnwrap(stub.preparationCalls.last)
         XCTAssertFalse(preparation.cancellation.isCancelled)
         XCTAssertEqual(coordinator.snapshot.phase, .preparing)
+        preparation.onFeeEstimate(Self.makeLegacyEstimate())
         preparation.ready()
         await waitForSnapshot(coordinator) { $0.phase == .ready }
         XCTAssertTrue(coordinator.snapshot.canApprove)
@@ -728,40 +767,27 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
     }
 
 
-    func testPreflightSafeWithUnknownNoDataEstimatePreservesBaseFeesForSend()
-        async throws
-    {
-        let stub = ApprovalOperationsStub()
-        let recorder = ApprovalSnapshotRecorder()
+    func testSafePreflightRequiresNewFeeEvidenceBeforeSigning() async throws {
         let network = Self.makeCatalogHintedNetwork()
-        let coordinator = makeCoordinator(
-            transaction: Self.makeReadyTransaction(gasPrice: 150),
-            network: network,
-            stub: stub,
-            recorder: recorder
-        )
-        coordinator.startPreparation(forceGasCheck: false)
-        let call = stub.preparationCalls.last!
-
-        call.onFeeEstimate(Self.makeEstimate())
-        call.ready()
-        await waitForSnapshot(coordinator) { ($0.phase) == (.ready) }
-        XCTAssertEqual(coordinator.snapshot.phase, .ready)
-        let preflightTask = startPreflight(coordinator)
-        await waitForCalls(stub, .preflight, count: 1)
-        XCTAssertTrue(stub.preflightCalls.count > 0)
-        let preflight = stub.preflightCalls[0]
-
-        preflight.completion(
-            .safe(Self.makeUnknownEstimate())
-        )
-
-        guard case .approved(let completed) = await preflightTask.value else {
-            return XCTFail("Expected a completed transaction")
+        for estimate in [Self.makeUnknownEstimate(), GasEstimate(info: nil, nextBaseFee: nil, support: .legacy, endpointChainID: 10)] {
+            let stub = ApprovalOperationsStub()
+            let coordinator = makeCoordinator(transaction: Self.makeReadyTransaction(gasPrice: 150), network: network, stub: stub)
+            coordinator.startPreparation(forceGasCheck: false)
+            let preparation = try XCTUnwrap(stub.preparationCalls.last)
+            preparation.onFeeEstimate(Self.makeEstimate())
+            preparation.ready()
+            await waitForSnapshot(coordinator) { $0.phase == .ready }
+            let preflight = startPreflight(coordinator)
+            await waitForCalls(stub, .preflight, count: 1)
+            try XCTUnwrap(stub.preflightCalls.first).completion(.safe(estimate))
+            guard case .reviewRequired = await preflight.value else {
+                return XCTFail("A safe result without a fee observation must return to review")
+            }
+            XCTAssertEqual(coordinator.snapshot.notice, .feesUnavailable)
+            XCTAssertFalse(coordinator.snapshot.hasVerifiedFeeEstimate)
+            XCTAssertTrue(coordinator.snapshot.canRetryPreparation)
+            XCTAssertNil(coordinator.snapshot.transaction.preflightDeadline(on: network))
         }
-        XCTAssertEqual(completed.currentBaseFeePerGas, 90)
-        XCTAssertEqual(completed.nextBaseFeePerGas, 100)
-        XCTAssertTrue(completed.isReadyForApproval(on: network))
     }
 
 
@@ -810,7 +836,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         let recorder = ApprovalSnapshotRecorder()
         let network = Self.makeCatalogHintedNetwork()
         let coordinator = makeCoordinator(
-            transaction: Self.makeReadyTransaction(gasPrice: 150),
+            transaction: Self.makeReadyTransaction(gasPrice: 150, feeSource: .manual),
             network: network,
             stub: stub,
             recorder: recorder
@@ -867,6 +893,238 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.snapshot.transaction.nextBaseFeePerGas)
     }
 
+
+    func testChangedPendingNonceRequiresANewApproval() async throws {
+        let stub = ApprovalOperationsStub()
+        var transaction = Self.makeReadyTransaction()
+        transaction.nonce = nil
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        coordinator.startPreparation(forceGasCheck: false)
+        let preparation = try XCTUnwrap(stub.preparationCalls.first)
+        preparation.yield(.nonce("0x1"))
+        preparation.ready()
+        await waitForSnapshot(coordinator) { $0.phase == .ready }
+
+        let reservation = try XCTUnwrap(coordinator.reserveForPreflight())
+        let original = Task { await coordinator.preflight(reservation) }
+        await waitForCalls(stub, .preflight, count: 1)
+        let call = try XCTUnwrap(stub.preflightCalls.first)
+        XCTAssertTrue(call.transaction.nonceIsAutomatic)
+        call.completion(.nonceChanged(16, Self.makeLegacyEstimate()))
+        guard case .reviewRequired = await original.value else { return XCTFail("A changed nonce must return to review") }
+        XCTAssertEqual(coordinator.snapshot.phase, .ready)
+        XCTAssertEqual(coordinator.snapshot.notice, .nonceChanged(16))
+        XCTAssertEqual(coordinator.snapshot.transaction.nonce, "0x10")
+        XCTAssertEqual(coordinator.snapshot.suggestedNonce, "16")
+        XCTAssertEqual(coordinator.snapshot.transaction.preparedFee, transaction.preparedFee)
+        guard case .invalidated = await coordinator.preflight(reservation) else { return XCTFail("Old approval accepted a different nonce") }
+
+        let fresh = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 2)
+        let retry = try XCTUnwrap(stub.preflightCalls.last)
+        XCTAssertEqual(retry.transaction.nonce, "0x10")
+        XCTAssertTrue(retry.transaction.nonceIsAutomatic)
+        retry.completion(.safe(Self.makeLegacyEstimate()))
+        guard case .approved(let approved) = await fresh.value else { return XCTFail("Expected approval after a fresh review") }
+        XCTAssertEqual(approved.nonce, "0x10")
+    }
+
+    func testManualNonceChangeRequiresFreshWalletGasWithoutForcingPreparation() async throws {
+        var transaction = Self.makeReadyTransaction()
+        transaction.gas = "0xc350"
+        transaction.setSuggestedNonce("0x01")
+        transaction.estimatedGasLimit = "0x5208"
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        await prepareToReady(coordinator, stub: stub)
+
+        XCTAssertTrue(coordinator.apply(edits: .init(nonce: 1)))
+        XCTAssertEqual(coordinator.snapshot.transaction.estimatedGasLimit, "0x5208")
+        await prepareToReady(coordinator, stub: stub)
+        XCTAssertFalse(try XCTUnwrap(stub.preparationCalls.last).forceGasCheck)
+
+        XCTAssertTrue(coordinator.apply(edits: .init(nonce: 2)))
+        coordinator.startPreparation(forceGasCheck: false)
+        let call = try XCTUnwrap(stub.preparationCalls.last)
+        XCTAssertTrue(call.forceGasCheck)
+        XCTAssertNil(call.transaction.estimatedGasLimit)
+        XCTAssertEqual(call.transaction.gas, "0xc350")
+        XCTAssertFalse(call.transaction.isReadyForApproval(on: Self.makeNetwork()))
+        call.yield(.gasLimit("0xa000"))
+        call.ready()
+        await waitForSnapshot(coordinator) { $0.canApprove }
+        XCTAssertEqual(coordinator.snapshot.transaction.gas, "0xa000")
+        XCTAssertEqual(coordinator.snapshot.transaction.manualNonceDecimalString, "2")
+    }
+
+    func testChangedNonceGasAndFeesArePublishedForOneFreshApproval() async throws {
+        var transaction = Self.makeReadyTransaction()
+        transaction.gas = nil
+        transaction.setSuggestedNonce("0x1")
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        coordinator.startPreparation(forceGasCheck: false)
+        let prep = try XCTUnwrap(stub.preparationCalls.first)
+        prep.yield(.gasLimit("0x5208"))
+        prep.ready()
+        await waitForSnapshot(coordinator) { $0.canApprove }
+        let first = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 1)
+        XCTAssertFalse(coordinator.snapshot.canApprove)
+        let fee = TransactionFeeUpdate(preparedFee: .legacy(gasPrice: 20), provenance: .init(gasPrice: .automatic))
+        stub.preflightCalls[0].completion(.nonceChanged(2, Self.makeLegacyEstimate(), estimatedGasLimit: "0xa000", feeUpdate: fee))
+        guard case .reviewRequired = await first.value else { return XCTFail("Expected fresh consent") }
+        XCTAssertEqual(coordinator.snapshot.notice, .nonceChanged(2, feesUpdated: true))
+        XCTAssertEqual(coordinator.snapshot.transaction.estimatedGasLimit, "0xa000")
+        XCTAssertEqual(coordinator.snapshot.transaction.preparedFee, fee.preparedFee)
+        let second = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 2)
+        stub.preflightCalls[1].completion(.safe(Self.makeLegacyEstimate()))
+        guard case .approved(let signed) = await second.value else { return XCTFail("Expected fresh review to approve") }
+        XCTAssertEqual(signed.nonce, "0x2")
+        XCTAssertEqual(signed.gas, "0xa000")
+        XCTAssertEqual(signed.preparedFee, fee.preparedFee)
+    }
+
+    func testGasRefreshFailureDiscardsStaleEstimateAndRetriesWithTheOriginalCap() async throws {
+        var transaction = Self.makeReadyTransaction()
+        transaction.gas = "0xc350"
+        transaction.setSuggestedNonce("0x1")
+        transaction.estimatedGasLimit = "0x5208"
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        await prepareToReady(coordinator, stub: stub)
+        let first = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 1)
+        stub.preflightCalls[0].completion(.nonceChanged(2, Self.makeLegacyEstimate()))
+        guard case .reviewRequired = await first.value else { return XCTFail("Gas refresh failed") }
+        XCTAssertEqual(coordinator.snapshot.notice, .preparationFailed(.gasEstimationFailed))
+        XCTAssertNil(coordinator.snapshot.transaction.estimatedGasLimit)
+        XCTAssertFalse(coordinator.snapshot.canApprove)
+        XCTAssertTrue(coordinator.retryPreparation())
+        let retry = try XCTUnwrap(stub.preparationCalls.last)
+        XCTAssertTrue(retry.forceGasCheck)
+        XCTAssertEqual(retry.transaction.gas, "0xc350")
+        XCTAssertNil(retry.transaction.nonce)
+        XCTAssertNil(coordinator.snapshot.suggestedNonce)
+        retry.yield(.nonce("0x3"))
+        retry.yield(.gasLimit("0xa000"))
+        retry.ready()
+        await waitForSnapshot(coordinator) { $0.canApprove }
+        XCTAssertEqual(coordinator.snapshot.transaction.gas, "0xa000")
+        XCTAssertEqual(coordinator.snapshot.transaction.nonce, "0x3")
+    }
+
+    func testInitialGasEstimationFailureRefetchesAutomaticNonceOnRetry() async throws {
+        var transaction = Self.makeReadyTransaction()
+        transaction.nonce = nil
+        transaction.gas = nil
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        coordinator.startPreparation(forceGasCheck: false)
+        let first = try XCTUnwrap(stub.preparationCalls.first)
+        first.yield(.nonce("0x1"))
+        first.fail(.gasEstimationFailed)
+        await waitForSnapshot(coordinator) { $0.canRetryPreparation }
+        XCTAssertTrue(coordinator.retryPreparation())
+        let retry = try XCTUnwrap(stub.preparationCalls.last)
+        XCTAssertNil(retry.transaction.nonce)
+        retry.yield(.nonce("0x2"))
+        retry.yield(.gasLimit("0x5208"))
+        retry.ready()
+        await waitForSnapshot(coordinator) { $0.canApprove }
+        XCTAssertEqual(coordinator.snapshot.suggestedNonce, "2")
+    }
+
+    func testUnavailablePendingNonceIsRefetchedOnRetry() async throws {
+        var transaction = Self.makeReadyTransaction()
+        transaction.setSuggestedNonce("0x2")
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        await prepareToReady(coordinator, stub: stub)
+        let task = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 1)
+        let call = try XCTUnwrap(stub.preflightCalls.first)
+        call.completion(.nonceUnavailable(Self.makeLegacyEstimate()))
+        guard case .reviewRequired = await task.value else { return XCTFail("An unverified nonce must stop approval") }
+        XCTAssertEqual(coordinator.snapshot.notice, .preparationFailed(.nonceUnavailable))
+        XCTAssertEqual(coordinator.snapshot.phase, .failed)
+        XCTAssertNil(coordinator.snapshot.transaction.nonce)
+        XCTAssertNil(coordinator.snapshot.suggestedNonce)
+        XCTAssertFalse(coordinator.snapshot.canApprove)
+        XCTAssertTrue(coordinator.retryPreparation())
+        let failedLookup = try XCTUnwrap(stub.preparationCalls.last)
+        XCTAssertNil(failedLookup.transaction.nonce)
+        XCTAssertNil(coordinator.reserveForPreflight())
+        failedLookup.fail(.nonceUnavailable)
+        await waitForSnapshot(coordinator) { $0.canRetryPreparation }
+        XCTAssertEqual(coordinator.snapshot.notice, .preparationFailed(.nonceUnavailable))
+        XCTAssertNil(coordinator.snapshot.transaction.nonce)
+        XCTAssertNil(coordinator.reserveForPreflight())
+
+        XCTAssertTrue(coordinator.retryPreparation())
+        let retry = try XCTUnwrap(stub.preparationCalls.last)
+        XCTAssertNil(retry.transaction.nonce)
+        retry.yield(.nonce("0x3"))
+        retry.ready()
+        await waitForSnapshot(coordinator) { $0.phase == .ready }
+        XCTAssertTrue(coordinator.snapshot.canApprove)
+        XCTAssertFalse(coordinator.snapshot.canRetryPreparation)
+        XCTAssertNil(coordinator.snapshot.notice)
+        XCTAssertEqual(stub.preflightCalls.count, 1)
+        XCTAssertEqual(coordinator.snapshot.transaction.nonce, "0x3")
+        XCTAssertEqual(coordinator.snapshot.suggestedNonce, "3")
+        XCTAssertTrue(coordinator.snapshot.transaction.nonceIsAutomatic)
+    }
+
+    func testNonceRecoveryAlsoRequiresAUsableFeeWhenTheQuoteExpired() async throws {
+        var transaction = Self.makeReadyTransaction(feeSource: .dapp)
+        transaction.setSuggestedNonce("0x2")
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        defer { coordinator.invalidate() }
+        let freshFee = Self.makeLegacyEstimate()
+        await prepareToReady(coordinator, stub: stub, estimate: freshFee)
+        let task = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 1)
+        var expired = Self.makeUnknownEstimate()
+        expired.lookupWasTimely = false
+        try XCTUnwrap(stub.preflightCalls.first).completion(.nonceUnavailable(expired))
+        guard case .reviewRequired = await task.value else { return XCTFail("Expected nonce recovery") }
+        XCTAssertEqual(coordinator.snapshot.notice, .preparationFailed(.nonceUnavailable))
+        XCTAssertNil(coordinator.snapshot.transaction.nonce)
+
+        XCTAssertTrue(coordinator.retryPreparation())
+        let missingFee = try XCTUnwrap(stub.preparationCalls.last)
+        missingFee.yield(.nonce("0x3"))
+        missingFee.onFeeEstimate(Self.makeUnknownEstimate())
+        missingFee.ready()
+        await waitForSnapshot(coordinator) { $0.phase != .preparing }
+        guard coordinator.snapshot.phase == .failed else { return XCTFail("A fresh nonce alone must not enable approval") }
+        XCTAssertEqual(coordinator.snapshot.notice, .feesUnavailable)
+        XCTAssertEqual(coordinator.snapshot.suggestedNonce, "3")
+        XCTAssertTrue(coordinator.snapshot.canRetryPreparation)
+        XCTAssertFalse(coordinator.snapshot.canApprove)
+        XCTAssertNil(coordinator.reserveForPreflight())
+        XCTAssertEqual(stub.preflightCalls.count, 1)
+
+        XCTAssertTrue(coordinator.retryPreparation())
+        let recovered = try XCTUnwrap(stub.preparationCalls.last)
+        recovered.onFeeEstimate(freshFee)
+        recovered.ready()
+        await waitForSnapshot(coordinator) { $0.phase != .preparing }
+        XCTAssertTrue(coordinator.snapshot.canApprove)
+        XCTAssertEqual(coordinator.snapshot.transaction.nonce, "0x3")
+        XCTAssertNil(coordinator.snapshot.notice)
+        XCTAssertNotNil(coordinator.reserveForPreflight())
+        XCTAssertEqual(stub.preflightCalls.count, 1)
+    }
 
     func testWalletManagedUpdateRequiresFreshExplicitApprovalWithoutAcknowledgment() async throws {
         let stub = ApprovalOperationsStub()
@@ -928,22 +1186,138 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         let stub = ApprovalOperationsStub()
         let coordinator = makeCoordinator(stub: stub)
         await prepareToReady(coordinator, stub: stub)
+        XCTAssertTrue(coordinator.snapshot.canEdit)
+        XCTAssertTrue(coordinator.snapshot.canApprove)
         let task = startPreflight(coordinator)
         await waitForCalls(stub, .preflight, count: 1)
         XCTAssertTrue(stub.preflightCalls.count == 1)
         let call = stub.preflightCalls[0]
-        call.completion(.unavailable(Self.makeEstimate()))
+        call.completion(.unavailable(Self.makeUnknownEstimate()))
         guard case .reviewRequired = await task.value else { return XCTFail("Expected retryable fee failure") }
         XCTAssertEqual(coordinator.snapshot.phase, .failed)
         XCTAssertEqual(coordinator.snapshot.notice, .feesUnavailable)
         XCTAssertFalse(coordinator.snapshot.canApprove)
         XCTAssertTrue(coordinator.snapshot.canRetryPreparation)
+        let incomplete = GasEstimate(info: nil, nextBaseFee: nil, support: .legacy, endpointChainID: 10)
+        var expired = Self.makeLegacyEstimate()
+        expired.lookupWasTimely = false
+        for estimate in [nil, incomplete, expired] {
+            XCTAssertTrue(coordinator.retryPreparation())
+            let preparation = try XCTUnwrap(stub.preparationCalls.last)
+            XCTAssertFalse(preparation.forceGasCheck)
+            if let estimate { preparation.onFeeEstimate(estimate) }
+            preparation.ready()
+            await waitForSnapshot(coordinator) { $0.phase == .failed }
+            XCTAssertEqual(coordinator.snapshot.notice, .feesUnavailable)
+            XCTAssertTrue(coordinator.snapshot.canRetryPreparation)
+            XCTAssertFalse(coordinator.snapshot.canApprove)
+            XCTAssertNil(coordinator.reserveForPreflight())
+        }
         XCTAssertTrue(coordinator.retryPreparation())
-        XCTAssertEqual(stub.preparationCalls.count, 2)
-        XCTAssertFalse(stub.preparationCalls[1].forceGasCheck)
+        let preparation = try XCTUnwrap(stub.preparationCalls.last)
+        preparation.onFeeEstimate(Self.makeLegacyEstimate())
+        preparation.ready()
+        await waitForSnapshot(coordinator) { $0.phase == .ready }
+        XCTAssertTrue(coordinator.snapshot.canApprove)
+        XCTAssertFalse(coordinator.snapshot.canRetryPreparation)
         XCTAssertNil(coordinator.snapshot.notice)
+        XCTAssertEqual(stub.preflightCalls.count, 1)
+
+        let freshApproval = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 2)
+        try XCTUnwrap(stub.preflightCalls.last).completion(.safe(Self.makeLegacyEstimate()))
+        guard case .approved = await freshApproval.value else { return XCTFail("Expected fresh approval") }
     }
 
+    func testLateUnsafeFeeQuoteKeepsRetryAndReviewedFeesUntilATimelyQuoteRequiresEditing() async throws {
+        let transaction = Self.makeReadyTransaction(gasPrice: 10, feeSource: .manual)
+        let stub = ApprovalOperationsStub()
+        let coordinator = makeCoordinator(transaction: transaction, stub: stub)
+        await prepareToReady(coordinator, stub: stub)
+        let reviewed = coordinator.snapshot
+        let fresh = Self.makeEstimate()
+        var late = fresh
+        late.lookupWasTimely = false
+
+        let preflight = startPreflight(coordinator)
+        await waitForCalls(stub, .preflight, count: 1)
+        try XCTUnwrap(stub.preflightCalls.first).completion(.unavailable(late))
+        guard case .reviewRequired = await preflight.value else { return XCTFail("Expected retryable fees") }
+        XCTAssertNil(coordinator.snapshot.latestWalletSuggestedFee)
+        XCTAssertEqual(coordinator.snapshot.hasGasSpeedInfo, reviewed.hasGasSpeedInfo)
+
+        XCTAssertTrue(coordinator.retryPreparation())
+        let slowRetry = try XCTUnwrap(stub.preparationCalls.last)
+        slowRetry.onFeeEstimate(late)
+        slowRetry.yield(.resolvedFee(.init(preparedFee: .legacy(gasPrice: 999), provenance: .init(gasPrice: .automatic))))
+        slowRetry.fail(.unsafeFees)
+        await waitForSnapshot(coordinator) { $0.phase == .failed }
+        let failed = coordinator.snapshot
+        XCTAssertEqual(failed.notice, .feesUnavailable)
+        XCTAssertTrue(failed.canRetryPreparation)
+        XCTAssertTrue(failed.canEdit)
+        XCTAssertFalse(failed.canApprove)
+        XCTAssertNil(coordinator.reserveForPreflight())
+        XCTAssertEqual(failed.transaction.preparedFee, reviewed.transaction.preparedFee)
+        XCTAssertEqual(failed.transaction.feeProvenance, reviewed.transaction.feeProvenance)
+        XCTAssertEqual(failed.transaction.currentBaseFeePerGas, reviewed.transaction.currentBaseFeePerGas)
+        XCTAssertEqual(failed.transaction.nextBaseFeePerGas, reviewed.transaction.nextBaseFeePerGas)
+        XCTAssertEqual(failed.hasGasSpeedInfo, reviewed.hasGasSpeedInfo)
+        XCTAssertNil(failed.latestWalletSuggestedFee)
+        XCTAssertEqual(stub.preflightCalls.count, 1)
+
+        XCTAssertTrue(coordinator.retryPreparation())
+        let timelyRetry = try XCTUnwrap(stub.preparationCalls.last)
+        timelyRetry.onFeeEstimate(fresh)
+        timelyRetry.fail(.unsafeFees)
+        await waitForSnapshot(coordinator) { $0.phase == .failed }
+        let unsafe = coordinator.snapshot
+        XCTAssertEqual(unsafe.notice, .preparationFailed(.unsafeFees))
+        XCTAssertTrue(unsafe.canEdit)
+        XCTAssertFalse(unsafe.canRetryPreparation)
+        XCTAssertFalse(unsafe.canApprove)
+        XCTAssertEqual(unsafe.latestWalletSuggestedFee, fresh.suggestedFee(for: transaction.feeIntent))
+        XCTAssertEqual(unsafe.transaction.preparedFee, reviewed.transaction.preparedFee)
+        XCTAssertEqual(stub.preflightCalls.count, 1)
+    }
+
+
+    func testSpeedChangesPreserveAnOutstandingForcedGasCheckUntilPreparationSucceeds() async throws {
+        for (failFirst, interactive) in [(false, true), (true, false)] {
+            var transaction = Self.makeAutomaticIntentTransaction()
+            transaction.nonce = "0x7"
+            transaction.gas = "0xc350"
+            let stub = ApprovalOperationsStub()
+            let coordinator = TransactionApprovalCoordinator(transaction: transaction, network: Self.makeNetwork(),
+                operations: stub.operations)
+            defer { coordinator.invalidate() }
+            coordinator.startPreparation(forceGasCheck: true)
+            let first = try XCTUnwrap(stub.preparationCalls.first)
+            first.onFeeEstimate(Self.makeEstimate())
+            await waitForSnapshot(coordinator) { $0.hasGasSpeedInfo && $0.hasVerifiedFeeEstimate }
+            if failFirst {
+                first.fail(.gasEstimationFailed)
+                await waitForSnapshot(coordinator) { $0.phase == .failed }
+            }
+            if interactive { coordinator.beginSliderInteraction() }
+            XCTAssertTrue(coordinator.setFeeForSpeed(value: 150))
+            if interactive { XCTAssertTrue(coordinator.endSliderInteraction()) }
+            XCTAssertEqual(stub.preparationCalls.count, 2)
+            let replacement = try XCTUnwrap(stub.preparationCalls.last)
+            XCTAssertTrue(replacement.forceGasCheck)
+            XCTAssertEqual(replacement.transaction.nonce, "0x7")
+            XCTAssertNil(coordinator.reserveForPreflight())
+
+            replacement.onFeeEstimate(Self.makeEstimate())
+            replacement.yield(.gasLimit("0xa000"))
+            replacement.ready()
+            await waitForSnapshot(coordinator) { $0.canApprove }
+            XCTAssertEqual(coordinator.snapshot.transaction.gas, "0xa000")
+            XCTAssertTrue(coordinator.setFeeForSpeed(value: 0))
+            XCTAssertEqual(stub.preparationCalls.count, 3)
+            XCTAssertFalse(try XCTUnwrap(stub.preparationCalls.last).forceGasCheck)
+        }
+    }
 
     func testSliderMutationsCoalesceAndNoninteractiveMutationRestarts() async {
         let stub = ApprovalOperationsStub()

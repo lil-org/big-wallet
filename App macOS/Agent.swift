@@ -655,8 +655,10 @@ extension Agent.ActiveApproval {
             present(review)
         case .waiting:
             showWaiting()
-        case .retryRequired:
-            showFailureSurface(retry: true)
+        case .retryRequired(let message) where message == .preflightExpired || message == .nonceConflict:
+            showFailureSurface(retry: true, reason: Strings.sendTransaction, detail: ApplicationServices.shared.messages[message])
+        case .retryRequired(let message):
+            showFailureSurface(retry: true, reason: ApplicationServices.shared.messages[message])
         case .rejecting:
             showFailureSurface()
         case .interrupted:
@@ -857,10 +859,12 @@ extension Agent.ActiveApproval {
         installWaitingSurface(reason: Strings.loading, in: controller)
     }
 
-    private func showFailureSurface(retry: Bool = false, reason: String = Strings.somethingWentWrong, revealWindow: Bool = true) {
+    private func showFailureSurface(retry: Bool = false, reason: String = Strings.somethingWentWrong,
+                                    detail: String? = nil, revealWindow: Bool = true) {
         guard let controller = approvalWindow() else { return }
         installWaitingSurface(
             reason: reason,
+            detail: detail,
             in: controller,
             isWorking: false,
             revealWindow: revealWindow,
@@ -873,6 +877,7 @@ extension Agent.ActiveApproval {
 
     private func installWaitingSurface(
         reason: String,
+        detail: String? = nil,
         in windowController: WalletWindowController,
         isWorking: Bool = true,
         revealWindow: Bool = true,
@@ -887,12 +892,13 @@ extension Agent.ActiveApproval {
         Self.dismissApprovalSheets(in: windowController.window)
         guard walletAccess.validateCurrentAccess(), !isRetired else { return }
         if let waiting = outgoing as? WaitingViewController {
-            waiting.update(reason: reason, isWorking: isWorking, retryAction: retryAction)
+            waiting.update(reason: reason, detail: detail, isWorking: isWorking, retryAction: retryAction)
             installProtectedContent(waiting, in: windowController, revealWindow: revealWindow, didInstall: didInstall)
             return
         }
         let waiting = WaitingViewController.with(
             reason: reason,
+            detail: detail,
             isWorking: isWorking,
             retryAction: retryAction
         ) {

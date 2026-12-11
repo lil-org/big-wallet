@@ -14,6 +14,8 @@ var bigWalletConfigurationState;
 var bigWalletConfigurationFlight;
 var bigWalletConfigurationRefreshQueued;
 var bigWalletConfigurationRefreshSerial;
+var bigWalletProviderReplacement;
+var bigWalletConfigurationRetryDelays = [1000, 5000];
 if (bigWalletConfigurationRefreshQueued !== true) { bigWalletConfigurationRefreshQueued = false; }
 if (!Number.isSafeInteger(bigWalletConfigurationRefreshSerial)) { bigWalletConfigurationRefreshSerial = 0; }
 var bigWalletTransportTimeout = 5000;
@@ -77,7 +79,7 @@ function bigWalletNextGeneration() {
 }
 
 function bigWalletMatchesGeneration(value) {
-    return typeof value === "string" && value === bigWalletProviderGeneration;
+    return typeof value === "string" && value === bigWalletProviderGeneration && !bigWalletProviderReplacement;
 }
 
 function bigWalletHasAcceptedConfiguration(generation, configurationKey) {
@@ -85,36 +87,110 @@ function bigWalletHasAcceptedConfiguration(generation, configurationKey) {
         bigWalletConfigurationState.configurationKey === configurationKey;
 }
 
+function bigWalletPageResponse(response) {
+    if (!response.state?.ethereumNonceEpoch) { return response; }
+    const {ethereumNonceEpoch, ...state} = response.state;
+    return {...response, state};
+}
+
+function bigWalletIsBroadcastRequest({provider, name}) {
+    return (provider === "ethereum" && name === "signTransaction") ||
+        (provider === "solana" && name === "signAndSendTransaction");
+}
+
+function bigWalletSubmissionUnknownMessage() {
+    try {
+        const message = browser.i18n.getMessage("transaction_submission_unknown");
+        if (message) { return message; }
+    } catch {}
+    return "Transaction submission status is unknown.";
+}
+
+function bigWalletQueueProviderReplacement(configurationKey, generation, chainId) {
+    const waiting = new Set([...bigWalletRequests.values()].filter(request => request.generation === generation &&
+        request.configurationKey === configurationKey && !request.delivered && request.enqueueSent && bigWalletIsBroadcastRequest(request.message)));
+    const replacement = {token: bigWalletWire.genPrivateToken(), generation, waiting, attempts: 0};
+    bigWalletProviderReplacement = replacement;
+    // Clear the old generation's cached reads before its verified transfer replies drain.
+    const state = {context: bigWalletConfigurationState.state.context,
+        revisions: {ethereum: Number.MAX_SAFE_INTEGER, solana: Number.MAX_SAFE_INTEGER},
+        ethereum: {address: "", chainId}, solana: null};
+    bigWalletConfigurationState = undefined;
+    window.postMessage({direction: bigWalletContentDirection, kind: "response", response: {kind: "configuration", state},
+        providerGeneration: generation, id: bigWalletWire.genId()}, "*");
+    if (waiting.size === 0) {
+        Promise.resolve().then(() => bigWalletPostReplacementMarker(replacement));
+        return;
+    }
+    replacement.timer = setTimeout(() => {
+        for (const request of waiting) { bigWalletFail(request); }
+    }, bigWalletResponsePollTimeout);
+    for (const request of waiting) {
+        if (request.phase === "waiting") { bigWalletSchedule(request, 0); }
+        else if (!request.running) { bigWalletFail(request); }
+    }
+}
+
+function bigWalletPostReplacementMarker(replacement) {
+    if (bigWalletProviderReplacement !== replacement || replacement.attempts !== 0) { return; }
+    // Same-window messages dispatch in order, so the old provider sees the terminal replies first.
+    window.postMessage({direction: bigWalletContentDirection, kind: "replaceProvider", token: replacement.token}, "*");
+    replacement.timer = setTimeout(() => bigWalletPostReplacementMarker(replacement), bigWalletTransportTimeout);
+}
+
+function bigWalletFinishedTransfer(request) {
+    const replacement = bigWalletProviderReplacement;
+    if (replacement?.waiting.delete(request) && replacement.waiting.size === 0) {
+        clearTimeout(replacement.timer);
+        Promise.resolve().then(() => bigWalletPostReplacementMarker(replacement));
+    }
+}
+
+function bigWalletFinishProviderReplacement(replacement) {
+    if (bigWalletProviderReplacement !== replacement || bigWalletProviderGeneration !== replacement.generation) { return; }
+    clearTimeout(replacement.timer);
+    const next = bigWalletNextGeneration();
+    replacement.attempts += 1;
+    for (const request of bigWalletRequests.values()) { bigWalletFail(request); }
+    if (!bigWalletInjectProvider(next)) {
+        const delay = bigWalletConfigurationRetryDelays[replacement.attempts - 1];
+        if (delay !== undefined) {
+            replacement.timer = setTimeout(() => bigWalletFinishProviderReplacement(replacement), delay);
+        } else {
+            replacement.retryOnFocus = true;
+        }
+        return;
+    }
+    bigWalletProviderGeneration = next;
+    bigWalletProviderReplacement = null;
+    void bigWalletLoadConfiguration(next, 0, true);
+}
+
 function bigWalletConfigurationDelivery(
     decoded,
     configurationKey,
     providerGeneration,
-    terminal
+    terminal,
+    fromConfigurationRead = false
 ) {
     if (!decoded || (terminal
         ? decoded.kind !== "result" && decoded.kind !== "error"
         : decoded.kind !== "configuration")) {
         return null;
     }
-    const originalGeneration = providerGeneration;
+    if (bigWalletProviderReplacement?.generation === providerGeneration) { return {replacing: true}; }
     if (decoded.state) {
         const previous = bigWalletConfigurationState;
         if (previous?.providerGeneration === providerGeneration &&
             previous.configurationKey === configurationKey && previous.state.context !== decoded.state.context) {
-            const nextGeneration = bigWalletNextGeneration();
-            bigWalletProviderGeneration = nextGeneration;
-            if (!bigWalletInjectProvider(nextGeneration)) {
-                bigWalletProviderGeneration = providerGeneration;
-                return null;
-            }
-            for (const request of bigWalletRequests.values()) { bigWalletFail(request); }
-            providerGeneration = nextGeneration;
-            bigWalletConfigurationState = undefined;
+            bigWalletQueueProviderReplacement(configurationKey, providerGeneration, decoded.state.ethereum.chainId);
+            return {replacing: true};
         }
-        const current = bigWalletConfigurationState?.providerGeneration === providerGeneration
-            ? bigWalletConfigurationState.state : null;
-        let state = decoded.state;
-        if (current && current.context === state.context) {
+        const current = bigWalletHasAcceptedConfiguration(providerGeneration, configurationKey) &&
+            bigWalletConfigurationState.state.context === decoded.state.context ? bigWalletConfigurationState.state : null;
+        const {ethereumNonceEpoch, ...configuration} = decoded.state;
+        let state = configuration;
+        if (current) {
             const ethereum = state.revisions.ethereum >= current.revisions.ethereum;
             const solana = state.revisions.solana >= current.revisions.solana;
             if (state.revisions.ethereum === current.revisions.ethereum &&
@@ -127,12 +203,14 @@ function bigWalletConfigurationDelivery(
                 revisions: {ethereum: Math.max(state.revisions.ethereum, current.revisions.ethereum),
                     solana: Math.max(state.revisions.solana, current.revisions.solana)}};
         }
+        const acceptedEpoch = fromConfigurationRead ? ethereumNonceEpoch : current?.ethereumNonceEpoch;
+        if (acceptedEpoch) { state.ethereumNonceEpoch = acceptedEpoch; }
         bigWalletConfigurationState = {configurationKey, providerGeneration, state};
-    }
-    if (terminal && providerGeneration !== originalGeneration) {
-        window.postMessage({direction: bigWalletContentDirection, kind: "response",
-            response: {kind: "configuration", state: decoded.state}, id: bigWalletWire.genId(), providerGeneration}, "*");
-        return {response: {...decoded, state: null}, providerGeneration: originalGeneration};
+        if (fromConfigurationRead && acceptedEpoch) {
+            for (const request of bigWalletRequests.values()) {
+                if (request.phase === "awaitingNonceEpoch") { bigWalletRun(request); }
+            }
+        }
     }
     return {response: decoded, providerGeneration};
 }
@@ -188,6 +266,12 @@ function bigWalletInjectProvider(providerGeneration) {
 }
 
 function bigWalletPageMessage(event) {
+    if (event.source === window && bigWalletProviderReplacement?.attempts === 0 &&
+        event.data?.direction === bigWalletContentDirection && event.data.kind === "replaceProvider" &&
+        event.data.token === bigWalletProviderReplacement.token) {
+        bigWalletFinishProviderReplacement(bigWalletProviderReplacement);
+        return;
+    }
     if (event.source !== window || !bigWalletWire.isRecord(event.data) ||
         event.data.direction !== bigWalletPageDirection) {
         return;
@@ -255,10 +339,11 @@ function bigWalletRPC({message, providerGeneration: generation}) {
 }
 
 function bigWalletPostRPC(id, response, generation) {
+    if (bigWalletProviderReplacement?.generation === generation) { response = undefined; }
     window.postMessage({
         direction: bigWalletContentDirection,
         kind: "rpc",
-        response: bigWalletTerminal(response, id) || bigWalletErrorResponse(id, "ethereum", null),
+        response: bigWalletPageResponse(bigWalletTerminal(response, id) || bigWalletErrorResponse(id, "ethereum", null)),
         id,
         providerGeneration: generation,
     }, "*");
@@ -281,6 +366,10 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
     }
     const authority = {context: cached.state.context,
         revisions: {...cached.state.revisions, [message.provider]: observedRevision}};
+    const needsNonceEpoch = message.provider === "ethereum" && message.name === "signTransaction";
+    if (needsNonceEpoch && cached.state.ethereumNonceEpoch) {
+        authority.ethereumNonceEpoch = cached.state.ethereumNonceEpoch;
+    }
     const key = `${generation}:${message.provider}:${message.id}`;
     const existing = bigWalletRequests.get(key);
     if (existing) { return; }
@@ -289,8 +378,8 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
         bigWalletDeliverFailure(message, generation);
         return;
     }
-    const admissionDeadline = Date.now() +
-        bigWalletWire.WORKFLOW_POLICY.requestTTLMilliseconds;
+    const requestLifetime = bigWalletWire.WORKFLOW_POLICY.requestTTLMilliseconds;
+    const admissionDeadline = Date.now() + requestLifetime;
     const state = {
         configurationKey: identity.configurationKey,
         admissionDeadline,
@@ -303,27 +392,53 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
             name: message.name,
             provider: message.provider,
         },
-        phase: "enqueuing",
+        phase: needsNonceEpoch && !authority.ethereumNonceEpoch ? "awaitingNonceEpoch" : "enqueuing",
         requestToken: null,
         recoveryDeadline: admissionDeadline +
             bigWalletWire.WORKFLOW_POLICY.responseExpiryMilliseconds,
         responseFailureMilliseconds: 0,
         lastResponseFailureAt: null,
-        admissionUncertain: false,
+        enqueueSent: false,
         authority,
         rerunRequested: false,
         retryDelay: 500,
         running: false,
         timer: null,
     };
+    if (state.phase === "awaitingNonceEpoch") {
+        state.nonceEpochWaitDeadline = performance.now() + requestLifetime;
+    }
     state.enqueueAttempt = bigWalletWire.genPrivateToken();
     bigWalletRequests.set(key, state);
     bigWalletRun(state);
 }
 
 function bigWalletRun(state) {
-    if (state.delivered || bigWalletRequests.get(state.key) !== state) {
+    if (state.delivered || bigWalletRequests.get(state.key) !== state ||
+        (bigWalletProviderReplacement && (state.phase !== "waiting" || !bigWalletProviderReplacement.waiting.has(state)))) {
         return;
+    }
+    if (state.phase === "awaitingNonceEpoch") {
+        const remaining = Math.min(state.admissionDeadline - Date.now(), state.nonceEpochWaitDeadline - performance.now());
+        if (remaining <= 0 || !bigWalletMatchesGeneration(state.generation) ||
+            bigWalletCurrentIdentity()?.configurationKey !== state.configurationKey ||
+            !bigWalletHasAcceptedConfiguration(state.generation, state.configurationKey) ||
+            bigWalletConfigurationState.state.context !== state.authority.context) {
+            bigWalletFail(state);
+            return;
+        }
+        const epoch = bigWalletConfigurationState.state.ethereumNonceEpoch;
+        if (!epoch) {
+            bigWalletSchedule(state, Math.min(state.retryDelay, remaining));
+            state.retryDelay = Math.min(state.retryDelay * 2, 5000);
+            void bigWalletLoadConfiguration(state.generation, 0);
+            return;
+        }
+        clearTimeout(state.timer);
+        state.timer = null;
+        state.authority.ethereumNonceEpoch = epoch;
+        state.phase = "enqueuing";
+        state.retryDelay = 500;
     }
     if (state.phase === "enqueuing" &&
         Date.now() >= state.recoveryDeadline) {
@@ -355,16 +470,19 @@ async function bigWalletSendEnqueue(state) {
         bigWalletFail(state);
         return;
     }
+    const previouslySent = state.enqueueSent;
     let response;
     try {
-        response = await bigWalletWire.withTimeout(bigWalletSendRuntimeMessage({
+        const pending = bigWalletSendRuntimeMessage({
             admissionDeadline: state.admissionDeadline,
             authority: state.authority,
             subject: "message-to-wallet",
             message: state.message,
             enqueueAttempt: state.enqueueAttempt,
             workflowVersion: bigWalletWorkflowVersion,
-        }), Math.min(bigWalletTransportTimeout, remaining));
+        });
+        state.enqueueSent = true;
+        response = await bigWalletWire.withTimeout(pending, Math.min(bigWalletTransportTimeout, remaining));
     } catch {}
     if (!bigWalletIsCurrent(state, "enqueuing")) { return; }
     if (Date.now() >= state.recoveryDeadline) {
@@ -373,7 +491,7 @@ async function bigWalletSendEnqueue(state) {
     }
     const rejection = bigWalletWire.decodeNativeAdmissionRejection(response, state.message.id);
     if (rejection) {
-        if (!state.admissionUncertain) {
+        if (!previouslySent) {
             bigWalletDeliver(state, {
                 ...bigWalletErrorResponse(state.message.id, state.message.provider, state.message.name),
                 error: bigWalletWire.nativeAdmissionError(rejection),
@@ -386,18 +504,30 @@ async function bigWalletSendEnqueue(state) {
     }
     if (bigWalletWire.isNativeEnqueueAcknowledgement(response, state.message.id)) {
         state.requestToken = response.requestToken;
-        bigWalletPublishConfiguration(response.state, state.configurationKey, state.generation);
-        if (!bigWalletIsCurrent(state, "enqueuing")) { return; }
         state.phase = "waiting";
-        bigWalletSchedule(state, response.approvalRequired ? 1000 : 0);
+        bigWalletPublishConfiguration(response.state, state.configurationKey, state.generation);
+        if (bigWalletIsCurrent(state, "waiting")) {
+            bigWalletSchedule(state, response.approvalRequired && !bigWalletProviderReplacement ? 1000 : 0);
+        }
         return;
     }
-    const terminal = bigWalletTerminal(response, state.message.id);
+    const refusal = response?.admissionRefusal;
+    let terminal = bigWalletTerminal(refusal ? response.reply : response, state.message.id);
     if (terminal) {
-        bigWalletDeliver(state, terminal);
+        const broadcast = bigWalletIsBroadcastRequest(state.message) &&
+            terminal.provider === state.message.provider && terminal.name === state.message.name;
+        if (refusal === "staleNonceEpoch" && bigWalletHasAcceptedConfiguration(state.generation, state.configurationKey) &&
+            bigWalletConfigurationState.state.ethereumNonceEpoch === state.authority.ethereumNonceEpoch) {
+            delete bigWalletConfigurationState.state.ethereumNonceEpoch;
+            if (bigWalletConfigurationFlight) { bigWalletConfigurationRefreshSerial += 1; }
+            void bigWalletLoadConfiguration(state.generation, 0, true);
+        }
+        if (previouslySent && refusal) {
+            terminal = {...terminal, error: {code: -32603, message: bigWalletSubmissionUnknownMessage()}};
+        }
+        bigWalletDeliver(state, terminal, broadcast && !previouslySent && terminal.kind === "error");
         return;
     }
-    state.admissionUncertain = true;
     bigWalletSchedule(state, state.retryDelay);
     state.retryDelay = Math.min(state.retryDelay * 2, 5000);
 }
@@ -456,6 +586,10 @@ function bigWalletRetryResponse(state, isPending, startedAt) {
 
 function bigWalletSchedule(state, delay) {
     if (state.phase === "enqueuing") {
+        if (bigWalletProviderReplacement?.waiting.has(state)) {
+            bigWalletFail(state);
+            return;
+        }
         const remaining = state.recoveryDeadline - Date.now();
         if (remaining <= 0) {
             bigWalletFail(state);
@@ -479,7 +613,7 @@ function bigWalletIsCurrent(state, phase) {
         bigWalletRequests.get(state.key) === state;
 }
 
-function bigWalletDeliver(state, response) {
+function bigWalletDeliver(state, response, firstAdmissionError = false) {
     if (state.delivered || bigWalletRequests.get(state.key) !== state) { return; }
     state.delivered = true;
     state.phase = "delivered";
@@ -487,28 +621,34 @@ function bigWalletDeliver(state, response) {
     const delivery = state.generation === bigWalletProviderGeneration
         ? bigWalletConfigurationDelivery(response, state.configurationKey, state.generation, true)
         : {response};
-    const prepared = delivery?.response || bigWalletErrorResponse(
-        state.message.id, state.message.provider, state.message.name
-    );
+    let prepared = delivery?.response;
+    const broadcastReceipt = !prepared && state.requestToken && bigWalletIsBroadcastRequest(state.message) &&
+        response.provider === state.message.provider && response.name === state.message.name &&
+        (response.kind === "error" || (response.approvalCommitted === true && typeof response.result === "string" &&
+            (response.provider === "ethereum" ? /^0x[0-9a-f]{64}$/i : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/).test(response.result)));
+    if (broadcastReceipt || (!prepared && firstAdmissionError) || (delivery?.replacing && response.kind === "error")) {
+        prepared = {...response, state: null};
+    }
+    prepared ??= bigWalletRequestFailure(state);
     const envelope = {
         direction: bigWalletContentDirection,
         kind: "response",
-        response: prepared,
+        response: bigWalletPageResponse(prepared),
         id: state.message.id,
         providerGeneration: delivery?.providerGeneration || state.generation,
     };
     window.postMessage(envelope, "*");
     bigWalletRequests.delete(state.key);
+    bigWalletFinishedTransfer(state);
+}
+
+function bigWalletRequestFailure(state) {
+    const reason = state.enqueueSent && bigWalletIsBroadcastRequest(state.message) ? bigWalletSubmissionUnknownMessage() : undefined;
+    return bigWalletErrorResponse(state.message.id, state.message.provider, state.message.name, reason);
 }
 
 function bigWalletFail(state) {
-    if (state.delivered || bigWalletRequests.get(state.key) !== state) { return; }
-    state.delivered = true;
-    state.phase = "delivered";
-    clearTimeout(state.timer);
-    state.timer = null;
-    bigWalletRequests.delete(state.key);
-    bigWalletDeliverFailure(state.message, state.generation);
+    bigWalletDeliver(state, bigWalletRequestFailure(state));
 }
 
 function bigWalletDeliverFailure(message, generation) {
@@ -578,22 +718,24 @@ function bigWalletPostDisconnect(message, terminal, generation, configurationKey
         : bigWalletConfigurationDelivery(
             prepared, configurationKey, generation, true
         );
+    const response = delivery?.replacing ? {...prepared, state: null} : delivery?.response || prepared;
     window.postMessage({
         direction: bigWalletContentDirection,
         kind: "response",
-        response: delivery?.response || prepared,
+        response: bigWalletPageResponse(response),
         id: message.id,
         providerGeneration: delivery?.providerGeneration || generation,
     }, "*");
 }
 
-function bigWalletPublishConfiguration(validatedState, configurationKey, generation) {
+function bigWalletPublishConfiguration(validatedState, configurationKey, generation, fromConfigurationRead = false) {
     if (!bigWalletMatchesGeneration(generation)) { return false; }
     const response = {kind: "configuration", state: validatedState};
-    const delivery = bigWalletConfigurationDelivery(response, configurationKey, generation, false);
+    const delivery = bigWalletConfigurationDelivery(response, configurationKey, generation, false, fromConfigurationRead);
+    if (delivery?.replacing) { return true; }
     if (!delivery?.response) { return false; }
     window.postMessage({direction: bigWalletContentDirection, kind: "response",
-        response: delivery.response, id: bigWalletWire.genId(),
+        response: bigWalletPageResponse(delivery.response), id: bigWalletWire.genId(),
         providerGeneration: delivery.providerGeneration}, "*");
     return true;
 }
@@ -620,6 +762,7 @@ function bigWalletLoadConfiguration(generation, attempt, followup = false) {
 }
 
 async function bigWalletReadConfiguration(generation, attempt, serial) {
+    const baseline = bigWalletConfigurationState;
     const identity = bigWalletCurrentIdentity();
     let response;
     try {
@@ -627,15 +770,20 @@ async function bigWalletReadConfiguration(generation, attempt, serial) {
             subject: "getLatestConfiguration", workflowVersion: bigWalletWorkflowVersion,
         }), bigWalletTransportTimeout);
     } catch {}
-    if (!bigWalletMatchesGeneration(generation)) { return; }
+    if (!bigWalletMatchesGeneration(generation) || bigWalletConfigurationRefreshSerial !== serial) { return; }
     const decoded = bigWalletWire.decodePageResponse(response);
-    if (identity && decoded?.kind === "configuration" &&
-        bigWalletPublishConfiguration(decoded.state, identity.configurationKey, generation)) { return; }
+    if (identity && decoded?.kind === "configuration") {
+        if (bigWalletPublishConfiguration(decoded.state, identity.configurationKey, generation, true)) { return; }
+        if (baseline && baseline === bigWalletConfigurationState && !bigWalletConfigurationRefreshQueued) {
+            bigWalletQueueProviderReplacement(identity.configurationKey, generation, decoded.state.ethereum.chainId);
+            return;
+        }
+    }
     const unsupported = decoded?.kind === "configurationError" && decoded.error.code === 4200;
-    if (!unsupported && attempt < 2) {
+    if (!unsupported && attempt < bigWalletConfigurationRetryDelays.length) {
         setTimeout(() => {
             if (bigWalletConfigurationRefreshSerial === serial) { void bigWalletLoadConfiguration(generation, attempt + 1); }
-        }, attempt === 0 ? 1000 : 5000);
+        }, bigWalletConfigurationRetryDelays[attempt]);
         return;
     }
     if (bigWalletHasAcceptedConfiguration(generation, identity?.configurationKey)) { return; }
@@ -686,7 +834,7 @@ function bigWalletRuntimeMessage(
     if (request?.subject === bigWalletWire.MANUAL_SWITCH_INTENT_SUBJECT) {
         const identity = bigWalletCurrentIdentity();
         if (request.configurationKey !== identity?.configurationKey ||
-            typeof bigWalletProviderGeneration !== "string") {
+            !bigWalletMatchesGeneration(bigWalletProviderGeneration)) {
             sendResponse();
             return true;
         }
@@ -710,6 +858,12 @@ function bigWalletRuntimeMessage(
 function bigWalletVisibilityChanged(event) {
     if (event?.isTrusted === false) { return; }
     if (document.visibilityState !== "visible") { return; }
+    if (bigWalletProviderReplacement?.retryOnFocus) {
+        bigWalletProviderReplacement.retryOnFocus = false;
+        bigWalletProviderReplacement.attempts = 0;
+        bigWalletFinishProviderReplacement(bigWalletProviderReplacement);
+        return;
+    }
     for (const state of bigWalletRequests.values()) {
         if (state.phase === "waiting") {
             bigWalletSchedule(state, 0);

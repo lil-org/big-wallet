@@ -634,8 +634,19 @@ publication after RPC acceptance. Each case proves the exact request, process,
 operation, and injected errno before restarting or disconnecting. Recovery and
 stale approval replay cannot sign or dispatch again. A pre-checkpoint popup retry
 requires fresh consent within the original deadline; native interruption requires
-a new browser request. Published checkpoints retain their original transaction
-identity through repeated recovery and delivery, without restoring permissions.
+a new browser request. At Ethereum signer entry, the harness verifies the
+claim's nonce reservation. It checks an automatic nonce against the pending RPC
+read for that approval and a manual nonce against an applied user edit. Popup
+authorization must match the claim published for the exact approval click. A
+rebuilt popup review must match the choice retained by that claim or cancellation.
+The harness checks the signed nonce against the reservation and requires a verified checkpoint before
+dispatch. A rollback scenario restores the pre-admission profile and verifies
+that the original owner's release permits one fresh admission before broadcast.
+Terminal replays of the older handle leave the replacement's RPC receipt attached
+to the browser operation.
+Ethereum recovery verifies the nonce checkpoint to distinguish
+a send failure before dispatch, a saved RPC acceptance, and an uncertain submission.
+Repeated delivery preserves the recovered outcome after permissions are revoked.
 These errors are injected through the worker's file-operation hooks; the tests do
 not fill the guest disk. Failed-result gates run after the store releases its lock.
 Inspection retains the current wallet snapshot while a wallet mutation is active,

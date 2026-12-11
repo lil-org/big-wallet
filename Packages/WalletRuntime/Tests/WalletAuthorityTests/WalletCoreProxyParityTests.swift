@@ -3308,6 +3308,18 @@ final class WalletCoreProxyEthereumTests: XCTestCase {
         XCTAssertEqual(WalletCrypto.hexString(leadingZeroOneWei), Vectors.signedOneWeiTransaction)
     }
 
+    func testLegacySigningRejectsAnExhaustedAccountNonce() throws {
+        let privateKey = try requirePrivateKey(Vectors.ethereumTransactionPrivateKey)
+        for (nonce, valid) in [("00fffffffffffffffe", true), ("ffffffffffffffff", false), ("010000000000000000", false)] {
+            let signed = WalletCrypto.signEthereumTransaction(
+                chainID: Vectors.data(hex: "01"), nonce: Vectors.data(hex: nonce),
+                gasPrice: Vectors.data(hex: "01"), gasLimit: Vectors.data(hex: "5208"),
+                toAddress: "0x0000000000000000000000000000000000000001", privateKey: privateKey, amount: Data(), data: Data()
+            )
+            XCTAssertEqual(signed != nil, valid, nonce)
+        }
+    }
+
     func testSignLegacyTransactionPinsEmptyChainIDWalletCoreBehavior() throws {
         let privateKey = try requirePrivateKey(Vectors.ethereumTransactionPrivateKey)
         let signedTransaction = try XCTUnwrap(WalletCrypto.signEthereumTransaction(
@@ -3469,7 +3481,7 @@ final class WalletCoreProxyEthereumTests: XCTestCase {
         let maxUInt256 = Data(repeating: 0xff, count: 32)
         let overUInt256 = Data([0x01]) + Data(repeating: 0, count: 32)
         XCTAssertNotNil(sign(chainID: maxUInt256,
-                             nonce: maxUInt256,
+                             nonce: Vectors.data(hex: "fffffffffffffffe"),
                              priority: maxUInt256,
                              maxFee: maxUInt256,
                              gasLimit: maxUInt256,
@@ -3479,6 +3491,7 @@ final class WalletCoreProxyEthereumTests: XCTestCase {
                         "Leading zero bytes do not change an unsigned integer's value")
         for oversizedValue in [
             sign(chainID: overUInt256),
+            sign(nonce: Vectors.data(hex: "ffffffffffffffff")),
             sign(nonce: overUInt256),
             sign(priority: overUInt256, maxFee: overUInt256),
             sign(maxFee: overUInt256),

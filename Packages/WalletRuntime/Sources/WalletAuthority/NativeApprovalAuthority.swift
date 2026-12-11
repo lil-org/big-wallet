@@ -30,6 +30,10 @@ public final class NativeApprovalReview {
     public var request: SafariRequest { approval.request }
     public var handle: RequestHandle { approval.binding.handle }
     public var action: DappRequestAction { approval.action }
+    public var isRetryingReplacementTransaction: Bool {
+        guard case .approveTransaction(let transfer) = action else { return false }
+        return approval.binding.replacementNonce != nil && transfer.transaction.nonce != nil
+    }
 
     init(intent: BoundApprovalIntent, authorityID: UUID = UUID(), clock: @escaping @Sendable () -> Date = Date.init,
          monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }, hooks: AuthorityExecutionHooks = .none,
@@ -190,6 +194,7 @@ protocol NativeImmediateCompleting: Sendable {
         handle: RequestHandle,
         nativeDeliveryNonce: NativeDeliveryNonce,
         runtimeInstanceIdentifier: UUID,
+        expectedBinding: ExtensionBridge.RequestBinding?,
         resolution: ImmediateResolution
     ) async -> ExtensionBridge.StoreMutationResult
 }
@@ -199,7 +204,7 @@ extension ExtensionBridge: NativeDeliveryStore, NativeImmediateCompleting {}
 
 @MainActor
 public final class NativeApprovalOperation {
-    public enum Result: Equatable, Sendable { case responseReady, interruptionRequired, reviewRequired, pending }
+    public enum Result: Equatable, Sendable { case responseReady, interruptionRequired, reviewRequired, nonceConflict, preflightExpired, pending }
     private let consent: ReviewConsent
     private let finalize: @MainActor @Sendable (ReviewConsent) async -> NativeApprovalOperation.Result
 
@@ -215,12 +220,16 @@ public final class NativeApprovalOperation {
 
 @MainActor
 public final class NativeApprovalResponse {
+    private let binding: ExtensionBridge.RequestBinding
     private let persist: @MainActor @Sendable () async -> ExtensionBridge.StoreMutationResult
 
-    fileprivate init(persist: @escaping @MainActor @Sendable () async -> ExtensionBridge.StoreMutationResult) {
+    fileprivate init(binding: ExtensionBridge.RequestBinding, persist: @escaping @MainActor @Sendable () async -> ExtensionBridge.StoreMutationResult) {
+        self.binding = binding
         self.persist = persist
     }
 
+    package var requiresFreshPreparationOnRetry: Bool { binding.replacementNonce != nil }
+    package func matches(_ snapshot: ExtensionBridge.Snapshot) -> Bool { snapshot.requestBinding == binding }
     public func persistResponse() async -> ExtensionBridge.StoreMutationResult { await persist() }
 }
 
@@ -432,10 +441,10 @@ public final class NativeApprovalAuthority {
             let store = store
             let handle = handle
             let nonce = nativeDeliveryNonce
-            return .immediate(NativeApprovalResponse { [environment] in
+            return .immediate(NativeApprovalResponse(binding: binding) { [environment] in
                 await AuthorityExecutionHooks.$current.withValue(environment.hooks) {
                     await store.completeNativeImmediate(handle: handle, nativeDeliveryNonce: nonce,
-                        runtimeInstanceIdentifier: owner.runtimeInstanceIdentifier, resolution: resolution)
+                        runtimeInstanceIdentifier: owner.runtimeInstanceIdentifier, expectedBinding: binding, resolution: resolution)
                 }
             })
         }

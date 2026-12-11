@@ -3,6 +3,8 @@ import Foundation
 public struct AuthorityMessages: Sendable {
     public enum Key: String, CaseIterable, Sendable {
         case manualSwitchCapacityReached
+        case nonceConflict
+        case preflightExpired
         case addAccountToConnect
         case addNetwork
         case approvalInterrupted
@@ -29,6 +31,7 @@ public struct AuthorityMessages: Sendable {
         case somethingWentWrong
         case switchAccount
         case transactionSubmissionStatusUnknown
+        case transactionSubmissionUnknownWithoutID
         case unrecognizedChainId
         case unsafeFees
         case unsafeFeesEdit
@@ -48,6 +51,8 @@ public struct AuthorityMessages: Sendable {
 
     static let testingEnglish = AuthorityMessages(values: [
         .manualSwitchCapacityReached: "Too many account switches are pending. Finish one, then try again.",
+        .nonceConflict: "Another transaction is using this nonce. Try again to refresh.",
+        .preflightExpired: "The transaction was not sent because the review expired. Check the updated fees before approving again.",
         .addAccountToConnect: "Add %@ account to connect",
         .addNetwork: "Add Network",
         .approvalInterrupted: "Approval interrupted. Please try again from the website.",
@@ -74,6 +79,7 @@ public struct AuthorityMessages: Sendable {
         .somethingWentWrong: "Something went wrong",
         .switchAccount: "Switch Account",
         .transactionSubmissionStatusUnknown: "Transaction submission status is unknown. Check the transaction ID before trying again.",
+        .transactionSubmissionUnknownWithoutID: "Transaction submission status is unknown.",
         .unrecognizedChainId: "Unrecognized chain ID",
         .unsafeFees: "Fee settings need attention",
         .unsafeFeesEdit: "Network conditions changed. Edit the fees before approving.",

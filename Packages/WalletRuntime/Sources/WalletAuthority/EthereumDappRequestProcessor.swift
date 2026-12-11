@@ -396,9 +396,9 @@ struct EthereumDappRequestProcessor {
                 for: request,
                 payload: .error(error),
                 oversizedErrorFallback: .init(messageKey: .failedToSend, code: error.code)
-            )
+            ).rulingOutEthereumSubmission()
         case .notSubmitted(.ethereum(.rpc(.notSubmitted))):
-            return response(to: request, error: providerError(for: .rpc(.notSubmitted)))
+            return transactionNotSubmittedResponse(to: request)
         case .submissionUnknown(.ethereum(.rpc(.serverError(let code, let message, let dataJSON)))):
             return response(to: request, error: .init(
                 messageKey: .transactionSubmissionStatusUnknown,
@@ -411,18 +411,15 @@ struct EthereumDappRequestProcessor {
         }
     }
 
+    static func transactionNotSubmittedResponse(to request: SafariRequest) -> ResponseToExtension {
+        response(to: request, error: providerError(for: .rpc(.notSubmitted))).rulingOutEthereumSubmission()
+    }
+
     static func transactionSubmissionUnknownResponse(
         to request: SafariRequest,
-        transactionHash: String
+        transactionHash: String? = nil
     ) -> ResponseToExtension {
-        return response(
-            to: request,
-            error: .init(
-                messageKey: .transactionSubmissionStatusUnknown,
-                code: ProviderResponseError.transactionSubmissionUnknownCode,
-                context: .transactionHash(transactionHash)
-            )
-        )
+        response(to: request, error: .ethereumSubmissionUnknown(hash: transactionHash))
     }
 
     private static func response(

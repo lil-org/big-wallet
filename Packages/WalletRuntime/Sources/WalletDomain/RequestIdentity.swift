@@ -175,10 +175,12 @@ public struct ProviderRevisions: Codable, Equatable, Sendable {
 public struct RequestAuthorityVersion: Codable, Equatable, Sendable {
     public let context: String
     public let revisions: ProviderRevisions
+    public let ethereumNonceEpoch: String?
 
-    public init(context: String, revisions: ProviderRevisions) {
+    public init(context: String, revisions: ProviderRevisions, ethereumNonceEpoch: String? = nil) {
         self.context = context
         self.revisions = revisions
+        self.ethereumNonceEpoch = ethereumNonceEpoch
     }
 
     public init?(rawValue: Any?) {
@@ -191,7 +193,7 @@ public struct RequestAuthorityVersion: Codable, Equatable, Sendable {
         guard let context = validatedJSON["context"] as? String,
               let values = validatedJSON["revisions"] as? [String: Any],
               let revisions = ProviderRevisions(validatedJSON: values) else { return nil }
-        self.init(context: context, revisions: revisions)
+        self.init(context: context, revisions: revisions, ethereumNonceEpoch: validatedJSON["ethereumNonceEpoch"] as? String)
     }
 
     public init(from decoder: Decoder) throws {
@@ -204,7 +206,11 @@ public struct RequestAuthorityVersion: Codable, Equatable, Sendable {
         self = version
     }
 
-    public var json: [String: Any] { ["context": context, "revisions": revisions.json] }
+    public var json: [String: Any] {
+        var fields: [String: Any] = ["context": context, "revisions": revisions.json]
+        if let ethereumNonceEpoch { fields["ethereumNonceEpoch"] = ethereumNonceEpoch }
+        return fields
+    }
 }
 
 public struct RequestAuthoritySnapshot: Sendable {
@@ -214,12 +220,10 @@ public struct RequestAuthoritySnapshot: Sendable {
     public let solanaAccount: WalletAccountDescriptor?
 
     public var json: [String: Any] {
-        [
-            "context": version.context,
-            "revisions": version.revisions.json,
-            "ethereum": ["address": ethereumAccount?.normalizedAddress ?? "", "chainId": ethereumChainId],
-            "solana": solanaAccount.map { ["publicKey": $0.normalizedAddress] as Any } ?? NSNull(),
-        ]
+        var fields = version.json
+        fields["ethereum"] = ["address": ethereumAccount?.normalizedAddress ?? "", "chainId": ethereumChainId]
+        fields["solana"] = solanaAccount.map { ["publicKey": $0.normalizedAddress] as Any } ?? NSNull()
+        return fields
     }
 
     public init(version: RequestAuthorityVersion, ethereumAccount: WalletAccountDescriptor?, ethereumChainId: String, solanaAccount: WalletAccountDescriptor?) {

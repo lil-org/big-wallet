@@ -771,6 +771,10 @@ final class SafariVMRPCRouting: Sendable {
         _ = destinations.withLock { $0[url.absoluteString, default: []].insert(destination) }
     }
 
+    static func endpointDigest(_ url: URL) -> String {
+        WalletEncoding.hexString(Data(SHA256.hash(data: Data(url.absoluteString.utf8))))
+    }
+
     func authorize(_ request: inout URLRequest) throws {
         guard let original = request.url,
               let candidates = destinations.withLock({ $0[original.absoluteString] }), candidates.count == 1,
@@ -778,6 +782,7 @@ final class SafariVMRPCRouting: Sendable {
         switch destination {
         case .ethereum(let chainID):
             request.url = fixtures.rpcURL(path: "ethereum", query: URLQueryItem(name: "chainId", value: String(chainID)))
+            request.setValue(Self.endpointDigest(original), forHTTPHeaderField: "X-Big-Wallet-Test-RPC-Digest")
         case .solana(let cluster):
             request.url = fixtures.rpcURL(path: "solana", query: URLQueryItem(name: "cluster", value: cluster.rawValue))
         }
@@ -991,7 +996,8 @@ struct SafariVMRuntimeEnvironment {
                 approved["type"] = approved["type"] ?? "0x0"
                 approved["accessList"] = approved["accessList"] ?? []
                 fixtures.event("authorizedTransaction", requestID: value.handle?.id,
-                    metadata: ["executionID": value.context?.executionID?.uuidString.lowercased() ?? "", "transaction": approved], operation: operation)
+                    metadata: ["executionID": value.context?.executionID?.uuidString.lowercased() ?? "", "transaction": approved,
+                               "rpcEndpointDigest": SafariVMRPCRouting.endpointDigest(network.rpcURL)], operation: operation)
             }
             fixtures.event(value.kind.rawValue, requestID: value.handle?.id, metadata: metadata, operation: operation)
         })

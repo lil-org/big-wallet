@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "개인정보 보호 브라우징에서는 Big Wallet 요청을 사용할 수 없습니다."
+    },
+    "transaction_submission_unknown": {
+        "message": "트랜잭션 제출 상태를 알 수 없습니다."
     }
 }

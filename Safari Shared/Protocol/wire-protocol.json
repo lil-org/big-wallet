@@ -240,7 +240,11 @@
           "ref": "Revisions"
         }
       },
-      "optional": {}
+      "optional": {
+        "ethereumNonceEpoch": {
+          "ref": "AuthorityContext"
+        }
+      }
     },
     "EthereumConfiguration": {
       "type": "object",
@@ -286,7 +290,11 @@
           ]
         }
       },
-      "optional": {}
+      "optional": {
+        "ethereumNonceEpoch": {
+          "ref": "AuthorityContext"
+        }
+      }
     },
     "SelectedAccount": {
       "type": "object",
@@ -346,7 +354,10 @@
           "type": "object",
           "required": {
             "mode": {
-              "const": "suggested"
+              "enum": [
+                "suggested",
+                "resetNonce"
+              ]
             }
           },
           "optional": {}
@@ -356,12 +367,12 @@
           "required": {
             "mode": {
               "const": "custom"
-            },
-            "nonce": {
-              "type": "string"
             }
           },
           "optional": {
+            "nonce": {
+              "type": "string"
+            },
             "gasPriceGwei": {
               "type": "string"
             },
@@ -1610,7 +1621,11 @@
               "maxItems": 16
             }
           },
-          "optional": {}
+          "optional": {
+            "hasDeferredRequests": {
+              "const": true
+            }
+          }
         },
         {
           "type": "object",
@@ -1775,6 +1790,9 @@
             }
           },
           "optional": {
+            "canResetNonce": {
+              "const": true
+            },
             "suggestedGasPriceGwei": {
               "type": "string"
             },
@@ -1809,6 +1827,9 @@
             }
           },
           "optional": {
+            "canResetNonce": {
+              "const": true
+            },
             "suggestedMaxPriorityFeePerGasGwei": {
               "type": "string"
             },
@@ -2021,6 +2042,11 @@
             }
           },
           "optional": {
+            "manualNonce": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 78
+            },
             "balance": {
               "type": "string"
             },

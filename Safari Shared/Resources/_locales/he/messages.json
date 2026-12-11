@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "בקשות Big Wallet אינן זמינות בגלישה פרטית."
+    },
+    "transaction_submission_unknown": {
+        "message": "סטטוס שליחת העסקה אינו ידוע."
     }
 }

@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "A Big Wallet-kérések nem érhetők el privát böngészésben."
+    },
+    "transaction_submission_unknown": {
+        "message": "A tranzakció beküldési állapota ismeretlen."
     }
 }

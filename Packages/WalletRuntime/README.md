@@ -82,10 +82,127 @@ within the limits retain their signing semantics.
 Transaction edits are applied to the existing review. Preparation emits nonce,
 gas, fee, estimate, and interpretation updates; Authority keeps the transaction
 payload and validates readiness before approval. Once ready, only late
-interpretation updates are accepted. Preflight returns a fee decision and estimate,
-with replacement fee values only when another review is required. It cannot
-replace the signing payload, nonce, or gas. Endpoint checks and final signing
-validation remain at the authority boundary.
+interpretation updates are accepted. Preflight checks current fees and rechecks
+a wallet-selected nonce. The signing authority requires a preflight deadline
+derived from observations less than 30 seconds old, for both native and popup
+approvals. A safe preflight must supply an observed gas price or base fee for
+the reviewed fee type and network. The check is bound to the signing fields and
+RPC network. A changed nonce and any updated wallet-managed fees appear together
+for fresh approval.
+Wallet-estimated gas is recalculated with those values and the original gas cap.
+Preparation adapters must preserve an explicit nonce and stay within that cap.
+Ethereum transaction nonces must be below `2^64 − 1` (EIP-2681).
+Retry after a failed gas estimate fetches a fresh automatic nonce. Both approval
+summaries show the current manual nonce. Reset nonce fetches the pending nonce
+and returns to automatic selection. Reset fees preserves the selected nonce.
+In the popup, a typed nonce stays in the editor until Apply.
+Gas estimation includes the reviewed nonce. For deployments and manual replacements
+with pending successors, the wallet verifies the sender nonce at the selected
+confirmed height before and after estimation. An unconfirmed predecessor prevents
+that estimate. If an endpoint requires latest state, the wallet checks the latest
+sender nonce before and after estimation.
+
+Before signing, Authority reserves the sender, chain ID, and nonce under the
+shared request-store lock. Before a broadcast checkpoint, the reservation
+requires the original claim ID and its live operation lock, including across
+Safari profiles. The journal records the lock's file identity and keeps a
+second link to it so losing the primary lock path preserves owner checks.
+If both paths disappear, recovery waits for evidence that the owner process exited.
+A fresh claim clears its predecessor’s pre-broadcast
+reservation after acquiring that handle’s lock. A pre-broadcast retry can choose
+another nonce. The journal binds each Ethereum transfer attempt in a profile to
+its request fingerprint and a single reservation owner. If rollback creates two handles, a
+checkpoint under either one closes the attempt. Only the originating handle
+can deliver its RPC result. If the profile loses the admission record, the
+original document can poll its acknowledged handle for the journal outcome.
+The original document receives its verified broadcast receipt immediately. Safari
+marks the completed request as seen in the background and retries a failed write
+once. Until cleanup or expiry, recovery can notify the document again. A journal
+receipt can also be delivered without a configuration snapshot when the profile
+rolls back to an earlier stage. If the owner exits between writing
+the profile checkpoint and marking the journal for dispatch, polling records a
+send failure and releases the nonce. A completed profile
+supplies its original unknown-submission response when its bytes match the
+journal digest, including after late settlement. If the diagnostics cannot be
+verified, a retained journal checkpoint can supply a hash-only unknown status.
+When recovery creates a new authority context, or a fresh configuration read
+confirms conflicting values for the same revision, Safari clears the previous
+accounts and gives acknowledged Ethereum and Solana broadcasts up to one poll
+timeout to settle before replacing the page provider. A transfer still unresolved at
+that point reports unknown submission status.
+If an acknowledgement was lost, replaying the same request can return a hashless
+submission status. A context change during retry backoff reports that uncertainty
+immediately. Native admission identifies retries refused for expiry, authorization,
+or a stale Ethereum nonce epoch. Safari reports unknown submission status for
+those retries and delivers verified transaction results directly. Local
+timeouts report the same uncertainty once Safari has sent the broadcast request.
+If provider installation fails, Safari keeps old requests blocked and retries twice.
+Refocusing the page can retry installation.
+Polling and maintenance use the same journal evidence to decide whether a
+broadcast is still running, has a receipt, or has expired. A settled receipt
+expires after both the wall-clock deadline and minimum uptime have elapsed.
+A restored pruned receipt keeps its
+original recovery deadline. If the clock returns to a pruned
+response window, new admissions require a fresh issuance stamp.
+A restored request from the affected generation gets an unknown submission status
+inside that window. After a journal rebuild, the original document can also recover
+an unknown status for an older request once its owner exits. A saved broadcast
+checkpoint supplies the transaction hash in both cases.
+The store verifies broadcast evidence before review, rejection, or expiry.
+A live owner can publish its RPC result to a verified journal checkpoint while
+the profile directory is inaccessible. If the index is quarantined, a matching
+profile can retain the settlement until the journal recovers.
+The popup keeps applied edits for a deferred request while other approvals continue.
+After owner exit, a verified pre-dispatch reservation yields a send failure,
+recorded acceptance yields the transaction hash, and a possible submission yields
+an unknown outcome with that hash. If recording the owner's exit fails, the
+original document can still receive the verified hash while the nonce stays reserved.
+Recovery waits when the nonce evidence is
+unreadable. A live operation keeps the nonce reserved across clock changes.
+Before dispatch, the wallet persists the broadcast checkpoint and marks the
+reservation as possibly submitted. A reservation includes enough journal space
+for its checkpoint and largest recovery error. A checkpointed Ethereum broadcast
+holds a shared lock on the container directory through dispatch. Rebuilding the
+nonce journal waits for these locks even if the per-request lock files disappear.
+If the checkpoint write fails, the store records a verified pre-broadcast rejection
+before reporting a send failure.
+A successful or uncertain result renews that marker
+for the request admission and execution horizon, measured in system uptime. If the
+owner exits before recording the result, the full horizon starts when the store
+observes the released operation lock. During an index write, the checksum file
+records the verified previous digest and the proposed digest. After a process
+exit, recovery seals the digest that matches the index on disk. A completed
+write retains only the new digest, so a later index rollback is detected.
+An independent digest witnesses each published index. An older index and matching
+checksum trigger quarantine if they disagree with the surviving witness.
+Configuration reads can start quarantine and supply its new stamp even when no
+transaction is pending. An unverifiable index waits a full horizon
+from first observation or from the observed release of prior owners. Creating or
+rebuilding the index starts a fresh recovery epoch. Safari waits for a verified
+origin and profile stamp before sending a transaction. A rejected stamp triggers
+a new configuration read for subsequent transfers. If a fresh configuration
+omits the stamp, new transfers wait for one. The first send and its retries use
+the same stamp, request identity, and original deadline. Older unfinished
+requests with lost evidence return an unknown submission status. A stored
+broadcast checkpoint still supplies its transaction hash. Once the nonce hold
+expires, other requests can reuse the nonce. Maintenance keeps verified broadcast
+evidence through the response-recovery window and synchronizes the matching
+terminal profile before pruning it.
+A definitive rejection frees the nonce for reuse. If the journal write fails,
+the profile protects the settlement from eviction until the journal confirms it.
+After a journal rebuild, the profile keeps an unpublished settlement until both
+its recovery deadline and minimum retention uptime have elapsed. When cancellation
+stops an Ethereum send before dispatch, the wallet releases the nonce. If the
+page times out after dispatch, it can receive an unknown outcome while the wallet
+waits up to 30 more seconds for a definitive RPC result to settle the nonce.
+During normal delivery the profile keeps the full bounded RPC response. Journal recovery keeps
+errors up to 4 KiB intact. For larger rejections it stores a compact error and a
+SHA-256 digest to verify the full profile response. When neither the nonce index
+nor the request profile can save the RPC result, the live broadcaster retries publication within its completion
+window without resubmitting the transfer, including while the store directory is
+temporarily missing. After a broadcast timeout, a late definitive RPC result settles
+the matching nonce reservation. The website keeps its original timeout reply.
+A pre-broadcast abandonment releases the operation lock and allows another automatic submission.
 
 ### Execution and recovery
 
@@ -95,9 +212,9 @@ A shared execution lifecycle owns the request lock and tracks preparation, autho
 
 Request preparation produces one immutable approval intent from a store-issued request binding. Review and execution use that same payload; execution refreshes account availability, network identity, and authority without rebuilding the approved request. The shared executor owns each acquired claim through authentication, preflight, authorization, completion, and cleanup.
 
-Abandoning an execution releases its local ownership and uses the same recovery rules as a stopped process. Terminal publication receives one attempt; uncertain writes are observed or recovered without repeating privileged work. Interrupted popup approvals require explicit Retry, which builds a fresh review from the current request, account, and network and discards previous nonce and fee edits. Preflight warnings retain their correction controls without retaining execution authority.
+Abandoning an execution releases its local ownership and uses the same recovery rules as a stopped process. After a broadcast checkpoint, completion retries a busy store lock even if the caller cancels. An uncertain write goes through recovery without repeating signing or broadcast. A nonce conflict offers Retry. The fresh review keeps an explicitly chosen replacement nonce for the same request, account, and network, including after restart. It refreshes fee and gas information and requires new consent. Preflight warnings retain their correction controls.
 
-Canceling popup authentication returns directly to review after the claim is released and current authority is verified. When the request, account catalog, and network are unchanged, the review keeps its nonce and fee edits, estimates, and notices. The review receives a new token; another Approve requires a new claim, fresh authentication, and fresh consent. Changed authority rebuilds the review or resolves the request through its normal checks. Task cancellation, expired deadlines, unavailable authority, and uncertain claim release retain their interruption or recovery behavior.
+Canceling popup authentication returns directly to review after the claim is released and current authority is verified. When the request, account catalog, and network are unchanged, the open review keeps its nonce and fee edits, estimates, and notices. After an extension restart, a fresh review restores any previously confirmed replacement nonce. The review receives a new token. Another Approve requires a new claim, fresh authentication, and fresh consent. Changed authority rebuilds the review or resolves the request through its normal checks. Task cancellation, expired deadlines, unavailable authority, and uncertain claim release retain their interruption or recovery behavior.
 
 Native consent receives one finalization attempt. Subsequent polling only observes the existing execution. Before execution is authorized, unavailable wallet or network data returns the request to explicit Retry on both native and popup approvals. Retry rebuilds the review and requires new consent without extending the request's original deadline. Confirmed account or network changes instead complete the request with the same provider error on both surfaces. Unexpected interruption and durable broadcast recovery retain their existing behavior; observation cannot reuse old consent or repeat dispatch.
 
@@ -249,8 +366,11 @@ wallet identifiers disable backup as well. Recovery permits backup, renaming,
 and public address actions for the readable wallets, but not key or account edits.
 When the catalog is healthy, users can unlock a mnemonic wallet saved with no
 enabled accounts and re-enable a derived account in Edit Accounts to restore
-backup and signing. If another record is corrupt, recovery omits
-the accountless wallet because it has no stored account to verify.
+backup and signing. If another record is corrupt, Show Secret Words can recover
+the accountless wallet after authentication. It validates the mnemonic checksum,
+derives the first Ethereum address from the extended public key, and checks it
+against the corresponding private key before revealing the phrase. The recovery
+leaves the stored wallets untouched.
 An external store notification withholds the approval catalog until a full read
 covers that notification. On macOS it also clears any displayed secret while
 the wallet checks its source and issuing epoch again.

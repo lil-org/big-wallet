@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Big Wallet-anmodninger er ikke tilgængelige under privat browsing."
+    },
+    "transaction_submission_unknown": {
+        "message": "Status for indsendelse af transaktionen er ukendt."
     }
 }

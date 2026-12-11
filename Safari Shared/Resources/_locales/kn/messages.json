@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "ಖಾಸಗಿ ಬ್ರೌಸಿಂಗ್‌ನಲ್ಲಿ Big Wallet ವಿನಂತಿಗಳು ಲಭ್ಯವಿಲ್ಲ."
+    },
+    "transaction_submission_unknown": {
+        "message": "ವಹಿವಾಟು ಸಲ್ಲಿಕೆಯ ಸ್ಥಿತಿ ತಿಳಿದಿಲ್ಲ."
     }
 }

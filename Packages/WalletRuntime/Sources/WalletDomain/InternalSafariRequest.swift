@@ -66,15 +66,16 @@ public struct InternalSafariRequest: Decodable, Sendable {
 
     public enum TransactionEditsPayload: Decodable, Sendable {
         case suggested
+        case resetNonce
         case custom(Custom)
 
         public struct Custom: Sendable {
-            public let nonce: String
+            public let nonce: String?
             public let gasPriceGwei: String?
             public let maxPriorityFeePerGasGwei: String?
             public let maxFeePerGasGwei: String?
 
-            public init(nonce: String, gasPriceGwei: String?, maxPriorityFeePerGasGwei: String?, maxFeePerGasGwei: String?) {
+            public init(nonce: String?, gasPriceGwei: String?, maxPriorityFeePerGasGwei: String?, maxFeePerGasGwei: String?) {
                 self.nonce = nonce
                 self.gasPriceGwei = gasPriceGwei
                 self.maxPriorityFeePerGasGwei = maxPriorityFeePerGasGwei
@@ -89,15 +90,17 @@ public struct InternalSafariRequest: Decodable, Sendable {
         fileprivate init(validatedJSON: [String: Any]) throws {
             let fields = NativeRequestFields(validatedJSON)
             let mode: String = try fields.value("mode")
-            if mode == "suggested" {
-                self = .suggested
-            } else {
+            switch mode {
+            case "suggested": self = .suggested
+            case "resetNonce": self = .resetNonce
+            case "custom":
                 self = .custom(try Custom(
-                    nonce: fields.value("nonce"),
+                    nonce: fields.optional("nonce"),
                     gasPriceGwei: fields.optional("gasPriceGwei"),
                     maxPriorityFeePerGasGwei: fields.optional("maxPriorityFeePerGasGwei"),
                     maxFeePerGasGwei: fields.optional("maxFeePerGasGwei")
                 ))
+            default: throw fields.invalid("mode")
             }
         }
     }

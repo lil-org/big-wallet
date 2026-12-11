@@ -30,8 +30,8 @@ export class LifecycleSession {
         this.faultTargets = {};
         this.actionIndex = -1;
         this.coverage = new Set;
-        this.oracle = new LifecycleOracle;
         this.scheduler = new Scheduler({seed: this.seed, trace: event => this.record(event)});
+        this.oracle = new LifecycleOracle(() => this.scheduler.monotonic);
         this.children = new Map;
         this.epochs = new Map;
         this.gates = new Map;
@@ -41,6 +41,9 @@ export class LifecycleSession {
         this.nativeRequests = new Map;
         this.approvalSerial = 0;
         this.popupApprovals = new Map;
+        this.popupNonceEdits = new Map;
+        this.popupReviewTransactions = new Map;
+        this.popupNonceTransactions = new Map;
         this.background = new Set;
         this.backgroundLifetimes = new Map;
         this.walletMutations = new Map;
@@ -84,10 +87,9 @@ export class LifecycleSession {
         if (!Array.isArray(this.accounts) || !this.accounts.some(account => account.coin === "ethereum") || !this.accounts.some(account => account.coin === "solana")) {
             throw new LifecycleFailure("coverage", "Native worker did not expose both fixture accounts", {ready: this.child("bridge").ready});
         }
-        for (const child of this.children.values()) { await child.command("clock", {nowMilliseconds: this.scheduler.now}); }
         this.browser = new BrowserLifecycle({
             scheduler: this.scheduler, mode: this.mode, trace: event => this.record(event),
-            native: (message, profileIdentifier) => this.sendNative(message, profileIdentifier),
+            native: (message, profileIdentifier, observation) => this.sendNative(message, profileIdentifier, observation),
             onNative: event => this.observeNativeMessage(event),
             onSettlement: operation => this.observeSettlement(operation),
         });
@@ -115,10 +117,26 @@ export class LifecycleSession {
         this.children.set(role, child);
         const ready = await child.waitEvent(event => event.event === "ready");
         child.ready = ready.details;
+        await this.syncClock(child);
         return child;
     }
-    sendNative(message, profileIdentifier) {
-        const promise = this.child("bridge").command("native", {message, profileIdentifier}, {timeout: 60000});
+    syncClock(child) {
+        return child.command("clock", {nowMilliseconds: this.scheduler.now, uptimeMilliseconds: this.scheduler.monotonic});
+    }
+    sendNative(message, profileIdentifier, observation) {
+        const args = {message, profileIdentifier};
+        if (observation?.popupApprovalLabel) { args.popupApprovalLabel = observation.popupApprovalLabel; }
+        const promise = this.child("bridge").command("native", args, {timeout: 60000}).then(reply => {
+            if (observation?.edit && reply?.status === "ok" && !reply.editsError) {
+                const {handle, token, value} = observation.edit;
+                const request = this.nativeRequests.get(handleKey(handle));
+                if (!request) { throw new LifecycleFailure("consent", "Nonce edit has no admitted transfer", {handle}); }
+                const expected = value ? BigInt(value).toString() : undefined;
+                (request.nonceEdits ??= new Map()).set(this.popupTransactionForReview(handle, token).transactionID, expected);
+                if (reply.approval?.review?.kind === "sendTransaction") { this.popupApprovalNonce(handle, reply.approval.review); }
+            }
+            return reply;
+        });
         this.track(promise);
         return promise;
     }
@@ -179,7 +197,111 @@ export class LifecycleSession {
         this.walletMutations.set(child, completion);
         this.track(completion);
     }
+    popupTransactionForReview(handle, token) {
+        const render = this.popupReviewTransactions.get(token);
+        if (render?.key !== handleKey(handle)) { throw new LifecycleFailure("consent", "Nonce edit has no matching transaction review", {handle, token}); }
+        return render;
+    }
+    popupApprovalNonce(handle, review) {
+        const manual = review.manualNonce ?? undefined;
+        const request = this.nativeRequests.get(handleKey(handle));
+        if (request?.nonceEdits || manual !== undefined) {
+            const {transactionID: transaction, restoredNonce} = this.popupTransactionForReview(handle, review.reviewToken);
+            const edited = request?.nonceEdits?.has(transaction);
+            const expected = edited ? request.nonceEdits.get(transaction) : restoredNonce;
+            if (expected !== manual || manual !== undefined && review.editor?.nonce !== manual) {
+                throw new LifecycleFailure("consent", "Popup nonce differs from the user's applied edit", {handle, manual, transaction});
+            }
+        }
+        return manual;
+    }
+    observePopupNonceReview(details) {
+        const key = handleKey(details.handle);
+        const render = {key, epoch: details.epoch, transactionID: details.transactionID, restoredNonce: details.restoredNonce ?? undefined,
+            catalog: details.catalog, network: details.network};
+        const previous = this.popupReviewTransactions.get(details.reviewToken);
+        const transaction = this.popupNonceTransactions.get(render.transactionID);
+        if (!details.reviewToken || !render.transactionID || previous && !isDeepStrictEqual(previous, render) ||
+            transaction && !isDeepStrictEqual(transaction, render)) {
+            throw new LifecycleFailure("protocol", "Popup review changed its transaction identity or initial nonce", details);
+        }
+        if (!transaction) {
+            const retained = this.nativeRequests.get(key)?.retainedPopupNonce;
+            const expected = retained && isDeepStrictEqual(render.network, retained.network) &&
+                (retained.confirmed || retained.catalog === render.catalog) ? retained.value : undefined;
+            if (render.restoredNonce !== expected) {
+                throw new LifecycleFailure("consent", "Rebuilt popup restored a nonce outside its latest durable approval claim", details);
+            }
+            this.popupNonceTransactions.set(render.transactionID, render);
+        }
+        this.popupReviewTransactions.set(details.reviewToken, render);
+    }
+    observePopupNonceClaim(details) {
+        const key = handleKey(details.handle);
+        const request = this.nativeRequests.get(key);
+        const approval = this.oracle.approvals.get(details.approvalLabel);
+        if (!request || !approval) { throw new LifecycleFailure("consent", "Popup nonce claim has no matching approval", details); }
+        const render = this.popupTransactionForReview(details.handle, approval.popupReviewToken);
+        if (render.epoch !== details.epoch) { throw new LifecycleFailure("consent", "Popup claim used a previous worker's review", details); }
+        const previous = request.retainedPopupNonce;
+        const retained = approval.manualNonce === undefined ? undefined : {
+            value: approval.manualNonce, catalog: render.catalog, network: render.network,
+            confirmed: previous?.confirmed === true && previous.value === approval.manualNonce && isDeepStrictEqual(previous.network, render.network),
+        };
+        const expectedDraft = retained && !retained.confirmed ? details.claimID : null;
+        if (details.draftClaimID !== expectedDraft) {
+            throw new LifecycleFailure("consent", "Published nonce has the wrong draft owner", details);
+        }
+        this.oracle.recordPopupNonceClaim(details);
+        if (request.popupNonceClaim) { request.popupNonceClaim.approval.popupClaim.released = true; }
+        request.popupNonceClaim = {approval, previous: previous?.confirmed ? previous : undefined};
+        request.retainedPopupNonce = retained;
+    }
+    observePopupNonceTransition(details) {
+        const request = this.nativeRequests.get(handleKey(details.handle));
+        const {approval, previous} = request?.popupNonceClaim ?? {};
+        const claim = approval?.popupClaim;
+        const released = details.boundary === "ethereum.popupClaimReleased";
+        const preserved = released && details.nonceDisposition === "preserved";
+        if (preserved && claim?.id !== details.claimID) { return; }
+        if (!claim || claim.id !== details.claimID || !preserved && (claim.epoch !== details.epoch || details.role !== "bridge")) {
+            throw new LifecycleFailure("consent", "Popup nonce transition has no matching durable claim", details);
+        }
+        const disposition = released ? details.nonceDisposition : "confirmed";
+        if (released && disposition !== "preserved" && approval.accepted) {
+            throw new LifecycleFailure("consent", "Popup accepted consent for a claim returned to review", details);
+        }
+        switch (disposition) {
+        case "restored": request.retainedPopupNonce = previous; break;
+        case "confirmed":
+            if (request.retainedPopupNonce) { request.retainedPopupNonce.confirmed = true; }
+            break;
+        case "preserved": break;
+        default: throw new LifecycleFailure("protocol", "Unknown popup nonce disposition", details);
+        }
+        const stored = details.manualNonce == null ? undefined : BigInt(details.manualNonce).toString();
+        const retained = request.retainedPopupNonce;
+        const expectedDraft = retained && !retained.confirmed ? claim.id : null;
+        if (retained?.value !== stored || details.draftClaimID !== expectedDraft) {
+            throw new LifecycleFailure("consent", "Published nonce differs from the completed claim transition", details);
+        }
+        if (released) {
+            claim.released = true;
+            delete request.popupNonceClaim;
+        }
+    }
     observeNativeMessage({profileIdentifier, owner, message}) {
+        if (message.subject === "applyTransactionEdits" &&
+            (this.popupNonceEdits.has(owner) || message.payload?.nonce !== undefined || message.payload?.mode === "resetNonce")) {
+            const handle = {id: message.id, token: message.requestToken, profileIdentifier};
+            const edit = this.popupNonceEdits.get(owner);
+            if (!edit || handleKey(edit.handle) !== handleKey(handle) || edit.token !== message.reviewToken ||
+                message.payload?.mode !== (edit.value === undefined ? "resetNonce" : "custom") || edit.value !== message.payload?.nonce) {
+                throw new LifecycleFailure("consent", "Popup nonce edit does not match a user action", {handle, message});
+            }
+            this.popupNonceEdits.delete(owner);
+            return {edit};
+        }
         if (!message.subject) {
             this.admissions.set(message.enqueueAttempt, {message: structuredClone(message), profileIdentifier, owner,
                 operation: this.admissions.get(message.enqueueAttempt)?.operation || this.operationForAttempt(message.enqueueAttempt)});
@@ -212,6 +334,7 @@ export class LifecycleSession {
                 request.reviewedBody = {...request.expectedBody, object};
             }
             this.savedReviews.push({handle, reviewToken: message.reviewToken, payload: structuredClone(message.payload)});
+            if (review?.kind === "sendTransaction" && intent.label) { return {popupApprovalLabel: intent.label}; }
         }
     }
     operationForAttempt(enqueueAttempt) {
@@ -309,9 +432,10 @@ export class LifecycleSession {
         if (event.event === "presentation") { this.record({type: "presentation", ...details}); return; }
         if (event.event === "authority.event") {
             if (!["requestAdmitted", "consentAccepted", "authorization", "signingStarted", "signingFinished", "broadcastCheckpoint",
-                "broadcastDispatch", "completion", "authenticationCompleted", "protectedKeyRead", "vaultPublication"].includes(details.kind)) {
+                "broadcastDispatch", "executionReleased", "completion", "authenticationCompleted", "protectedKeyRead", "vaultPublication"].includes(details.kind)) {
                 throw new LifecycleFailure("protocol", "Unknown authority observation", {details});
             }
+            if (details.kind === "executionReleased") { this.oracle.releaseExecution(details); }
             this.coverage.add(`authority:${details.kind}`);
             this.ledger.append({type: "authority.event", ...details});
             return;
@@ -331,13 +455,14 @@ export class LifecycleSession {
                 requestNameForOperation(operation) !== details.name : !manualSwitch) {
                 throw new LifecycleFailure("isolation", "Native admission changed the original public request method or provider", {details, operation});
             }
-            if (operation) { operation.handle = details.handle; }
             const key = handleKey(details.handle);
             const previous = this.nativeRequests.get(key);
             const expectedBody = previous?.expectedBody || operation?.requestBody;
             this.oracle.register({handle: details.handle, configurationKey: details.configurationKey, provider: details.provider, name: details.name,
                 payloadDigest: details.payloadDigest, enqueueAttempt: details.enqueueAttempt, authority: admitted.message.authority,
+                admissionDeadline: message.admissionDeadline, now: this.scheduler.now, terminalReplay: details.terminalReplay === true,
                 account: expectedBody?.address || expectedBody?.publicKey || admitted?.message.body?.address || admitted?.message.body?.publicKey || undefined});
+            if (operation && !this.oracle.requests.get(key).superseded) { operation.handle = details.handle; }
             this.nativeRequests.set(key, {...previous, ...admitted.message, handle: details.handle, expectedBody});
             this.coverage.add("admission");
             return;
@@ -374,8 +499,11 @@ export class LifecycleSession {
                 this.coverage.add("action:failPersistence");
                 this.coverage.add(`fault:persistence:${name}`);
             }
-            if (name === "signer.before") { this.oracle.execution({...details, account: details.approvedAccount}); }
-            if (name === "signer.after") { this.oracle.signed(details); if (details.succeeded) { this.verifySigning(details); } }
+            if (name === "signer.before") { this.oracle.execution({...details, account: details.approvedAccount}, details.ethereumTransaction); }
+            if (name === "signer.after") {
+                const transaction = details.succeeded ? this.verifySigning(details) : undefined;
+                this.oracle.signed(details, transaction);
+            }
             if (name === "authorize.after" && details.executionID) { this.oracle.authorized(details); }
             if (name === "broadcast.prepared") { this.oracle.checkpoint(details); }
             if (name === "completion.after" && details.handle) { this.oracle.completed(details.handle); }
@@ -396,6 +524,7 @@ export class LifecycleSession {
             this.ledger.append({type: "checkpoint", ...details});
             if (event.gate) {
                 if (details.hold === true) { this.gates.set(`${child.epoch}:${event.gate}`, {event, child, details}); }
+                else if (name === "authorize.after") { child.release(event.gate); }
                 else {
                     const request = details.handle && this.nativeRequests.get(handleKey(details.handle));
                     this.scheduler.schedule(() => {
@@ -406,7 +535,26 @@ export class LifecycleSession {
             }
             return;
         }
-        if (event.event === "observation") { this.ledger.append({type: "observation", ...details}); return; }
+        if (event.event === "observation") {
+            if (details.boundary === "ethereum.popupReview") {
+                this.observePopupNonceReview(details);
+            } else if (details.boundary === "ethereum.popupNonceClaim") {
+                this.observePopupNonceClaim(details);
+            } else if (["ethereum.popupClaimReleased", "ethereum.popupNonceConfirmed"].includes(details.boundary)) {
+                this.observePopupNonceTransition(details);
+            } else if (details.boundary === "ethereum.nonceCheckpoint") {
+                this.oracle.observeNonceCheckpoint(details);
+            } else if (details.boundary === "ethereum.nonceIndexPublished") {
+                const uptime = details.uptimeMilliseconds;
+                if (!Number.isFinite(uptime) || uptime < 0 || uptime > Math.ceil(this.scheduler.monotonic)) {
+                    throw new LifecycleFailure("protocol", "Nonce index publication has an invalid uptime", details);
+                }
+                this.oracle.observeReleasedNonceOwners(uptime);
+            }
+            this.ledger.append({type: "observation", ...details});
+            if (event.gate) { child.release(event.gate); }
+            return;
+        }
         throw new LifecycleFailure("protocol", "Unknown native lifecycle event", {event});
     }
     async externalCheckpoint(name, details) {
@@ -426,12 +574,13 @@ export class LifecycleSession {
         if ((details.signedTransaction || response?.kind === "result") && !body) {
             throw new LifecycleFailure("payload", "Signature has no original provider payload", details);
         }
+        let ethereumTransaction;
         if (details.signedTransaction) {
             const expectedBody = request.reviewedBody || body;
             const bytes = Buffer.from(details.signedTransaction.replace(/^0x/, ""), details.encoding === "hex" ? "hex" : "base64");
             let transactionID;
             if (request.provider === "ethereum") {
-                assertEthereumTransaction(bytes, expectedBody);
+                ethereumTransaction = assertEthereumTransaction(bytes, expectedBody);
                 transactionID = "0x" + Buffer.from(keccak_256(bytes)).toString("hex");
             } else {
                 assertSolanaTransaction(bytes, expectedBody);
@@ -441,7 +590,7 @@ export class LifecycleSession {
             if (transactionID !== details.transactionID) { throw new LifecycleFailure("payload", "Signing output transaction identity does not match its actual bytes", {transactionID, details}); }
             this.coverage.add(`signed-bytes:${request.provider}`);
         }
-        if (response?.kind !== "result") { return; }
+        if (response?.kind !== "result") { return ethereumTransaction; }
         if (request.provider === "ethereum" && request.name === "signPersonalMessage") {
             assertEthereumSignature(response.result, body.object.data, body.address);
         } else if (request.provider === "solana" && ["signMessage", "signTransaction"].includes(request.name)) {
@@ -450,6 +599,7 @@ export class LifecycleSession {
                 params.messageEncoding === "utf8" ? Buffer.from(params.message) : Buffer.from(params.message.replace(/^0x/, ""), "hex");
             assertSolanaSignature(response.result, message, body.publicKey);
         }
+        return ethereumTransaction;
     }
     check() {
         if (this.asyncFailure) { throw this.asyncFailure; }
@@ -538,6 +688,7 @@ export class LifecycleSession {
                 if (request.provider && request.name) {
                     this.oracle.register({handle, configurationKey: request.configurationKey, provider: request.provider, name: request.name,
                         payloadDigest: request.requestFingerprint, enqueueAttempt: request.enqueueAttempt, authority: admitted?.message.authority ?? request.request?.authority,
+                        admissionDeadline: admitted?.message.admissionDeadline ?? request.request?.admissionDeadline, now: this.scheduler.now, observing: true,
                         account: request.account ?? admitted?.message.body?.address ?? admitted?.message.body?.publicKey});
                 }
                 this.oracle.observeDurable({...request, handle});
@@ -707,8 +858,10 @@ export class LifecycleSession {
                     if (payload.selectedAccounts.some(account => account.coin === "ethereum")) { payload.chainId = presentation.chainId; }
                 } else if (state.review.kind === "signMessage" && presentation.cluster) { payload.cluster = presentation.cluster; }
                 const label = `popup-approval-${++this.approvalSerial}`;
-                this.oracle.approvalIntent({handle: request.handle, label, selectedAccounts: payload.selectedAccounts});
-                intent = {handle: structuredClone(request.handle), payload, review: structuredClone(state.review)};
+                const manualNonce = state.review.kind === "sendTransaction" ? this.popupApprovalNonce(request.handle, state.review) : undefined;
+                this.oracle.approvalIntent({handle: request.handle, label, selectedAccounts: payload.selectedAccounts,
+                    manualNonce, popupReviewToken: state.review.reviewToken});
+                intent = {handle: structuredClone(request.handle), label, payload, review: structuredClone(state.review)};
                 this.popupApprovals.set(popup.owner, intent);
             }
             const subject = decision === "approve" ? "approveRequest" : decision === "reject" ? "rejectRequest" : retrySubject;
@@ -740,11 +893,24 @@ export class LifecycleSession {
                     const admitted = this.nativeRequests.get(handleKey(request.handle));
                     if (admitted) { admitted.reviewedCluster = "devnet"; }
                 }
+                if (request.provider === "ethereum" && request.name === "signTransaction") {
+                    const admitted = this.nativeRequests.get(handleKey(request.handle));
+                    if (request.manualNonce != null) {
+                        throw new LifecycleFailure("consent", "Native approval offered a manual nonce without a user edit", {request});
+                    }
+                    if (!admitted?.expectedBody || !/^(0|[1-9][0-9]*)$/.test(request.reviewedNonce)) {
+                        throw new LifecycleFailure("payload", "Native transaction approval omitted its reviewed nonce or original payload", {request});
+                    }
+                    const nonce = "0x" + BigInt(request.reviewedNonce).toString(16);
+                    admitted.reviewedBody = {...admitted.expectedBody, object: {...admitted.expectedBody.object, nonce}};
+                }
                 this.oracle.approvalIntent({handle: request.handle, label, revision: request.revision, selectedAccounts});
                 this.savedReviews.push({handle: request.handle, revision: request.revision});
             }
             this.track(this.child("approval").command("decide", {handle: request.handle, decision,
                 ...(request.revision === undefined ? {} : {revision: request.revision}),
+                ...(decision === "approve" && request.reviewedNonce !== undefined ? {reviewedNonce: request.reviewedNonce} : {}),
+                ...(decision === "approve" && request.manualNonce !== undefined ? {manualNonce: request.manualNonce} : {}),
                 ...(decision === "approve" ? {saveAs: label, ...(selectedAccounts ? {selectedAccounts} : {})} : {})}, {timeout: 60000}));
         }
         this.coverage.add(`action:${decision}`);
@@ -760,7 +926,7 @@ export class LifecycleSession {
         } else { this.scheduler.setClock(this.scheduler.now + milliseconds); }
         this.record({type: "clock", phase: this.scheduler.phase, time: this.scheduler.now});
         for (const child of this.children.values()) {
-            if (!child.exited && !child.expectedExit) { await child.command("clock", {nowMilliseconds: this.scheduler.now}); }
+            if (!child.exited && !child.expectedExit) { await this.syncClock(child); }
         }
         await this.scheduler.drain();
     }
@@ -788,12 +954,12 @@ export class LifecycleSession {
     async restart(role) {
         const old = this.child(role);
         await old.kill();
+        this.oracle.processExited(old.epoch);
         this.scheduler.retire(`native:${old.epoch}`);
         for (const [key, gate] of this.gates) {
             if (gate.child === old) { this.gates.delete(key); }
         }
         const child = await this.start(role);
-        await child.command("clock", {nowMilliseconds: this.scheduler.now});
         if (this.mode === "native") {
             await this.child("bridge").command("runtime", {identity: this.child("approval").ready.identity});
         }
@@ -934,11 +1100,28 @@ export class LifecycleSession {
             const state = this.browser.popupState(tab.profile.id);
             exercised = !!popup && state?.actions.includes("editTransaction");
             if (exercised) {
-                await popup.harness.get("tx-editor-summary").click();
-                const gasPrice = popup.harness.get("edit-gas-price");
-                gasPrice.value = "3";
-                await gasPrice.emit("input");
-                this.trackPopup(popup.harness.get("editor-apply").click(), tab.profile.id);
+                const resetting = action.nonce === null;
+                if (!resetting) {
+                    await popup.harness.get("tx-editor-summary").click();
+                    const gasPrice = popup.harness.get("edit-gas-price");
+                    gasPrice.value = "3";
+                    await gasPrice.emit("input");
+                }
+                let edit;
+                if (action.nonce !== undefined) {
+                    const request = this.browser.popupRequest(tab.profile.id);
+                    if (!resetting) {
+                        const field = popup.harness.get("edit-nonce");
+                        field.value = action.nonce;
+                        await field.emit("input");
+                    }
+                    edit = {handle: {id: request.id, token: request.requestToken, profileIdentifier: tab.profile.id},
+                        value: action.nonce ?? undefined, token: state.review.reviewToken};
+                    this.popupNonceEdits.set(popup.owner, edit);
+                }
+                this.trackPopup(Promise.resolve(popup.harness.get(resetting ? "tx-reset-nonce" : "editor-apply").click()).finally(() => {
+                    if (edit && this.popupNonceEdits.get(popup.owner) === edit) { this.popupNonceEdits.delete(popup.owner); }
+                }), tab.profile.id);
             }
             break;
         }

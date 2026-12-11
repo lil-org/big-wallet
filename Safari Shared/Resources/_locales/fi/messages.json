@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Big Wallet -pyynnöt eivät ole käytettävissä yksityisessä selauksessa."
+    },
+    "transaction_submission_unknown": {
+        "message": "Tapahtuman lähetyksen tila on tuntematon."
     }
 }

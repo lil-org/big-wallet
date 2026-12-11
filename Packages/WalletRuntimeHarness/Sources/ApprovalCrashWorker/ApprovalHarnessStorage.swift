@@ -10,28 +10,33 @@ import Synchronization
 final class HarnessClock: Sendable {
     private let file: URL
     private let anchor = ContinuousClock.now
+    private struct Reading: Codable {
+        let milliseconds: Double
+        let uptime: UInt64
+    }
     private struct State {
-        var milliseconds: Double
-        var uptime: UInt64 = 1_000_000_000
+        var reading: Reading
         var sleepers = [UUID: (UInt64, CheckedContinuation<Void, Error>)]()
     }
     private let state: Mutex<State>
     private let waitObserver = Mutex<(@Sendable (UUID, Double, Bool) -> Void)?>(nil)
 
-    init(root: URL) {
+    init(root: URL) throws {
         file = root.appendingPathComponent("clock.json")
-        let data = try? Data(contentsOf: file)
-        let value = data.flatMap { try? JSONDecoder().decode(Double.self, from: $0) } ?? 0
-        state = Mutex(State(milliseconds: value))
+        let reading: Reading
+        do { reading = try JSONDecoder().decode(Reading.self, from: Data(contentsOf: file)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { reading = Reading(milliseconds: 0, uptime: 0) }
+        state = Mutex(State(reading: reading))
     }
 
     func now() -> Date {
-        Date(timeIntervalSince1970: state.withLock { $0.milliseconds } / 1_000)
+        Date(timeIntervalSince1970: state.withLock { $0.reading.milliseconds } / 1_000)
     }
 
-    func uptime() -> UInt64 { state.withLock { $0.uptime } }
+    func uptime() -> UInt64 { state.withLock { $0.reading.uptime } }
+    func uptimeSeconds() -> TimeInterval { Double(uptime()) / 1_000_000_000 }
     func instant() -> ContinuousClock.Instant {
-        let elapsed = uptime() - 1_000_000_000
+        let elapsed = uptime()
         return anchor + .seconds(Int64(elapsed / 1_000_000_000)) + .nanoseconds(Int64(elapsed % 1_000_000_000))
     }
     var pendingSleeps: Int { state.withLock { $0.sleepers.count } }
@@ -39,16 +44,17 @@ final class HarnessClock: Sendable {
         waitObserver.withLock { $0 = observer }
     }
 
-    func set(milliseconds: Double) throws {
-        guard milliseconds.isFinite, milliseconds >= 0 else { throw HarnessError.invalid("Invalid harness clock") }
-        try JSONEncoder().encode(milliseconds).write(to: file, options: .atomic)
-        let due = state.withLock { state -> [CheckedContinuation<Void, Error>] in
-            let elapsed = max(0, milliseconds - state.milliseconds) * 1_000_000
-            let delta = elapsed < Double(UInt64.max) ? UInt64(elapsed) : UInt64.max
-            let (uptime, overflow) = state.uptime.addingReportingOverflow(delta)
-            state.uptime = overflow ? UInt64.max : uptime
-            state.milliseconds = milliseconds
-            let due = state.sleepers.filter { $0.value.0 <= state.uptime }
+    func set(milliseconds: Double, uptimeMilliseconds: Double) throws {
+        let nanoseconds = uptimeMilliseconds * 1_000_000
+        guard milliseconds.isFinite, milliseconds >= 0, nanoseconds >= 0, nanoseconds < Double(UInt64.max) else {
+            throw HarnessError.invalid("Invalid harness clock")
+        }
+        let reading = Reading(milliseconds: milliseconds, uptime: UInt64(nanoseconds))
+        let due = try state.withLock { state -> [CheckedContinuation<Void, Error>] in
+            guard reading.uptime >= state.reading.uptime else { throw HarnessError.invalid("Harness uptime moved backwards") }
+            try JSONEncoder().encode(reading).write(to: file, options: .atomic)
+            state.reading = reading
+            let due = state.sleepers.filter { $0.value.0 <= reading.uptime }
             due.keys.forEach { state.sleepers.removeValue(forKey: $0) }
             return due.values.map(\.1)
         }
@@ -62,13 +68,13 @@ final class HarnessClock: Sendable {
 
     func sleep(until deadline: UInt64) async throws {
         let id = UUID()
-        let milliseconds = state.withLock { $0.milliseconds + Double(deadline > $0.uptime ? deadline - $0.uptime : 0) / 1_000_000 }
+        let milliseconds = state.withLock { $0.reading.milliseconds + Double(deadline > $0.reading.uptime ? deadline - $0.reading.uptime : 0) / 1_000_000 }
         defer { waitObserver.withLock { $0 }?(id, milliseconds, false) }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let immediate = state.withLock { state -> Result<Void, Error>? in
                     if Task.isCancelled { return .failure(CancellationError()) }
-                    if state.uptime >= deadline { return .success(()) }
+                    if state.reading.uptime >= deadline { return .success(()) }
                     state.sleepers[id] = (deadline, continuation)
                     return nil
                 }
@@ -114,7 +120,7 @@ final class HarnessFixtureStorage: Sendable {
         fixtureURL = root.appendingPathComponent("wallets.plist")
         originalURL = root.appendingPathComponent("original-wallets.plist")
         lock = AuthorityFileLock(fileURL: root.appendingPathComponent("fixture-wallets.lock"))
-        clock = HarnessClock(root: root)
+        clock = try HarnessClock(root: root)
         if role == "bridge", !manager.fileExists(atPath: fixtureURL.path) { try initialize() }
         guard manager.fileExists(atPath: fixtureURL.path) else { throw HarnessError.invalid("Missing fixture wallets") }
     }
@@ -175,7 +181,7 @@ final class HarnessFixtureStorage: Sendable {
         records["org.lil.wallet.wallet.fixture-multicoin"] = data
         try saveRecords(records)
         try PropertyListEncoder().encode(records).write(to: originalURL, options: .atomic)
-        try clock.set(milliseconds: 1_800_000_000_000)
+        try clock.set(milliseconds: 1_800_000_000_000, uptimeMilliseconds: 0)
         let contents = helperURL.appendingPathComponent("Contents", isDirectory: true)
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.lil.wallet.approval-fixture",
@@ -246,12 +252,157 @@ final class HarnessFixtureStorage: Sendable {
 }
 
 final class HarnessPersistence: Sendable {
+    private struct NonceJournal: Decodable {
+        struct Entry: Decodable, Equatable, Sendable {
+            let key: ExtensionRequestStoreFiles.EthereumNonceKey
+            let requestID: Int
+            let token: RequestToken
+            let profileIdentifier: UUID?
+            let claimID: UUID
+            let lockIdentity: ExtensionRequestStoreFiles.NonceLockIdentity
+            let enqueueAttempt: String
+            let requestFingerprint: Data
+            let admissionDeadline: Date
+            let phase: String
+            let transactionHash: Data?
+            let protectedAtUptime: TimeInterval
+        }
+        let reservations: [Entry]
+    }
+
     private struct Descriptor: Sendable { var path: String; var syncs = 0 }
     private let descriptors = Mutex([Int32: Descriptor]())
     private let acknowledgedGrantProofs = Mutex(Set<String>())
+    private let nonceMaintenanceUptime = Mutex<UInt64>(0)
+    private let lastJournal = Mutex<(digest: Data?, entries: [UUID: NonceJournal.Entry])>((nil, [:]))
     private let ipc: HarnessIPC
 
     init(ipc: HarnessIPC) { self.ipc = ipc }
+
+    static func observeAdmissionRollback(_ payload: HarnessValue, directoryBoundary: URL) throws -> HarnessValue {
+        let handle = try harnessDecodeHandle(payload["handle"])
+        let attempt = try payload.requiredString("enqueueAttempt")
+        let origin = try payload.requiredString("configurationKey")
+        let files = ExtensionRequestStoreFiles(rootURL: directoryBoundary.appendingPathComponent("bridge", isDirectory: true),
+            directoryBoundary: directoryBoundary, dependencies: .init(messages: .testingEnglish))
+        return try files.withRequiredLock {
+            let proof = try files.observedNonceJournalLocked()
+            let journal = try PropertyListDecoder().decode(NonceJournal.self, from: proof.data)
+            guard proof.witnessed, let row = journal.reservations.first(where: {
+                $0.requestID == handle.id && $0.token == handle.token && $0.profileIdentifier == handle.profileIdentifier && $0.enqueueAttempt == attempt
+            }) else { throw HarnessError.invalid("Missing witnessed admission reservation") }
+            var codec = ExtensionRequestProfileCodec()
+            func profile() throws -> ExtensionRequestProfile {
+                guard case .data(let data) = files.readProfileDataLocked(at: files.profileURL(handle.profileIdentifier)),
+                      let profile = codec.decodeProfile(data, expectedIdentifier: handle.profileIdentifier, recoverAuthority: false)?.profile
+                else { throw HarnessError.invalid("Missing durable admission profile") }
+                return profile
+            }
+            if let saved = payload["restoreProfile"].string {
+                let current = try profile()
+                guard let record = current.state.records.first(where: { $0.handle == handle }), record.configurationKey == origin,
+                      record.enqueueAttempt == attempt, record.requestFingerprint == row.requestFingerprint,
+                      case .claimed(let claimID, _, _) = record.state, claimID == row.claimID, row.phase == "reserved",
+                      let data = Data(base64Encoded: saved),
+                      let prior = codec.decodeProfile(data, expectedIdentifier: handle.profileIdentifier, recoverAuthority: false)?.profile,
+                      prior.state.authorityEpoch == current.state.authorityEpoch,
+                      !prior.state.records.contains(where: { $0.handle == handle || $0.enqueueAttempt == attempt }),
+                      files.publishProfileDataLocked(data, profileIdentifier: handle.profileIdentifier, failureRecovery: .readBack)
+                else { throw HarnessError.invalid("Cannot restore the pre-admission profile") }
+            }
+            let absent = try !profile().state.records.contains { $0.handle == handle || $0.enqueueAttempt == attempt }
+            let held: Bool
+            let status = row.phase == "reserved" || row.phase == "broadcasting"
+                ? files.nonceOwnerStatusLocked(handle: handle, identity: row.lockIdentity)
+                : files.operationLockStatusLocked(handle: handle)
+            switch status {
+            case .held: held = true
+            case .unlocked: held = false
+            case .unsafe, .unavailable: throw HarnessError.invalid("Unavailable admission owner lock")
+            }
+            return .object(["handle": harnessHandle(handle), "enqueueAttempt": .string(attempt), "configurationKey": .string(origin),
+                "payloadDigest": .string(WalletCrypto.hexString(data: row.requestFingerprint)),
+                "admissionDeadline": .number((row.admissionDeadline.timeIntervalSince1970 * 1_000).rounded()),
+                "claimID": .string(row.claimID.uuidString.lowercased()), "phase": .string(row.phase),
+                "admissionAbsent": .bool(absent), "ownerHeld": .bool(held)])
+        }
+    }
+
+    func sampleNonceUptime(_ clock: HarnessClock) -> TimeInterval {
+        let uptime = clock.uptime()
+        nonceMaintenanceUptime.withLock { $0 = uptime }
+        return Double(uptime) / 1_000_000_000
+    }
+
+    private func verifiedNonceJournal(_ digest: Data, index: URL, directoryBoundary: URL) -> (NonceJournal, Data)? {
+        let witness = index.deletingPathExtension().appendingPathExtension("used")
+        guard digest.count == SHA256.Digest.byteCount,
+              (try? readBounded(witness, maximum: SHA256.Digest.byteCount, directoryBoundary: directoryBoundary)) == digest,
+              let data = try? readBounded(index, maximum: 2 * 1024 * 1024, directoryBoundary: directoryBoundary),
+              Data(SHA256.hash(data: data)) == digest,
+              let journal = try? PropertyListDecoder().decode(NonceJournal.self, from: data) else { return nil }
+        return (journal, data)
+    }
+
+    @concurrent
+    func signingNonceEvidence(_ context: AuthorityExecutionContext, directoryBoundary: URL) async throws -> [String: HarnessValue] {
+        guard let transaction = context.transaction, let network = context.network else { return [:] }
+        guard let nonce = transaction.nonce.flatMap({ EthereumQuantity.parseUInt256($0, allowPrefixless: true) }),
+              let address = WalletEncoding.hexData(transaction.from) else { return ["nonceReservations": .null] }
+        let key = ExtensionRequestStoreFiles.EthereumNonceKey(chainID: network.network.chainId, address: address, nonce: nonce.toData(minLength: 32))
+        let root = directoryBoundary.appendingPathComponent("bridge", isDirectory: true)
+        let dependencies = ExtensionRequestFileStore.Dependencies(messages: .testingEnglish)
+        let files = ExtensionRequestStoreFiles(rootURL: root, directoryBoundary: directoryBoundary, dependencies: dependencies)
+        let slot: [String: HarnessValue] = ["chainId": .string(String(key.chainID)), "address": .string("0x" + WalletEncoding.hexString(key.address)),
+                                            "nonce": .string("0x" + WalletEncoding.hexString(key.nonce))]
+        let unavailable: [String: HarnessValue] = ["ethereumTransaction": .object(slot), "nonceReservations": .null]
+        enum Read { case busy, evidence([String: HarnessValue]) }
+        func readEvidence() -> Read {
+            guard let proof = try? files.observedNonceJournalLocked(),
+                  let journal = try? PropertyListDecoder().decode(NonceJournal.self, from: proof.data),
+                  let heldLocks = try? files.observedHeldOperationLockNamesLocked()
+            else { return .evidence(unavailable) }
+            var rows = [HarnessValue]()
+            for row in journal.reservations where row.key == key {
+                let owner = RequestHandle(id: row.requestID, token: row.token, profileIdentifier: row.profileIdentifier)
+                if owner == context.handle, row.phase == "reserved", !proof.witnessed {
+                    guard let sealed = lastJournal.withLock({ $0.entries[row.claimID] }), sealed.phase == "reserved",
+                          sealed.requestID == row.requestID, sealed.profileIdentifier == row.profileIdentifier,
+                          sealed.token == row.token, sealed.key == row.key, sealed.lockIdentity == row.lockIdentity else { return .evidence(unavailable) }
+                }
+                let name = files.operationLockURL(owner).lastPathComponent
+                let held: Bool
+                if row.phase == "reserved" || row.phase == "broadcasting" {
+                    switch files.nonceOwnerStatusLocked(handle: owner, identity: row.lockIdentity) {
+                    case .held: held = true
+                    case .unlocked: held = false
+                    case .unsafe, .unavailable: return .evidence(unavailable)
+                    }
+                } else {
+                    held = heldLocks.contains(name)
+                }
+                rows.append(HarnessValue.object(slot).merging(["handle": harnessHandle(owner), "claimID": .string(row.claimID.uuidString.lowercased()),
+                    "phase": .string(row.phase), "ownerHeld": .bool(held), "protectedAtMilliseconds": .number(row.protectedAtUptime * 1_000)]))
+            }
+            return .evidence(["ethereumTransaction": .object(slot), "nonceReservations": .array(rows),
+                              "heldOperationLocks": .array(heldLocks.sorted().map(HarnessValue.string))])
+        }
+        var reportDelayAt: ContinuousClock.Instant? = ContinuousClock.now + .nanoseconds(Int64(dependencies.crossProcessLockTimeoutNanoseconds))
+        while true {
+            try Task.checkCancellation()
+            let read = files.withExistingStoreLock(unavailable: Read.evidence(unavailable), missing: .evidence(unavailable),
+                busy: .busy, withoutProfileDirectory: { _ in readEvidence() }, readEvidence)
+            if case .evidence(let evidence) = read { return evidence }
+            if let deadline = reportDelayAt, ContinuousClock.now >= deadline {
+                ipc.event("observation", details: .object([
+                    "boundary": .string("ethereum.nonceEvidenceDelayed"), "handle": harnessHandle(context.handle),
+                    "executionID": context.executionID.map { .string($0.uuidString.lowercased()) } ?? .null
+                ]))
+                reportDelayAt = nil
+            }
+            try await Task.sleep(nanoseconds: dependencies.crossProcessLockPollNanoseconds)
+        }
+    }
 
     func fileIO(directoryBoundary: URL) -> ExtensionRequestStoreFiles.IO {
         var io = ExtensionRequestStoreFiles.IO(
@@ -259,27 +410,97 @@ final class HarnessPersistence: Sendable {
                 directoryBoundary: directoryBoundary, operations: operations(directoryBoundary: directoryBoundary)
             ))
         let baseIO = io
+        let nonceIndex = directoryBoundary.appendingPathComponent("bridge/ethereum-nonce-reservations.state").standardizedFileURL
+        let nonceMarker = nonceIndex.deletingPathExtension().appendingPathExtension("sha256")
+        let pendingObservation = Mutex<(data: Data, writeUptime: UInt64?)?>(nil)
+        @Sendable func observeVerifiedCheckpoints(_ digest: Data) {
+            guard self.lastJournal.withLock({ $0.digest != digest }),
+                  let (journal, data) = self.verifiedNonceJournal(digest, index: nonceIndex, directoryBoundary: directoryBoundary) else { return }
+            let changed = self.lastJournal.withLock { previous in
+                var entries = [UUID: NonceJournal.Entry]()
+                var changed = [(row: NonceJournal.Entry, previousPhase: String?)]()
+                for row in journal.reservations {
+                    let prior = previous.entries[row.claimID]
+                    if row.transactionHash != nil, prior != row { changed.append((row, prior?.phase)) }
+                    entries[row.claimID] = row
+                }
+                previous = (digest, entries)
+                return changed
+            }
+            let writeUptime = pendingObservation.withLock { $0?.data == data ? $0?.writeUptime : nil }
+            for (row, previousPhase) in changed {
+                guard let hash = row.transactionHash else { continue }
+                let handle = RequestHandle(id: row.requestID, token: row.token, profileIdentifier: row.profileIdentifier)
+                var details: [String: HarnessValue] = ["boundary": .string("ethereum.nonceCheckpoint"),
+                    "handle": harnessHandle(handle), "claimID": .string(row.claimID.uuidString.lowercased()),
+                    "transactionID": .string("0x" + WalletEncoding.hexString(hash)), "phase": .string(row.phase),
+                    "chainId": .string(String(row.key.chainID)), "address": .string("0x" + WalletEncoding.hexString(row.key.address)),
+                    "nonce": .string("0x" + WalletEncoding.hexString(row.key.nonce)),
+                    "protectedAtMilliseconds": .number(row.protectedAtUptime * 1_000)]
+                if let writeUptime, previousPhase == "broadcasting", row.phase == "retained" || row.phase == "accepted" {
+                    details["maintenanceUptimeMilliseconds"] = .number(Double(writeUptime) / 1_000_000_000 * 1_000)
+                }
+                self.ipc.event("observation", details: .object(details))
+            }
+        }
+        @Sendable func confirmNoncePublication(_ digest: Data) {
+            guard digest.count == SHA256.Digest.byteCount else { return }
+            observeVerifiedCheckpoints(digest)
+            let data: Data? = pendingObservation.withLock { pending in
+                guard let data = pending?.data, Data(SHA256.hash(data: data)) == digest else { return nil }
+                pending = nil
+                return data
+            }
+            if let data { self.observeNonceMaintenance(data) }
+        }
         io.replace = { [self] data, url in
             if url.standardizedFileURL == directoryBoundary.appendingPathComponent("bridge/wallet-authority-revocations.state").standardizedFileURL {
                 try confirmPublishedGrants(directoryBoundary: directoryBoundary)
             }
             try prepareGrantCandidate(data: data, url: url, directoryBoundary: directoryBoundary)
-            try baseIO.replace(data, url)
+            let profile = isProfile(url, directoryBoundary: directoryBoundary) ? url.lastPathComponent : nil
+            if url.standardizedFileURL == nonceIndex {
+                let uptime = nonceMaintenanceUptime.withLock { $0 }
+                pendingObservation.withLock { $0 = (data, uptime) }
+            }
+            let publications = profile == nil ? [] : popupNoncePublications(data: data, url: url, directoryBoundary: directoryBoundary)
+            try HarnessOperation.$popupNoncePublications.withValue(publications) {
+                try HarnessOperation.$requestProfileFile.withValue(profile) { try baseIO.replace(data, url) }
+            }
+            if url.standardizedFileURL == nonceMarker { confirmNoncePublication(data) }
             try confirmPublishedGrant(at: url, directoryBoundary: directoryBoundary)
         }
         io.synchronizePublishedFile = { [self] url in
             try baseIO.synchronizePublishedFile(url)
+            if url.standardizedFileURL == nonceIndex,
+               let data = try? readBounded(url, maximum: 2 * 1024 * 1024, directoryBoundary: directoryBoundary) {
+                pendingObservation.withLock {
+                    if $0?.data != data { $0 = (data, nil) }
+                }
+            }
+            if url.standardizedFileURL == nonceIndex || url.standardizedFileURL == nonceMarker,
+               let digest = try? readBounded(nonceMarker, maximum: SHA256.Digest.byteCount, directoryBoundary: directoryBoundary) {
+                confirmNoncePublication(digest)
+            }
             try confirmPublishedGrant(at: url, directoryBoundary: directoryBoundary)
         }
         io.readSnapshot = { [self] url, maximumBytes in
             let result = baseIO.readSnapshot(url, maximumBytes)
             if case .data(let data) = result {
+                if url.standardizedFileURL == nonceMarker { observeVerifiedCheckpoints(data) }
                 do { try confirmPublishedGrant(data: data, url: url, directoryBoundary: directoryBoundary) }
                 catch { return .unavailable }
             }
             return result
         }
         return io
+    }
+
+    private func observeNonceMaintenance(_ data: Data) {
+        guard let index = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              index["reservations"] is [[String: Any]] else { return }
+        ipc.event("observation", details: .object(["boundary": .string("ethereum.nonceIndexPublished"),
+            "uptimeMilliseconds": .number(nonceMaintenanceUptime.withLock { Double($0) / 1_000_000 })]))
     }
 
     private func operations(directoryBoundary: URL) -> DurableProfilePersistence.Operations {
@@ -343,6 +564,12 @@ final class HarnessPersistence: Sendable {
             let details = details(directory).merging(["source": .string(source), "destination": .string(destination)])
             try ipc.checkpointSync("persistence.rename.before", details: details)
             try live.rename(directory, source, destination)
+            if destination == HarnessOperation.requestProfileFile {
+                // Acknowledge these transitions before another worker can publish the next profile.
+                for publication in HarnessOperation.popupNoncePublications {
+                    try ipc.publishSync("observation", details: publication)
+                }
+            }
             if let parent = descriptors.withLock({ $0[directory]?.path }) {
                 let sourcePath = (parent as NSString).appendingPathComponent(source)
                 let destinationPath = (parent as NSString).appendingPathComponent(destination)
@@ -376,6 +603,46 @@ final class HarnessPersistence: Sendable {
         url.deletingLastPathComponent().standardizedFileURL == directoryBoundary
             .appendingPathComponent("bridge/profiles-v\(ExtensionRequestProfile.profileSchemaVersion)", isDirectory: true).standardizedFileURL &&
             url.pathExtension == "state"
+    }
+
+    private func popupNoncePublications(data: Data, url: URL, directoryBoundary: URL) -> [HarnessValue] {
+        let decoder = PropertyListDecoder()
+        guard let after = try? decoder.decode(ExtensionRequestProfile.State.self, from: data) else { return [] }
+        let transfers = after.records.filter { $0.state.request?.provider == .ethereum && $0.state.request?.name == "signTransaction" }
+        guard !transfers.isEmpty,
+              let beforeData = try? readBounded(url, maximum: ExtensionRequestProfile.maximumProfileBytes, directoryBoundary: directoryBoundary),
+              let before = try? decoder.decode(ExtensionRequestProfile.State.self, from: beforeData) else { return [] }
+        let identity = HarnessOperation.identity
+        let commandHandle = try? harnessDecodeHandle(identity)
+        let commandClaim = identity["claimID"].string.flatMap(UUID.init(uuidString:))
+        return transfers.compactMap { current in
+            guard let previous = before.records.first(where: { $0.handle == current.handle }) else { return nil }
+            let operation = ipc.role == "bridge" && current.handle == commandHandle ? HarnessOperation.name : nil
+            let boundary: String
+            let claimID: UUID
+            var nonceDisposition: String?
+            switch (previous.state, current.state) {
+            case (.pending, .claimed(let id, _, .ordinary)) where operation == "claim" && identity["popupTransactionReview"].bool == true:
+                boundary = "ethereum.popupNonceClaim"
+                claimID = id
+            case (.claimed(let id, _, .ordinary), .claimed(let currentID, _, .ordinary))
+                where operation == "authorize" && id == currentID && previous.replacementNonce != current.replacementNonce:
+                boundary = "ethereum.popupNonceConfirmed"
+                claimID = id
+            case (.claimed(let id, _, .ordinary), .pending):
+                boundary = "ethereum.popupClaimReleased"
+                claimID = id
+                if commandClaim == id, operation == "returnToReview" { nonceDisposition = "confirmed" }
+                else if commandClaim == id, operation == "abandon", identity["discardPopupNonce"].bool == true { nonceDisposition = "restored" }
+                else { nonceDisposition = "preserved" }
+            default: return nil
+            }
+            return .object(["boundary": .string(boundary), "handle": harnessHandle(current.handle), "claimID": .string(claimID.uuidString.lowercased()),
+                "nonceDisposition": nonceDisposition.map(HarnessValue.string) ?? .null,
+                "approvalLabel": HarnessOperation.popupApprovalLabel.map(HarnessValue.string) ?? .null,
+                "manualNonce": current.replacementNonce.map { .string($0.nonce) } ?? .null,
+                "draftClaimID": current.replacementNonce?.popupDraft.map { .string($0.claimID.uuidString.lowercased()) } ?? .null])
+        }
     }
 
     private func prepareGrantCandidate(data: Data, url: URL, directoryBoundary: URL) throws {
@@ -478,7 +745,7 @@ final class HarnessPersistence: Sendable {
               try encoder.encode(proof["response"]) == encoder.encode(HarnessValue.convert(response.json(messages: .testingEnglish))) else {
             throw HarnessError.invalid("Published grant snapshot changed")
         }
-        try ipc.publishGrantSync(proof)
+        try ipc.publishSync("grantProof", details: proof)
         acknowledgedGrantProofs.withLock { _ = $0.insert(digest) }
     }
 

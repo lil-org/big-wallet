@@ -34,6 +34,39 @@ final class TransactionFeePresentationTests: XCTestCase {
         XCTAssertEqual(transaction.editableFields.maxFeePerGasGwei, "0.000002")
     }
 
+    func testChangedNonceIsVisibleBeforeApprovingAgain() {
+        let presentation = PopupPresentation.make(prices: PriceService(fetchPrices: { nil }), accountName: { _, _ in nil })
+        let notice = presentation.transactionNotice(.nonceChanged(42))
+        let title = "\(Strings.nonce): 42"
+        XCTAssertEqual(notice.title, title)
+        XCTAssertEqual(notice.message, Strings.nonceChangedReview)
+        let combined = presentation.transactionNotice(.nonceChanged(42, feesUpdated: true))
+        XCTAssertEqual(combined.title, title)
+        XCTAssertEqual(combined.message, Strings.feesUpdatedReview)
+#if os(macOS)
+        let transaction = Transaction(from: "0x0", to: "0x1", nonce: "0x2a", value: "0x0", data: "0x")
+        let description = ApproveTransactionViewController.approvalDescription(
+            transaction: transaction, network: makeNetwork(chainID: 1), price: nil, notice: .nonceChanged(42)
+        )
+        XCTAssertTrue(description.hasPrefix(title + "\n" + Strings.nonceChangedReview))
+#endif
+    }
+
+#if os(macOS)
+    func testApprovalSummaryShowsTheFullManualNonceUntilReset() {
+        let network = makeNetwork(chainID: 1)
+        let nonce = "0xfffffffffffffffe"
+        var transaction = Transaction(from: "0x0", to: "0x1", nonce: nonce, value: nil, data: "0x")
+        let label = "\(Strings.customNonce): 18446744073709551614"
+        func summary() -> String {
+            ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
+        }
+        XCTAssertTrue(summary().contains(label))
+        transaction.setSuggestedNonce(nonce)
+        XCTAssertFalse(summary().contains(Strings.customNonce))
+    }
+#endif
+
     func testFiatConversionUsesTheNativeCurrencyScale() throws {
         let chain = makeNetwork(chainID: 64_240, mightShowPrice: true, decimals: 6)
         let transaction = Transaction(from: "0x0", to: "0x1", value: "0xf4240", data: "0x")

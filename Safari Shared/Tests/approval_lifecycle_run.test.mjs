@@ -105,7 +105,7 @@ test("mandatory persistence replay re-arms its exact failure and rejects missing
     const expectedArming = [
         {rules: [{...common, name: "broadcast.prepare.before", label: `${label}:before`, action: "hold"}]},
         {rules: [
-            {...common, name: "persistence.write.after", label, action: "fail", errno: 28},
+            {...common, name: "persistence.write.after", requestProfileFile: "default.state", label, action: "fail", errno: 28},
             {...common, name: "broadcast.prepare.failed", label: `${label}:failed`, action: "hold"},
         ], partialWriteBytes: 17},
     ];
@@ -134,7 +134,7 @@ test("mandatory persistence replay re-arms its exact failure and rejects missing
             if (visit.evidence === "foreign-epoch") {
                 this.ledger.events.push({type: "checkpoint", fault: true, handle, role: child.role, epoch: "approval-2",
                     operation: fault.operation, name: fault.name, gateKey: `${fault.label}|${fault.name}|${fault.occurrence}`,
-                    errno: fault.errno, writtenBytes: configured.partialWriteBytes, requestedBytes: 512});
+                    requestProfileFile: fault.requestProfileFile, errno: fault.errno, writtenBytes: configured.partialWriteBytes, requestedBytes: 512});
             }
             park(configured.rules.find(rule => rule.action === "hold"), "failed", "retryablePersistenceFailure");
         };

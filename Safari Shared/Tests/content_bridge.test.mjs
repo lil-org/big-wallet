@@ -78,7 +78,7 @@ test("content transport always stamps its own document session", async () => {
 function makeHarness({
     buildVersion = packagedBuildVersion,
     configurationResponse,
-    failFirstInjection = false,
+    failInjection = () => false,
     sendMessage,
     url = "https://wallet.example/dapp",
 } = {}) {
@@ -93,6 +93,11 @@ function makeHarness({
     const visibilityListeners = [];
     let injectionAttempts = 0;
     let clock = 1_700_000_000_000;
+    let monotonic = 0;
+    function advance(milliseconds) {
+        clock += milliseconds;
+        monotonic += Math.max(0, milliseconds);
+    }
     let evaluatedWireSource = wireSourceWithBuildVersion(buildVersion);
     const attributes = object => {
         const values = new Map;
@@ -114,7 +119,7 @@ function makeHarness({
         children: [],
         insertBefore(script) {
             injectionAttempts += 1;
-            if (failFirstInjection && injectionAttempts === 1) {
+            if (failInjection(injectionAttempts)) {
                 throw new Error("injection failed");
             }
             injectedScripts.push(script.textContent);
@@ -134,7 +139,11 @@ function makeHarness({
             if (name === "focus") { focusListeners.push(listener); }
         },
         postMessage(message, target) {
-            postedMessages.push({message: clone(message), target});
+            const data = clone(message);
+            postedMessages.push({message: data, target});
+            queueMicrotask(() => {
+                for (const listener of pageListeners) { listener({source: window, data}); }
+            });
         },
     };
     const browser = {
@@ -172,6 +181,7 @@ function makeHarness({
         console: {error() {}},
         crypto: webcrypto,
         Date: FixedDate,
+        performance: {now: () => monotonic},
         document,
         Map,
         Promise,
@@ -181,7 +191,7 @@ function makeHarness({
         XMLHttpRequest,
         clearTimeout(timer) { if (timer) { timer.cancelled = true; } },
         setTimeout(callback, delay) {
-            const timer = {callback, delay, due: clock + delay, cancelled: false};
+            const timer = {callback, delay, due: monotonic + delay, cancelled: false};
             timers.push(timer);
             return timer;
         },
@@ -207,7 +217,7 @@ function makeHarness({
         nextTimerDelay() {
             const timer = timers.filter(value => !value.cancelled)
                 .sort((left, right) => left.due - right.due)[0];
-            return timer ? Math.max(0, timer.due - clock) : null;
+            return timer ? Math.max(0, timer.due - monotonic) : null;
         },
         now: () => clock,
         dispatchPage(kind, message, generation = context.bigWalletProviderGeneration,
@@ -250,12 +260,12 @@ function makeHarness({
                 .sort((left, right) => left.due - right.due)[0];
             if (!timer) { return false; }
             timer.cancelled = true;
-            clock = Math.max(clock, timer.due);
+            advance(Math.max(0, timer.due - monotonic));
             timer.callback();
             await settle();
             return true;
         },
-        advance(milliseconds) { clock += milliseconds; },
+        advance,
         show(event = {isTrusted: true}) {
             document.visibilityState = "visible";
             visibilityListeners.forEach(listener => listener(event));
@@ -564,7 +574,7 @@ test("content scripts publish their captured per-build version", async () => {
 });
 
 test("content reevaluation retries only a failed provider injection", async () => {
-    const harness = makeHarness({failFirstInjection: true});
+    const harness = makeHarness({failInjection: attempt => attempt === 1});
     await settle();
     assert.equal(harness.generation(), undefined);
     assert.equal(harness.injectionAttempts(), 1);
@@ -1017,6 +1027,291 @@ test("a new native context replaces the provider generation before publishing ac
     assert.equal(harness.context.bigWalletConfigurationState.state.context, context);
 });
 
+test("a recovered hash and a transfer in uncertain enqueue backoff both reach the page before replacement", async () => {
+    let state = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    const hash = "0x" + "ab".repeat(32);
+    const unknown = "Transaktionsstatus unbekannt.";
+    const harness = makeHarness({
+        configurationResponse: () => ({kind: "configuration", state}),
+        sendMessage: message => {
+            if (message.subject === "message-to-wallet" && message.message.id === 9) {
+                return {id: 9, requestToken, admissionKind: "new", approvalRequired: true, state};
+            }
+            if (message.subject === "getResponse" && message.id === 9) {
+                return {kind: "result", id: 9, provider: "ethereum", name: "signTransaction", result: hash, approvalCommitted: true, state};
+            }
+        },
+    });
+    await settle();
+    harness.context.browser.i18n = {getMessage: key => key === "transaction_submission_unknown" ? unknown : ""};
+    const original = harness.generation();
+    harness.dispatchPage("request", {...dappRequest(), name: "signTransaction"});
+    harness.dispatchPage("request", {...dappRequest(9), name: "signTransaction"});
+    await settle();
+    const [transfer] = harness.context.bigWalletRequests.values();
+    assert.equal(transfer.enqueueSent, true);
+    assert.equal(transfer.running, false);
+    assert.ok(harness.nextTimerDelay() > 0);
+
+    state = {...state, context: "c".repeat(64)};
+    await harness.dispatchRuntime({subject: "responseReady", id: 9, workflowVersion: 4});
+    for (let step = 0; step < 12 && harness.generation() === original; step++) {
+        assert.equal(await harness.runTimer(), true);
+    }
+
+    assert.notEqual(harness.generation(), original);
+    const messages = harness.postedMessages.map(({message}) => message);
+    const terminals = messages.filter(message => message.providerGeneration === original && message.response?.id === transfer.message.id);
+    assert.equal(terminals.length, 1);
+    assert.equal(terminals[0].response.error.code, -32603);
+    assert.equal(terminals[0].response.error.message, unknown);
+    assert.equal(terminals[0].response.error.data, undefined);
+    const replacement = messages.findIndex(message => message.kind === "replaceProvider");
+    assert.ok(messages.indexOf(terminals[0]) < replacement);
+    const confirmed = messages.filter(message => message.providerGeneration === original && message.response?.id === 9);
+    assert.equal(confirmed.length, 1);
+    assert.equal(confirmed[0].response.result, hash);
+    assert.ok(messages.indexOf(confirmed[0]) < replacement);
+    const attempts = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet" && message.message.id === transfer.message.id);
+    assert.ok(attempts.every(message => message.enqueueAttempt === transfer.enqueueAttempt && message.authority.context !== state.context));
+    assert.equal(harness.context.bigWalletRequests.size, 0);
+});
+
+test("a conflicting configuration cannot discard an acknowledged broadcast receipt or change the cached authority", async () => {
+    const initial = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    const conflict = {...initial, ethereum: {...initial.ethereum, chainId: "0x2"}};
+    const hash = "0x" + "ab".repeat(32);
+    const signature = "2".repeat(88);
+    const unknown = {code: -32603, message: "Transaction submission status is unknown.", data: {transactionHash: hash}};
+    const failure = {code: -32603, message: "Transaction submission status is unknown."};
+    const unauthorized = {code: 4100, message: "Account changed"};
+    for (const [provider, acknowledged, terminal, expected] of [
+        ["ethereum", true, {result: hash}, hash],
+        ["solana", true, {result: signature}, signature],
+        ["ethereum", true, {kind: "error", error: unknown}, unknown],
+        ["ethereum", false, {kind: "error", error: unauthorized}, unauthorized],
+        ["ethereum", true, {result: hash, approvalCommitted: false}, failure],
+        ["ethereum", true, {result: hash, name: "personalSign"}, failure],
+        ["ethereum", true, {result: "invalid"}, failure],
+        ["ethereum", false, {result: hash}, failure],
+    ]) {
+        const id = provider === "ethereum" ? 7 : 8;
+        const name = provider === "ethereum" ? "signTransaction" : "signAndSendTransaction";
+        const reply = terminal.kind === "error"
+            ? {id, name, provider, state: conflict, ...terminal}
+            : {id, name, provider, state: conflict, kind: "result", approvalCommitted: true, ...terminal};
+        const harness = makeHarness({
+            configurationResponse: {kind: "configuration", state: initial},
+            sendMessage: message => {
+                if (message.subject === "message-to-wallet") {
+                    return acknowledged ? {id, requestToken, admissionKind: "new", approvalRequired: false, state: initial} : reply;
+                }
+                if (message.subject === "getResponse") { return reply; }
+            },
+        });
+        await settle();
+        const generation = harness.generation();
+        const body = provider === "ethereum" ? dappRequest().body : {publicKey: "11111111111111111111111111111111", object: {method: name}};
+        harness.dispatchPage("request", {id, name, provider, body});
+        await settle();
+        if (acknowledged) { await harness.runTimer(); }
+        const replies = harness.postedMessages.filter(({message}) => message.response?.id === id);
+        assert.equal(replies.length, 1);
+        const {response, providerGeneration} = replies[0].message;
+        assert.equal(providerGeneration, generation);
+        assert.equal(response.state, null);
+        assert.deepEqual(clone(response.result ?? response.error), expected);
+        assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), initial);
+        assert.equal(harness.injectionAttempts(), 1);
+    }
+});
+
+test("a fresh configuration confirms a revision conflict and restores the nonce epoch in a new provider", async () => {
+    let state = configurationState();
+    const harness = makeHarness({
+        configurationResponse: () => ({kind: "configuration", state}),
+        sendMessage: ({message}) => message && nativeAdmissionRejection(message.id),
+    });
+    await settle();
+    const original = harness.generation();
+    state = {...state, solana: {publicKey: "11111111111111111111111111111111"}, ethereumNonceEpoch: "b".repeat(64)};
+    harness.dispatchPage("request", {...dappRequest(7), name: "signTransaction"});
+    await settle();
+    assert.equal(harness.injectionAttempts(), 2);
+    assert.notEqual(harness.generation(), original);
+    assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), state);
+    harness.dispatchPage("request", {...dappRequest(9), name: "signTransaction"});
+    await settle();
+    const enqueues = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+    assert.deepEqual(enqueues.map(message => [message.message.id, message.authority.ethereumNonceEpoch]), [[9, state.ethereumNonceEpoch]]);
+    assert.equal(await harness.runTimer(), false);
+});
+
+test("a stale configuration read cannot replace a provider whose cached authority changed during the read", async () => {
+    const baseline = configurationState(), current = configurationState({ethereum: 1, solana: 0});
+    let reads = 0, finish;
+    const harness = makeHarness({
+        configurationResponse: () => ++reads === 2 ? new Promise(resolve => { finish = resolve; })
+            : {kind: "configuration", state: reads === 1 ? baseline : current},
+        sendMessage: ({message}) => message && {kind: "result", id: message.id, provider: "ethereum", name: "requestAccounts",
+            approvalCommitted: false, result: [], state: current},
+    });
+    await settle();
+    harness.focus();
+    harness.dispatchPage("request", dappRequest());
+    await settle();
+    finish({kind: "configuration", state: {...current, ethereum: {...current.ethereum, chainId: "0x2"}}});
+    await settle();
+    assert.equal(harness.injectionAttempts(), 1);
+    assert.equal(await harness.runTimer(), true);
+    assert.equal(reads, 3);
+    assert.equal(harness.injectionAttempts(), 1);
+    assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), current);
+});
+
+test("a pending admission retry stays uncertain while a confirmed conflict replaces its provider", async () => {
+    const publicKey = "11111111111111111111111111111111";
+    const name = "signAndSendTransaction";
+    let state = {...configurationState(), solana: {publicKey}}, attempts = 0, finish;
+    const harness = makeHarness({
+        configurationResponse: () => ({kind: "configuration", state}),
+        sendMessage: ({message}) => {
+            if (message && ++attempts === 2) { return new Promise(resolve => { finish = resolve; }); }
+        },
+    });
+    await settle();
+    const original = harness.generation();
+    harness.dispatchPage("request", {id: 8, name, provider: "solana", body: {publicKey, object: {method: name}}});
+    await settle();
+    await harness.runTimer();
+    state = {...state, solana: null};
+    harness.focus();
+    await settle();
+    finish({admissionRefusal: "unauthorized", reply: {
+        kind: "error", id: 8, name, provider: "solana", state, error: {code: 4100, message: "Changed"},
+    }});
+    await settle();
+    const replies = harness.postedMessages.filter(({message}) => message.providerGeneration === original && message.response?.id === 8);
+    assert.equal(replies.length, 1);
+    assert.deepEqual(replies[0].message.response.error, {code: -32603, message: "Transaction submission status is unknown."});
+    assert.notEqual(harness.generation(), original);
+});
+
+test("replacement delivers only the committed Solana broadcast signature to the original generation", async () => {
+    for (const [refreshFirst, committed] of [[false, true], [true, true], [true, false]]) {
+        const id = 8;
+        const publicKey = "11111111111111111111111111111111";
+        const signature = "2".repeat(88);
+        let state = {...configurationState(), solana: {publicKey}};
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state}),
+            sendMessage: message => {
+                if (message.subject === "message-to-wallet") {
+                    return {id, requestToken, admissionKind: "new", approvalRequired: true, state};
+                }
+                if (message.subject === "getResponse") {
+                    return {kind: "result", id, provider: "solana", name: "signAndSendTransaction",
+                        result: signature, approvalCommitted: committed, state};
+                }
+            },
+        });
+        await settle();
+        const original = harness.generation();
+        harness.dispatchPage("request", {id, provider: "solana", name: "signAndSendTransaction",
+            body: {publicKey, object: {method: "signAndSendTransaction"}}});
+        await settle();
+        state = configurationState(undefined, "b".repeat(64));
+        if (refreshFirst) { harness.focus(); await settle(); }
+        else { await harness.dispatchRuntime({subject: "responseReady", id, workflowVersion: 4}); }
+        for (let step = 0; step < 12 && harness.generation() === original; step++) { await harness.runTimer(); }
+
+        assert.notEqual(harness.generation(), original);
+        const messages = harness.postedMessages.map(({message}) => message);
+        const replies = messages.filter(message => message.providerGeneration === original && message.response?.id === id);
+        assert.equal(replies.length, 1);
+        assert.ok(messages.indexOf(replies[0]) < messages.findIndex(message => message.kind === "replaceProvider"));
+        assert.equal(replies[0].response.state, null);
+        assert.equal(replies[0].response.kind, committed ? "result" : "error");
+        assert.equal(replies[0].response.result, committed ? signature : undefined);
+    }
+});
+
+for (const persistent of [false, true]) {
+    test(persistent ? "persistent reinjection failure stops retrying and keeps old authority disabled"
+        : "a failed reinjection blocks old authority and recovers without another focus", async () => {
+        let state = configurationState();
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state}),
+            failInjection: attempt => persistent ? attempt > 1 : attempt === 2,
+            sendMessage: message => nativeAdmissionRejection(message.message.id),
+        });
+        await settle();
+        const original = harness.generation();
+        state = configurationState(undefined, "c".repeat(64));
+        harness.focus();
+        await settle();
+        assert.equal(harness.injectionAttempts(), 2);
+
+        async function assertOldRequestIsBlocked(id) {
+            harness.dispatchPage("request", dappRequest(id), original, 0);
+            await settle();
+            assert.equal(harness.runtimeMessages.some(message => message.subject === "message-to-wallet"), false);
+            assert.equal(harness.postedMessages.find(({message}) => message.providerGeneration === original &&
+                message.response?.id === id)?.message.response.kind, "error");
+        }
+
+        await assertOldRequestIsBlocked(11);
+        for (let step = 0; step < 12 && harness.pendingTimers(); step++) { await harness.runTimer(); }
+        assert.equal(harness.pendingTimers(), 0);
+        assert.ok(harness.injectionAttempts() > 2);
+        if (persistent) {
+            assert.equal(harness.injectedScripts.length, 1);
+            await assertOldRequestIsBlocked(13);
+            assert.equal(harness.pendingTimers(), 0);
+        } else {
+            assert.notEqual(harness.generation(), original);
+            assert.equal(harness.injectedScripts.length, 2);
+            assert.equal(harness.context.bigWalletConfigurationState.state.context, state.context);
+            harness.dispatchPage("request", dappRequest(13));
+            await settle();
+            const attempts = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+            assert.equal(attempts.length, 1);
+            assert.equal(attempts[0].authority.context, state.context);
+        }
+    });
+}
+
+test("a stuck transfer poll bounds how long the old provider can survive a profile reset", async () => {
+    let state = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    const harness = makeHarness({
+        configurationResponse: () => ({kind: "configuration", state}),
+        sendMessage: message => message.subject === "message-to-wallet"
+            ? {id: message.message.id, requestToken, admissionKind: "new", approvalRequired: true, state}
+            : new Promise(() => {}),
+    });
+    await settle();
+    const previous = harness.generation();
+    harness.dispatchPage("request", {...dappRequest(), name: "signTransaction"});
+    await settle();
+    state = {...state, context: "c".repeat(64)};
+    harness.focus();
+    await settle();
+    while (harness.nextTimerDelay() === 0) { await harness.runTimer(); }
+    assert.equal(harness.generation(), previous);
+    assert.equal(harness.runtimeMessages.filter(message => message.subject === "getResponse").length, 1);
+    assert.equal(harness.nextTimerDelay(), harness.context.bigWalletResponsePollTimeout);
+    harness.advance(harness.context.bigWalletResponsePollTimeout);
+    while (harness.nextTimerDelay() === 0) { await harness.runTimer(); }
+    assert.notEqual(harness.generation(), previous);
+    assert.equal(harness.context.bigWalletConfigurationState.state.context, state.context);
+    assert.equal(harness.context.bigWalletRequests.size, 0);
+    const terminal = harness.postedMessages.find(({message}) => message.providerGeneration === previous &&
+        message.response?.id === 7 && message.response.name === "signTransaction");
+    assert.equal(terminal.message.response.error.code, -32603);
+    assert.match(terminal.message.response.error.message, /submission status is unknown/i);
+    assert.equal(terminal.message.response.error.data, undefined);
+});
+
 test("stale terminal snapshots reach the provider with their original revisions", async () => {
     const address = "0x0000000000000000000000000000000000000001";
     const harness = makeHarness({sendMessage: message => {
@@ -1213,6 +1508,338 @@ test("replacement generations do not alias an old pending request ID", async () 
     );
 });
 
+test("Ethereum transactions keep their original nonce epoch across admission retries", async () => {
+    const issued = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    const refreshed = {...configurationState(), ethereumNonceEpoch: "e".repeat(64)};
+    for (const initial of [configurationState(), issued]) {
+        let latest = initial;
+        let attempts = 0;
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state: latest}),
+            sendMessage: message => {
+                if (message.subject !== "message-to-wallet" || ++attempts === 1) { return undefined; }
+                return {id: message.message.id, requestToken, admissionKind: "replay", approvalRequired: true, state: initial};
+            },
+        });
+        await settle();
+        harness.dispatchPage("request", {...dappRequest(10), name: "signTransaction"});
+        await settle();
+        if (!initial.ethereumNonceEpoch) {
+            assert.equal(harness.runtimeMessages.some(message => message.subject === "message-to-wallet"), false);
+            latest = issued;
+            await harness.runTimer();
+        }
+        latest = refreshed;
+        harness.focus();
+        await settle();
+        await harness.runTimer();
+        harness.dispatchPage("request", {...dappRequest(11), name: "signTransaction"});
+        harness.dispatchPage("request", {...dappRequest(12), name: "signPersonalMessage"});
+        await settle();
+
+        const enqueues = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+        assert.deepEqual(enqueues.map(message => message.message.id), [10, 10, 11, 12]);
+        assert.deepEqual(enqueues[1], enqueues[0]);
+        assert.equal(enqueues[0].authority.ethereumNonceEpoch, issued.ethereumNonceEpoch);
+        assert.equal(enqueues[2].authority.ethereumNonceEpoch, refreshed.ethereumNonceEpoch);
+        assert.equal(Object.hasOwn(enqueues[3].authority, "ethereumNonceEpoch"), false);
+        assert.ok(harness.postedMessages.every(({message}) => !Object.hasOwn(message.response?.state ?? {}, "ethereumNonceEpoch")));
+    }
+});
+
+test("a rejected nonce epoch waits for a fresh configuration without a worker notification", async () => {
+    const issued = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    const reported = {...issued, ethereumNonceEpoch: "c".repeat(64)};
+    const verified = {...issued, ethereumNonceEpoch: "e".repeat(64)};
+    for (const overlap of [false, true]) {
+        let reads = 0, finishEarlierRead, finishFreshRead;
+        const harness = makeHarness({
+            configurationResponse: () => {
+                if (++reads === 1) { return {kind: "configuration", state: issued}; }
+                if (overlap && reads === 2) { return new Promise(resolve => { finishEarlierRead = resolve; }); }
+                return new Promise(resolve => { finishFreshRead = resolve; });
+            },
+            sendMessage: ({message}) => message?.id === 10
+                ? {admissionRefusal: "staleNonceEpoch", reply: {
+                    kind: "error", id: 10, name: "signTransaction", provider: "ethereum", state: reported, error: {code: 4100, message: "Changed"},
+                }}
+                : undefined,
+        });
+        await settle();
+        if (overlap) { harness.focus(); }
+        harness.dispatchPage("request", {...dappRequest(10), name: "signTransaction"});
+        await settle();
+        const enqueues = () => harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+        assert.equal(harness.postedMessages.find(({message}) => message.id === 10).message.response.error.code, 4100);
+        harness.dispatchPage("request", {...dappRequest(11), name: "signTransaction"});
+        await settle();
+        if (overlap) {
+            finishEarlierRead({kind: "configuration", state: issued});
+            await settle();
+        }
+        assert.deepEqual(enqueues().map(({message}) => message.id), [10]);
+        finishFreshRead({kind: "configuration", state: verified});
+        await settle();
+        assert.deepEqual(enqueues().map(({message, authority}) => [message.id, authority.ethereumNonceEpoch]),
+            [[10, issued.ethereumNonceEpoch], [11, verified.ethereumNonceEpoch]]);
+    }
+});
+
+test("a stale authority rejection after a lost acknowledgement reports unknown and preserves the original retry identity", async () => {
+    const issued = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    for (const change of ["new epoch", "already refreshed", "new context"]) {
+        const reported = {...issued, context: change === "new context" ? "d".repeat(64) : issued.context, ethereumNonceEpoch: "c".repeat(64)};
+        const verified = {...reported, ethereumNonceEpoch: "e".repeat(64)};
+        let reads = 0, sends = 0, finishRetry;
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state: ++reads === 1 ? issued : verified}),
+            sendMessage: ({message}) => {
+                if (message?.id === 10 && ++sends === 2) { return new Promise(resolve => { finishRetry = resolve; }); }
+            },
+        });
+        await settle();
+        harness.dispatchPage("request", {...dappRequest(10), name: "signTransaction"});
+        await settle();
+        await harness.runTimer();
+        if (change === "already refreshed") {
+            await harness.dispatchRuntime({subject: "configurationInvalidated", configurationKey: "https://wallet.example", workflowVersion: 4});
+            await settle();
+        }
+        finishRetry({admissionRefusal: change === "new context" ? "unauthorized" : "staleNonceEpoch", reply: {
+            kind: "error", id: 10, name: "signTransaction", provider: "ethereum", state: reported, error: {code: 4100, message: "Changed"},
+        }});
+        await settle();
+        const replies = harness.postedMessages.filter(({message}) => message.response?.id === 10);
+        assert.equal(replies.length, 1);
+        assert.deepEqual(replies[0].message.response.error, {code: -32603, message: "Transaction submission status is unknown."});
+        harness.dispatchPage("request", {...dappRequest(11), name: "signTransaction"});
+        await settle();
+        const enqueues = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+        assert.deepEqual(enqueues.map(({message}) => message.id), [10, 10, 11]);
+        assert.deepEqual(enqueues[1], enqueues[0]);
+        assert.equal(enqueues[2].authority.ethereumNonceEpoch, verified.ethereumNonceEpoch);
+        assert.equal(reads, 2);
+    }
+});
+
+test("Solana admission retries report unknown submission when the broadcast authority changed", async () => {
+    const publicKey = "11111111111111111111111111111111";
+    const issued = {...configurationState(), solana: {publicKey}, ethereumNonceEpoch: "b".repeat(64)};
+    const newContext = {...issued, context: "d".repeat(64)};
+    const revoked = {...issued, solana: null, revisions: {...issued.revisions, solana: 1}};
+    const rolledBack = {...issued, solana: null};
+    const ethereumChanged = {...issued, revisions: {...issued.revisions, ethereum: 1}, ethereumNonceEpoch: "c".repeat(64)};
+    for (const [name, loseAck, reported, expectedCode] of [
+        ["signAndSendTransaction", true, newContext, -32603],
+        ["signAndSendTransaction", false, newContext, 4100],
+        ["signAndSendTransaction", true, revoked, -32603],
+        ["signAndSendTransaction", true, rolledBack, -32603],
+        ["signAndSendTransaction", false, revoked, 4100],
+        ["signAndSendTransaction", true, ethereumChanged, 4100],
+        ["signTransaction", true, newContext, 4100],
+    ]) {
+        let attempts = 0;
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state: issued}),
+            sendMessage: ({message}) => {
+                if (!message || (++attempts === 1 && loseAck)) { return; }
+                const reply = {kind: "error", id: message.id, provider: "solana", name, state: reported, error: {code: 4100, message: "Changed"}};
+                return name === "signAndSendTransaction" && reported !== ethereumChanged ? {admissionRefusal: "unauthorized", reply} : reply;
+            },
+        });
+        await settle();
+        const generation = harness.generation();
+        harness.dispatchPage("request", {id: 8, provider: "solana", name, body: {publicKey, object: {method: name}}});
+        await settle();
+        if (loseAck) { await harness.runTimer(); }
+        const replies = harness.postedMessages.filter(({message}) => message.providerGeneration === generation && message.response?.id === 8);
+        assert.equal(replies.length, 1);
+        assert.deepEqual(replies[0].message.response.error, {code: expectedCode,
+            message: expectedCode === 4100 ? "Changed" : "Transaction submission status is unknown."});
+        const enqueues = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+        assert.equal(enqueues.length, loseAck ? 2 : 1);
+        if (loseAck) { assert.deepEqual(enqueues[0], enqueues[1]); }
+    }
+});
+
+test("an expired Solana admission retry cannot reject a possibly submitted payment", async () => {
+    const publicKey = "11111111111111111111111111111111";
+    const state = {...configurationState(), solana: {publicKey}};
+    const name = "signAndSendTransaction";
+    const rejected = {kind: "error", id: 8, provider: "solana", name, state: null, error: {code: 4001, message: "Canceled"}};
+    for (const outcome of ["first rejection", "expired retry", "definitive rejection", "stored rejection"]) {
+        let attempts = 0;
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state}),
+            sendMessage: message => {
+                if (message.subject === "getResponse") { return {...rejected, state}; }
+                if (message.subject !== "message-to-wallet") { return; }
+                if (++attempts === 1 && outcome !== "first rejection") { return; }
+                if (outcome === "stored rejection") {
+                    return {id: 8, requestToken, admissionKind: "replay", approvalRequired: false, state};
+                }
+                return outcome === "definitive rejection" ? rejected : {admissionRefusal: "expired", reply: rejected};
+            },
+        });
+        await settle();
+        harness.dispatchPage("request", {id: 8, provider: "solana", name, body: {publicKey, object: {method: name}}});
+        await settle();
+        if (outcome !== "first rejection") {
+            harness.advance(61 * 60 * 1000);
+            await harness.runTimer();
+        }
+        const replies = harness.postedMessages.filter(({message}) => message.response?.id === 8);
+        assert.equal(replies.length, 1);
+        assert.deepEqual(replies[0].message.response.error, outcome === "expired retry"
+            ? {code: -32603, message: "Transaction submission status is unknown."} : rejected.error);
+    }
+});
+
+test("an unstamped transfer retains its identity and deadline through a configuration notification", async () => {
+    let latest = configurationState();
+    const harness = makeHarness({configurationResponse: () => ({kind: "configuration", state: latest})});
+    await settle();
+    const {requestTTLMilliseconds} = harness.context.bigWalletWire.WORKFLOW_POLICY;
+    const deadline = harness.now() + requestTTLMilliseconds;
+    const transfer = {...dappRequest(10), name: "signTransaction"};
+    harness.dispatchPage("request", transfer);
+    harness.dispatchPage("request", transfer);
+    harness.dispatchPage("request", dappRequest(11));
+    await settle();
+    const enqueues = () => harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+    assert.deepEqual(enqueues().map(message => message.message.id), [11]);
+    const waiting = [...harness.context.bigWalletRequests.values()].find(request => request.message.id === transfer.id);
+    const token = waiting.enqueueAttempt;
+    const documentSession = harness.context.bigWalletDocumentSession;
+    harness.context.bigWalletPublishConfiguration({...latest, ethereumNonceEpoch: "c".repeat(64)},
+        "https://wallet.example", harness.generation());
+    assert.equal(harness.context.bigWalletConfigurationState.state.ethereumNonceEpoch, undefined);
+    harness.reevaluate();
+    harness.advance(8_000);
+    latest = {...configurationState({ethereum: 2, solana: 1}), ethereumNonceEpoch: "b".repeat(64)};
+    await harness.dispatchRuntime({subject: "configurationInvalidated", configurationKey: "https://wallet.example", workflowVersion: 4});
+    await settle();
+    assert.deepEqual(enqueues().map(message => message.message.id), [11, 10]);
+    const transferMessage = enqueues()[1];
+    assert.equal(transferMessage.admissionDeadline, deadline);
+    assert.equal(transferMessage.enqueueAttempt, token);
+    assert.equal(transferMessage.documentSession, documentSession);
+    assert.deepEqual(transferMessage.authority, {context: latest.context, revisions: {ethereum: 0, solana: 0},
+        ethereumNonceEpoch: latest.ethereumNonceEpoch});
+});
+
+test("waiting for a nonce epoch respects request capacity and never admits after expiry or a context change", async () => {
+    for (const expires of [true, false]) {
+        let latest = configurationState();
+        const harness = makeHarness({configurationResponse: () => ({kind: "configuration", state: latest})});
+        await settle();
+        const {maximumRequestsPerHost, requestTTLMilliseconds} = harness.context.bigWalletWire.WORKFLOW_POLICY;
+        const generation = harness.generation();
+        for (let id = 1; id <= maximumRequestsPerHost + 1; id++) {
+            harness.dispatchPage("request", {...dappRequest(id), name: "signTransaction"});
+        }
+        await settle();
+        assert.equal(harness.context.bigWalletRequests.size, maximumRequestsPerHost);
+        const errors = () => harness.postedMessages.map(({message}) => message).filter(message => message.response?.kind === "error");
+        assert.deepEqual(errors().map(message => message.id), [maximumRequestsPerHost + 1]);
+        if (expires) {
+            harness.advance(requestTTLMilliseconds);
+            latest = {...latest, ethereumNonceEpoch: "b".repeat(64)};
+        } else {
+            latest = {...configurationState(undefined, "c".repeat(64)), ethereumNonceEpoch: "e".repeat(64)};
+        }
+        harness.focus();
+        await settle();
+        assert.equal(harness.context.bigWalletRequests.size, 0);
+        assert.equal(harness.runtimeMessages.some(message => message.subject === "message-to-wallet"), false);
+        assert.equal(new Set(errors().map(message => message.id)).size, maximumRequestsPerHost + 1);
+        assert.ok(errors().every(message => message.providerGeneration === generation));
+        assert.ok(errors().every(message => message.response.error.message === "Failed to communicate with Big Wallet"));
+        assert.equal(harness.pendingTimers(), 0);
+    }
+});
+
+test("a stalled configuration read cannot keep an unsent transfer alive past its admission deadline", async () => {
+    let read = {kind: "configuration", state: configurationState()};
+    const harness = makeHarness({configurationResponse: () => read});
+    await settle();
+    let releaseRead;
+    read = new Promise(resolve => { releaseRead = resolve; });
+    harness.dispatchPage("request", {...dappRequest(10), name: "signTransaction"});
+    await settle();
+    harness.advance(harness.context.bigWalletWire.WORKFLOW_POLICY.requestTTLMilliseconds);
+    await harness.runTimer();
+    assert.equal(harness.context.bigWalletRequests.size, 0);
+    releaseRead({kind: "configuration", state: {...configurationState(), ethereumNonceEpoch: "b".repeat(64)}});
+    await settle();
+    assert.equal(harness.runtimeMessages.some(message => message.subject === "message-to-wallet"), false);
+    assert.equal(harness.postedMessages.filter(({message}) => message.id === 10 && message.response.kind === "error").length, 1);
+});
+
+test("a wall clock rollback cannot extend an unsent transfer's wait for its nonce epoch", async () => {
+    for (const finishWithStamp of [false, true]) {
+        let latest = configurationState();
+        const harness = makeHarness({configurationResponse: () => ({kind: "configuration", state: latest})});
+        await settle();
+        harness.dispatchPage("request", {...dappRequest(10), name: "signTransaction"});
+        await settle();
+        const {requestTTLMilliseconds} = harness.context.bigWalletWire.WORKFLOW_POLICY;
+        harness.advance(-2 * requestTTLMilliseconds);
+        harness.advance(requestTTLMilliseconds - 1);
+        await harness.runTimer();
+        assert.equal(harness.context.bigWalletRequests.size, 1);
+        assert.equal(harness.nextTimerDelay(), 1);
+
+        if (finishWithStamp) {
+            harness.advance(1);
+            latest = {...latest, ethereumNonceEpoch: "b".repeat(64)};
+            harness.focus();
+            await settle();
+        } else {
+            await harness.runTimer();
+        }
+        assert.equal(harness.context.bigWalletRequests.size, 0);
+        assert.equal(harness.runtimeMessages.some(message => message.subject === "message-to-wallet"), false);
+        assert.equal(harness.postedMessages.filter(({message}) => message.id === 10 && message.response.kind === "error").length, 1);
+        assert.equal(harness.pendingTimers(), 0);
+    }
+});
+
+test("an unstamped configuration read makes new transfers wait while an earlier attempt keeps its stamp", async () => {
+    const stamp = "b".repeat(64);
+    let latest = {...configurationState(), ethereumNonceEpoch: stamp};
+    const harness = makeHarness({configurationResponse: () => ({kind: "configuration", state: latest})});
+    await settle();
+    const originalGeneration = harness.generation();
+    const admissions = () => harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+    harness.dispatchPage("request", {...dappRequest(13), name: "signTransaction"});
+    await settle();
+    latest = configurationState({ethereum: 2, solana: 3});
+    harness.focus();
+    await settle();
+    const refreshed = harness.context.bigWalletConfigurationState.state;
+    assert.deepEqual(clone(refreshed.revisions), latest.revisions);
+    assert.equal(refreshed.ethereumNonceEpoch, undefined);
+    harness.dispatchPage("request", {...dappRequest(14), name: "signTransaction"});
+    await settle();
+    await harness.runTimer();
+    assert.deepEqual(admissions().map(message => message.message.id), [13, 13]);
+    assert.equal(admissions()[0].authority.ethereumNonceEpoch, stamp);
+    assert.deepEqual(admissions()[1], admissions()[0]);
+    latest = {...latest, ethereumNonceEpoch: "d".repeat(64)};
+    harness.focus();
+    await settle();
+    assert.deepEqual(admissions().map(message => message.message.id), [13, 13, 14]);
+    assert.equal(admissions()[2].authority.ethereumNonceEpoch, latest.ethereumNonceEpoch);
+
+    latest = configurationState({ethereum: 0, solana: 0}, "c".repeat(64));
+    harness.focus();
+    await settle();
+    assert.notEqual(harness.generation(), originalGeneration);
+    assert.equal(harness.context.bigWalletConfigurationState.state.ethereumNonceEpoch, undefined);
+    assert.ok(harness.postedMessages.every(({message}) => !Object.hasOwn(message.response?.state ?? {}, "ethereumNonceEpoch")));
+});
+
 test("an unacknowledged enqueue retries past its admission deadline", async () => {
     const harness = makeHarness({sendMessage: () => undefined});
     await settle();
@@ -1255,10 +1882,40 @@ test("enqueue recovery fails once at the retained-response horizon", async () =>
         return value.message.response?.id === 20;
     });
     assert.equal(responses.length, 1);
-    assert.equal(responses[0].message.response.error?.code, -32603);
+    assert.deepEqual(responses[0].message.response.error, {code: -32603, message: "Failed to communicate with Big Wallet"});
     assert.equal(harness.context.bigWalletRequests.size, 0);
     assert.equal(harness.pendingTimers(), 0);
     assert.equal(await harness.runTimer(), false);
+});
+
+test("local recovery ends with unknown submission for a broadcast sent before suspension", async () => {
+    const publicKey = "11111111111111111111111111111111";
+    const state = {...configurationState(), solana: {publicKey}};
+    const request = {id: 8, provider: "solana", name: "signAndSendTransaction", body: {publicKey, object: {method: "signAndSendTransaction"}}};
+    for (const scenario of ["lost acknowledgement", "enqueue in flight", "missing receipt"]) {
+        const harness = makeHarness({
+            configurationResponse: {kind: "configuration", state},
+            sendMessage: message => {
+                if (message.subject === "getResponse") { return {id: request.id, missing: true}; }
+                if (message.subject !== "message-to-wallet") { return; }
+                if (scenario === "enqueue in flight") { return new Promise(() => {}); }
+                if (scenario === "missing receipt") {
+                    return {id: request.id, requestToken, admissionKind: "new", approvalRequired: true, state};
+                }
+            },
+        });
+        await settle();
+        harness.dispatchPage("request", request);
+        await settle();
+        harness.advance(76 * 60 * 1000);
+        await harness.runTimer();
+
+        const replies = harness.postedMessages.filter(({message}) => message.response?.id === request.id);
+        assert.equal(replies.length, 1);
+        assert.deepEqual(replies[0].message.response.error, {code: -32603, message: "Transaction submission status is unknown."});
+        assert.equal(harness.runtimeMessages.filter(message => message.subject === "message-to-wallet").length, 1);
+        assert.equal(harness.pendingTimers(), 0);
+    }
 });
 
 test("a hung enqueue transport cannot deliver after horizon cleanup", async () => {
@@ -1749,7 +2406,8 @@ test("native results survive suspension past the recovery horizon", async () => 
             result: ["0xtransactionHash"],
             approvalCommitted: false,
         };
-        const harness = makeHarness({sendMessage: message => {
+        const harness = makeHarness({configurationResponse: {kind: "configuration",
+            state: {...configurationState(), ethereumNonceEpoch: "b".repeat(64)}}, sendMessage: message => {
             if (message.subject === "message-to-wallet") {
                 return {
                     id: 17, requestToken, admissionKind: "new", approvalRequired: true,
@@ -2333,7 +2991,7 @@ test("manual switch intent rejects mismatched and inexact messages", async () =>
     ), false);
 
     const unavailable = makeHarness({
-        failFirstInjection: true,
+        failInjection: attempt => attempt === 1,
         sendMessage: () => assert.fail("missing provider must not forward"),
     });
     await settle();
@@ -2626,7 +3284,8 @@ test("disconnect never retries a precondition from another native context", asyn
     await settle();
     assert.equal(harness.runtimeMessages.filter(value => value.subject === "disconnect").length, 1);
     assert.notEqual(harness.generation(), generation);
-    const terminal = harness.postedMessages.at(-1).message;
+    const terminal = harness.postedMessages.map(value => value.message).findLast(message =>
+        message.response?.id === 7 && message.response.name === "revokePermissions");
     assert.equal(terminal.providerGeneration, generation);
     assert.equal(terminal.response.state, null);
 });

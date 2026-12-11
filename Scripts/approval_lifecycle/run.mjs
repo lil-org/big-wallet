@@ -283,7 +283,7 @@ export async function main(arguments_ = process.argv.slice(2)) {
     if (!options.replay) {
         const required = options.mandatory ? ["consent", "signer.before", "signer.after", "broadcast.prepared",
             "broadcast.dispatch", "broadcast.accepted", "process-lock-recovery", "old-process-consent",
-            "wallet-revocation-crash", "authentication-cancelled", "revocation-before-signing", "authority-grant-proof"] : [];
+            "wallet-revocation-crash", "authentication-cancelled", "revocation-before-signing", "authority-grant-proof", "released-admission-rollback"] : [];
         if (options.mandatory && options.mode !== "native") {
             required.push("edited-review-token", "wallet-reconciliation-after-clock-jump", "contender-startup-during-broadcast");
         }

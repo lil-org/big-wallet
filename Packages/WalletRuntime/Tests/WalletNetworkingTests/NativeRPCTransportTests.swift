@@ -120,6 +120,36 @@ final class NativeRPCTransportTests: XCTestCase {
         delegate.urlSession?(session, task: task, didCompleteWithError: URLError(.cancelled))
     }
 
+    func testDispatchedReceiptObservationExpiresAfterCancellation() async throws {
+        let started = expectation(description: "Request dispatched")
+        let stopped = expectation(description: "Unanswered request cancelled")
+        let timerStarted = expectation(description: "Receipt timer started")
+        let timerStopped = expectation(description: "Receipt timer stopped")
+        let clock = TransportTestClock(onStart: { timerStarted.fulfill() }, onStop: { timerStopped.fulfill() })
+        let session = makeSession(.init(
+            chunks: [], finishes: false, receivesHeaders: false,
+            started: { started.fulfill() }, stopped: { stopped.fulfill() }
+        ))
+        defer { session.invalidateAndCancel(); NativeTransportURLProtocol.reset() }
+        let request = request()
+        let transfer = HTTPResponseTransfer(policy: .nativeRPC, timing: clock.timing)
+        let pending = Task {
+            try await transfer.response(for: request, session: session, receiptGrace: .seconds(5))
+        }
+        await fulfillment(of: [started], timeout: 2)
+        pending.cancel()
+        pending.cancel()
+        await fulfillment(of: [timerStarted], timeout: 2)
+        XCTAssertTrue(transfer.wasDispatched)
+        XCTAssertEqual(clock.deadlines, [clock.now.advanced(by: .seconds(5))])
+        clock.advance(by: .seconds(5))
+        let response = try await pending.value
+        XCTAssertNil(response.data)
+        XCTAssertEqual(response.error as? HTTPResponsePolicyError, .deadlineExceeded)
+        await fulfillment(of: [stopped, timerStopped], timeout: 2)
+        XCTAssertEqual(NativeTransportURLProtocol.requestCount, 1)
+    }
+
     func testLimitFailureIgnoresLateSuccessAndFailureCallbacks() async throws {
         let started = expectation(description: "Incomplete response started")
         let stopped = expectation(description: "Overflow cancelled transfer")

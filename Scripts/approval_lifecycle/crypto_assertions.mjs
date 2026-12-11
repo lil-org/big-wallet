@@ -22,7 +22,7 @@ function rlpLength(prefix, length) {
     const bytes = quantityBytes(BigInt(length));
     return Buffer.concat([Buffer.from([prefix + 55 + bytes.length]), bytes]);
 }
-function encodeRLP(value) {
+export function encodeRLP(value) {
     if (Array.isArray(value)) {
         const bytes = Buffer.concat(value.map(encodeRLP));
         return Buffer.concat([rlpLength(0xc0, bytes.length), bytes]);
@@ -119,8 +119,9 @@ export function assertEthereumTransaction(bytes, body) {
         [to, value, data] = fields.slice(3, 6);
     }
     if (quantity(s) > secp256k1.CURVE.n / 2n) { failure("Ethereum transaction signature is not low-S"); }
+    const address = ethereumAddress(keccak_256(signable), compactSignature(r, s), recovery);
     const expectedAddress = object.from || body.address;
-    if (expectedAddress && ethereumAddress(keccak_256(signable), compactSignature(r, s), recovery) !== expectedAddress.toLowerCase()) {
+    if (expectedAddress && address !== expectedAddress.toLowerCase()) {
         failure("Signed transaction account differs from the submitted account");
     }
     if (chain !== BigInt(object.chainId || body.chainId)) { failure("Signed transaction changed its chain"); }
@@ -137,6 +138,7 @@ export function assertEthereumTransaction(bytes, body) {
     const expectedAccessList = (object.accessList ?? []).map(entry => ({address: (Array.isArray(entry) ? entry[0] : entry.address).toLowerCase(),
         storageKeys: (Array.isArray(entry) ? entry[1] : entry.storageKeys).map(value => value.toLowerCase())}));
     if (JSON.stringify(actualAccessList) !== JSON.stringify(expectedAccessList)) { failure("Signed transaction changed reviewed access list"); }
+    return {chainId: chain, address, nonce: quantity(fields[quantities.nonce])};
 }
 
 function shortVector(bytes, offset) {

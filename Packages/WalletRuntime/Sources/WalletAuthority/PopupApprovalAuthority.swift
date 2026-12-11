@@ -45,11 +45,12 @@ final class PopupRequestSession {
         intent: BoundApprovalIntent,
         reviewCatalog: WalletReviewCatalog? = nil,
         transactionApprovalOperations: TransactionApprovalOperations,
+        monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         hooks: AuthorityExecutionHooks = .none
     ) {
         switch intent.action {
         case .approveTransaction(let action):
-            draft = .transaction(PopupTransactionSession(action: action, operations: transactionApprovalOperations))
+            draft = .transaction(PopupTransactionSession(action: action, operations: transactionApprovalOperations, monotonicClock: monotonicClock))
         case .selectAccount(let action), .switchAccount(let action):
             draft = .selection(.init(selectedAccounts: action.selectedAccounts, network: action.network))
         case .approveMessage, .addEthereumChain:
@@ -210,9 +211,15 @@ final class PopupRequestSession {
         return true
     }
 
-    func returnToReview(token: UUID) -> Bool {
+    func returnToReview(token: UUID, binding: ExtensionBridge.RequestBinding? = nil, expectedReplacementNonce: ReplacementNonce? = nil) -> Bool {
         guard isCurrent(token) else { return false }
-        renewApprovalReview()
+        if let binding {
+            guard let fresh = approvalReview.renewed(binding: binding, expectedReplacementNonce: expectedReplacementNonce) else { return false }
+            approvalReview.invalidate()
+            approvalReview = fresh
+        } else {
+            renewApprovalReview()
+        }
         reviewToken = UUID()
         lifecycle = .review(feedback: feedback)
         return true
@@ -243,7 +250,7 @@ public final class PopupApprovalAuthority {
     }
 
     private enum PreparationStop: Equatable, Sendable {
-        case notAccepted, authenticationCancelled, feeCorrectionRequired
+        case notAccepted, authenticationCancelled, feeCorrectionRequired, preflightExpired
     }
 
     private enum ActiveSessionResult {
@@ -271,6 +278,7 @@ public final class PopupApprovalAuthority {
     private enum RequestEntry {
         case session(PopupRequestSession)
         case immediateResponse(ImmediateResponsePersistence)
+        case awaitingReviewAfterPreflightExpiry
 
         var session: PopupRequestSession? {
             guard case .session(let session) = self else { return nil }
@@ -291,6 +299,7 @@ public final class PopupApprovalAuthority {
     private let approvalNetworkResolver: @MainActor (Int) async -> ApprovalNetworkResolution
     private let customDefinitionResult: @MainActor @Sendable (EthereumNetworkFromDapp) async -> CustomNetworkInsertionResult
     private let clock: @MainActor @Sendable () -> Date
+    private let monotonicClock: @Sendable () -> ContinuousClock.Instant
     private let durableApprovalExecutor: DurableApprovalExecutor
     private let approvalSubjectTitle: @MainActor @Sendable (ApprovalSubject) -> String
     private var entries = [RequestHandle: RequestEntry]()
@@ -324,6 +333,7 @@ public final class PopupApprovalAuthority {
         self.approvalNetworkResolver = approvalNetworkResolver
         self.customDefinitionResult = customDefinitionResult
         clock = executionEnvironment.clock
+        monotonicClock = executionEnvironment.monotonicClock
         durableApprovalExecutor = DurableApprovalExecutor(
             store: store,
             environment: executionEnvironment
@@ -514,20 +524,25 @@ public final class PopupApprovalAuthority {
     private func pendingRequestsResponse(
         profileIdentifier: UUID?
     ) async -> PopupAuthorityResponse {
-        guard case .available(let availableSnapshots) = await store.list(
-            profileIdentifier: profileIdentifier
-        ) else {
-            return .queueUnavailable
+        let availableSnapshots: [RequestHandle: ExtensionBridge.Snapshot]
+        let deferred: Set<RequestHandle>
+        switch await store.list(profileIdentifier: profileIdentifier) {
+        case .available(let snapshots):
+            availableSnapshots = snapshots
+            deferred = []
+        case .partial(let snapshots, let handles):
+            availableSnapshots = snapshots
+            deferred = handles
+        case .unavailable: return .queueUnavailable
         }
         let snapshots = availableSnapshots.values.sorted {
             $0.createdAt == $1.createdAt
                 ? $0.sequence < $1.sequence
                 : $0.createdAt < $1.createdAt
         }
-        let currentHandles = Set(snapshots.map(\.handle))
         let staleHandles = entries.compactMap { handle, entry -> RequestHandle? in
             guard handle.profileIdentifier == profileIdentifier,
-                  !currentHandles.contains(handle),
+                  availableSnapshots[handle] == nil, !deferred.contains(handle),
                   entry.session?.hasActiveClaim != true else { return nil }
             return handle
         }
@@ -558,6 +573,10 @@ public final class PopupApprovalAuthority {
             if snapshot.phase == .approving &&
                 !session.hasActiveClaim {
                 return .absent
+            }
+            if snapshot.phase == .queued, session.canBeginApproval, session.binding != snapshot.requestBinding {
+                discardSession(handle: snapshot.handle)
+                return await ensureSession(snapshot: snapshot)
             }
             if snapshot.phase == .queued,
                session.canBeginApproval,
@@ -602,8 +621,11 @@ public final class PopupApprovalAuthority {
         guard !Task.isCancelled else { return .unavailable }
         guard case .queued(_, .unowned) = current.state,
               current.requestBinding == binding else { return .absent }
-        if entries[snapshot.handle] != nil {
-            return await ensureSession(snapshot: current)
+        let feedback: AuthorityMessages.Key?
+        switch entries[snapshot.handle] {
+        case .awaitingReviewAfterPreflightExpiry: feedback = .preflightExpired
+        case nil: feedback = nil
+        default: return await ensureSession(snapshot: current)
         }
         guard case .prepared(let preparation, let preparedCatalog) = prepared else { return .secureSetupRequired }
         if let preparedCatalog {
@@ -615,7 +637,7 @@ public final class PopupApprovalAuthority {
         case .needsCatalog, .unavailable:
             return .unavailable
         case .immediate(let response):
-            persistImmediateResponse(response, handle: snapshot.handle)
+            persistImmediateResponse(response, binding: binding)
             return .immediateResponse(.working)
         case .approval(let intent):
             guard intent.binding == binding else { return .absent }
@@ -623,8 +645,10 @@ public final class PopupApprovalAuthority {
                 intent: intent,
                 reviewCatalog: preparedCatalog,
                 transactionApprovalOperations: transactionApprovalOperations,
+                monotonicClock: monotonicClock,
                 hooks: hooks
             )
+            if let feedback { session.setFeedback(feedback) }
             entries[snapshot.handle] = .session(session)
             if case .approveTransaction(let action) = session.preparedAction,
                let transaction = session.transaction {
@@ -636,12 +660,13 @@ public final class PopupApprovalAuthority {
 
     private func persistImmediateResponse(
         _ response: ImmediateResolution,
-        handle: RequestHandle
+        binding: ExtensionBridge.RequestBinding
     ) {
+        let handle = binding.handle
         let persistence = ImmediateResponsePersistence()
         entries[handle] = .immediateResponse(persistence)
         Task { [weak self, store] in
-            let result = await store.completeImmediate(handle: handle, resolution: response)
+            let result = await store.completeImmediate(handle: handle, expectedBinding: binding, resolution: response)
             guard let self,
                   case .immediateResponse(let current) = entries[handle],
                   current === persistence else { return }
@@ -976,7 +1001,7 @@ public final class PopupApprovalAuthority {
                 }
                 switch authentication {
                 case .authenticationCancelled:
-                    return .stopped(.authenticationCancelled)
+                    return .stopped(.authenticationCancelled, discardPopupNonce: true)
                 case .rejected(let resolution):
                     return .rejected(resolution)
                 case .abandoned(let feedback):
@@ -1028,6 +1053,9 @@ public final class PopupApprovalAuthority {
             }
             let consent: ReviewConsent?
             if let transactionExecution {
+                guard let deadline = transactionExecution.preflightDeadline, self.monotonicClock() < deadline else {
+                    return .stopped(.preflightExpired)
+                }
                 consent = session.acceptTransaction(transactionExecution, approvedAt: self.clock())
             } else {
                 consent = session.acceptMessage(cluster: cluster, approvedAt: self.clock())
@@ -1083,11 +1111,21 @@ public final class PopupApprovalAuthority {
         prepare: @MainActor (DurableApprovalExecutor.ClaimContext, UUID) async -> DurableApprovalExecutor.Preparation<PreparationStop>
     ) async -> Bool {
         let presentationRevision = session.presentationRevision
+        let transactionReview: ExtensionBridge.TransactionNonceReview?
+        if case .approveTransaction(let action) = session.preparedAction {
+            guard let transaction = session.transaction?.snapshot.transaction,
+                  let execution = DappApprovalDecision.TransactionExecution(transaction, reviewedNetwork: action.resolvedNetwork,
+                    approvedAccount: .init(walletID: action.walletId, account: action.account)) else { return false }
+            let digest = execution.nonceIsAutomatic ? nil : session.reviewCatalog.flatMap(ReplacementNonce.catalogDigest)
+            transactionReview = (session.binding, execution, digest)
+        } else {
+            transactionReview = nil
+        }
         guard let token = session.beginApproval() else { return false }
-        switch await store.claim(handle: session.handle) {
+        switch await store.claim(handle: session.handle, transactionReview: transactionReview) {
         case .claimed(let claim):
             let outcome = await durableApprovalExecutor.execute(claim: claim, prepare: { context in
-                guard self.isCurrent(session, token: token),
+                guard session.binding == claim.binding, self.isCurrent(session, token: token),
                       session.acceptClaim(token: token) else {
                     return .stopped(PreparationStop.notAccepted)
                 }
@@ -1104,7 +1142,7 @@ public final class PopupApprovalAuthority {
                     isCurrent: { self.isCurrent(session, token: token) }
                 )
             })
-            return await finishExecution(outcome, for: session, token: token)
+            return await finishExecution(outcome, for: session, token: token, claim: claim)
         case .executing, .responded, .missing:
             if entries[session.handle]?.session === session {
                 discardSession(handle: session.handle)
@@ -1216,7 +1254,8 @@ public final class PopupApprovalAuthority {
     private func finishExecution(
         _ outcome: DurableApprovalExecutor.ExecutionOutcome<PreparationStop>,
         for session: PopupRequestSession,
-        token: UUID
+        token: UUID,
+        claim: ExtensionBridge.ApprovalClaim
     ) async -> Bool {
         let accepted: Bool
         let persistenceFailed: Bool
@@ -1226,14 +1265,28 @@ public final class PopupApprovalAuthority {
                 discardSession(handle: session.handle)
             }
             return true
+        case .finished(.preflightExpired), .preparationStopped(.preflightExpired, .persisted):
+            if isCurrent(session, token: token) {
+                discardSession(handle: session.handle)
+                entries[session.handle] = .awaitingReviewAfterPreflightExpiry
+            }
+            return true
+        case .finished(.nonceConflict):
+            guard isCurrent(session, token: token) else { return true }
+            session.invalidate()
+            session.fail(.nonceConflict, token: token)
+            return true
         case .finished(let result):
             accepted = true
             persistenceFailed = result == .retryablePersistenceFailure
         case .preparationStopped(let reason, let release):
             accepted = reason != .notAccepted
+            let expectedNonce = reason == .authenticationCancelled
+                ? claim.replacementNonceAfterAuthenticationCancellation
+                : claim.replacementNonceOnAbandon
             if release == .persisted,
                reason == .feeCorrectionRequired || reason == .authenticationCancelled,
-               await restoreReview(session: session, token: token, reason: reason) { return accepted }
+               await restoreReview(session: session, token: token, reason: reason, expectedReplacementNonce: expectedNonce) { return accepted }
             persistenceFailed = release == .retryablePersistenceFailure
         }
         guard isCurrent(session, token: token) else { return accepted }
@@ -1247,7 +1300,8 @@ public final class PopupApprovalAuthority {
     private func restoreReview(
         session: PopupRequestSession,
         token: UUID,
-        reason: PreparationStop
+        reason: PreparationStop,
+        expectedReplacementNonce: ReplacementNonce?
     ) async -> Bool {
         guard !Task.isCancelled, isCurrent(session, token: token) else { return false }
         let refreshedCatalog = await refreshWalletsAndNetworks()
@@ -1256,7 +1310,13 @@ public final class PopupApprovalAuthority {
               case .queued(_, .unowned) = snapshot.state,
               await store.authorityIsCurrent(handle: session.handle),
               !Task.isCancelled, isCurrent(session, token: token) else { return false }
-        guard snapshot.requestBinding == session.binding else {
+        guard let binding = snapshot.requestBinding, session.binding.matchesRequestAndAuthority(binding),
+              binding.replacementNonce == expectedReplacementNonce else {
+            guard reason == .authenticationCancelled else { return false }
+            discardSession(handle: session.handle)
+            return true
+        }
+        func rebuildCancelledReview() -> Bool {
             guard reason == .authenticationCancelled else { return false }
             discardSession(handle: session.handle)
             return true
@@ -1264,17 +1324,13 @@ public final class PopupApprovalAuthority {
         guard let catalog = refreshedCatalog,
               let account = session.preparedAction.signingAccount else { return false }
         guard catalog.identity == session.reviewCatalog?.identity else {
-            guard reason == .authenticationCancelled else { return false }
-            discardSession(handle: session.handle)
-            return true
+            return rebuildCancelledReview()
         }
         switch catalog.availability(of: account) {
         case .available:
             break
         case .removed:
-            guard reason == .authenticationCancelled else { return false }
-            discardSession(handle: session.handle)
-            return true
+            return rebuildCancelledReview()
         case .unavailable:
             return false
         }
@@ -1285,14 +1341,12 @@ public final class PopupApprovalAuthority {
             guard latestCatalog.identity == catalog.identity,
                   latestCatalog.orderedAccounts == catalog.orderedAccounts,
                   latestCatalog.knownAccounts == catalog.knownAccounts else {
-                guard reason == .authenticationCancelled else { return false }
-                discardSession(handle: session.handle)
-                return true
+                return rebuildCancelledReview()
             }
             guard await store.authorityIsCurrent(handle: session.handle),
                   case .found(let latest) = await store.load(handle: session.handle),
                   case .queued(_, .unowned) = latest.state,
-                  latest.requestBinding == session.binding,
+                  latest.requestBinding == binding,
                   !Task.isCancelled, isCurrent(session, token: token) else { return false }
             let resolution = await approvalNetworkResolver(action.chain.chainId)
             guard !Task.isCancelled, isCurrent(session, token: token) else { return false }
@@ -1300,14 +1354,10 @@ public final class PopupApprovalAuthority {
             case .resolved(let network):
                 guard let reviewedIdentity = DappApprovalDecision.NetworkIdentity(action.resolvedNetwork),
                       DappApprovalDecision.NetworkIdentity(network) == reviewedIdentity else {
-                    guard reason == .authenticationCancelled else { return false }
-                    discardSession(handle: session.handle)
-                    return true
+                    return rebuildCancelledReview()
                 }
             case .missing:
-                guard reason == .authenticationCancelled else { return false }
-                discardSession(handle: session.handle)
-                return true
+                return rebuildCancelledReview()
             case .repairRequired, .catalogOwnedButUnavailable:
                 discardSession(handle: session.handle)
                 return true
@@ -1322,7 +1372,7 @@ public final class PopupApprovalAuthority {
             return false
         }
         guard !Task.isCancelled, isCurrent(session, token: token) else { return false }
-        return session.returnToReview(token: token)
+        return session.returnToReview(token: token, binding: binding, expectedReplacementNonce: expectedReplacementNonce)
     }
 
     private func isCurrent(
@@ -1344,7 +1394,7 @@ public final class PopupApprovalAuthority {
                   entries[session.handle]?.session === session else { return }
             session.rotateReviewToken()
         }
-        transactionSession.start()
+        transactionSession.start(forceGasCheck: session.binding.replacementNonce != nil && action.transaction.nonce != nil)
         guard loadsTransactionContext else { return }
         let load = loadTransactionContext
         transactionSession.loadContext { await load(action) }

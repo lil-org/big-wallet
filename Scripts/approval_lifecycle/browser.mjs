@@ -169,12 +169,13 @@ export class BrowserLifecycle {
     async nativeMessage(profile, owner, message, isLive) {
         if (!isLive()) { return never(); }
         const payload = clone(message);
-        try { this.onNative({profileIdentifier: profile.id, owner, message: clone(payload)}); }
+        let observation;
+        try { observation = this.onNative({profileIdentifier: profile.id, owner, message: clone(payload)}); }
         catch (error) { this.errors.push(error); throw error; }
         return new Promise((resolve, reject) => {
             const callKey = this.queue(owner, "native", "request", payload, () => {
                 if (!isLive()) { return; }
-                Promise.resolve(this.native(payload, profile.id)).then(
+                Promise.resolve(this.native(payload, profile.id, observation)).then(
                     reply => this.queue(owner, "native", "reply", payload, () => { if (isLive()) { resolve(clone(reply)); } }, callKey),
                     error => this.queue(owner, "native", "reply", payload, () => { if (isLive()) { reject(error); } }, callKey)
                 );
@@ -459,6 +460,7 @@ export class BrowserLifecycle {
         const cached = document?.contentContext.bigWalletConfigurationState;
         const delivered = document?.deliveredConfiguration;
         if (!document?.alive || !expected || !cached || !delivered || delivered.providerGeneration !== cached.providerGeneration) { return false; }
+        if (expected.ethereumNonceEpoch !== undefined && cached.state.ethereumNonceEpoch !== expected.ethereumNonceEpoch) { return false; }
         for (const state of [cached.state, delivered.state]) {
             if (state.context !== expected.context || state.revisions.ethereum < expected.revisions.ethereum ||
                 state.revisions.solana < expected.revisions.solana) { return false; }

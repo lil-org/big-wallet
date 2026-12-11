@@ -394,6 +394,81 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         }
     }
 
+    func testCancellationAfterEthereumRawSendResponsePreservesOnlyVerifiedOutcomes() async {
+        let hash = NativeChain.ethereum.transactionID
+        let cases: [(Data, BroadcastResult)] = [
+            (Self.success(hash), .accepted(hash)),
+            (Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"invalid sender"}}"#.utf8),
+             .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender"))))),
+            (Self.success("0xdifferent"), .submissionUnknown(.ethereum(.transport))),
+            (Data(#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"invalid sender"}}"#.utf8),
+             .submissionUnknown(.ethereum(.rpc(.unknown)))),
+        ]
+        for (bytes, expected) in cases {
+            let authorization = NativeClientAuthorization(onInvalidate: { withUnsafeCurrentTask { $0?.cancel() } })
+            let session = makeSession { _, _ in .init(status: 401, chunks: [bytes]) }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let client = broadcaster(session, authorization: authorization)
+            let request = broadcastRequest(.ethereum)
+            let task = Task { await client.broadcast(request) }
+            let result = await task.value
+            XCTAssertTrue(task.isCancelled)
+            XCTAssertEqual(result, expected)
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["eth_sendRawTransaction"])
+            XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
+    func testAlreadyCancelledEthereumBroadcastDoesNotSend() async {
+        let session = makeSession { _, _ in .init(chunks: [Self.success(NativeChain.ethereum.transactionID)]) }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let client = broadcaster(session, authorization: NativeClientAuthorization())
+        let request = broadcastRequest(.ethereum)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await client.broadcast(request)
+        }
+        let result = await task.value
+        XCTAssertEqual(result, .notSubmitted(.ethereum(.rpc(.notSubmitted))))
+        XCTAssertTrue(NativeClientURLProtocol.requests.isEmpty)
+    }
+
+    func testCancellationAfterRawSendStartsKeepsTheRPCReceipt() async throws {
+        let started = expectation(description: "Ethereum request dispatched")
+        let session = makeSession { _, _ in .init(chunks: [], finishes: false, started: { started.fulfill() }) }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let client = broadcaster(session, authorization: NativeClientAuthorization())
+        let request = broadcastRequest(.ethereum)
+        let pending = Task { await client.broadcast(request) }
+        await fulfillment(of: [started], timeout: 2)
+        let tasks: [URLSessionTask] = await withCheckedContinuation { continuation in
+            session.getAllTasks { continuation.resume(returning: $0) }
+        }
+        let task = try XCTUnwrap(tasks.first as? URLSessionDataTask)
+        let delegate = try XCTUnwrap(task.delegate as? any URLSessionDataDelegate)
+        pending.cancel()
+        let response = try XCTUnwrap(HTTPURLResponse(url: endpointURL(.ethereum), statusCode: 200, httpVersion: nil, headerFields: nil))
+        delegate.urlSession?(session, dataTask: task, didReceive: response) { disposition in XCTAssertEqual(disposition, .allow) }
+        delegate.urlSession?(session, dataTask: task, didReceive: Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"invalid sender"}}"#.utf8))
+        delegate.urlSession?(session, task: task, didCompleteWithError: nil)
+        let result = await pending.value
+        XCTAssertEqual(result, .rejected(.ethereum(.rpc(.serverError(-32_000, "invalid sender")))))
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["eth_sendRawTransaction"])
+    }
+
+    func testCancellationDuringEthereumRequestPreparationDoesNotSend() async {
+        let session = makeSession { _, _ in .init(chunks: []) }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let rpc = EthereumRPC(urlSession: session, authorizationProvider: NativeClientAuthorization(),
+                              authorizeRequest: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+        let task = Task {
+            try await rpc.sendRawTransaction(endpoint: .unauthenticated(endpointURL(.ethereum)), signedTxData: "0x01")
+        }
+        do { _ = try await task.value; XCTFail("Expected the undispatched send to fail") }
+        catch { XCTAssertEqual(error as? EthereumRPCError, .notSubmitted) }
+        XCTAssertTrue(NativeClientURLProtocol.requests.isEmpty)
+    }
+
     func testSolanaConfirmationOutcomesValidateSubmittedIdentity() async throws {
         for timesOut in [false, true] {
             for returnedSignature in [NativeChain.solana.transactionID, "different-signature"] {
@@ -959,9 +1034,11 @@ private final class NativeClientAuthorization: AlchemyAuthorizationProviding {
     }
     private let state = Mutex(State())
     private let replacementFails: Bool
+    private let onInvalidate: @Sendable () -> Void
 
-    init(replacementFails: Bool = false) {
+    init(replacementFails: Bool = false, onInvalidate: @escaping @Sendable () -> Void = {}) {
         self.replacementFails = replacementFails
+        self.onInvalidate = onInvalidate
     }
 
     var authorizationCount: Int { state.withLock { $0.authorizations } }
@@ -981,6 +1058,7 @@ private final class NativeClientAuthorization: AlchemyAuthorizationProviding {
 
     func invalidateAuthorization(afterUnauthorized rejected: AlchemyAuthorization, for url: URL) async {
         state.withLock { $0.invalidatedTokens.append(rejected.token) }
+        onInvalidate()
     }
 }
 

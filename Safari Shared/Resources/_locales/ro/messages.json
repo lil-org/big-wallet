@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Solicitările Big Wallet nu sunt disponibile în navigarea privată."
+    },
+    "transaction_submission_unknown": {
+        "message": "Starea trimiterii tranzacției este necunoscută."
     }
 }

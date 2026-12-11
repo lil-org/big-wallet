@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Запити Big Wallet недоступні в режимі приватного перегляду."
+    },
+    "transaction_submission_unknown": {
+        "message": "Статус надсилання транзакції невідомий."
     }
 }

@@ -25,6 +25,7 @@ private let popupRequestAdmissionDeadline = 2_000_000_900_000
 
 private enum PopupRequestSessionsTestError: Error {
     case timedOut
+    case expectedApprovedTransaction
 }
 
 private final class PopupPreparationSource: Sendable {
@@ -34,7 +35,10 @@ private final class PopupPreparationSource: Sendable {
     init() { (stream, continuation) = AsyncThrowingStream.makeStream() }
     func yield(_ event: TransactionPreparationEvent) { continuation.yield(event) }
     func yieldPreparedFields(_ transaction: Transaction) {
-        if let nonce = transaction.nonce { yield(.nonce(nonce)) }
+        yieldPreparedFields(transaction, includingNonce: true)
+    }
+    func yieldPreparedFields(_ transaction: Transaction, includingNonce: Bool) {
+        if includingNonce, let nonce = transaction.nonce { yield(.nonce(nonce)) }
         if let gas = transaction.gas { yield(.gasLimit(gas)) }
         if let fee = transaction.preparedFee {
             yield(.resolvedFee(.init(preparedFee: fee, provenance: transaction.feeProvenance)))
@@ -1526,7 +1530,18 @@ final class PopupRequestSessionsTests: XCTestCase {
 
     func testCallerCancellationAfterCheckpointPersistsTheBroadcastResult() async throws {
         for native in [false, true] {
-            let store = try makeStore()
+            let busy = LockedTestValue(false)
+            var operations = AuthorityFileLock.Operations.live
+            operations.flock = { descriptor, operation in
+                if operation & LOCK_EX != 0 && busy.withValue({ pending in
+                    defer { pending = false }
+                    return pending
+                }) { throw POSIXError(.EAGAIN) }
+                try AuthorityFileLock.Operations.live.flock(descriptor, operation)
+            }
+            let store = try ApprovalStoreTestFixture(lockOperations: operations)
+            addTeardownBlock { try await store.cleanup() }
+            await store.setPermitCompletionHook { busy.value = true }
             let setup = try await makeExecutionSetup(store: store, id: 607, native: native)
             let gate = makeGate()
             let started = expectation(description: "broadcast started after checkpoint")
@@ -1551,6 +1566,7 @@ final class PopupRequestSessionsTests: XCTestCase {
             gate.resolve(())
             let taskResult = await task.value
             XCTAssertEqual(taskResult, .persisted)
+            XCTAssertFalse(busy.value)
             let events = await store.events()
             XCTAssertEqual(events, [native ? "nativeClaim" : "claim", "checkpoint", "send", "complete"])
             let response = await store.response(handle: setup.snapshot.handle)
@@ -1816,6 +1832,31 @@ final class PopupRequestSessionsTests: XCTestCase {
                 let recovered = try await store.snapshot(handle: setup.snapshot.handle)
                 XCTAssertEqual(recovered.phase, native ? .responded : .queued)
             }
+        }
+    }
+
+    func testStoppedEthereumDispatchReleasesCheckpointedNonce() async throws {
+        let store = try makeStore()
+        let setup = try await makeExecutionSetup(store: store, id: 459, automaticNonce: "0x0")
+        let executor = DurableApprovalExecutor(store: store, environment: popupExecutionEnvironment(
+            requestProcessor: CompactPopupProcessor(execute: { _, _, signer, permit in
+                await popupPreparedBroadcast(permit: permit, signer: signer)
+            }),
+            broadcaster: PopupBroadcastSender { _, _ in
+                XCTFail("Stopped dispatch reached the broadcaster")
+                return .submissionUnknown(.ethereum(.transport))
+            },
+            hooks: .init(checkpoint: { point, _ in
+                if point == .beforeDispatch { throw CancellationError() }
+            }, event: { _ in })
+        ))
+        let result = await execute(executor, setup: setup, signing: makeExecutionSigningSession(setup, native: false))
+        XCTAssertEqual(result, .persisted)
+        let response = await store.response(handle: setup.snapshot.handle)
+        let error = try XCTUnwrap(response?["error"] as? [String: Any])
+        XCTAssertNil(error["data"])
+        guard case .rejected? = store.nonceOutcome(for: setup.snapshot.handle) else {
+            return XCTFail("Expected a definitive rejection for the undispatched transaction")
         }
     }
 
@@ -2165,6 +2206,22 @@ final class PopupRequestSessionsTests: XCTestCase {
         return session
     }
 
+    private func preflightedTransaction(_ transaction: Transaction) async throws -> Transaction {
+        let session = await makeTransactionApprovalSession(transaction: transaction) { _, _ in .safe(popupTransactionEstimate()) }
+        defer { session.invalidate() }
+        let reservation = try XCTUnwrap(session.reserveForPreflight())
+        guard case .approved(let approved) = await session.preflight(reservation) else {
+            throw PopupRequestSessionsTestError.expectedApprovedTransaction
+        }
+        return approved
+    }
+
+    private func popupTransactionDecision(_ transaction: Transaction = popupReadyTransaction()) async throws -> DappApprovalDecision.TransactionExecution {
+        let approved = try await preflightedTransaction(transaction)
+        return try XCTUnwrap(DappApprovalDecision.TransactionExecution(approved,
+            reviewedNetwork: .init(network: popupTransactionNetwork(), source: .custom), approvedAccount: popupTestAccountDescriptor()))
+    }
+
     func testCancelledTransactionSpeedLeavesFeeAndSelectionUnchanged() async throws {
         let transaction = Transaction(
             from: "0x0000000000000000000000000000000000000001",
@@ -2463,14 +2520,23 @@ final class PopupRequestSessionsTests: XCTestCase {
 
     func testSuggestedEditRestoresNonceAndOwnershipOfUnchangedFee() async {
         var transaction = popupReadyTransaction()
+        transaction.setSuggestedNonce("0x0")
         transaction.replacePreparedFee(
             .legacy(gasPrice: 10),
             provenance: .init(gasPrice: .manual)
         )
+        var pendingNonce: String?
         let session = await makeTransactionApprovalSession(
             transaction: transaction,
             prepare: { transaction, _, _ in
                 let source = PopupPreparationSource()
+                if transaction.nonce == nil {
+                    guard let pendingNonce else {
+                        source.fail(.nonceUnavailable)
+                        return source.stream
+                    }
+                    source.yield(.nonce(pendingNonce))
+                }
                 source.estimate(popupTransactionEstimate())
                 source.ready()
                 return source.stream
@@ -2491,14 +2557,165 @@ final class PopupRequestSessionsTests: XCTestCase {
             chain: popupTransactionNetwork()
         ))
         XCTAssertEqual(session.snapshot.transaction.feeProvenance.gasPrice, .manual)
+        XCTAssertFalse(session.snapshot.transaction.nonceIsAutomatic)
 
         await settleTransactionPreparation(session)
         XCTAssertTrue(session.applyEdits(.suggested, chain: popupTransactionNetwork()))
         await settleTransactionPreparation(session)
 
-        XCTAssertEqual(session.snapshot.transaction.decimalNonceString, "0")
+        XCTAssertEqual(session.snapshot.transaction.manualNonceDecimalString, "7")
         XCTAssertEqual(session.snapshot.transaction.preparedFee, .legacy(gasPrice: 10))
         XCTAssertEqual(session.snapshot.transaction.feeProvenance.gasPrice, .automatic)
+        XCTAssertEqual(session.snapshot.suggestedNonce, "0")
+        XCTAssertTrue(session.applyEdits(.resetNonce, chain: popupTransactionNetwork()))
+        XCTAssertNil(session.snapshot.suggestedNonce)
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(session.snapshot.notice, .preparationFailed(.nonceUnavailable))
+        XCTAssertNil(session.snapshot.transaction.nonce)
+        XCTAssertNil(session.snapshot.suggestedNonce)
+        pendingNonce = "0x8"
+        XCTAssertTrue(session.retryPreparation())
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(session.snapshot.transaction.decimalNonceString, "8")
+        XCTAssertTrue(session.snapshot.transaction.nonceIsAutomatic)
+        for nonce: String? in [nil, "8"] {
+            XCTAssertTrue(session.applyEdits(
+                .custom(.init(nonce: nonce, gasPriceGwei: "0.00000002", maxPriorityFeePerGasGwei: nil, maxFeePerGasGwei: nil)),
+                chain: popupTransactionNetwork()))
+            await settleTransactionPreparation(session)
+            XCTAssertEqual(session.snapshot.transaction.decimalNonceString, "8")
+            XCTAssertEqual(session.snapshot.transaction.nonceIsAutomatic, nonce == nil)
+        }
+    }
+
+    func testSuggestedFeesPreserveManualNonceAfterFailedLookup() async {
+        var transaction = popupReadyTransaction()
+        transaction.nonce = nil
+        var pendingNonce: String?
+        let session = await makeTransactionApprovalSession(transaction: transaction, prepare: { current, _, _ in
+            let source = PopupPreparationSource()
+            source.estimate(popupTransactionEstimate())
+            if current.nonce == nil {
+                guard let pendingNonce else {
+                    source.fail(.nonceUnavailable)
+                    return source.stream
+                }
+                source.yield(.nonce(pendingNonce))
+            }
+            source.ready()
+            return source.stream
+        }, preflight: { _, _ in .safe(popupTransactionEstimate()) })
+        XCTAssertEqual(session.snapshot.phase, .failed)
+        let network = popupTransactionNetwork()
+        XCTAssertTrue(session.applyEdits(.custom(.init(nonce: "7", gasPriceGwei: "0.00000002",
+            maxPriorityFeePerGasGwei: nil, maxFeePerGasGwei: nil)), chain: network))
+        await settleTransactionPreparation(session)
+        XCTAssertNil(session.snapshot.suggestedNonce)
+        XCTAssertTrue(session.applyEdits(.suggested, chain: network))
+        await settleTransactionPreparation(session)
+        XCTAssertTrue(session.snapshot.canApprove)
+        XCTAssertEqual(session.snapshot.transaction.decimalNonceString, "7")
+        XCTAssertFalse(session.snapshot.transaction.nonceIsAutomatic)
+        XCTAssertTrue(session.snapshot.canResetNonce)
+
+        pendingNonce = "0x8"
+        XCTAssertTrue(session.applyEdits(.resetNonce, chain: network))
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(session.snapshot.transaction.decimalNonceString, "8")
+        XCTAssertTrue(session.snapshot.transaction.nonceIsAutomatic)
+        XCTAssertFalse(session.snapshot.canResetNonce)
+    }
+
+    func testLiveReviewCanResetManualNonceAfterAutomaticGasEstimationFails() async {
+        var transaction = popupReadyTransaction()
+        transaction.nonce = nil
+        transaction.gas = nil
+        var pendingNonce = "0x5"
+        var gasFails = true
+        var fetchedNonces = [String]()
+        let session = await makeTransactionApprovalSession(transaction: transaction, prepare: { current, _, _ in
+            let source = PopupPreparationSource()
+            source.estimate(popupTransactionEstimate())
+            if current.nonce == nil {
+                fetchedNonces.append(pendingNonce)
+                source.yield(.nonce(pendingNonce))
+            }
+            if gasFails { source.fail(.gasEstimationFailed) }
+            else {
+                source.yield(.gasLimit("0x5208"))
+                source.ready()
+            }
+            return source.stream
+        }, preflight: { _, _ in
+            XCTFail("Reset must return to review before approval")
+            return .safe(popupTransactionEstimate())
+        })
+        XCTAssertEqual(session.snapshot.notice, .preparationFailed(.gasEstimationFailed))
+        XCTAssertNil(session.snapshot.suggestedNonce)
+        gasFails = false
+        let chain = popupTransactionNetwork()
+        XCTAssertTrue(session.applyEdits(.custom(.init(nonce: "7", gasPriceGwei: "0.00000001",
+            maxPriorityFeePerGasGwei: nil, maxFeePerGasGwei: nil)), chain: chain))
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(session.snapshot.transaction.manualNonceDecimalString, "7")
+        XCTAssertTrue(session.snapshot.canResetNonce)
+        pendingNonce = "0x9"
+        XCTAssertTrue(session.applyEdits(.resetNonce, chain: chain))
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(fetchedNonces, ["0x5", "0x9"])
+        XCTAssertEqual(session.snapshot.suggestedNonce, "9")
+        XCTAssertTrue(session.snapshot.transaction.nonceIsAutomatic)
+        XCTAssertTrue(session.snapshot.canApprove)
+    }
+
+    func testResetRestoredReplacementFetchesPendingNonceAfterGasEstimationFails() async {
+        var pinned = popupReadyTransaction()
+        pinned.nonce = "0x7"
+        let chain = popupTransactionNetwork()
+        let action = SendTransactionAction(transaction: pinned, resolvedNetwork: .init(network: chain, source: .custom),
+            walletId: "wallet", account: popupTestAccount())
+        var preparedNonces: [String?] = []
+        var lookupFails = true
+        let session = PopupTransactionSession(action: action, operations: .init(prepare: { transaction, forceGasCheck, _ in
+            XCTAssertTrue(forceGasCheck)
+            let source = PopupPreparationSource()
+            preparedNonces.append(transaction.nonce)
+            if transaction.nonce != nil { source.fail(.gasEstimationFailed) }
+            else if lookupFails { source.fail(.nonceUnavailable) }
+            else {
+                source.yield(.nonce("0x8"))
+                source.yield(.gasLimit("0x5208"))
+                source.ready()
+            }
+            return source.stream
+        }, preflight: { _, _ in
+            XCTFail("Reset must not initiate approval")
+            return .safe(popupTransactionEstimate())
+        }))
+        session.start(forceGasCheck: true)
+        await settleTransactionPreparation(session)
+        XCTAssertTrue(session.snapshot.canResetNonce)
+        XCTAssertNil(session.snapshot.latestWalletSuggestedFee)
+        XCTAssertNil(session.snapshot.suggestedNonce)
+        XCTAssertTrue(session.applyEdits(.custom(.init(nonce: nil, gasPriceGwei: "0.00000002",
+            maxPriorityFeePerGasGwei: nil, maxFeePerGasGwei: nil)), chain: chain))
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(session.snapshot.transaction.nonce, "0x7")
+        XCTAssertTrue(session.applyEdits(.resetNonce, chain: chain))
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(session.snapshot.notice, .preparationFailed(.nonceUnavailable))
+        XCTAssertEqual(session.snapshot.transaction.preparedFee, .legacy(gasPrice: 20))
+        XCTAssertEqual(session.snapshot.transaction.feeProvenance.gasPrice, .manual)
+        XCTAssertNil(session.snapshot.transaction.nonce)
+        XCTAssertFalse(session.snapshot.canApprove)
+        lookupFails = false
+        XCTAssertTrue(session.retryPreparation())
+        await settleTransactionPreparation(session)
+        XCTAssertEqual(preparedNonces, ["0x7", "0x7", nil, nil])
+        XCTAssertEqual(session.snapshot.transaction.nonce, "0x8")
+        XCTAssertTrue(session.snapshot.transaction.nonceIsAutomatic)
+        XCTAssertEqual(session.snapshot.suggestedNonce, "8")
+        XCTAssertTrue(session.snapshot.canApprove)
     }
 
     func testInvalidCustomFeeDoesNotApplyNonceAndNoOpDoesNotRestartPreparation() async {
@@ -2529,7 +2746,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         ))
         XCTAssertTrue(session.applyEdits(
             .custom(.init(
-                nonce: original.editableFields.nonce,
+                nonce: nil,
                 gasPriceGwei: original.editableFields.gasPriceGwei,
                 maxPriorityFeePerGasGwei: nil,
                 maxFeePerGasGwei: nil
@@ -2679,6 +2896,46 @@ extension PopupRequestSessionsTests {
             completed.handle.requestToken
         )
         XCTAssertNil(completedResponses[0]["revisions"])
+    }
+
+    func testPartialQueuePreservesAppliedTransactionEditsWhileAnotherRequestIsRejected() async throws {
+        let store = try makeStore()
+        let transaction = try await enqueue(popupSnapshot(id: 12, provider: .ethereum, method: "signTransaction"), in: store)
+        let other = try await enqueue(popupSnapshot(id: 13, provider: .solana), in: store)
+        let nonceIndexUnavailable = LockedTestValue(false)
+        let bridge = await store.makeObserverBridge { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in
+                if nonceIndexUnavailable.value, url.lastPathComponent == "ethereum-nonce-reservations.state" { return .unavailable }
+                return read(url, limit)
+            }
+        }
+        let controller = makePopupSessionsForTesting(store: bridge, walletEnvironment: popupWalletEnvironment(),
+            loadsTransactionContext: false, executionEnvironment: popupExecutionEnvironment(
+                requestProcessor: CompactPopupProcessor { _ in .approval(popupTransactionAction()) }))
+        let token = try await materializeToken(controller: controller, snapshot: transaction)
+        let edited = try await controller.dispatchPreparedJSON(request: try popupCommand(
+            subject: "applyTransactionEdits", id: transaction.handle.id, requestToken: transaction.handle.requestToken,
+            reviewToken: token, payload: ["mode": "custom", "nonce": "7", "gasPriceGwei": "0.000000025"]
+        ), profileIdentifier: nil)
+        XCTAssertEqual(edited["status"] as? String, "ok")
+
+        let read = try popupCommand(subject: "getApprovalState", id: transaction.handle.id, requestToken: transaction.handle.requestToken)
+        nonceIndexUnavailable.value = true
+        let queue = await controller.dispatchJSON(request: try popupCommand(subject: "getPendingRequests", id: 99), profileIdentifier: nil)
+        let requests = try XCTUnwrap(queue["requests"] as? [[String: Any]])
+        XCTAssertEqual(requests.compactMap { $0["requestToken"] as? String }, [other.handle.requestToken])
+        let deferred = await controller.dispatchJSON(request: read, profileIdentifier: nil)
+        XCTAssertEqual(deferred["status"] as? String, "unavailable")
+        let rejected = await controller.dispatchJSON(request: try popupCommand(subject: "rejectRequest",
+            id: other.handle.id, requestToken: other.handle.requestToken), profileIdentifier: nil)
+        XCTAssertEqual(rejected["status"] as? String, "ok")
+
+        nonceIndexUnavailable.value = false
+        let restored = try await controller.dispatchPreparedJSON(request: read, profileIdentifier: nil)
+        let review = try XCTUnwrap(restored["review"] as? [String: Any])
+        XCTAssertEqual(review["manualNonce"] as? String, "7")
+        XCTAssertEqual((review["editor"] as? [String: Any])?["gasPriceGwei"] as? String, "0.000000025")
     }
 
     func testUnavailableCatalogAllowsRetryAndRejection() async throws {
@@ -6050,7 +6307,7 @@ extension PopupRequestSessionsTests {
     func testCancelledTransactionAuthenticationPreservesEditsAndRequiresFreshApproval() async throws {
         let store = try makeStore()
         let snapshot = try await enqueue(popupSnapshot(
-            id: 721, provider: .ethereum, method: "signTransaction"
+            id: 721, provider: .ethereum, method: "signTransaction", transactionGas: "0x10000"
         ), in: store)
         let catalog = WalletReviewCatalog(account: popupTestAccount())
         var reviewPreparations = 0
@@ -6079,10 +6336,10 @@ extension PopupRequestSessionsTests {
                     preparationInputs.append(transaction)
                     preparationGasChecks.append(forceGasCheck)
                     var prepared = popupPreparedTransaction(transaction)
-                    if forceGasCheck { prepared.gas = "0x10000" }
+                    prepared.gas = forceGasCheck ? "0x10000" : "0x5208"
                     preparedGasLimits.append(prepared.gas)
                     source.estimate(popupTransactionEstimate())
-                    source.yieldPreparedFields(prepared)
+                    source.yieldPreparedFields(prepared, includingNonce: transaction.nonce == nil)
                     source.ready()
                     return source.stream
                 },
@@ -6100,7 +6357,7 @@ extension PopupRequestSessionsTests {
                     return await popupPreparedBroadcast(permit: permit, signer: signer)
                 }) { _ in
                     reviewPreparations += 1
-                    return .approval(popupTransactionAction())
+                    return .approval(popupTransactionAction(gas: "0x10000"))
                 },
                 broadcaster: PopupBroadcastSender { _, _ in .notSubmitted(.ethereum(.rpc(.notSubmitted))) }
             )
@@ -6169,6 +6426,7 @@ extension PopupRequestSessionsTests {
         XCTAssertEqual(executedTransactions.count, 1)
         let signedTransaction = try XCTUnwrap(executedTransactions.first)
         XCTAssertEqual(signedTransaction.decimalNonceString, "7")
+        XCTAssertFalse(signedTransaction.nonceIsAutomatic)
         XCTAssertEqual(signedTransaction.gasLimitValue, 65_536)
         XCTAssertEqual(signedTransaction.preparedFee, .legacy(gasPrice: 25))
         XCTAssertEqual(signedTransaction.feeProvenance.gasPrice, .manual)
@@ -6273,6 +6531,11 @@ extension PopupRequestSessionsTests {
         XCTAssertEqual(review["networkName"] as? String, replacementNetwork.name)
         XCTAssertEqual(editor["nonce"] as? String, "0")
         XCTAssertEqual(editor["gasPriceGwei"] as? String, "0.00000001")
+        XCTAssertNil(review["manualNonce"])
+        let observer = await store.makeObserverBridge()
+        guard case .found(let pending) = await observer.load(handle: snapshot.handle) else { throw CocoaError(.fileReadUnknown) }
+        XCTAssertEqual(pending.phase, .queued)
+        XCTAssertEqual(try XCTUnwrap(pending.requestBinding), try XCTUnwrap(snapshot.requestBinding))
         XCTAssertEqual(reviewPreparations, 2)
         let events = await store.events()
         XCTAssertEqual(events, ["claim", "abandon"])
@@ -7797,8 +8060,8 @@ extension PopupRequestSessionsTests {
 
     func testTransactionApprovalRetainsReviewedPayloadAndAppliesExecutionEdits() async throws {
         let store = try makeStore()
-        let snapshot = try await enqueue(popupSnapshot(id: 62, provider: .ethereum, method: "signTransaction"), in: store)
-        let reviewedTransaction = popupReadyTransaction()
+        let snapshot = try await enqueue(popupSnapshot(id: 62, provider: .ethereum, method: "signTransaction", transactionGas: "0xc350"), in: store)
+        let reviewedTransaction = popupReadyTransaction(gas: "0xc350")
         var approvedTransaction = reviewedTransaction
         approvedTransaction.nonce = "0x7"
         approvedTransaction.gas = "0x6000"
@@ -7943,6 +8206,7 @@ extension PopupRequestSessionsTests {
             prepare: { transaction, _, _ in
                 let source = PopupPreparationSource()
                 let prepared = popupPreparedTransaction(transaction)
+                if !mismatchedEndpoint { source.estimate(popupTransactionEstimate()) }
                 source.yieldPreparedFields(prepared)
                 source.ready()
                 return source.stream
@@ -8163,17 +8427,113 @@ extension PopupRequestSessionsTests {
     }
 
     func testTransactionRematerializesAfterRetryableExecutionStartFailure() async throws {
+        try await verifyTransactionReviewAfterAuthorizationFailure(nonceConflict: false)
+    }
+
+    func testExpiredPreflightAfterSigningAccessValidationReopensReviewWithoutConsent() async throws {
+        try await verifyExpiredPreflightRefresh(expiresDuringAuthorization: false)
+    }
+
+    func testExpiredPreflightDuringAuthorizationExplainsTheRefreshedReview() async throws {
+        try await verifyExpiredPreflightRefresh(expiresDuringAuthorization: true)
+    }
+
+    private func verifyExpiredPreflightRefresh(expiresDuringAuthorization: Bool) async throws {
+        let clock = TestClock()
         let store = try makeStore()
         let snapshot = try await enqueue(popupSnapshot(id: 36, provider: .ethereum, method: "signTransaction"), in: store)
-        await store.failNextAuthorization()
+        if expiresDuringAuthorization { await store.failNextAuthorization(with: .preflightExpired) }
+        let catalog = WalletReviewCatalog(account: popupTestAccount())
+        let signing = PopupSigningProbe()
+        let consents = LockedTestValue(0)
+        var authentications = 0
+        var preflights = 0
+        var broadcasts = 0
+        var validatedAfterFirstPreflight = false
+        let controller = makePopupSessionsForTesting(store: store,
+            walletEnvironment: PopupWalletEnvironment(reviewCatalog: { catalog }, approvalCatalog: {
+                if preflights == 1 && !validatedAfterFirstPreflight {
+                    validatedAfterFirstPreflight = true
+                    if !expiresDuringAuthorization { clock.advanceUptime(by: 31_000_000_000) }
+                }
+                return catalog
+            }, unlockWallets: { _, scope in
+                authentications += 1
+                return .unlocked(catalog: catalog, preparation: makeWalletSigningPreparationForTesting(scope: scope,
+                    sign: { operation, _ in await signing.sign(operation) },
+                    retireSigningMaterial: { signing.retireSigningMaterial() }))
+            }), loadsTransactionContext: false,
+            transactionApprovalOperations: .init(prepare: popupImmediateTransactionOperations().prepare, preflight: { _, _ in
+                preflights += 1
+                return .safe(popupTransactionEstimate(), observedAt: clock.instant)
+            }), approvalNetworkResolver: popupApprovalNetwork,
+            executionEnvironment: popupExecutionEnvironment(requestProcessor: CompactPopupProcessor(execute: { _, _, signer, permit in
+                await popupPreparedBroadcast(permit: permit, signer: signer)
+            }) { _ in .approval(popupTransactionAction()) }, broadcaster: PopupBroadcastSender { _, _ in
+                broadcasts += 1
+                return .notSubmitted(.ethereum(.rpc(.notSubmitted)))
+            }, hooks: .init(checkpoint: { _, _ in }, event: { event in
+                if event.kind == .consentAccepted { consents.increment() }
+            }), monotonicClock: { clock.instant }))
+
+        func approve(_ token: String) async throws -> WireProtocol.JSONObject {
+            let request = try popupCommand(subject: "approveRequest", id: snapshot.handle.id,
+                requestToken: snapshot.handle.requestToken, reviewToken: token, payload: [:])
+            return try await controller.dispatchPreparedJSON(request: request, profileIdentifier: nil)
+        }
+        let firstToken = try await materializeToken(controller: controller, snapshot: snapshot)
+        let refreshed = try await approve(firstToken)
+        let review = try XCTUnwrap(refreshed["review"] as? [String: Any])
+        let secondToken = try XCTUnwrap(review["reviewToken"] as? String)
+        XCTAssertTrue(validatedAfterFirstPreflight)
+        XCTAssertEqual(refreshed["state"] as? String, "review")
+        XCTAssertEqual(refreshed["error"] as? String, Strings.preflightExpired)
+        XCTAssertTrue((refreshed["actions"] as? [String])?.contains("approve") == true)
+        XCTAssertNotEqual(firstToken, secondToken)
+        XCTAssertEqual(consents.value, expiresDuringAuthorization ? 1 : 0)
+        XCTAssertTrue(signing.operations.isEmpty)
+        XCTAssertGreaterThan(signing.retirementCount, 0)
+        XCTAssertEqual(broadcasts, 0)
+        let unrelated = try await enqueue(popupSnapshot(id: 37, profileIdentifier: UUID(), provider: .ethereum,
+            method: "signTransaction"), in: store)
+        let other = try await controller.dispatchPreparedJSON(request: try popupCommand(subject: "getApprovalState",
+            id: unrelated.handle.id, requestToken: unrelated.handle.requestToken), profileIdentifier: unrelated.handle.profileIdentifier)
+        XCTAssertEqual(other["state"] as? String, "review")
+        XCTAssertNil(other["error"])
+        let stale = try await approve(firstToken)
+        XCTAssertEqual(stale["status"] as? String, "ignored")
+        XCTAssertEqual(authentications, 1)
+        let completed = try await approve(secondToken)
+        XCTAssertEqual(completed["state"] as? String, "missing")
+        XCTAssertNil(completed["error"])
+        XCTAssertEqual(authentications, 2)
+        XCTAssertEqual(preflights, 2)
+        XCTAssertEqual(consents.value, expiresDuringAuthorization ? 2 : 1)
+        XCTAssertEqual(signing.operations.count, 1)
+        XCTAssertEqual(broadcasts, 1)
+    }
+
+    func testNonceConflictExplainsTheRetryBeforeOfferingAFreshReview() async throws {
+        try await verifyTransactionReviewAfterAuthorizationFailure(nonceConflict: true)
+    }
+
+    private func verifyTransactionReviewAfterAuthorizationFailure(nonceConflict: Bool) async throws {
+        let store = try makeStore()
+        let snapshot = try await enqueue(popupSnapshot(id: 36, provider: .ethereum, method: "signTransaction"), in: store)
+        await store.failNextAuthorization(with: nonceConflict ? .nonceConflict : .retryablePersistenceFailure)
         let transaction = popupReadyTransaction()
         let network = popupTransactionNetwork()
         var resolveCount = 0
+        var authentications = 0
+        var pendingNonce = "0x1"
+        var forcedGasChecks = [Bool]()
         let operations = TransactionApprovalOperations(
-            prepare: { transaction, _, _ in
+            prepare: { transaction, forceGasCheck, _ in
                 let source = PopupPreparationSource()
-                let prepared = popupPreparedTransaction(transaction)
-                source.yieldPreparedFields(prepared)
+                forcedGasChecks.append(forceGasCheck)
+                if transaction.nonce == nil { source.yield(.nonce(pendingNonce)) }
+                source.yield(.gasLimit("0x5208"))
+                source.yield(.resolvedFee(.init(preparedFee: .legacy(gasPrice: 10), provenance: .init(gasPrice: .dapp))))
                 source.ready()
                 return source.stream
             },
@@ -8185,7 +8545,8 @@ extension PopupRequestSessionsTests {
         )
         let processor = CompactPopupProcessor(execute: { request, approval, walletAccess, permit in
             let transaction = popupExecutedTransaction(approval: approval)
-            XCTAssertNotNil(transaction)
+            XCTAssertEqual(transaction?.decimalNonceString, nonceConflict ? "9" : "8")
+            XCTAssertEqual(transaction?.nonceIsAutomatic, !nonceConflict)
             resolveCount += 1
             await store.record("resolve")
             return approvedFailureForTesting(.userRejected, permit: permit)
@@ -8205,7 +8566,11 @@ extension PopupRequestSessionsTests {
             store: store,
             walletEnvironment: popupWalletEnvironment(
                 reviewCatalog: { authenticationCatalog },
-                unlockWallets: { _, authorization in .unlocked(catalog: authenticationCatalog, preparation: makeWalletSigningPreparationForTesting(scope: authorization)) }
+                unlockWallets: { _, authorization in
+                    authentications += 1
+                    if nonceConflict && authentications == 2 { return .canceled }
+                    return .unlocked(catalog: authenticationCatalog, preparation: makeWalletSigningPreparationForTesting(scope: authorization))
+                }
             ),
             loadsTransactionContext: false,
             transactionApprovalOperations: operations,
@@ -8213,10 +8578,15 @@ extension PopupRequestSessionsTests {
             executionEnvironment: popupExecutionEnvironment(requestProcessor: processor
             )
         )
-        let firstToken = try await materializeToken(
-            controller: controller,
-            snapshot: snapshot
-        )
+        var firstToken = try await materializeToken(controller: controller, snapshot: snapshot)
+        if nonceConflict {
+            let edit = try popupCommand(subject: "applyTransactionEdits", id: snapshot.handle.id,
+                requestToken: snapshot.handle.requestToken, reviewToken: firstToken,
+                payload: ["mode": "custom", "nonce": "7", "gasPriceGwei": "0.00000001"])
+            let edited = try await controller.dispatchPreparedJSON(request: edit, profileIdentifier: nil)
+            XCTAssertEqual(edited["status"] as? String, "ok")
+            firstToken = try XCTUnwrap((edited["review"] as? [String: Any])?["reviewToken"] as? String)
+        }
         let firstApproval = try popupCommand(
             subject: "approveRequest",
             id: snapshot.handle.id,
@@ -8231,7 +8601,7 @@ extension PopupRequestSessionsTests {
         )
         XCTAssertEqual(firstResponse["status"] as? String, "ok")
         let firstEvents = await store.events()
-        XCTAssertEqual(firstEvents, ["claim", "abandon"])
+        XCTAssertEqual(firstEvents, ["claim", nonceConflict ? "returnToReview" : "abandon"])
         XCTAssertEqual(resolveCount, 0)
 
         let stateRequest = try popupCommand(
@@ -8239,17 +8609,44 @@ extension PopupRequestSessionsTests {
             id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken
         )
-        let stopped = await controller.dispatchJSON(
-            request: stateRequest,
-            profileIdentifier: nil
-        )
+        let stopped = await controller.dispatchJSON(request: stateRequest, profileIdentifier: nil)
         XCTAssertEqual(stopped["state"] as? String, "error")
         XCTAssertNil(stopped["review"])
+        if nonceConflict {
+            XCTAssertEqual(firstResponse["error"] as? String, Strings.nonceConflict)
+            XCTAssertEqual(stopped["error"] as? String, Strings.nonceConflict)
+            XCTAssertEqual(stopped["actions"] as? [String], ["retry", "reject"])
+        }
+        pendingNonce = "0x8"
         let state = try await retryApproval(controller: controller, snapshot: snapshot)
-        let secondToken = try XCTUnwrap((state["review"] as? [String: Any])?["reviewToken"] as? String)
+        let review = try XCTUnwrap(state["review"] as? [String: Any])
+        var secondToken = try XCTUnwrap(review["reviewToken"] as? String)
+        XCTAssertEqual((review["editor"] as? [String: Any])?["nonce"] as? String, nonceConflict ? "7" : "8")
+        XCTAssertEqual(review["manualNonce"] as? String, nonceConflict ? "7" : nil)
+        XCTAssertEqual(forcedGasChecks.last, nonceConflict)
+        let stale = await controller.dispatchJSON(request: firstApproval, profileIdentifier: nil)
+        XCTAssertEqual(stale["status"] as? String, "ignored")
+        XCTAssertEqual(authentications, 1)
         XCTAssertEqual(state["state"] as? String, "review")
         XCTAssertTrue((state["actions"] as? [String])?.contains("approve") == true)
         XCTAssertNotEqual(secondToken, firstToken)
+
+        if nonceConflict {
+            let edit = try popupCommand(subject: "applyTransactionEdits", id: snapshot.handle.id,
+                requestToken: snapshot.handle.requestToken, reviewToken: secondToken,
+                payload: ["mode": "custom", "nonce": "9", "gasPriceGwei": "0.00000001"])
+            let edited = try await controller.dispatchPreparedJSON(request: edit, profileIdentifier: nil)
+            let editedToken = try XCTUnwrap((edited["review"] as? [String: Any])?["reviewToken"] as? String)
+            let approve = try popupCommand(subject: "approveRequest", id: snapshot.handle.id,
+                requestToken: snapshot.handle.requestToken, reviewToken: editedToken, payload: [:])
+            let cancelled = await controller.dispatchJSON(request: approve, profileIdentifier: nil)
+            let retained = try XCTUnwrap(cancelled["review"] as? [String: Any])
+            XCTAssertEqual(retained["manualNonce"] as? String, "9")
+            secondToken = try XCTUnwrap(retained["reviewToken"] as? String)
+            XCTAssertNotEqual(secondToken, editedToken)
+            let pending = try await store.snapshot(handle: snapshot.handle)
+            XCTAssertEqual(pending.requestBinding?.replacementNonce?.nonce, "0x7")
+        }
 
         let secondApproval = try popupCommand(
             subject: "approveRequest",
@@ -8265,10 +8662,11 @@ extension PopupRequestSessionsTests {
 
         XCTAssertEqual(secondResponse["status"] as? String, "ok")
         XCTAssertEqual(resolveCount, 1)
+        XCTAssertEqual(authentications, nonceConflict ? 3 : 2)
         let secondEvents = await store.events()
         XCTAssertEqual(
             secondEvents,
-            ["claim", "abandon", "claim", "resolve", "complete"]
+            firstEvents + (nonceConflict ? ["claim", "abandon"] : []) + ["claim", "resolve", "complete"]
         )
     }
 
@@ -8489,7 +8887,7 @@ extension PopupRequestSessionsTests {
         let released = await store.bridge.abandon(claim: try XCTUnwrap(activeClaim))
         XCTAssertEqual(released, .persisted)
         _ = await store.completeImmediate(
-            handle: snapshot.handle, resolution: .failure(.userRejected)
+            handle: snapshot.handle, expectedBinding: snapshot.requestBinding, resolution: .failure(.userRejected)
         )
         let pending = try popupCommand(subject: "getPendingRequests", id: 99)
 
@@ -8613,17 +9011,23 @@ extension PopupRequestSessionsTests {
             let network = popupTransactionNetwork()
             var preflightCompletion: ((TransactionFeePreflightResult) -> Void)?
             var preparationCount = 0
+            var preflightCount = 0
+            var unlockCount = 0
+            let incomplete = GasEstimate(info: nil, nextBaseFee: nil, support: .legacy, endpointChainID: 10)
             let operations = TransactionApprovalOperations(
                 prepare: { incoming, _, _ in
                     preparationCount += 1
                     let source = PopupPreparationSource()
                     transaction = popupPreparedTransaction(incoming)
                     source.yieldPreparedFields(transaction)
+                    if preparationCount == 2 { source.estimate(incomplete) }
+                    if preparationCount == 3 { source.estimate(popupTransactionEstimate()) }
                     source.ready()
                     return source.stream
                 },
                 preflight: { _, _ in
                     let source = PopupPreflightSource()
+                    preflightCount += 1
                     preflightCompletion = source.resolve
                     return try await source.value(cancellation: nil)
                 }
@@ -8647,6 +9051,7 @@ extension PopupRequestSessionsTests {
                 walletEnvironment: popupWalletEnvironment(
                     reviewCatalog: { authenticationCatalog },
                     unlockWallets: { _, authorization in
+                        unlockCount += 1
                         access = makeWalletSigningPreparationForTesting(
                             scope: authorization,
                             isCurrent: { true },
@@ -8679,7 +9084,7 @@ extension PopupRequestSessionsTests {
             }
 
             try await waitForCondition { preflightCompletion != nil }
-            preflightCompletion?(.unavailable(popupTransactionEstimate()))
+            preflightCompletion?(.unavailable(incomplete))
             let response = await dispatch.value
             let events = await store.events()
             XCTAssertEqual(response["status"] as? String, "ok")
@@ -8718,14 +9123,38 @@ extension PopupRequestSessionsTests {
             XCTAssertEqual(stale["status"] as? String, "ignored")
             XCTAssertEqual(preparationCount, 1)
 
-            let retried = try await controller.dispatchPreparedJSON(request: try popupCommand(
+            let stillUnavailable = try await controller.dispatchPreparedJSON(request: try popupCommand(
                 subject: "retryTransaction", id: snapshot.handle.id,
                 requestToken: snapshot.handle.requestToken, reviewToken: reviewToken
             ), profileIdentifier: nil)
-            XCTAssertEqual(retried["status"] as? String, "ok")
             XCTAssertEqual(preparationCount, 2)
+            XCTAssertEqual(stillUnavailable["status"] as? String, "ok")
+            let actions = try XCTUnwrap(stillUnavailable["actions"] as? [String])
+            XCTAssertTrue(actions.contains("retryTransaction"))
+            XCTAssertFalse(actions.contains("approve"))
+            XCTAssertTrue(actions.contains("editTransaction"))
+            let review = try XCTUnwrap(stillUnavailable["review"] as? [String: Any])
+            XCTAssertNotNil(review["notice"])
+            let currentToken = try XCTUnwrap(review["reviewToken"] as? String)
+            let prematureApproval = await controller.dispatchJSON(request: try popupCommand(
+                subject: "approveRequest", id: snapshot.handle.id,
+                requestToken: snapshot.handle.requestToken, reviewToken: currentToken, payload: [:]
+            ), profileIdentifier: nil)
+            XCTAssertEqual(prematureApproval["status"] as? String, "ignored")
+            XCTAssertEqual(unlockCount, 1)
+            XCTAssertEqual(preflightCount, 1)
+            XCTAssertTrue(owned.operations.isEmpty)
+            let retried = try await controller.dispatchPreparedJSON(request: try popupCommand(
+                subject: "retryTransaction", id: snapshot.handle.id,
+                requestToken: snapshot.handle.requestToken, reviewToken: currentToken
+            ), profileIdentifier: nil)
+            XCTAssertEqual(retried["status"] as? String, "ok")
+            XCTAssertEqual(preparationCount, 3)
             XCTAssertTrue((retried["actions"] as? [String])?.contains("approve") == true)
             XCTAssertNil((retried["review"] as? [String: Any])?["notice"])
+            XCTAssertEqual(unlockCount, 1)
+            XCTAssertEqual(preflightCount, 1)
+            XCTAssertTrue(owned.operations.isEmpty)
             XCTAssertEqual(owned.retirementCount, 1)
             let eventsAfterRetry = await store.events()
             XCTAssertEqual(eventsAfterRetry, ["claim", "abandon"])
@@ -8733,76 +9162,81 @@ extension PopupRequestSessionsTests {
     }
 
     func testHungBroadcastTimesOutToRecoveryAndInvokesSendOnce() async throws {
-        let store = try makeStore()
-        let gate = makeGate()
-        let recovered = expectation(description: "recovery before sender returns")
-        let late = expectation(description: "sender returned after recovery")
-        let snapshot = try await enqueue(popupSnapshot(id: 8, provider: .ethereum, method: "signTransaction"), in: store)
-        let sender = PopupBroadcastSender { _, _ in
-                    await store.record("send")
-                    await gate.wait()
-                    await store.record("late")
-                    late.fulfill()
-                    return .rejected(.ethereum(.rpc(.serverError(4001, Strings.canceled))))
+        for rejected in [false, true] {
+            try await verifyLateBroadcastSettlement(rejected: rejected)
+        }
+    }
 
+    private func verifyLateBroadcastSettlement(rejected: Bool) async throws {
+        let store = try makeStore()
+        let started = makeGate()
+        let finishRPC = makeGate()
+        let snapshot = try await enqueue(popupSnapshot(id: 8, provider: .ethereum, method: "signTransaction"), in: store)
+        let hash = try popupTransactionHashForTesting()
+        let sender = PopupBroadcastSender { signed, _ in
+            XCTAssertEqual(EthereumSigner.transactionHash(signedTransaction: signed), hash)
+            await store.record("send")
+            started.resolve(())
+            await finishRPC.wait()
+            return rejected ? .rejected(.ethereum(.rpc(.serverError(4001, Strings.canceled)))) : .accepted(hash)
         }
-        let processor = CompactPopupProcessor(execute: { request, approval, walletAccess, permit in
-            await popupPreparedBroadcast(permit: permit, signer: walletAccess)
-        }) { request in
-            .approval(popupTransactionAction())
-        }
-        let authenticationCatalog = WalletReviewCatalog(account: popupTestAccount())
+        let processor = CompactPopupProcessor(execute: { _, _, signer, permit in
+            await popupPreparedBroadcast(permit: permit, signer: signer)
+        }) { _ in .approval(popupTransactionAction()) }
+        let catalog = WalletReviewCatalog(account: popupTestAccount())
         let controller = makePopupSessionsForTesting(
             store: store,
             walletEnvironment: popupWalletEnvironment(
-                reviewCatalog: { authenticationCatalog },
-                unlockWallets: { _, authorization in .unlocked(catalog: authenticationCatalog, preparation: makeWalletSigningPreparationForTesting(scope: authorization)) }
+                reviewCatalog: { catalog },
+                unlockWallets: { _, scope in .unlocked(catalog: catalog, preparation: makeWalletSigningPreparationForTesting(scope: scope)) }
             ),
             loadsTransactionContext: false,
             transactionApprovalOperations: popupImmediateTransactionOperations(),
             approvalNetworkResolver: popupApprovalNetwork,
-            executionEnvironment: popupExecutionEnvironment(requestProcessor: processor,
-                broadcaster: sender,
-                broadcastTimeoutNanoseconds: 1_000_000
-            )
+            executionEnvironment: popupExecutionEnvironment(requestProcessor: processor, broadcaster: sender,
+                waitForBroadcastTimeout: { _ in await started.wait() })
         )
-        let token = try await materializeToken(
-            controller: controller,
-            snapshot: snapshot
-        )
-        let approve = try popupCommand(
-            subject: "approveRequest",
-            id: 8,
-            requestToken: snapshot.handle.requestToken,
-            reviewToken: token,
-            payload: [:]
-        )
-        let task = Task { @MainActor in
-            _ = await controller.dispatchJSON(request: approve, profileIdentifier: nil)
+        let token = try await materializeToken(controller: controller, snapshot: snapshot)
+        let command = try popupCommand(subject: "approveRequest", id: snapshot.handle.id,
+            requestToken: snapshot.handle.requestToken, reviewToken: token, payload: [:])
+        let recovered = expectation(description: "Recovery completes while the RPC is still pending")
+        let approval = Task { @MainActor in
+            _ = await controller.dispatchJSON(request: command, profileIdentifier: nil)
             recovered.fulfill()
         }
-        await fulfillment(of: [recovered], timeout: 1)
+        await fulfillment(of: [recovered], timeout: 2)
+        let response = await store.response(handle: snapshot.handle)
+        let original = try XCTUnwrap(response)
+        let checkpointCommitted = await store.checkpointApprovalWasCommitted(handle: snapshot.handle)
+        XCTAssertTrue(checkpointCommitted)
+        XCTAssertEqual(original["approvalCommitted"] as? Bool, true)
+        let error = try XCTUnwrap(original["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
+        XCTAssertEqual((error["data"] as? [String: Any])?["transactionHash"] as? String, hash)
+        guard case .uncertain(hash)? = store.nonceOutcome(for: snapshot.handle) else { return XCTFail("Expected an uncertain checkpoint") }
+
+        finishRPC.resolve(())
+        await approval.value
+        try await waitForCondition {
+            switch (store.nonceOutcome(for: snapshot.handle), rejected) {
+            case (.accepted(let settled)?, false), (.rejected(let settled, _)?, true): settled == hash
+            default: false
+            }
+        }
+        let finalResponse = await store.response(handle: snapshot.handle)
+        XCTAssertEqual(finalResponse as NSDictionary?, original as NSDictionary)
         let events = await store.events()
-        XCTAssertFalse(events.contains("late"))
-        gate.resolve(())
-        await task.value
-        await fulfillment(of: [late], timeout: 1)
         XCTAssertEqual(events.filter { $0 == "send" }.count, 1)
         XCTAssertEqual(events.filter { $0 == "complete" }.count, 1)
-        let completedErrorCode = await store.completedErrorCode(
-            handle: snapshot.handle
-        )
-        XCTAssertEqual(completedErrorCode, ProviderResponseError.internalErrorCode)
-        let checkpointWasCommitted = await store.checkpointApprovalWasCommitted(
-            handle: snapshot.handle
-        )
-        let completionWasCommitted = await store.completedApprovalWasCommitted(
-            handle: snapshot.handle
-        )
-        XCTAssertTrue(checkpointWasCommitted)
-        XCTAssertTrue(completionWasCommitted)
-        let finalEvents = await store.events()
-        XCTAssertEqual(finalEvents.filter { $0 == "complete" }.count, 1)
+
+        let next = try await makeExecutionSetup(store: store, id: 9, automaticNonce: "0x0")
+        defer { next.claim.releaseUnapproved() }
+        XCTAssertTrue(next.claim.adoptForExecution())
+        switch (await store.authorize(claim: next.claim, approval: next.approval), rejected) {
+        case (.authorized(let permit), true): permit.releaseLease()
+        case (.nonceConflict, false): break
+        default: XCTFail("Only a definitive rejection should release the nonce for another automatic transfer")
+        }
     }
 
     func testUnavailableAuthorityPreservesReviewForRetry() async throws {
@@ -8999,13 +9433,9 @@ extension PopupRequestSessionsTests {
                 id: 812, provider: .ethereum,
                 method: transactionApproval ? "signTransaction" : "signPersonalMessage"
             ), in: store)
-            let transaction = popupReadyTransaction()
-            let network = ResolvedEthereumNetwork(network: popupTransactionNetwork(), source: .custom)
             let approvedAccount = popupTestAccountDescriptor()
             let decision: DappApprovalDecision = transactionApproval
-                ? .transaction(try XCTUnwrap(DappApprovalDecision.TransactionExecution(
-                    transaction, reviewedNetwork: network, approvedAccount: approvedAccount
-                )))
+                ? .transaction(try await popupTransactionDecision())
                 : .message(.init(approvedAccount: approvedAccount, solanaCluster: nil))
             let authorization = try await store.prepareNativeApproval(handle: snapshot.handle, decision: decision)
             let account = popupTestAccount()
@@ -9482,10 +9912,7 @@ extension PopupRequestSessionsTests {
                 id: 139, provider: .ethereum, method: "signTransaction"
             ), in: store)
             let reviewedNetwork = ResolvedEthereumNetwork(network: popupTransactionNetwork(), source: .custom)
-            let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
-                popupReadyTransaction(), reviewedNetwork: reviewedNetwork,
-                approvedAccount: popupTestAccountDescriptor()
-            ))
+            let execution = try await popupTransactionDecision()
             let consent = try await store.prepareNativeApproval(
                 handle: snapshot.handle, decision: .transaction(execution)
             )
@@ -9545,7 +9972,7 @@ extension PopupRequestSessionsTests {
             let account = provider == .ethereum ? popupTestAccountDescriptor()
                 : WalletAccountDescriptor(walletID: "wallet", account: popupSolanaTestAccount())
             let decision: DappApprovalDecision = method == "signTransaction"
-                ? .transaction(try popupTransactionDecision())
+                ? .transaction(try await popupTransactionDecision())
                 : .message(.init(approvedAccount: account, solanaCluster: nil))
             let consent = try await store.prepareNativeApproval(handle: snapshot.handle, decision: decision)
             guard case .snapshot(let before) = await store.bridge.configurationSnapshot(
@@ -9733,7 +10160,7 @@ extension PopupRequestSessionsTests {
                 id: 179, provider: .ethereum, method: "signTransaction"
             ), in: store)
             let authorization = try await store.prepareNativeApproval(
-                handle: snapshot.handle, decision: .transaction(try popupTransactionDecision())
+                handle: snapshot.handle, decision: .transaction(try await popupTransactionDecision())
             )
             await store.failNextCheckpoint(afterWriting: committedBeforeFailure)
             var sends = 0
@@ -9802,7 +10229,7 @@ extension PopupRequestSessionsTests {
             id: 181, provider: .ethereum, method: "signTransaction"
         ), in: store)
         let authorization = try await store.prepareNativeApproval(
-            handle: snapshot.handle, decision: .transaction(try popupTransactionDecision())
+            handle: snapshot.handle, decision: .transaction(try await popupTransactionDecision())
         )
         let started = expectation(description: "signing started")
         let gate = makeGate()
@@ -9931,11 +10358,7 @@ extension PopupRequestSessionsTests {
                 ), in: store)
                 let decision: DappApprovalDecision
                 if provider == .ethereum {
-                    decision = .transaction(try XCTUnwrap(DappApprovalDecision.TransactionExecution(
-                        popupReadyTransaction(),
-                        reviewedNetwork: .init(network: popupTransactionNetwork(), source: .custom),
-                        approvedAccount: descriptor
-                    )))
+                    decision = .transaction(try await popupTransactionDecision())
                 } else {
                     decision = .message(.init(
                         approvedAccount: descriptor,
@@ -10007,16 +10430,7 @@ extension PopupRequestSessionsTests {
             method: "signTransaction",
             revisions: popupRevisions(ethereum: 2, solana: 1)
         ), in: store)
-        let execution = try XCTUnwrap(
-            DappApprovalDecision.TransactionExecution(
-                popupReadyTransaction(),
-                reviewedNetwork: .init(
-                    network: popupTransactionNetwork(),
-                    source: .custom
-                ),
-                approvedAccount: popupTestAccountDescriptor()
-            )
-        )
+        let execution = try await popupTransactionDecision()
         let authorization = try await store.prepareNativeApproval(
             handle: snapshot.handle,
             decision: .transaction(execution),
@@ -10165,16 +10579,7 @@ extension PopupRequestSessionsTests {
             revisions: popupRevisions(ethereum: 2, solana: 1)
         ), in: store)
         let transaction = popupReadyTransaction()
-        let execution = try XCTUnwrap(
-            DappApprovalDecision.TransactionExecution(
-                transaction,
-                reviewedNetwork: .init(
-                    network: popupTransactionNetwork(),
-                    source: .custom
-                ),
-                approvedAccount: popupTestAccountDescriptor()
-            )
-        )
+        let execution = try await popupTransactionDecision(transaction)
         let authorization = try await store.prepareNativeApproval(
             handle: snapshot.handle,
             decision: .transaction(execution),
@@ -10235,16 +10640,7 @@ extension PopupRequestSessionsTests {
             revisions: popupRevisions(ethereum: 2, solana: 1)
         ), in: store)
         let transaction = popupReadyTransaction()
-        let execution = try XCTUnwrap(
-            DappApprovalDecision.TransactionExecution(
-                transaction,
-                reviewedNetwork: .init(
-                    network: popupTransactionNetwork(),
-                    source: .custom
-                ),
-                approvedAccount: popupTestAccountDescriptor()
-            )
-        )
+        let execution = try await popupTransactionDecision(transaction)
         let authorization = try await store.prepareNativeApproval(
             handle: snapshot.handle,
             decision: .transaction(execution),
@@ -10572,7 +10968,7 @@ extension PopupRequestSessionsTests {
                 networkResolver: popupApprovalNetwork
             )
             var attempts = 0
-            let coordinator = makeNativeIntegrationCoordinator(store: store, snapshot: snapshot, action: action) {
+            let coordinator = try await makeNativeIntegrationCoordinator(store: store, snapshot: snapshot, action: action) {
                 authorization in
                 attempts += 1
                 let loads = await store.loadCount()
@@ -10633,7 +11029,7 @@ extension PopupRequestSessionsTests {
             networkResolver: popupApprovalNetwork
         )
         let observer = await store.makeObserverBridge()
-        let coordinator = makeNativeIntegrationCoordinator(store: store, snapshot: snapshot, action: action) {
+        let coordinator = try await makeNativeIntegrationCoordinator(store: store, snapshot: snapshot, action: action) {
             authorization in
             let cleared = await observer.clearNativeDeliveryReceipt(
                 handle: authorization.binding.handle, nativeDeliveryNonce: authorization.nativeReceipt!.nativeDeliveryNonce,
@@ -10704,7 +11100,7 @@ extension PopupRequestSessionsTests {
             let gate = makeGate()
             var captured: ReviewConsent?
             var presentations = 0
-            coordinator = makeNativeIntegrationCoordinator(
+            coordinator = try await makeNativeIntegrationCoordinator(
                 store: store, snapshot: snapshot, action: action,
                 onPresentation: {
                     if retired { workAfterRelease.fulfill() }
@@ -10761,7 +11157,9 @@ extension PopupRequestSessionsTests {
         action: DappRequestAction,
         onPresentation: @escaping () -> Void = {},
         attempt: @escaping @MainActor @Sendable (ReviewConsent) async -> NativeApprovalOperation.Result
-    ) -> NativeApprovalCoordinator {
+    ) async throws -> NativeApprovalCoordinator {
+        guard case .approveTransaction(let transfer) = action else { throw PopupRequestSessionsTestError.expectedApprovedTransaction }
+        let transaction = try await preflightedTransaction(transfer.transaction)
         let coordinator = NativeApprovalCoordinator(
             handle: snapshot.handle, nativeDeliveryNonce: snapshot.nativeDeliveryNonce,
             store: store.bridge,
@@ -10778,8 +11176,7 @@ extension PopupRequestSessionsTests {
             case .presentationChanged:
                 onPresentation()
                 if case .approval(let review)? = coordinator?.currentPresentation?.presentation {
-                    let transaction = popupReadyTransaction()
-                    let network = ResolvedEthereumNetwork(network: popupTransactionNetwork(), source: .custom)
+                    let network = transfer.resolvedNetwork
                     guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network) else {
                         return XCTFail("The live transaction review must issue an authentication challenge")
                     }
@@ -10897,7 +11294,8 @@ extension PopupRequestSessionsTests {
         store: ApprovalStoreTestFixture,
         id: Int,
         native: Bool = false,
-        signing: Bool = true
+        signing: Bool = true,
+        automaticNonce: String? = nil
     ) async throws -> ExecutionSetup {
         let snapshot = try await enqueue(popupSnapshot(
             id: id, provider: .ethereum,
@@ -10906,15 +11304,10 @@ extension PopupRequestSessionsTests {
         let action: DappRequestAction
         let decision: DappApprovalDecision
         if signing {
-            let network = ResolvedEthereumNetwork(network: popupTransactionNetwork(), source: .custom)
-            action = .approveTransaction(.init(
-                transaction: popupReadyTransaction(), resolvedNetwork: network,
-                walletId: "wallet", account: popupTestAccount()
-            ))
-            decision = .transaction(try XCTUnwrap(DappApprovalDecision.TransactionExecution(
-                popupReadyTransaction(), reviewedNetwork: network,
-                approvedAccount: popupTestAccountDescriptor()
-            )))
+            action = popupTransactionAction()
+            var transaction = popupReadyTransaction()
+            if let automaticNonce { transaction.setSuggestedNonce(automaticNonce) }
+            decision = .transaction(try await popupTransactionDecision(transaction))
         } else {
             action = .addEthereumChain(.init(chainToAdd: popupTestNetwork()))
             decision = .addEthereumChain
@@ -11297,12 +11690,12 @@ private func popupTestAccount() -> WalletAccount {
     )
 }
 
-private func popupReadyTransaction() -> Transaction {
+private func popupReadyTransaction(gas: String = "0x5208") -> Transaction {
     Transaction(
         from: popupTestAccount().address,
         to: "0x0000000000000000000000000000000000000002",
         nonce: "0x0",
-        gas: "0x5208",
+        gas: gas,
         value: "0x0",
         data: "0x",
         feeIntent: .legacy(gasPrice: 10),
@@ -11325,19 +11718,11 @@ private func popupPreparedTransaction(_ transaction: Transaction) -> Transaction
     return prepared
 }
 
-private func popupTransactionAction() -> DappRequestAction {
+private func popupTransactionAction(gas: String = "0x5208") -> DappRequestAction {
     .approveTransaction(.init(
-        transaction: popupReadyTransaction(),
+        transaction: popupReadyTransaction(gas: gas),
         resolvedNetwork: .init(network: popupTransactionNetwork(), source: .custom),
         walletId: "wallet", account: popupTestAccount()
-    ))
-}
-
-private func popupTransactionDecision() throws -> DappApprovalDecision.TransactionExecution {
-    try XCTUnwrap(DappApprovalDecision.TransactionExecution(
-        popupReadyTransaction(),
-        reviewedNetwork: .init(network: popupTransactionNetwork(), source: .custom),
-        approvedAccount: popupTestAccountDescriptor()
     ))
 }
 
@@ -11457,6 +11842,7 @@ private func popupSnapshot(
     createdAt: Date = Date(),
     provider: InpageProvider = .unknown,
     method: String? = nil,
+    transactionGas: String = "0x5208",
     revisions: ProviderRevisions = popupRevisions(),
     phase: RequestPhase = .queued,
     nativeDeliveryReceipt: NativeDeliveryReceipt? = nil
@@ -11472,7 +11858,7 @@ private func popupSnapshot(
                 "chainId": "0xa",
                 "object": [
                     "to": "0x0000000000000000000000000000000000000002",
-                    "nonce": "0x0", "gas": "0x5208", "value": "0x0", "data": "0x", "gasPrice": "0xa",
+                    "nonce": "0x0", "gas": transactionGas, "value": "0x0", "data": "0x", "gasPrice": "0xa",
                 ],
             ]
         } else if name == "addEthereumChain" {
@@ -11705,11 +12091,12 @@ private func popupExecutionEnvironment(
     hooks: AuthorityExecutionHooks = .none,
     broadcastTimeoutNanoseconds: UInt64 = DurableApprovalExecutor.defaultBroadcastTimeoutNanoseconds,
     clock: @escaping @MainActor @Sendable () -> Date = Date.init,
+    monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
     waitForExecutionDeadline: (@MainActor @Sendable (Date) async -> Void)? = nil,
     waitForBroadcastTimeout: @escaping @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
 ) -> DurableApprovalExecutor.Environment {
     .init(requestProcessor: requestProcessor, broadcaster: broadcaster ?? RejectingBroadcastForTesting(), hooks: hooks,
-        broadcastTimeoutNanoseconds: broadcastTimeoutNanoseconds, clock: clock,
+        broadcastTimeoutNanoseconds: broadcastTimeoutNanoseconds, clock: clock, monotonicClock: monotonicClock,
         waitForExecutionDeadline: waitForExecutionDeadline, waitForBroadcastTimeout: waitForBroadcastTimeout)
 }
 

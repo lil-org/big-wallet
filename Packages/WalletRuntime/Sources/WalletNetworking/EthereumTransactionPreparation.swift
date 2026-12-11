@@ -16,12 +16,19 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     private let rpc: any EthereumRPCClient
     private let gasService: GasService
     private let interpretTransaction: TransactionInterpreter
+    private let now: @Sendable () -> ContinuousClock.Instant
 
     public init(
         rpc: any EthereumRPCClient,
         interpretTransaction: @escaping TransactionInterpreter
     ) {
+        self.init(rpc: rpc, now: { ContinuousClock.now }, interpretTransaction: interpretTransaction)
+    }
+
+    init(rpc: any EthereumRPCClient, now: @escaping @Sendable () -> ContinuousClock.Instant,
+         interpretTransaction: @escaping TransactionInterpreter) {
         self.rpc = rpc
+        self.now = now
         self.gasService = GasService(rpc: rpc)
         self.interpretTransaction = interpretTransaction
     }
@@ -59,17 +66,24 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
                         var current = transaction
                         var nonceIsReady = current.nonce != nil
                         var feeIsReady = false
-                        var gasIsReady = false
+                        var needsGasEstimate = current.gas == nil || forceGasCheck || current.requiresGasReestimation
+                        var gasIsReady = !needsGasEstimate
                         var didBecomeReady = false
-                        let requiresGasEstimate = current.gas == nil || forceGasCheck
 
                         if !nonceIsReady {
                             group.addTask {
-                                .nonce(try await getNonce(network: network, from: transaction.from))
+                                let deadline = TransactionApprovalOperations.decisionDeadline(for: now())
+                                let nonce = try await getNonce(network: network, from: transaction.from)
+                                guard now() < deadline else { throw TransactionPreparationFailure.nonceUnavailable }
+                                return .nonce(nonce.toHexString(withPrefix: true))
                             }
                         }
                         group.addTask {
-                            .estimate(try await gasService.fetchEstimate(network: network))
+                            let deadline = TransactionApprovalOperations.decisionDeadline(for: now())
+                            let estimate = try await gasService.fetchEstimate(network: network)
+                            try Task.checkCancellation()
+                            guard now() < deadline else { throw TransactionPreparationFailure.gasPriceUnavailable }
+                            return .estimate(estimate)
                         }
                         if Self.shouldInspect(transaction) {
                             group.addTask {
@@ -81,7 +95,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
                             try Task.checkCancellation()
                             switch step {
                             case .nonce(let nonce):
-                                current.nonce = nonce
+                                current.setSuggestedNonce(nonce)
                                 nonceIsReady = true
                                 continuation.yield(.nonce(nonce))
                             case .estimate(let estimate):
@@ -110,22 +124,23 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
                                     continuation.yield(.resolvedFee(.init(preparedFee: fee, provenance: current.feeProvenance)))
                                 }
                                 if case .unsafeUserFee = outcome { throw TransactionPreparationFailure.unsafeFees }
-                                if requiresGasEstimate {
-                                    let candidate = current
-                                    group.addTask {
-                                        .gas(try await getGas(network: network, transaction: candidate))
-                                    }
-                                } else {
-                                    gasIsReady = true
-                                }
                             case .gas(let gas):
-                                current.gas = gas
+                                current.estimatedGasLimit = gas
                                 gasIsReady = true
                                 continuation.yield(.gasLimit(gas))
                             case .interpretation(let interpretation):
                                 if let interpretation {
                                     current.interpretation = interpretation
                                     continuation.yield(.interpretation(interpretation))
+                                }
+                            }
+                            if needsGasEstimate, nonceIsReady, feeIsReady {
+                                needsGasEstimate = false
+                                let prepared = current
+                                group.addTask {
+                                    var candidate = prepared
+                                    candidate.estimatedGasLimit = nil
+                                    return .gas(try await getGas(network: network, transaction: candidate))
                                 }
                             }
                             if !didBecomeReady, nonceIsReady, feeIsReady, gasIsReady {
@@ -150,18 +165,64 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     public func preflightTransactionFee(_ transaction: Transaction, network: EthereumNetwork) async throws
         -> TransactionFeePreflightResult
     {
-        let estimate = try await gasService.fetchEstimate(network: network)
+        var observedAt = now()
+        var pending = transaction.nonceIsAutomatic ? await pendingNonce(for: transaction, network: network) : nil
         try Task.checkCancellation()
-        return Self.evaluatePreflight(transaction, network: network, estimate: estimate)
+        let feeObservedAt = now()
+        let feeDeadline = TransactionApprovalOperations.decisionDeadline(for: feeObservedAt)
+        var estimate = try await gasService.fetchEstimate(network: network)
+        try Task.checkCancellation()
+        guard now() < feeDeadline else { return .unavailable(Self.expiredFeeEstimate(estimate)) }
+        if transaction.nonce != nil, transaction.nonceValue == nil { return .nonceUnavailable(estimate) }
+        var fees = Self.evaluatePreflight(transaction, network: network, estimate: estimate,
+                                          observedAt: transaction.nonceIsAutomatic ? observedAt : feeObservedAt)
+        guard transaction.nonceIsAutomatic else { return fees }
+        if pending != nil, now() >= TransactionApprovalOperations.decisionDeadline(for: observedAt) {
+            switch fees {
+            case .safe, .walletManagedUpdated: break
+            default: return fees
+            }
+            observedAt = now()
+            let retryDeadline = TransactionApprovalOperations.decisionDeadline(for: observedAt)
+            async let refreshedEstimate = gasService.fetchEstimate(network: network)
+            pending = await pendingNonce(for: transaction, network: network)
+            let nonceWasTimely = now() < retryDeadline
+            estimate = try await refreshedEstimate
+            try Task.checkCancellation()
+            guard nonceWasTimely else { return .nonceUnavailable(Self.expiredFeeEstimate(estimate)) }
+            guard now() < retryDeadline else { return .unavailable(Self.expiredFeeEstimate(estimate)) }
+            fees = Self.evaluatePreflight(transaction, network: network, estimate: estimate, observedAt: observedAt)
+        }
+        let feeUpdate: TransactionFeeUpdate?
+        switch fees {
+        case .safe: feeUpdate = nil
+        case .walletManagedUpdated(let update, _): feeUpdate = update
+        default: return fees
+        }
+        guard let pending else { return .nonceUnavailable(estimate) }
+        guard pending != transaction.nonceValue else { return fees }
+        guard transaction.estimatedGasLimit != nil else { return .nonceChanged(pending, estimate, feeUpdate: feeUpdate) }
+        var candidate = transaction
+        candidate.setSuggestedNonce(pending.toHexString(withPrefix: true))
+        if let feeUpdate { candidate.replacePreparedFee(feeUpdate.preparedFee, provenance: feeUpdate.provenance) }
+        let gas = try? await getGas(network: network, transaction: candidate)
+        try Task.checkCancellation()
+        return .nonceChanged(pending, estimate, estimatedGasLimit: gas, feeUpdate: feeUpdate)
+    }
+
+    private func pendingNonce(for transaction: Transaction, network: EthereumNetwork) async -> BigUInt? {
+        try? await getNonce(network: network, from: transaction.from)
+    }
+
+    private static func expiredFeeEstimate(_ estimate: GasEstimate) -> GasEstimate {
+        var expired = GasEstimate(info: nil, nextBaseFee: nil, endpointChainID: estimate.endpointChainID)
+        expired.lookupWasTimely = false
+        return expired
     }
 
     private static func evaluatePreflight(
-        _ transaction: Transaction, network: EthereumNetwork, estimate: GasEstimate
+        _ transaction: Transaction, network: EthereumNetwork, estimate: GasEstimate, observedAt: ContinuousClock.Instant
     ) -> TransactionFeePreflightResult {
-        var candidate = transaction
-        let baseFee = estimate.nextBaseFee ?? estimate.currentBaseFee
-        estimate.applyBaseFeeContext(to: &candidate)
-
         guard network.chainId > 0 else {
             return .unavailable(estimate)
         }
@@ -170,19 +231,19 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         {
             return .unavailable(estimate)
         }
-        guard let preparedFee = candidate.preparedFee,
+        guard let preparedFee = transaction.preparedFee,
             preparedFee.isStructurallyValid
         else {
             return .unavailable(estimate)
         }
-        guard let gasLimit = candidate.gasLimitValue,
+        guard !transaction.requiresGasReestimation, let gasLimit = transaction.gasLimitValue,
             !gasLimit.isZero
         else {
             return .unavailable(estimate)
         }
 
         guard preparedFee.maximumNetworkFee(gasLimit: gasLimit) != nil else {
-            if candidate.feeProvenance.containsUserControlledValue(
+            if transaction.feeProvenance.containsUserControlledValue(
                 for: preparedFee
             ) {
                 return .userControlledUnsafe(estimate)
@@ -191,54 +252,23 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
             }
         }
 
-        let isSafe: Bool
-        switch (estimate.support, preparedFee) {
-        case (.legacy, .legacy):
-            isSafe = true
-        case (.eip1559, _):
-            isSafe =
-                baseFee.map {
-                    preparedFee.hasSufficientEffectivePriorityFee(
-                        baseFeePerGas: $0
-                    )
-                } ?? false
-        case (.unknown, _)
-        where candidate.feeProvenance
-            .containsUserControlledValue(for: preparedFee):
-            isSafe =
-                candidate.feeBasisBaseFeePerGas.map {
-                    preparedFee.hasSufficientEffectivePriorityFee(
-                        baseFeePerGas: $0
-                    )
-                } ?? true
-        default:
-            isSafe = false
+        guard estimate.hasFeeObservation(for: transaction, on: network) else { return .unavailable(estimate) }
+        if estimate.support == .legacy {
+            return .safe(estimate, observedAt: observedAt)
         }
-
-        guard !isSafe else {
-            return .safe(estimate)
+        guard let baseFee = estimate.nextBaseFee ?? estimate.currentBaseFee else { return .unavailable(estimate) }
+        if preparedFee.hasSufficientEffectivePriorityFee(baseFeePerGas: baseFee) {
+            return .safe(estimate, observedAt: observedAt)
         }
-        guard estimate.support == .eip1559,
-            let baseFee
-        else {
-            if estimate.support == .unknown,
-                candidate.feeProvenance.containsUserControlledValue(
-                    for: preparedFee
-                )
-            {
-                return .userControlledUnsafe(estimate)
-            } else {
-                return .unavailable(estimate)
-            }
-        }
+        guard estimate.support == .eip1559 else { return .userControlledUnsafe(estimate) }
 
         let updatedFee: PreparedTransactionFee?
         let updatedProvenance: TransactionFeeProvenance
         switch preparedFee {
         case .legacy(let existingGasPrice):
             let source =
-                candidate.feeProvenance.gasPrice
-                ?? candidate.feeSource
+                transaction.feeProvenance.gasPrice
+                ?? transaction.feeSource
             guard source.isWalletManaged else {
                 return .userControlledUnsafe(estimate)
             }
@@ -287,11 +317,11 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
             let existingMaxFee
         ):
             let prioritySource =
-                candidate.feeProvenance.maxPriorityFeePerGas
-                    ?? candidate.feeSource
+                transaction.feeProvenance.maxPriorityFeePerGas
+                    ?? transaction.feeSource
             let maxFeeSource =
-                candidate.feeProvenance.maxFeePerGas
-                ?? candidate.feeSource
+                transaction.feeProvenance.maxFeePerGas
+                    ?? transaction.feeSource
             let priority: BigUInt
             if prioritySource.isUserControlled || prioritySource == .slider {
                 priority = existingPriority
@@ -346,7 +376,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         guard let updatedFee,
             updatedFee.isStructurallyValid
         else {
-            if candidate.feeProvenance.containsUserControlledValue {
+            if transaction.feeProvenance.containsUserControlledValue {
                 return .userControlledUnsafe(estimate)
             } else {
                 return .unavailable(estimate)
@@ -367,16 +397,16 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     
     private func getGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
         do {
-            let estimated = try await rpc.estimateGas(endpoint: network.rpcEndpoint, transaction: transaction)
+            let estimated = try await rpc.estimateGas(network: network, transaction: transaction)
             try Task.checkCancellation()
-            guard let parsed = EthereumQuantity.parseUInt256(estimated), !parsed.isZero else {
+            guard let parsed = EthereumQuantity.parseUInt256(estimated), transaction.permitsGasLimit(parsed) else {
                 throw TransactionPreparationFailure.gasEstimationFailed
             }
             var candidate = transaction
             candidate.gas = estimated
-            let confirmed = try await rpc.estimateGas(endpoint: network.rpcEndpoint, transaction: candidate)
+            let confirmed = try await rpc.estimateGas(network: network, transaction: candidate)
             try Task.checkCancellation()
-            guard let confirmedValue = EthereumQuantity.parseUInt256(confirmed), !confirmedValue.isZero else {
+            guard let confirmedValue = EthereumQuantity.parseUInt256(confirmed), transaction.permitsGasLimit(confirmedValue) else {
                 throw TransactionPreparationFailure.gasEstimationFailed
             }
             return confirmed
@@ -844,11 +874,11 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         return .prepared(resolved)
     }
 
-    private func getNonce(network: EthereumNetwork, from: String) async throws -> String {
+    private func getNonce(network: EthereumNetwork, from: String) async throws -> BigUInt {
         do {
-            let nonce = try await rpc.fetchNonce(endpoint: network.rpcEndpoint, for: from)
+            let encoded = try await rpc.fetchNonce(endpoint: network.rpcEndpoint, for: from)
             try Task.checkCancellation()
-            guard EthereumQuantity.parseUInt256(nonce) != nil else {
+            guard let nonce = Transaction.parseNonce(encoded) else {
                 throw TransactionPreparationFailure.nonceUnavailable
             }
             return nonce

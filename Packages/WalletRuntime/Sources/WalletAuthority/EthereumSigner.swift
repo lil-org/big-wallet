@@ -58,14 +58,7 @@ enum EthereumSigner {
         }
         guard network.chainId > 0,
               transaction.isReadyForApproval(on: network),
-              let nonce = transaction.nonce.flatMap(
-                {
-                    EthereumQuantity.parseUInt256(
-                        $0,
-                        allowPrefixless: true
-                    )
-                }
-              ),
+              let nonce = transaction.nonceValue,
               let gasLimit = transaction.gasLimitValue,
               let amount = parsedAmount,
               let data = WalletCrypto.hexData(

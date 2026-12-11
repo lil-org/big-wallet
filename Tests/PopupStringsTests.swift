@@ -214,6 +214,7 @@ final class PopupStringsTests: XCTestCase {
             "Big Wallet requests are unavailable in Private Browsing.",
             "Safari approvals require a device passcode. Enable one in Settings if needed, then open Big Wallet and return to Safari to retry.",
             "Transaction submission status is unknown. Check the transaction ID before trying again.",
+            "Transaction submission status is unknown.",
         ] {
             let entry = try XCTUnwrap(strings[key] as? [String: Any], key)
             let localizations = try XCTUnwrap(
@@ -813,11 +814,12 @@ final class PopupStringsTests: XCTestCase {
         XCTAssertNil(json["editsError"])
     }
 
-    private func transactionReview(position: Double = 100, type2: Bool = false) -> PopupTransactionReview {
+    private func transactionReview(position: Double = 100, type2: Bool = false, manualNonce: String? = nil) -> PopupTransactionReview {
         .init(
             account: .init(name: "Primary", croppedAddress: "0x1111…1111", icon: nil),
             networkName: "Ethereum",
             destination: type2 ? "" : "0x" + String(repeating: "2", count: 40),
+            manualNonce: manualNonce,
             balance: type2 ? nil : "1 ETH",
             valueLine: type2 ? nil : "0.1 ETH",
             feeLines: ["Fee: 0.001 ETH"],
@@ -884,7 +886,7 @@ final class PopupStringsTests: XCTestCase {
                 ], requiresSelection: true)
             )), title: "Sign Message"),
             "addChain": reviewResponse(.addChain(.init(chainName: "Custom", rpcURL: "https://rpc.example", chainId: "0x1234", currencySymbol: "TETH", currencyDecimals: 18)), title: "Add Network"),
-            "legacyTransaction": reviewResponse(.sendTransaction(transactionReview()), title: "Send Transaction",
+            "legacyTransaction": reviewResponse(.sendTransaction(transactionReview(manualNonce: "2")), title: "Send Transaction",
                                                 actions: [.approve, .reject, .editTransaction, .setTransactionSpeed]),
             "type2Transaction": reviewResponse(.sendTransaction(transactionReview(type2: true)), title: "Send Transaction",
                                                actions: [.approve, .reject, .editTransaction, .setTransactionSpeed]),

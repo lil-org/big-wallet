@@ -57,9 +57,10 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
     func list(profileIdentifier: UUID?) async -> ExtensionBridge.SnapshotsResult { await bridge.list(profileIdentifier: profileIdentifier) }
     func load(handle: RequestHandle) async -> ExtensionBridge.SnapshotResult { await bridge.load(handle: handle) }
 
-    func claim(handle: RequestHandle) async -> ExtensionBridge.ApprovalClaimResult {
-        do { return try await perform("claim", handle: handle, successful: { if case .claimed = $0 { true } else { false } }) {
-            let result = await self.bridge.claim(handle: handle)
+    func claim(handle: RequestHandle, transactionReview: ExtensionBridge.TransactionNonceReview? = nil) async -> ExtensionBridge.ApprovalClaimResult {
+        do { return try await perform("claim", handle: handle, extra: .object(["popupTransactionReview": .bool(transactionReview != nil)]),
+            successful: { if case .claimed = $0 { true } else { false } }) {
+            let result = await self.bridge.claim(handle: handle, transactionReview: transactionReview)
             if case .claimed = result { try self.ipc.bindCurrentTask(to: handle) }
             return result
         } }
@@ -84,9 +85,11 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
                     try await ipc.checkpoint("authorize.before", details: details)
                     let result = await bridge.authorize(claim: claim, approval: approval)
                     if case .authorized(let permit) = result {
-                        let details = details.merging(["executionID": .string(permit.executionID.uuidString.lowercased())])
+                        let details = details.merging(["executionID": .string(permit.executionID.uuidString.lowercased()),
+                                                      "claimID": .string(claim.claimID.uuidString.lowercased())])
                         if case .ordinary = claim.authority {
-                            ipc.event("consent", details: details.merging(["label": .string("popup-" + permit.executionID.uuidString.lowercased())]))
+                            let label = HarnessOperation.popupApprovalLabel ?? ("popup-" + permit.executionID.uuidString.lowercased())
+                            ipc.event("consent", details: details.merging(["label": .string(label)]))
                         }
                         try await ipc.checkpoint("authorize.after", details: details)
                     }
@@ -96,9 +99,9 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
         } catch { return .retryablePersistenceFailure }
     }
 
-    func completeImmediate(handle: RequestHandle, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult {
+    func completeImmediate(handle: RequestHandle, expectedBinding: ExtensionBridge.RequestBinding?, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult {
         do { return try await perform("completion", handle: handle, successful: { $0 == .persisted }) {
-            await self.bridge.completeImmediate(handle: handle, resolution: resolution)
+            await self.bridge.completeImmediate(handle: handle, expectedBinding: expectedBinding, resolution: resolution)
         } }
         catch { return .retryablePersistenceFailure }
     }
@@ -108,14 +111,21 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
         catch { return .retryablePersistenceFailure }
     }
 
-    func abandon(claim: ExtensionBridge.ApprovalClaim) async -> ExtensionBridge.StoreMutationResult {
-        do { return try await perform("abandon", handle: claim.handle) { await self.bridge.abandon(claim: claim) } }
+    func abandon(claim: ExtensionBridge.ApprovalClaim, discardPopupNonce: Bool = false) async -> ExtensionBridge.StoreMutationResult {
+        do { return try await perform("abandon", handle: claim.handle, extra: .object([
+            "claimID": .string(claim.claimID.uuidString.lowercased()), "discardPopupNonce": .bool(discardPopupNonce)])) {
+            await self.bridge.abandon(claim: claim, discardPopupNonce: discardPopupNonce)
+        } }
         catch { return .retryablePersistenceFailure }
     }
 
-    func returnToReview(claim: ExtensionBridge.ApprovalClaim, consent: ReviewConsent) async -> ExtensionBridge.StoreMutationResult {
-        do { return try await perform("returnToReview", handle: claim.handle) { await self.bridge.returnToReview(claim: claim, consent: consent) } }
-        catch { return .retryablePersistenceFailure }
+    func returnToReview(claim: ExtensionBridge.ApprovalClaim, consent: ReviewConsent,
+                        preservingReplacementNonce: Bool) async -> ExtensionBridge.StoreMutationResult {
+        do {
+            return try await perform("returnToReview", handle: claim.handle, extra: .object(["claimID": .string(claim.claimID.uuidString.lowercased())])) {
+                await self.bridge.returnToReview(claim: claim, consent: consent, preservingReplacementNonce: preservingReplacementNonce)
+            }
+        } catch { return .retryablePersistenceFailure }
     }
 
     func complete(claim: ExtensionBridge.ApprovalClaim, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult {
@@ -143,8 +153,10 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
         catch { return .retryablePersistenceFailure }
     }
 
-    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit) async -> ExtensionBridge.StoreMutationResult {
-        do { return try await perform("abandon", handle: permit.handle) { await self.bridge.abandon(permit: permit) } }
+    func abandon(permit: ExtensionBridge.ApprovedExecutionPermit, retryExpiredPreflight: Bool = false) async -> ExtensionBridge.StoreMutationResult {
+        do { return try await perform("abandon", handle: permit.handle) {
+            await self.bridge.abandon(permit: permit, retryExpiredPreflight: retryExpiredPreflight)
+        } }
         catch { return .retryablePersistenceFailure }
     }
 
@@ -164,10 +176,10 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
     }
 
     func completeNativeImmediate(handle: RequestHandle, nativeDeliveryNonce: NativeDeliveryNonce,
-        runtimeInstanceIdentifier: UUID, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult {
+        runtimeInstanceIdentifier: UUID, expectedBinding: ExtensionBridge.RequestBinding?, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult {
         do { return try await perform("completion", handle: handle, successful: { $0 == .persisted }) {
             await self.bridge.completeNativeImmediate(handle: handle, nativeDeliveryNonce: nativeDeliveryNonce,
-                runtimeInstanceIdentifier: runtimeInstanceIdentifier, resolution: resolution)
+                runtimeInstanceIdentifier: runtimeInstanceIdentifier, expectedBinding: expectedBinding, resolution: resolution)
         } } catch { return .retryablePersistenceFailure }
     }
 
@@ -182,8 +194,9 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
     func enqueue(ingress: ExtensionBridge.Ingress, profileIdentifier: UUID?, privateBrowsing: Bool) async -> ExtensionBridge.EnqueueResult {
         await HarnessOperation.$name.withValue("enqueue") {
             let result = await bridge.enqueue(ingress: ingress, profileIdentifier: profileIdentifier, privateBrowsing: privateBrowsing)
-            if case .accepted(let handle, _, _, _, _) = result {
+            if case .accepted(let handle, let approvalRequired, _, let kind, _) = result {
                 ipc.event("admission", details: .object(["handle": harnessHandle(handle),
+                    "terminalReplay": .bool(kind == .replay && !approvalRequired),
                     "enqueueAttempt": .string(ingress.request.enqueueAttempt), "configurationKey": .string(ingress.request.configurationKey),
                     "provider": .string(ingress.request.provider.rawValue), "name": .string(ingress.request.name),
                     "payloadDigest": .string(WalletCrypto.hexString(data: ingress.fingerprint))]))
@@ -238,6 +251,7 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
 struct HarnessObservedProcessor: DappRequestProcessing {
     let base: DappRequestProcessor
     let ipc: HarnessIPC
+    let signingNonceEvidence: @Sendable (AuthorityExecutionContext) async throws -> [String: HarnessValue]
 
     func prepare(_ binding: ExtensionBridge.RequestBinding, catalog: WalletReviewCatalog?) async -> DappRequestPreparation {
         await base.prepare(binding, catalog: catalog)
@@ -246,7 +260,7 @@ struct HarnessObservedProcessor: DappRequestProcessing {
     func execute(permit: ExtensionBridge.ApprovedExecutionPermit, signer: (any WalletSigning)?) async -> ApprovedExecutionResult {
         await HarnessOperation.$name.withValue("execute") {
             await HarnessOperation.$identity.withValue(harnessHandle(permit.handle)) {
-                let observed = signer.map { HarnessObservedSigner(base: $0, permit: permit, ipc: ipc) }
+                let observed = signer.map { HarnessObservedSigner(base: $0, permit: permit, ipc: ipc, signingNonceEvidence: signingNonceEvidence) }
                 return await base.execute(permit: permit, signer: observed)
             }
         }
@@ -257,11 +271,14 @@ final class HarnessObservedSigner: WalletSigning {
     let base: any WalletSigning
     let permit: ExtensionBridge.ApprovedExecutionPermit
     let ipc: HarnessIPC
+    let signingNonceEvidence: @Sendable (AuthorityExecutionContext) async throws -> [String: HarnessValue]
 
-    init(base: any WalletSigning, permit: ExtensionBridge.ApprovedExecutionPermit, ipc: HarnessIPC) {
+    init(base: any WalletSigning, permit: ExtensionBridge.ApprovedExecutionPermit, ipc: HarnessIPC,
+         signingNonceEvidence: @escaping @Sendable (AuthorityExecutionContext) async throws -> [String: HarnessValue]) {
         self.base = base
         self.permit = permit
         self.ipc = ipc
+        self.signingNonceEvidence = signingNonceEvidence
     }
 
     @MainActor
@@ -279,11 +296,13 @@ final class HarnessObservedSigner: WalletSigning {
         let inherited = AuthorityExecutionHooks.current
         let ipc = ipc
         let permit = permit
+        let signingNonceEvidence = signingNonceEvidence
         let hooks = AuthorityExecutionHooks(checkpoint: { point, context in
             switch point {
             case .beforeSigning:
+                let evidence = try await signingNonceEvidence(.init(permit: permit))
                 observed.withLock { $0.before = true }
-                try await ipc.checkpoint("signer.before", details: details)
+                try await ipc.checkpoint("signer.before", details: details.merging(evidence))
             case .afterSigning:
                 let outcome = observed.withLock { state in state.after = true; return state.outcome }
                 try await ipc.checkpoint("signer.after", details: details.merging(outcome))

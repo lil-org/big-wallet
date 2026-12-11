@@ -407,14 +407,15 @@ public struct Transaction: Sendable {
         public let feeSource: TransactionFeeSource?
         public let replacementFeeProvenance: TransactionFeeProvenance?
         public let restoresSuggestedFee: Bool
-        public let nonce: UInt?
+        public fileprivate(set) var nonce: BigUInt?
+        fileprivate var restoresSuggestedNonce = false
 
         public init(gasPrice: BigUInt? = nil, nonce: UInt? = nil) {
             self.preparedFee = gasPrice.map(PreparedTransactionFee.legacy)
             self.feeSource = gasPrice == nil ? nil : .manual
             self.replacementFeeProvenance = nil
             self.restoresSuggestedFee = false
-            self.nonce = nonce
+            self.nonce = nonce.map { BigUInt(UInt64($0)) }
         }
 
         public init(
@@ -428,24 +429,67 @@ public struct Transaction: Sendable {
             self.feeSource = source
             self.replacementFeeProvenance = replacementFeeProvenance
             self.restoresSuggestedFee = restoresSuggestedFee
-            self.nonce = nonce
+            self.nonce = nonce.map { BigUInt(UInt64($0)) }
         }
     }
 
     public var id: UUID
+    private var preflight: (network: EthereumNetwork, deadline: ContinuousClock.Instant)?
+
+    package mutating func recordPreflight(on network: EthereumNetwork, deadline: ContinuousClock.Instant) {
+        preflight = (network, deadline)
+    }
+
+    package func preflightDeadline(on network: EthereumNetwork) -> ContinuousClock.Instant? {
+        guard let preflight, preflight.network.chainId == network.chainId,
+              preflight.network.nativeCurrencyDecimals == network.nativeCurrencyDecimals,
+              preflight.network.rpcEndpoint == network.rpcEndpoint else { return nil }
+        return preflight.deadline
+    }
+
     public let from: String
     public let to: String
-    public var nonce: String?
-    private var feeState: FeeState
-    public var gas: String?
+    public var nonce: String? {
+        didSet {
+            nonceIsAutomatic = false
+            preflight = nil
+            if estimatedGasLimit != nil, Self.parseNonce(oldValue, allowPrefixless: true) != nonceValue {
+                estimatedGasLimit = nil
+                requiresGasReestimation = true
+            }
+        }
+    }
+    public private(set) var nonceIsAutomatic = false
+
+    public mutating func setSuggestedNonce(_ value: String) {
+        nonce = value
+        nonceIsAutomatic = true
+    }
+    private var feeState: FeeState { didSet { preflight = nil } }
+    private var requestedGasLimit: String?
+    package private(set) var requiresGasReestimation = false
+    public var estimatedGasLimit: String? {
+        didSet {
+            preflight = nil
+            if estimatedGasLimit != nil { requiresGasReestimation = false }
+        }
+    }
+    public var gas: String? {
+        get { estimatedGasLimit ?? requestedGasLimit }
+        set {
+            requestedGasLimit = newValue
+            estimatedGasLimit = nil
+            requiresGasReestimation = false
+        }
+    }
     public let value: String?
     public let data: String
     public var interpretation: String?
     public var externalInterpretation: String?
     public let feeIntent: TransactionFeeIntent
-    public var accessList: [EthereumAccessListEntry]
-    public var currentBaseFeePerGas: BigUInt?
-    public var nextBaseFeePerGas: BigUInt?
+    public var accessList: [EthereumAccessListEntry] { didSet { preflight = nil } }
+    public var currentBaseFeePerGas: BigUInt? { didSet { preflight = nil } }
+    public var nextBaseFeePerGas: BigUInt? { didSet { preflight = nil } }
 
     public var feeBasisBaseFeePerGas: BigUInt? {
         nextBaseFeePerGas ?? currentBaseFeePerGas
@@ -478,7 +522,7 @@ public struct Transaction: Sendable {
         self.from = from
         self.to = to
         self.nonce = nonce
-        self.gas = gas
+        requestedGasLimit = gas
         self.value = value
         self.data = data
         self.interpretation = interpretation
@@ -601,15 +645,22 @@ public struct Transaction: Sendable {
         feeState = transaction.feeState
     }
 
-    public var decimalNonceString: String? {
-        guard let nonce,
-              EthereumQuantity.parseUInt256(
-                  nonce,
-                  allowPrefixless: true
-              ) != nil,
-              let number = UInt(hexString: nonce) else { return nil }
-        return String(number)
+    // EIP-2681 reserves UInt64.max for an account that cannot send another transaction.
+    package static let maximumNonce = BigUInt(UInt64.max - 1)
+
+    package static func parseNonce(_ encoded: String?, allowPrefixless: Bool = false) -> BigUInt? {
+        guard let encoded, let value = EthereumQuantity.parseUInt256(encoded, allowPrefixless: allowPrefixless),
+              value <= maximumNonce else { return nil }
+        return value
     }
+
+    package var nonceValue: BigUInt? { Self.parseNonce(nonce, allowPrefixless: true) }
+
+    public var manualNonceDecimalString: String? {
+        nonceIsAutomatic ? nil : decimalNonceString
+    }
+
+    public var decimalNonceString: String? { nonceValue?.description }
     
     public var gasPriceGwei: String? {
         gasPriceValue?.gwei
@@ -635,9 +686,7 @@ public struct Transaction: Sendable {
 
     public var editableFields: EditableFields {
         return EditableFields(
-            nonce: nonce.flatMap {
-                EthereumQuantity.parseUInt256($0, allowPrefixless: true)
-            }?.description ?? "",
+            nonce: decimalNonceString ?? "",
             gasPriceGwei: editableGasPriceGwei ?? "",
             maxPriorityFeePerGasGwei: Self.editableGwei(
                 fromWei: maxPriorityFeePerGasValue
@@ -648,17 +697,33 @@ public struct Transaction: Sendable {
         )
     }
 
+    public enum NonceInput {
+        case fieldValue, manual, automatic
+    }
+
     public func edits(
         from fields: EditableFields,
         on chain: EthereumNetwork,
-        resettingFeeTo suggestedFee: PreparedTransactionFee? = nil
+        resettingFeeTo suggestedFee: PreparedTransactionFee? = nil,
+        nonceInput: NonceInput = .fieldValue
     ) -> Edits? {
-        var nonceEdit: UInt?
-        if fields.nonce != editableFields.nonce {
-            guard let nonce = UInt(fields.nonce) else { return nil }
-            nonceEdit = nonce
+        guard var edits = feeEdits(from: fields, on: chain, resettingTo: suggestedFee) else { return nil }
+        let originalNonce = editableFields.nonce
+        if case .automatic = nonceInput {
+            edits.restoresSuggestedNonce = nonce != nil && !nonceIsAutomatic
+        } else if fields.nonce != originalNonce {
+            guard let value = UInt64(fields.nonce) else { return nil }
+            let nonce = BigUInt(value)
+            guard nonce <= Self.maximumNonce else { return nil }
+            edits.nonce = nonce
+        } else if case .manual = nonceInput, nonceIsAutomatic {
+            edits.nonce = nonceValue
         }
+        return edits
+    }
 
+    private func feeEdits(from fields: EditableFields, on chain: EthereumNetwork,
+                          resettingTo suggestedFee: PreparedTransactionFee?) -> Edits? {
         var baseline = self
         if let suggestedFee {
             baseline.replacePreparedFee(
@@ -679,7 +744,7 @@ public struct Transaction: Sendable {
             let capChanged = fields.maxFeePerGasGwei !=
                 baselineFields.maxFeePerGasGwei
             guard priorityChanged || capChanged || suggestedFee != nil else {
-                return Edits(nonce: nonceEdit)
+                return Edits()
             }
             guard let priority = Self.exactFeeWei(
                 fromGwei: fields.maxPriorityFeePerGasGwei
@@ -703,7 +768,7 @@ public struct Transaction: Sendable {
         } else {
             let gasPriceChanged = fields.gasPriceGwei != baselineFields.gasPriceGwei
             guard gasPriceChanged || suggestedFee != nil else {
-                return Edits(nonce: nonceEdit)
+                return Edits()
             }
             guard let gasPrice = Self.exactFeeWei(fromGwei: fields.gasPriceGwei),
                   Self.isValidGasPrice(gasPrice, on: chain) else { return nil }
@@ -718,7 +783,7 @@ public struct Transaction: Sendable {
               candidateFee.maximumNetworkFeeFitsUInt256(gasLimit: gasLimitValue)
         else { return nil }
         guard candidateFee != preparedFee || provenance != feeProvenance else {
-            return Edits(nonce: nonceEdit)
+            return Edits()
         }
 
         return Edits(
@@ -729,8 +794,7 @@ public struct Transaction: Sendable {
                 provenance == TransactionFeeProvenance(
                     source: .automatic,
                     for: candidateFee
-                ),
-            nonce: nonceEdit
+                )
         )
     }
 
@@ -771,6 +835,13 @@ public struct Transaction: Sendable {
         }
     }
 
+    package func permitsGasLimit(_ limit: BigUInt) -> Bool {
+        guard !limit.isZero, Self.isValidUInt256(limit) else { return false }
+        guard let requestedGasLimit else { return true }
+        guard let cap = EthereumQuantity.parseUInt256(requestedGasLimit, allowPrefixless: true) else { return false }
+        return limit <= cap
+    }
+
     public var estimatedFeeValue: BigUInt? {
         guard let gasLimit = gasLimitValue,
               !gasLimit.isZero,
@@ -791,15 +862,9 @@ public struct Transaction: Sendable {
     }
 
     public func isReadyForApproval(on chain: EthereumNetwork) -> Bool {
-        guard nonce.flatMap({
-                  EthereumQuantity.parseUInt256(
-                      $0,
-                      allowPrefixless: true
-                  )
-              }) != nil,
+        guard !requiresGasReestimation, nonceValue != nil,
               let gasLimit = gasLimitValue,
-              !gasLimit.isZero,
-              Self.isValidUInt256(gasLimit),
+              permitsGasLimit(gasLimit),
               let preparedFee,
               preparedFee.isStructurallyValid,
               preparedFee.maximumNetworkFee(gasLimit: gasLimit) != nil else {
@@ -843,13 +908,16 @@ public struct Transaction: Sendable {
     
     @discardableResult
     public mutating func apply(_ edits: Edits) -> Bool {
-        guard edits.preparedFee?.isStructurallyValid != false else { return false }
+        guard edits.preparedFee?.isStructurallyValid != false,
+              edits.nonce.map({ $0 <= Self.maximumNonce }) != false else { return false }
 
         let feeChanged = edits.preparedFee.map { $0 != preparedFee } ?? false
         let feeProvenanceChanged = edits.replacementFeeProvenance.map {
             $0 != feeProvenance
         } ?? false
-        let nonceChanged = edits.nonce.map { $0 != nonce.flatMap(UInt.init(hexString:)) } ?? false
+        let nonceChanged = edits.nonce.map {
+            nonceIsAutomatic || nonceValue != $0
+        } ?? (edits.restoresSuggestedNonce && nonce != nil)
         guard feeChanged || feeProvenanceChanged || nonceChanged else { return false }
 
         if feeChanged || feeProvenanceChanged,
@@ -867,8 +935,9 @@ public struct Transaction: Sendable {
                 )
             }
         }
-        if nonceChanged, let nonce = edits.nonce {
-            self.nonce = String.hex(nonce)
+        if nonceChanged {
+            nonce = edits.nonce?.toHexString(withPrefix: false)
+            nonceIsAutomatic = edits.restoresSuggestedNonce
         }
         id = UUID()
         return true

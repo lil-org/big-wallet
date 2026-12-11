@@ -170,6 +170,17 @@ struct ApprovedCompletion: Sendable {
     ) -> ApprovedCompletion {
         ApprovedCompletion(permit: permit, response: response)
     }
+
+    fileprivate static func ethereumNotSubmitted(_ permit: ExtensionBridge.ApprovedExecutionPermit) -> ApprovedCompletion {
+        .broadcastResponse(EthereumDappRequestProcessor.transactionNotSubmittedResponse(to: permit.request), permit: permit)
+    }
+}
+
+extension ExtensionBridge.BroadcastDispatchPermit {
+    func stopUndispatchedEthereumBroadcast() -> ApprovedCompletion? {
+        guard case .ethereum = broadcast.transaction, consume() != nil else { return nil }
+        return .ethereumNotSubmitted(approvedPermit)
+    }
 }
 
 struct PreparedBroadcast: Sendable {
@@ -218,12 +229,13 @@ struct PreparedBroadcast: Sendable {
         guard executionID == permit.executionID,
               executionID == dispatch.broadcast.executionID,
               identity == dispatch.broadcast.identity,
-              dispatch.consume(), let recovery = recoveryCompletion(for: permit),
+              let lease = dispatch.consume(), let recovery = recoveryCompletion(for: permit),
               let recoveryResponse = recovery.response(for: permit) else { return nil }
+        defer { withExtendedLifetime(lease) {} }
         let response: ResponseToExtension
         switch transaction {
         case .ethereum(let signed, let expectedHash, let network):
-            guard !Task.isCancelled else { return recovery }
+            guard !Task.isCancelled else { return .ethereumNotSubmitted(permit) }
             AuthorityExecutionHooks.emit(.init(.broadcastDispatch, context: .init(permit: permit)))
             let outcome = await AuthorityExecutionContext.$current.withValue(.init(permit: permit)) {
                 await broadcaster.broadcast(.ethereum(

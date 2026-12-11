@@ -11,7 +11,7 @@ public final class NativeApprovalCoordinator {
 
     public enum Presentation {
         case approval(NativeApprovalReview)
-        case waiting, retryRequired, rejecting, interrupted, finished, superseded
+        case waiting, retryRequired(AuthorityMessages.Key), rejecting, interrupted, finished, superseded
 
         public var isTerminal: Bool {
             switch self {
@@ -60,7 +60,7 @@ public final class NativeApprovalCoordinator {
 
     private enum RecoveryIntent {
         case validateReceipt
-        case prepareReview
+        case prepareReview(AuthorityMessages.Key = .somethingWentWrong)
         case persistResponse(NativeApprovalResponse)
         case rejectBeforeAuthentication
         case rejectOwned
@@ -127,8 +127,10 @@ public final class NativeApprovalCoordinator {
                 .waiting
             case .rejectingOwned(.failure), .interrupting:
                 .rejecting
+            case .paused(.prepareReview(let message)):
+                hasAuthenticated ? .retryRequired(message) : nil
             case .paused:
-                hasAuthenticated ? .retryRequired : nil
+                hasAuthenticated ? .retryRequired(.somethingWentWrong) : nil
             case .finished(let completion):
                 completion.presentation
             }
@@ -501,7 +503,9 @@ public final class NativeApprovalCoordinator {
 
     private static func presentationChanged(from previous: Presentation?, to presentation: Presentation) -> Bool {
         switch (previous, presentation) {
-        case (.waiting?, .waiting), (.retryRequired?, .retryRequired),
+        case (.retryRequired(let previous)?, .retryRequired(let next)):
+            previous != next
+        case (.waiting?, .waiting),
              (.rejecting?, .rejecting), (.interrupted?, .interrupted),
              (.finished?, .finished), (.superseded?, .superseded):
             false
@@ -666,12 +670,12 @@ public final class NativeApprovalCoordinator {
                 guard work.mayAttempt else { break }
                 switch preparation {
                 case .unavailable:
-                    work.update { $0.pause(for: .prepareReview) }
+                    work.update { $0.pause(for: .prepareReview()) }
                 case .changed:
                     continue
                 case .retry:
                     if await work.retry() { continue }
-                    work.update { $0.pause(for: .prepareReview) }
+                    work.update { $0.pause(for: .prepareReview()) }
                 case .review(let review):
                     guard review.handle == work.handle else {
                         review.invalidate()
@@ -687,11 +691,12 @@ public final class NativeApprovalCoordinator {
             }
             if !(await work.retry()) { break }
         }
-        work.update { $0.pause(for: .prepareReview) }
+        work.update { $0.pause(for: .prepareReview()) }
     }
 
     private static func persistResponse(_ work: Work, response: NativeApprovalResponse) async {
-        await persistOwnedMutation(work, recovery: .persistResponse(response)) {
+        let recovery: RecoveryIntent = response.requiresFreshPreparationOnRetry ? .prepareReview() : .persistResponse(response)
+        await persistOwnedMutation(work, recovery: recovery) {
             await response.persistResponse()
         }
     }
@@ -780,6 +785,12 @@ public final class NativeApprovalCoordinator {
             }
             guard let current = await work.load() else { return }
             if finishIfResolved(current, work: work) { return }
+            if case .prepareReview = recovery { break }
+            if case .persistResponse(let response) = recovery, case .pending(let snapshot, .current) = current,
+               !response.matches(snapshot) {
+                work.update { $0.pause(for: .prepareReview()) }
+                return
+            }
             if result == .ownershipLost { break }
             if !(await work.retry()) { break }
         }
@@ -816,9 +827,16 @@ public final class NativeApprovalCoordinator {
                     work.update { $0.finish() }
                 case .interruptionRequired:
                     work.update { $0.beginInterruption() }
-                case .reviewRequired:
+                case .reviewRequired, .nonceConflict, .preflightExpired:
+                    let reason: AuthorityMessages.Key = switch result {
+                    case .nonceConflict: .nonceConflict
+                    case .preflightExpired: .preflightExpired
+                    default: .somethingWentWrong
+                    }
                     work.update {
-                        if $0.hasAuthenticated { $0.pause(for: .prepareReview) }
+                        if $0.hasAuthenticated {
+                            $0.pause(for: .prepareReview(reason))
+                        }
                         else { $0.beginOwnedRejection(reason: .user) }
                     }
                 case .pending:
@@ -904,7 +922,7 @@ public final class NativeApprovalCoordinator {
     private static func handleObservationOutage(_ work: Work, mode: ObservationMode) {
         work.update { coordinator in
             switch mode {
-            case .review: coordinator.pause(for: .prepareReview)
+            case .review: coordinator.pause(for: .prepareReview())
             case .execution: coordinator.beginInterruption()
             }
         }

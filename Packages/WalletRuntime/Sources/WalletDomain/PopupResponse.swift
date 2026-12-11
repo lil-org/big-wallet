@@ -414,6 +414,7 @@ public struct PopupTransactionReview: Encodable, Sendable {
     public var account: PopupDisplayAccount
     public let networkName: String
     public let destination: String
+    public let manualNonce: String?
     public let balance: String?
     public let valueLine: String?
     public let feeLines: [String]
@@ -425,14 +426,15 @@ public struct PopupTransactionReview: Encodable, Sendable {
     public let notice: PopupTransactionNotice?
 
     private enum CodingKeys: String, CodingKey, Sendable {
-        case account, networkName, destination, balance, valueLine, feeLines, dataInterpretation
+        case account, networkName, destination, manualNonce, balance, valueLine, feeLines, dataInterpretation
         case canBackOffRefresh, slider, editor, notice
     }
 
-    public init(account: PopupDisplayAccount, networkName: String, destination: String, balance: String?, valueLine: String?, feeLines: [String], dataInterpretation: String?, canBackOffRefresh: Bool, slider: PopupTransactionSlider, editor: PopupTransactionEditor, notice: PopupTransactionNotice?) {
+    public init(account: PopupDisplayAccount, networkName: String, destination: String, manualNonce: String? = nil, balance: String?, valueLine: String?, feeLines: [String], dataInterpretation: String?, canBackOffRefresh: Bool, slider: PopupTransactionSlider, editor: PopupTransactionEditor, notice: PopupTransactionNotice?) {
         self.account = account
         self.networkName = networkName
         self.destination = destination
+        self.manualNonce = manualNonce
         self.balance = balance
         self.valueLine = valueLine
         self.feeLines = feeLines
@@ -465,15 +467,17 @@ public struct PopupTransactionEditor: Encodable, Sendable {
     public let nonce: String
     public let fee: Fee
     public let suggestedFee: Fee?
+    public let canResetNonce: Bool
 
     private enum CodingKeys: String, CodingKey, Sendable {
-        case nonce, usesEIP1559, gasPriceGwei, maxPriorityFeePerGasGwei, maxFeePerGasGwei
+        case nonce, canResetNonce, usesEIP1559, gasPriceGwei, maxPriorityFeePerGasGwei, maxFeePerGasGwei
         case suggestedGasPriceGwei, suggestedMaxPriorityFeePerGasGwei, suggestedMaxFeePerGasGwei
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(nonce, forKey: .nonce)
+        if canResetNonce { try container.encode(true, forKey: .canResetNonce) }
         switch fee {
         case .legacy(let gasPrice):
             try container.encode(false, forKey: .usesEIP1559)
@@ -494,10 +498,11 @@ public struct PopupTransactionEditor: Encodable, Sendable {
         }
     }
 
-    public init(nonce: String, fee: Fee, suggestedFee: Fee?) {
+    public init(nonce: String, fee: Fee, suggestedFee: Fee?, canResetNonce: Bool = false) {
         self.nonce = nonce
         self.fee = fee
         self.suggestedFee = suggestedFee
+        self.canResetNonce = canResetNonce
     }
 }
 

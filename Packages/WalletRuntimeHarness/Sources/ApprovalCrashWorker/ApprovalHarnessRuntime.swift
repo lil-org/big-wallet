@@ -91,6 +91,7 @@ final class HarnessRuntime {
     let identity: AmbientRuntimeIdentity
     private var registeredRuntime: AmbientRuntimeIdentity?
     private var coordinators = [RequestHandle: NativeApprovalCoordinator]()
+    private var transactionReviews = [RequestHandle: (review: NativeApprovalReview, transaction: TransactionApprovalCoordinator)]()
     private var savedConsents = [String: ReviewConsent]()
     private var consentLabels = [RequestHandle: String]()
     private var reviewedRevisions = [RequestHandle: UInt64]()
@@ -113,6 +114,7 @@ final class HarnessRuntime {
         let accountAvailability = WalletAccountAvailability()
         let fileStore = ExtensionRequestFileStore(rootURL: fixtures.root.appendingPathComponent("bridge", isDirectory: true),
             directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now,
+                monotonicClock: fixtures.clock.instant, systemUptime: { persistence.sampleNonceUptime(fixtures.clock) },
                 fileIO: persistence.fileIO(directoryBoundary: fixtures.root),
                 accountAvailability: accountAvailability.acquire,
                 ethereumNetworkResolver: networks.approval,
@@ -143,7 +145,8 @@ final class HarnessRuntime {
         processor = HarnessObservedProcessor(base: DappRequestProcessor(ethereumNetworkResolver: networks.approval,
             selectionNetworkResolver: networks.network, customDefinitionResult: networks.matches,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration(trustsAlchemyURLBuilderOutput: false,
-                urlBuilder: { URL(string: "https://solana.fixture.invalid/" + $0) }), solanaSummaryLabels: .english), ipc: ipc)
+                urlBuilder: { URL(string: "https://solana.fixture.invalid/" + $0) }), solanaSummaryLabels: .english), ipc: ipc,
+            signingNonceEvidence: { try await persistence.signingNonceEvidence($0, directoryBoundary: fixtures.root) })
         identity = AmbientRuntimeIdentity(instanceIdentifier: UUID(), processIdentifier: Int32(ProcessInfo.processInfo.processIdentifier),
             bundlePath: fixtures.helperURL.path, version: .init(marketing: "1.0.0", build: "1"), workflowVersion: ExtensionBridge.workflowVersion,
             launchedAt: AmbientRuntimeIdentity.processStartDate(processIdentifier: Int32(ProcessInfo.processInfo.processIdentifier)) ?? Date())
@@ -274,6 +277,7 @@ final class HarnessRuntime {
             hooks: executionHooks,
             broadcastTimeoutNanoseconds: 10_000_000_000,
             clock: fixtures.clock.now,
+            monotonicClock: fixtures.clock.instant,
             waitForExecutionDeadline: { [clock = fixtures.clock] deadline in
                 try? await clock.sleep(until: deadline)
             },
@@ -350,6 +354,8 @@ final class HarnessRuntime {
                 }
             }, transactionNotice: { notice in
                 switch notice {
+                case .nonceChanged(let nonce, let feesUpdated):
+                    .init(title: "Nonce: \(nonce)", message: feesUpdated ? "Review the updated fees, then approve again." : "Review the updated nonce, then approve again.")
                 case .feesUpdated: .init(title: "Network fees updated", message: "Review the updated fees, then approve again.")
                 case .unsafeFees, .preparationFailed(.unsafeFees): .init(title: "Unsafe fees", message: "Edit fees to continue.")
                 case .preparationFailed, .feesUnavailable: .init(title: "Preparation unavailable", message: nil)
@@ -403,7 +409,10 @@ final class HarnessRuntime {
                 let result = await nativeService.reconcile(.init(handle: handle, configurationKey: key),
                     intent: .maintenance(allowDelivery: maintenance == .interactive))
                 switch result {
-                case .opened, .pending: return .pending
+                case .pending:
+                    guard case .document = access else { return .pending }
+                    return await bridge.responseStatus(handle: handle, configurationKey: key, access: access)
+                case .opened: return .pending
                 case .responseReady: return .ready
                 case .missing: return .missing
                 case .unavailable: return .unavailable
@@ -411,7 +420,8 @@ final class HarnessRuntime {
             }
             await bridge.performMaintenance(profileIdentifier: handle.profileIdentifier)
             return await bridge.responseStatus(handle: handle, configurationKey: key, access: access)
-        }, prepareDelivery: { [store] in await store.prepareDelivery(handle: $0, configurationKey: $1, access: $2) })
+        }, prepareDelivery: { [store] in await store.prepareDelivery(handle: $0, configurationKey: $1, access: $2) },
+        recoverMissing: { [bridge] in await bridge.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
 
     private lazy var dispatcher = NativeMessageDispatcher(policy: options.mode == "native" ? .native : .popup,
         dependencies: .init(bridge: store, materialize: { [weak self] handle in
@@ -434,7 +444,18 @@ final class HarnessRuntime {
             return await poller.poll(handle: handle, configurationKey: key, maintenance: maintenance, access: access)
         }, rpc: HarnessPublicRPCForwarder(ipc: ipc, networks: networks), popup: { [weak self] request, profile in
             guard let self else { return .command(.init(status: .unavailable, approvalState: nil)) }
-            return await popupSessions.dispatch(request: request, profileIdentifier: profile)
+            return await popupSessions.dispatch(request: request, profileIdentifier: profile) { response in
+                guard case .command(_, let state) = response, case .review(let review) = state?.content,
+                      case .approveTransaction(let action, _) = review.content, let token = request.requestToken,
+                      let handle = RequestHandle(id: request.id, requestToken: token, profileIdentifier: profile),
+                      let network = DappApprovalDecision.NetworkIdentity(action.resolvedNetwork) else { return }
+                ipc.event("observation", details: .object(["boundary": .string("ethereum.popupReview"), "handle": harnessHandle(handle),
+                    "reviewToken": .string(review.reviewToken.uuidString.lowercased()), "transactionID": .string(action.transaction.id.uuidString.lowercased()),
+                    "catalog": review.reviewCatalog.flatMap(ReplacementNonce.catalogDigest).map { .string(WalletEncoding.hexString($0)) } ?? .null,
+                    "network": .array([.number(Double(network.chainID)), .number(Double(network.nativeCurrencyDecimals)),
+                        .string(network.source.rawValue), .string(network.canonicalRPCURL), .bool(network.allowsAlchemyAuthorization)]),
+                    "restoredNonce": action.transaction.manualNonceDecimalString.map(HarnessValue.string) ?? .null]))
+            }
         }, privatePopup: { [weak self] request in
             guard let self else { return .command(.init(status: .unavailable, approvalState: nil)) }
             return await popupSessions.privateBrowsingResponse(for: request)
@@ -475,9 +496,12 @@ final class HarnessRuntime {
             }
             defer { ingress.finish() }
             if let key = payload["message"]["configurationKey"].string { configurationKeys.insert(key) }
-            let reply = try await dispatcher.dispatch(ingress)
+            let reply = try await HarnessOperation.$popupApprovalLabel.withValue(payload["popupApprovalLabel"].string) {
+                try await dispatcher.dispatch(ingress)
+            }
             return try HarnessValue.convert(reply.json)
         case "inspect": return try await inspect(profile: payload["profileIdentifier"].string.flatMap(UUID.init(uuidString:)))
+        case "observeAdmissionRollback": return try HarnessPersistence.observeAdmissionRollback(payload, directoryBoundary: fixtures.root)
         case "route":
             guard let url = URL(string: try payload.requiredString("url")), let route = NativeAgentRoute(url: url) else { throw HarnessError.invalid("Invalid native route") }
             try startRoute(route)
@@ -485,7 +509,10 @@ final class HarnessRuntime {
         case "decide": return try await decide(payload)
         case "checkpoints": try ipc.configure(payload); return .object(["configured": .bool(true)])
         case "clock":
-            try fixtures.clock.set(milliseconds: payload["nowMilliseconds"].number ?? fixtures.clock.now().timeIntervalSince1970 * 1_000 + (payload["advanceMilliseconds"].number ?? 0))
+            guard let now = payload["nowMilliseconds"].number, let uptime = payload["uptimeMilliseconds"].number else {
+                throw HarnessError.invalid("Missing harness clock reading")
+            }
+            try fixtures.clock.set(milliseconds: now, uptimeMilliseconds: uptime)
             return .object(["clockMilliseconds": .number(fixtures.clock.now().timeIntervalSince1970 * 1_000)])
         case "runtime":
             registeredRuntime = payload["identity"].object.isEmpty ? nil : try decodeIdentity(payload["identity"])
@@ -574,7 +601,7 @@ final class HarnessRuntime {
         guard let owner = identity.nativeDeliveryOwner else { throw HarnessError.invalid("Invalid fixture delivery owner") }
         let clock = fixtures.clock
         let coordinator = NativeApprovalCoordinator(authority: NativeApprovalAuthority(handle: handle, nativeDeliveryNonce: nonce, store: store,
-            environment: .init(timing: .init(now: clock.now, monotonicClock: clock.instant, uptime: { Double(clock.uptime()) / 1_000_000_000 },
+            environment: .init(timing: .init(now: clock.now, monotonicClock: clock.instant, uptime: clock.uptimeSeconds,
                 wait: { duration in try? await clock.sleep(for: duration) },
                 waitForAuthenticationExpiry: { seconds in try await clock.sleep(until: clock.now().addingTimeInterval(seconds)) }),
                 messages: .testingEnglish, authorityID: authorityID, hooks: executionHooks,
@@ -597,6 +624,7 @@ final class HarnessRuntime {
         coordinators[handle] = coordinator
         coordinator.onEvent = { [weak self, weak coordinator] event in
             guard let self, let coordinator else { return }
+            if case .presentationChanged = event { updateTransactionReview(coordinator) }
             if case .authenticationRequired = event {
                 try? ipc.startTask(label: "authentication:\(handle.id)") { [weak self, weak coordinator, ipc] in
                     let accepted: Bool
@@ -615,6 +643,21 @@ final class HarnessRuntime {
             ipc.event("presentation", details: coordinatorJSON(coordinator))
         }
         coordinator.start(nativeDeliveryOwner: owner)
+    }
+
+    private func updateTransactionReview(_ coordinator: NativeApprovalCoordinator) {
+        let handle = coordinator.handle
+        guard case .approval(let review) = coordinator.currentPresentation?.presentation,
+              case .approveTransaction(let action) = review.action else {
+            transactionReviews.removeValue(forKey: handle)?.transaction.invalidate()
+            return
+        }
+        guard transactionReviews[handle]?.review !== review else { return }
+        transactionReviews[handle]?.transaction.invalidate()
+        let transaction = TransactionApprovalCoordinator(transaction: action.transaction, network: action.chain, operations: transactionOperations,
+            monotonicClock: fixtures.clock.instant)
+        transactionReviews[handle] = (review, transaction)
+        transaction.startPreparation(forceGasCheck: review.isRetryingReplacementTransaction)
     }
 
     private func decide(_ payload: HarnessValue) async throws -> HarnessValue {
@@ -636,9 +679,19 @@ final class HarnessRuntime {
             }
             return .object(["accepted": .bool(true)])
         }
-        if decision == "retry" { coordinator.retryRecovery(); return .object(["accepted": .bool(true)]) }
+        if decision == "retry" {
+            if transactionReviews[handle]?.transaction.retryPreparation() != true { coordinator.retryRecovery() }
+            return .object(["accepted": .bool(true)])
+        }
         guard decision == "approve", case .approval(let review) = coordinator.currentPresentation?.presentation else {
             return .object(["accepted": .bool(false), "reason": .string("notReviewing")])
+        }
+        if case .approveTransaction = review.action {
+            guard let current = transactionReviews[handle], current.review === review, current.transaction.snapshot.canApprove,
+                  payload["reviewedNonce"].string == current.transaction.snapshot.transaction.editableFields.nonce,
+                  payload["manualNonce"].string == current.transaction.snapshot.transaction.manualNonceDecimalString else {
+                return .object(["accepted": .bool(false), "reason": .string("staleReview")])
+            }
         }
         consentLabels[handle] = payload["saveAs"].string ?? UUID().uuidString.lowercased()
         reviewedRevisions[handle] = coordinator.currentPresentation?.revision
@@ -673,12 +726,21 @@ final class HarnessRuntime {
             }
             coordinator.approveMessage(solanaCluster: cluster, review: review, authorization: authorization)
         case .approveTransaction(let action):
-            let transaction = Self.preparedTransaction(action.transaction)
-            guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: action.resolvedNetwork),
+            guard let transaction = transactionReviews[handle]?.transaction, let reservation = transaction.reserveForPreflight() else {
+                return .object(["accepted": .bool(false), "reason": .string("notReviewing")])
+            }
+            defer { transaction.releaseReservation(reservation) }
+            guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: transaction.snapshot.transaction, reviewedNetwork: action.resolvedNetwork),
                   let authorization = try await authenticate(challenge, handle: handle) else {
                 return .object(["accepted": .bool(false), "reason": .string("authenticationCancelled")])
             }
-            coordinator.approveTransaction(transaction, reviewedNetwork: action.resolvedNetwork, review: review, authorization: authorization)
+            let identity = HarnessValue.object(["handle": harnessHandle(handle), "nonceApproval": payload["saveAs"]])
+            let preflight = await HarnessOperation.$identity.withValue(identity) { await transaction.preflight(reservation) }
+            guard case .approved(let checked) = preflight, review.isActive else {
+                authorization.invalidate()
+                return .object(["accepted": .bool(false), "reason": .string("reviewChanged")])
+            }
+            coordinator.approveTransaction(checked, reviewedNetwork: action.resolvedNetwork, review: review, authorization: authorization)
         case .addEthereumChain: coordinator.approveAddEthereumChain(review: review)
         }
         return .object(["accepted": .bool(true), "label": .string(consentLabels[handle]!)])
@@ -723,7 +785,7 @@ final class HarnessRuntime {
         if activeWalletMutations == 0 { await wallets.reloadFromStore() }
         let snapshots: [ExtensionBridge.Snapshot]
         switch await bridge.list(profileIdentifier: profile) {
-        case .available(let values): snapshots = values.values.sorted { $0.sequence < $1.sequence }
+        case .available(let values), .partial(let values, _): snapshots = values.values.sorted { $0.sequence < $1.sequence }
         case .unavailable: throw HarnessError.invalid("Store unavailable")
         }
         var configurations = [HarnessValue]()
@@ -759,6 +821,7 @@ final class HarnessRuntime {
     private func durableFacts(profile: UUID?) -> [RequestHandle: HarnessValue]? {
         let files = ExtensionRequestStoreFiles(rootURL: fixtures.root.appendingPathComponent("bridge", isDirectory: true),
             directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now,
+                monotonicClock: fixtures.clock.instant, systemUptime: fixtures.clock.uptimeSeconds,
                 completeChainAddition: { _ in .failed(.init(messageKey: .somethingWentWrong)) }))
         return files.withExistingStoreLock(unavailable: nil, missing: [:]) {
             let data: Data
@@ -767,8 +830,8 @@ final class HarnessRuntime {
             case .data(let value): data = value
             case .corrupt, .unavailable: return nil
             }
-            var codec = ExtensionRequestProfileCodec(messages: .testingEnglish)
-            guard let decoded = codec.decodeProfile(data, expectedIdentifier: profile, recoverAuthority: false, now: fixtures.clock.now()) else { return nil }
+            var codec = ExtensionRequestProfileCodec()
+            guard let decoded = codec.decodeProfile(data, expectedIdentifier: profile, recoverAuthority: false) else { return nil }
             return Dictionary(uniqueKeysWithValues: decoded.profile.state.records.map { record in
                 var committed = false
                 var terminal = false
@@ -829,8 +892,20 @@ final class HarnessRuntime {
 
     private func coordinatorJSON(_ coordinator: NativeApprovalCoordinator) -> HarnessValue {
         let presentation: String
+        var reviewedNonce: String?
+        var manualNonce: String?
         switch coordinator.currentPresentation?.presentation {
-        case .approval: presentation = "review"
+        case .approval(let review):
+            if let entry = transactionReviews[coordinator.handle], entry.review === review {
+                let snapshot = entry.transaction.snapshot
+                if snapshot.canApprove {
+                    presentation = "review"
+                    reviewedNonce = snapshot.transaction.editableFields.nonce
+                    manualNonce = snapshot.transaction.manualNonceDecimalString
+                } else {
+                    presentation = snapshot.canRetryPreparation ? "retryRequired" : "waiting"
+                }
+            } else { presentation = "review" }
         case .waiting: presentation = "waiting"
         case .retryRequired: presentation = "retryRequired"
         case .rejecting: presentation = "rejecting"
@@ -839,8 +914,11 @@ final class HarnessRuntime {
         case .superseded: presentation = "superseded"
         case nil: presentation = "none"
         }
-        return .object(["handle": harnessHandle(coordinator.handle), "revision": .number(Double(coordinator.currentPresentation?.revision ?? 0)),
-            "presentation": .string(presentation), "coordinatorPhase": .string(String(describing: coordinator.phase))])
+        var state: [String: HarnessValue] = ["handle": harnessHandle(coordinator.handle), "revision": .number(Double(coordinator.currentPresentation?.revision ?? 0)),
+            "presentation": .string(presentation), "coordinatorPhase": .string(String(describing: coordinator.phase))]
+        if let reviewedNonce { state["reviewedNonce"] = .string(reviewedNonce) }
+        if let manualNonce { state["manualNonce"] = .string(manualNonce) }
+        return .object(state)
     }
 
     private func accountsJSON() -> HarnessValue {
@@ -850,33 +928,59 @@ final class HarnessRuntime {
         } })
     }
 
-    private static func preparedTransaction(_ transaction: Transaction) -> Transaction {
-        var prepared = transaction
-        prepared.nonce = prepared.nonce ?? "0x0"
-        prepared.gas = prepared.gas ?? "0x5208"
-        if prepared.preparedFee == nil {
-            let requested = prepared.feeIntent.preparedFee
-            let fee = requested ?? .legacy(gasPrice: 10)
-            prepared.replacePreparedFee(fee, provenance: .init(source: requested == nil ? .automatic : .dapp, for: fee))
-        }
-        return prepared
+    private static func pendingNonce(for transaction: Transaction, network: EthereumNetwork, ipc: HarnessIPC,
+                                     identity: HarnessValue = .object([:])) async throws -> BigUInt {
+        let transport = HarnessRPCTransport(ipc: ipc, identity: identity, endpoints: [network.rpcEndpoint.url])
+        defer { transport.close() }
+        let rpc = EthereumRPC(urlSession: transport.session, authorizationProvider: HarnessRejectAuthorization())
+        let value = try await rpc.fetchNonce(endpoint: network.rpcEndpoint, for: transaction.from)
+        guard let nonce = EthereumQuantity.parseUInt256(value) else { throw TransactionPreparationFailure.nonceUnavailable }
+        return nonce
     }
 
     private var transactionOperations: TransactionApprovalOperations {
-        .init(prepare: { transaction, _, network in
+        .init(prepare: { [ipc] transaction, forceGasCheck, network in
             AsyncThrowingStream { continuation in
-                continuation.yield(.feeEstimate(.init(info: nil, nextBaseFee: nil, support: .legacy, gasPrice: 10,
-                    endpointChainID: BigUInt(UInt64(network.chainId)))))
-                let prepared = Self.preparedTransaction(transaction)
-                continuation.yield(.nonce(prepared.nonce!))
-                continuation.yield(.gasLimit(prepared.gas!))
-                continuation.yield(.resolvedFee(.init(preparedFee: prepared.preparedFee!, provenance: prepared.feeProvenance)))
-                continuation.yield(.ready)
-                continuation.finish()
+                let task = Task {
+                    do {
+                        if transaction.nonce == nil {
+                            let nonce = try await Self.pendingNonce(for: transaction, network: network, ipc: ipc)
+                            continuation.yield(.nonce(nonce.toHexString(withPrefix: true)))
+                        }
+                        try Task.checkCancellation()
+                        continuation.yield(.feeEstimate(.init(info: nil, nextBaseFee: nil, support: .legacy, gasPrice: 10,
+                            endpointChainID: BigUInt(UInt64(network.chainId)))))
+                        if transaction.gas == nil || forceGasCheck { continuation.yield(.gasLimit(transaction.gas ?? "0x5208")) }
+                        if transaction.preparedFee == nil {
+                            let requested = transaction.feeIntent.preparedFee
+                            let fee = requested ?? .legacy(gasPrice: 10)
+                            continuation.yield(.resolvedFee(.init(preparedFee: fee, provenance: .init(source: requested == nil ? .automatic : .dapp, for: fee))))
+                        }
+                        continuation.yield(.ready)
+                        continuation.finish()
+                    } catch { continuation.finish(throwing: error) }
+                }
+                continuation.onTermination = { _ in task.cancel() }
             }
-        }, preflight: { transaction, network in
-            .safe(.init(info: nil, nextBaseFee: nil, support: .legacy,
-                gasPrice: 10, endpointChainID: BigUInt(UInt64(network.chainId))))
+        }, preflight: { [ipc, clock = fixtures.clock] transaction, network in
+            let observedAt = clock.instant()
+            let estimate = GasEstimate(info: nil, nextBaseFee: nil, support: .legacy,
+                gasPrice: 10, endpointChainID: BigUInt(UInt64(network.chainId)))
+            if transaction.nonceIsAutomatic {
+                let identity: HarnessValue
+                if let context = AuthorityExecutionContext.current, let claimID = context.preparingClaimID {
+                    identity = .object(["handle": harnessHandle(context.handle), "nonceClaim": .string(claimID.uuidString.lowercased())])
+                } else {
+                    identity = HarnessOperation.identity
+                }
+                guard let pending = try? await Self.pendingNonce(for: transaction, network: network, ipc: ipc, identity: identity) else {
+                    return .nonceUnavailable(estimate)
+                }
+                if transaction.nonce.flatMap({ EthereumQuantity.parseUInt256($0, allowPrefixless: true) }) != pending {
+                    return .nonceChanged(pending, estimate, estimatedGasLimit: transaction.estimatedGasLimit)
+                }
+            }
+            return .safe(estimate, observedAt: observedAt)
         })
     }
 }

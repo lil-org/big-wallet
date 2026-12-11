@@ -815,6 +815,27 @@ test("native rejection wins over a cached account and carries a fresh snapshot",
     assert.deepEqual(harness.storageWrites, []);
 });
 
+test("broadcast admission relays correlated native refusals independently of provider error data", async () => {
+    const state = snapshot(), name = "signTransaction", provider = "ethereum", id = 7;
+    const error = {code: 4001, message: "Canceled", data: {admissionRefusal: "expired"}};
+    const terminal = nativeError({id, name, provider, error});
+    const page = {kind: "error", id, name, provider, error, state: null};
+    const delivery = {id, response: terminal, state};
+    for (const [native, expected] of [
+        [terminal, page],
+        [{admissionRefusal: "expired", reply: terminal}, {admissionRefusal: "expired", reply: page}],
+        [{admissionRefusal: "staleNonceEpoch", reply: delivery}, {admissionRefusal: "staleNonceEpoch", reply: {...page, state}}],
+        [{admissionRefusal: "unauthorized", reply: {...delivery, response: {...terminal, id: 8}}}, undefined],
+        [{admissionRefusal: "expired", reply: {...terminal, name: "signPersonalMessage"}}, undefined],
+        [{admissionRefusal: "expired", reply: {...terminal, approvalCommitted: true}}, undefined],
+        [{admissionRefusal: "unknown", reply: terminal}, undefined],
+    ]) {
+        const harness = makeHarness({native: () => native});
+        const response = await harness.dispatch(request(id, {message: {name, body: {address: "", chainId: "0x1", object: {}}}}));
+        assert.deepEqual(clone(response), expected);
+    }
+});
+
 test("malformed Solana trust options return a correlated error without native admission", async () => {
     const harness = makeHarness({native: () => assert.fail("must not reach native")});
     await settle();
@@ -945,6 +966,75 @@ test("response polling forwards nonterminal statuses without acknowledgement", a
         assert.deepEqual(clone(await harness.dispatch(responseRequest())), response);
         assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse"]);
         assert.equal(harness.tabQueries(), 0);
+    }
+});
+
+test("site broadcast receipts are delivered while acknowledgement is pending and cleanup retries the same handle", async () => {
+    const ethereum = {id: 7, provider: "ethereum", name: "signTransaction", approvalCommitted: true};
+    const receipts = [
+        nativeResult({...ethereum, result: "0x" + "ab".repeat(32)}),
+        nativeError({...ethereum, error: {code: -32000, message: "invalid sender"}}),
+        nativeError({...ethereum, approvalCommitted: false, error: {code: -32603, message: "Transaction submission status is unknown."}}),
+        nativeResult({id: 8, name: "signAndSendTransaction", provider: "solana", approvalCommitted: true, result: "2".repeat(88)}),
+    ];
+    for (const terminal of receipts) {
+        const state = snapshot();
+        let finish, attempts = 0;
+        const harness = makeHarness({
+            pollNative: () => ({id: terminal.id, state, response: terminal}),
+            acknowledgeResponse: () => ++attempts === 1 ? new Promise(resolve => { finish = resolve; }) : undefined,
+        });
+        const response = await harness.dispatch({...responseRequest(), id: terminal.id});
+        assert.deepEqual(clone(response.state), terminal.approvalCommitted ? state : null);
+        assert.deepEqual(clone(response.result ?? response.error), terminal.result ?? terminal.error);
+        assert.equal(attempts, 1);
+        finish(nativeAdmissionRejection(terminal.id));
+        await settle();
+        assert.equal(await harness.runTimer(30_000), true);
+        const messages = harness.nativeMessages.map(value => value.message);
+        assert.deepEqual(messages.map(message => message.subject), ["pollResponse", "acknowledgeResponse", "acknowledgeResponse"]);
+        assert.deepEqual(messages[2], messages[1]);
+        assert.equal(await harness.runTimer(30_000), false);
+        assert.equal(harness.runtimeDeliveries.at(-1).replies.length, 1);
+    }
+});
+
+test("popup and authority-changing completions still require acknowledgement", async () => {
+    const transfer = {id: 7, provider: "ethereum", name: "signTransaction", approvalCommitted: true};
+    const accepted = nativeResult({...transfer, result: "0x" + "ab".repeat(32)});
+    const harness = makeHarness({pollNative: () => ({id: 7, state: snapshot(), response: accepted}), acknowledgeResponse: () => undefined});
+    assert.equal(await harness.dispatch(responseRequest("applyCompletedResponse"), popupSender()), undefined);
+    for (const terminal of [delivery().response, {...accepted, approvalCommitted: false}, nativeError({...transfer,
+        authorizationFailure: true, error: {code: 4100, message: "Changed"}})]) {
+        const site = makeHarness({pollNative: () => ({id: 7, state: snapshot(), response: terminal}), acknowledgeResponse: () => undefined});
+        assert.equal(await site.dispatch(responseRequest()), undefined);
+    }
+});
+
+test("only the requesting site receives a journal receipt without configuration or acknowledgement", async () => {
+    const hash = "0x" + "ab".repeat(32);
+    const transfer = {id: 7, provider: "ethereum", name: "signTransaction", approvalCommitted: true};
+    const accepted = nativeResult({...transfer, result: hash});
+    const rejected = nativeError({...transfer, error: {code: -32000, message: "invalid sender"}});
+    const unknown = nativeError({...transfer, approvalCommitted: false, error: {code: -32603, message: "Transaction submission status is unknown."}});
+    for (const receipt of [accepted, rejected, unknown]) {
+        const harness = makeHarness({pollNative: () => receipt});
+        const response = await harness.dispatch(responseRequest());
+        assert.equal(response.state, null);
+        assert.equal(response.kind, receipt.kind);
+        assert.deepEqual(clone(response.error ?? response.result), receipt.error ?? receipt.result);
+        assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse"]);
+        assert.equal(harness.tabQueries(), 0);
+        assert.equal(await harness.dispatch(responseRequest("applyCompletedResponse"), popupSender()), undefined);
+    }
+    for (const change of [{id: 8}, {approvalCommitted: false}, {provider: "solana"}, {name: "personalSign"}, {result: []}]) {
+        const harness = makeHarness({pollNative: () => ({...accepted, ...change})});
+        assert.equal(await harness.dispatch(responseRequest()), undefined);
+    }
+    for (const invalid of [{...unknown, authorizationFailure: true}, {...unknown, error: {...unknown.error, data: {transactionHash: hash}}},
+        {...unknown, error: {code: 4001, message: "Canceled"}}]) {
+        const harness = makeHarness({pollNative: () => invalid});
+        assert.equal(await harness.dispatch(responseRequest()), undefined);
     }
 });
 
@@ -1256,6 +1346,32 @@ test("popup badge hints cannot override the native queue", async () => {
         assert.equal(harness.badgeTexts.at(-1), "");
     }
     assert.deepEqual(harness.popupCalls, []);
+});
+
+test("deferred transactions set the badge at startup and keep it while other responses are delivered", async () => {
+    const completed = recoveryDescriptor({manual: false, state: "completed"});
+    let response = {requests: [], hasDeferredRequests: true};
+    const harness = makeHarness({
+        tabs: [{id: 3, url: "https://wallet.example/dapp"}],
+        recoveryNative: message => ({id: message.id, ...response}),
+    });
+    await settle();
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    response = {requests: [recoveryDescriptor({manual: false})]};
+    await harness.fireAlarm();
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    response = {requests: [completed], hasDeferredRequests: true};
+    await harness.fireAlarm();
+    assert.deepEqual(harness.tabMessages.map(value => value.message.subject), ["configurationInvalidated", "responseReady"]);
+    assert.deepEqual(harness.tabMessages[1].message.ids, [completed.id]);
+    assert.equal(harness.badgeTexts.at(-1), "•");
+
+    response = {requests: [], hasDeferredRequests: true};
+    await harness.fireAlarm();
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    response = {requests: []};
+    await harness.fireAlarm();
+    assert.equal(harness.badgeTexts.at(-1), "");
 });
 
 test("failed discovery preserves the last authoritative badge", async () => {

@@ -65,6 +65,11 @@ public struct ProviderResponseError: Equatable, Sendable {
         return ProviderResponseError(messageKey: .somethingWentWrong, code: internalErrorCode)
     }
 
+    static func ethereumSubmissionUnknown(hash: String?) -> Self {
+        .init(messageKey: hash == nil ? .transactionSubmissionUnknownWithoutID : .transactionSubmissionStatusUnknown,
+              code: transactionSubmissionUnknownCode, context: hash.map { .transactionHash($0) })
+    }
+
     static var approvalInterrupted: ProviderResponseError {
         ProviderResponseError(messageKey: .approvalInterrupted, code: internalErrorCode)
     }
@@ -139,11 +144,23 @@ public struct ResponseToExtension: Sendable {
     let mutation: ConfigurationMutation?
     let approvedAccounts: [WalletAccountDescriptor]
     public private(set) var approvalCommitted = false
+    private(set) var ethereumSubmissionRuledOut = false
     public let authorizationFailure: Bool
     private var oversizedErrorFallback: ProviderResponseError?
 
     public init(for request: SafariRequest, error: ProviderResponseError) {
         self.init(for: request, payload: .error(error))
+    }
+
+    init(recoveredEthereumTransaction id: Int, payload: Payload, approvalCommitted: Bool = true) {
+        self.id = id
+        name = SafariRequest.Ethereum.Method.signTransaction.rawValue
+        provider = .ethereum
+        self.payload = payload
+        mutation = nil
+        approvedAccounts = []
+        self.approvalCommitted = approvalCommitted
+        authorizationFailure = false
     }
 
     init(
@@ -169,6 +186,12 @@ public struct ResponseToExtension: Sendable {
             self.mutation = mutation
             authorizationFailure = false
         }
+    }
+
+    func rulingOutEthereumSubmission() -> ResponseToExtension {
+        var response = self
+        response.ethereumSubmissionRuledOut = true
+        return response
     }
 
     func markingApprovalCommitted() -> ResponseToExtension {

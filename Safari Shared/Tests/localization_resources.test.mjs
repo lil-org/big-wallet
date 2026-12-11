@@ -8,8 +8,10 @@ const catalog = JSON.parse(await readFile(new URL(
     "../../Shared/Supporting Files/Localizable.xcstrings",
     import.meta.url
 ), "utf8"));
-const source = "Big Wallet requests are unavailable in Private Browsing.";
-const messageName = "private_browsing_unsupported";
+const extensionMessages = {
+    private_browsing_unsupported: "Big Wallet requests are unavailable in Private Browsing.",
+    transaction_submission_unknown: "Transaction submission status is unknown.",
+};
 const mappedLocales = {
     "es-419": "es_419",
     "pt-BR": "pt_BR",
@@ -20,32 +22,33 @@ const mappedLocales = {
 };
 const resources = new URL("../Resources/_locales/", import.meta.url);
 
-test("WebExtension private browsing resources match every catalog locale", async () => {
-    const localizations = catalog.strings[source].localizations;
-    const expectedDirectories = Object.keys(localizations).map(locale => {
-        return mappedLocales[locale] || locale;
-    }).sort();
-    const entries = await readdir(resources, {withFileTypes: true});
-    const actualDirectories = entries.filter(entry => entry.isDirectory())
-        .map(entry => entry.name).sort();
-    assert.deepEqual(actualDirectories, expectedDirectories);
+for (const [messageName, source] of Object.entries(extensionMessages)) {
+    test(`WebExtension ${messageName} matches every catalog locale`, async () => {
+        const localizations = catalog.strings[source].localizations;
+        const expectedDirectories = Object.keys(localizations).map(locale => {
+            return mappedLocales[locale] || locale;
+        }).sort();
+        const entries = await readdir(resources, {withFileTypes: true});
+        const actualDirectories = entries.filter(entry => entry.isDirectory())
+            .map(entry => entry.name).sort();
+        assert.deepEqual(actualDirectories, expectedDirectories);
 
-    for (const [locale, localization] of Object.entries(localizations)) {
-        assert.equal(localization.stringUnit.state, "translated");
-        const directory = mappedLocales[locale] || locale;
-        const messages = JSON.parse(await readFile(
-            new URL(`${directory}/messages.json`, resources),
-            "utf8"
-        ));
-        const expected = {message: localization.stringUnit.value};
-        if (locale === "en") {
-            assert.equal(messages[messageName].message, expected.message);
-        } else {
-            assert.deepEqual(messages[messageName], expected);
-            assert.deepEqual(messages, {[messageName]: expected});
+        for (const [locale, localization] of Object.entries(localizations)) {
+            assert.equal(localization.stringUnit.state, "translated");
+            const directory = mappedLocales[locale] || locale;
+            const messages = JSON.parse(await readFile(
+                new URL(`${directory}/messages.json`, resources),
+                "utf8"
+            ));
+            if (locale === "en") {
+                assert.equal(messages[messageName].message, localization.stringUnit.value);
+            } else {
+                assert.deepEqual(messages[messageName], {message: localization.stringUnit.value});
+                assert.deepEqual(Object.keys(messages).sort(), Object.keys(extensionMessages).sort());
+            }
         }
-    }
-});
+    });
+}
 
 const networkRepairSources = [
     "Custom network data needs repair. Open Big Wallet and choose Repair Custom Networks in preferences. After repair, re-add the required network from the website, then retry.",

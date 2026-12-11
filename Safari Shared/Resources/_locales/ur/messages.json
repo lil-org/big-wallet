@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "نجی براؤزنگ میں Big Wallet کی درخواستیں دستیاب نہیں ہیں۔"
+    },
+    "transaction_submission_unknown": {
+        "message": "ٹرانزیکشن جمع کرانے کی حیثیت نامعلوم ہے۔"
     }
 }

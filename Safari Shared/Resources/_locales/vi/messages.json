@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "Yêu cầu Big Wallet không khả dụng trong chế độ Duyệt riêng tư."
+    },
+    "transaction_submission_unknown": {
+        "message": "Không xác định được trạng thái gửi giao dịch."
     }
 }

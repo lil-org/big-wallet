@@ -7,6 +7,8 @@ import CryptoKit
 
 struct ExtensionRequestProfile: Sendable {
     var state: State
+    var deferredEthereumRequests = Set<RequestHandle>()
+    var ethereumRequestsWithoutEvidence = Set<RequestHandle>()
 
     func request(for record: Record) -> SafariRequest? {
         guard let payload = record.state.request else { return nil }
@@ -25,8 +27,9 @@ struct ExtensionRequestProfile: Sendable {
         return request
     }
 
-    mutating func complete(at index: Int, response: Data, date: Date) {
+    mutating func complete(at index: Int, response: Data, date: Date, retention: ExtensionRequestStoreFiles.ReceiptRetention? = nil) {
         state.records[index].complete(response: response, at: date)
+        state.records[index].recoveredReceipt = retention
     }
 
     struct ActiveRequestPayload: Codable, Sendable {
@@ -174,6 +177,11 @@ struct ExtensionRequestProfile: Sendable {
             let receipt: NativeDeliveryReceipt
         }
 
+        struct PendingEthereumSettlement: Codable, Sendable {
+            let settlement: ExtensionRequestStoreFiles.EthereumBroadcastSettlement
+            var protectedAtUptime: TimeInterval
+        }
+
         enum PendingApproval: Codable, Sendable {
             case unowned
             case delivered(NativeDeliveryReceipt)
@@ -258,12 +266,24 @@ struct ExtensionRequestProfile: Sendable {
         let configurationKey: String
         let requestFingerprint: Data
         let authority: RequestAuthorityVersion
+        let nonceIssuanceGeneration: UInt64?
         let authorizedAccount: WalletAccountDescriptor?
         var revisions: ProviderRevisions { authority.revisions }
         let admissionCreatedAt: Date
         var createdAt: Date
         var state: State
+        var replacementNonce: ReplacementNonce?
+        var claimedReviewNonce: ReplacementNonce?
+        var pendingEthereumSettlement: PendingEthereumSettlement?
+        var recoveredReceipt: ExtensionRequestStoreFiles.ReceiptRetention?
         let nativeDeliveryNonce: NativeDeliveryNonce
+
+        var boundReplacementNonce: ReplacementNonce? {
+            switch state {
+            case .claimed, .broadcastPrepared: claimedReviewNonce
+            case .pending, .completed: replacementNonce
+            }
+        }
 
         var nativeApproval: NativeApproval? {
             switch state {
@@ -321,7 +341,7 @@ struct ExtensionRequestProfile: Sendable {
             )
         }
 
-        mutating func claim(id: UUID, approval: ClaimedApproval) -> Bool {
+        mutating func claim(id: UUID, approval: ClaimedApproval, transactionReview: ExtensionBridge.TransactionNonceReview? = nil) -> Bool {
             guard case .pending(let request, let pendingApproval) = state else { return false }
             switch (pendingApproval, approval) {
             case (.unowned, .ordinary):
@@ -330,6 +350,19 @@ struct ExtensionRequestProfile: Sendable {
                 break
             default:
                 return false
+            }
+            if let transactionReview {
+                guard case .ethereum(let body) = request.body, body.method == .signTransaction,
+                      authorizedAccount == transactionReview.execution.approvedAccount else { return false }
+            }
+            claimedReviewNonce = replacementNonce
+            if let transactionReview {
+                var selection = ReplacementNonce(execution: transactionReview.execution)
+                if selection != nil, selection != replacementNonce {
+                    guard let digest = transactionReview.catalogDigest, digest.count == SHA256.Digest.byteCount else { return false }
+                    selection?.popupDraft = .init(claimID: id, catalogDigest: digest)
+                }
+                replacementNonce = selection
             }
             state = .claimed(claimID: id, request: request, approval: approval)
             return true
@@ -388,12 +421,14 @@ struct ExtensionRequestProfile: Sendable {
             guard case .claimed(_, let request, .ordinary) = state else {
                 return false
             }
+            claimedReviewNonce = nil
             state = .pending(request: request, approval: .unowned)
             return true
         }
 
         mutating func returnToReview() -> Bool {
             guard case .claimed(_, let request, let approval) = state else { return false }
+            claimedReviewNonce = nil
             switch approval {
             case .ordinary:
                 state = .pending(request: request, approval: .unowned)
@@ -404,6 +439,10 @@ struct ExtensionRequestProfile: Sendable {
         }
 
         mutating func complete(response: Data, at date: Date) {
+            replacementNonce = nil
+            claimedReviewNonce = nil
+            pendingEthereumSettlement = nil
+            recoveredReceipt = nil
             state = .completed(
                 since: max(createdAt, date),
                 response: response,
@@ -468,7 +507,13 @@ struct ExtensionRequestProfile: Sendable {
         ProviderRevisions(rawValue: ["ethereum": ethereum, "solana": solana])!
     }
 
-    static func authoritySnapshot(_ profile: State, configurationKey: String) -> RequestAuthoritySnapshot {
+    static func ethereumNonceStamp(_ epoch: UUID?, context: String) -> String? {
+        guard let epoch else { return nil }
+        let seed = Data((context + "\n" + epoch.uuidString.lowercased()).utf8)
+        return WalletEncoding.hexString(Data(SHA256.hash(data: seed)))
+    }
+
+    static func authoritySnapshot(_ profile: State, configurationKey: String, ethereumNonceEpoch: UUID? = nil) -> RequestAuthoritySnapshot {
         let origin = profile.origins[configurationKey]
         let context = Data(SHA256.hash(data: Data(
             (profile.authorityEpoch.uuidString.lowercased() + "\n" + configurationKey).utf8
@@ -476,7 +521,7 @@ struct ExtensionRequestProfile: Sendable {
         return .init(
             version: .init(context: context, revisions: origin?.revisions ?? revisions(
                 ethereum: profile.reclaimedAuthorityRevision, solana: profile.reclaimedAuthorityRevision
-            )),
+            ), ethereumNonceEpoch: ethereumNonceStamp(ethereumNonceEpoch, context: context)),
             ethereumAccount: origin?.ethereumAccount,
             ethereumChainId: origin?.ethereumChainId ?? "0x1",
             solanaAccount: origin?.solanaAccount
@@ -601,7 +646,8 @@ struct ExtensionRequestProfile: Sendable {
     ) -> Bool {
         for index in self.state.records.indices {
             let record = self.state.records[index]
-            guard record.configurationKey == configurationKey, record.handle != excluding else { continue }
+            guard record.configurationKey == configurationKey, record.handle != excluding,
+                  !deferredEthereumRequests.contains(record.handle) else { continue }
             switch record.state {
             case .pending, .claimed:
                 guard !Self.authorityIsCurrent(record, in: self.state) else { continue }
@@ -876,7 +922,7 @@ struct ExtensionRequestProfile: Sendable {
     static func retainedStorageBytes(_ record: Record) -> Int? {
         var metadata = record
         if record.state.isActive {
-            metadata.state = .completed(since: record.createdAt, response: Data(), acknowledged: false)
+            metadata.complete(response: Data(), at: record.createdAt)
         }
         guard let data = try? ExtensionRequestProfileCodec.encode(metadata) else {
             return nil
@@ -888,7 +934,7 @@ struct ExtensionRequestProfile: Sendable {
 
     static func canRetireAdmissionRecord(_ record: Record, now: Date) -> Bool {
         let retryWindow = ExtensionBridge.requestTTL + Self.futureSkew
-        return record.admissionCreatedAt.addingTimeInterval(retryWindow) <= now
+        return record.pendingEthereumSettlement == nil && record.admissionCreatedAt.addingTimeInterval(retryWindow) <= now
     }
 
     static func receiptMatches(
@@ -909,6 +955,7 @@ struct ExtensionRequestProfile: Sendable {
 
     mutating func maintain(
         now: Date,
+        recoveredReceiptExpired: (inout ExtensionRequestStoreFiles.ReceiptRetention, Record, Date) throws -> Bool,
         abandonedHandles: Set<RequestHandle>,
         responses: ExtensionResponseEncoder
     ) -> Maintenance? {
@@ -916,6 +963,10 @@ struct ExtensionRequestProfile: Sendable {
         var locksToRemove = [RequestHandle]()
         var kept = [Record]()
         for var record in self.state.records {
+            if deferredEthereumRequests.contains(record.handle) {
+                kept.append(record)
+                continue
+            }
             switch record.state {
             case .claimed:
                 if abandonedHandles.contains(record.handle) {
@@ -959,8 +1010,17 @@ struct ExtensionRequestProfile: Sendable {
                 }
                 kept.append(record)
             case .completed(let since, _, _):
-                if now.timeIntervalSince(since) >= ExtensionBridge.responseExpiry,
-                   ExtensionRequestProfile.canRetireAdmissionRecord(record, now: now) {
+                let expired: Bool
+                if var retention = record.recoveredReceipt {
+                    expired = (try? recoveredReceiptExpired(&retention, record, now)) == true
+                    if retention != record.recoveredReceipt {
+                        record.recoveredReceipt = retention
+                        changed = true
+                    }
+                } else {
+                    expired = now.timeIntervalSince(since) >= ExtensionBridge.responseExpiry
+                }
+                if expired, ExtensionRequestProfile.canRetireAdmissionRecord(record, now: now) {
                     changed = true
                     locksToRemove.append(record.handle)
                 } else {
@@ -1031,6 +1091,7 @@ struct ExtensionRequestProfile: Sendable {
         var changed = !changedOrigins.isEmpty
         for index in self.state.records.indices {
             let record = self.state.records[index]
+            guard !deferredEthereumRequests.contains(record.handle) else { continue }
             switch record.state {
             case .pending, .claimed:
                 guard let request = self.request(for: record),

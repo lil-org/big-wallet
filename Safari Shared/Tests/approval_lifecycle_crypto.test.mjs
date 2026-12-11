@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {createRequire} from "node:module";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import test from "node:test";
-import {assertEthereumSignature, assertEthereumTransaction, assertSolanaSignature, assertSolanaTransaction, solanaMessage} from "../../Scripts/approval_lifecycle/crypto_assertions.mjs";
-import {FakeRPC, LifecycleOracle} from "../../Scripts/approval_lifecycle/oracle.mjs";
+import {assertEthereumSignature, assertEthereumTransaction, assertSolanaSignature, assertSolanaTransaction, encodeRLP, solanaMessage} from "../../Scripts/approval_lifecycle/crypto_assertions.mjs";
+import {EffectLedger, FakeRPC, LifecycleOracle} from "../../Scripts/approval_lifecycle/oracle.mjs";
+import {deferred, ethereumBroadcastRow, ethereumReservationRow, heldOperationLocks} from "./test_helpers.mjs";
 
 const require = createRequire(new URL("../Inpage Provider/package.json", import.meta.url));
 const {keccak_256} = require("@noble/hashes/sha3");
@@ -277,9 +281,14 @@ test("simulated RPC rejects broadcasts sent to a different reviewed network befo
         oracle.register({handle, configurationKey: "https://one.example", provider, name: provider === "ethereum" ? "signTransaction" : "signAndSendTransaction"});
         oracle.approvalIntent({handle, label: "approved"});
         oracle.acceptConsent({...consentProcess, handle, label: "approved"});
-        const execution = {...consentProcess, handle, executionID: provider};
-        oracle.execution(execution);
-        oracle.signed(execution);
+        const execution = {...consentProcess, handle, executionID: provider, claimID: provider};
+        oracle.authorized(execution);
+        if (provider === "ethereum") {
+            observeSignedEthereumBroadcast(oracle, execution, legacy.bytes, body);
+        } else {
+            oracle.execution(execution);
+            oracle.signed(execution);
+        }
         oracle.checkpoint(execution);
         const events = [];
         const rpc = new FakeRPC({ledger: {append: event => events.push(event)}, oracle, requestBody: () => body});
@@ -290,4 +299,131 @@ test("simulated RPC rejects broadcasts sent to a different reviewed network befo
         await rpc.respond({...execution, ...targets.at(-1), request});
         assert.deepEqual(events.map(event => event.type), ["rpc.received", "rpc.accepted"]);
     }
+});
+
+function observeSignedEthereumBroadcast(oracle, execution, bytes, body, ...otherHeld) {
+    execution.transactionID = hex(keccak_256(bytes));
+    const transaction = assertEthereumTransaction(bytes, body);
+    const label = oracle.authorizations.get(execution.executionID).label;
+    if (oracle.approvals.get(label).manualNonce == null) {
+        oracle.observePreflightNonce({...execution, nonceApproval: label}, transaction);
+    }
+    oracle.execution({...execution, nonceReservations: [ethereumReservationRow(execution, transaction)],
+        heldOperationLocks: heldOperationLocks(execution, ...otherHeld)}, transaction);
+    oracle.signed(execution, transaction);
+    oracle.observeNonceCheckpoint(ethereumBroadcastRow(execution, transaction));
+}
+
+test("effect ledger durably records real RPC bytes and derives their transaction hash", async () => {
+    const root = await mkdtemp(join(tmpdir(), "approval-ledger-"));
+    const path = join(root, "effects.jsonl");
+    const ledger = new EffectLedger(path);
+    try {
+        const handle = {id: 1, token: "ethereum", profileIdentifier: null};
+        const execution = {...consentProcess, handle, executionID: "execution", claimID: "claim"};
+        const oracle = new LifecycleOracle;
+        oracle.register({handle, provider: "ethereum", name: "signTransaction"});
+        oracle.approvalIntent({handle, label: "approved"});
+        oracle.acceptConsent({...execution, label: "approved"});
+        oracle.authorized(execution);
+        observeSignedEthereumBroadcast(oracle, execution, legacy.bytes, legacy.body);
+        oracle.checkpoint(execution);
+        const rpc = new FakeRPC({ledger, oracle, requestBody: () => legacy.body});
+        const reply = await rpc.respond({...execution, endpoint: "https://rpc.fixture.invalid/1",
+            request: {id: 4, method: "eth_sendRawTransaction", params: [hex(legacy.bytes)]}});
+        assert.equal(reply.result, execution.transactionID);
+        assert.equal(reply.id, 4);
+        const events = (await readFile(path, "utf8")).trim().split("\n").map(JSON.parse);
+        assert.deepEqual(events.map(event => event.type), ["rpc.received", "rpc.accepted"]);
+        assert.equal(events[0].bytes, legacy.bytes.toString("base64"));
+        assert.equal(events[1].transactionID, reply.result);
+        await assert.rejects(rpc.respond({request: {method: "unexpected", params: []}}), error => error.invariant === "rpc");
+    } finally { ledger.close(); await rm(root, {recursive: true, force: true}); }
+});
+
+function ethereumTransfer(nonce, recipient = 1) {
+    const number = n => {
+        if (!n) { return Buffer.alloc(0); }
+        const digits = n.toString(16);
+        return Buffer.from(digits.padStart(digits.length + digits.length % 2, "0"), "hex");
+    };
+    const fields = [number(nonce), number(10), number(21000), Buffer.alloc(20, recipient), number(0), Buffer.alloc(0)];
+    const signature = secp256k1.sign(keccak_256(encodeRLP([...fields, number(1), number(0), number(0)])), transactionPrivateKey);
+    const raw = hex(encodeRLP([...fields, number(37 + signature.recovery), number(signature.r), number(signature.s)]));
+    const body = {object: {from: address(transactionPrivateKey), to: hex(fields[3]), chainId: "0x1", nonce: "0x" + nonce.toString(16)}};
+    return {body, request: {method: "eth_sendRawTransaction", params: [raw]}};
+}
+
+for (const releaseByExit of [false, true]) {
+    test(`a reviewed Ethereum replacement waits for ${releaseByExit ? "worker exit" : "lease release after RPC acceptance"}`, async () => {
+        const oracle = new LifecycleOracle();
+        const events = [];
+        let body, activeOwner;
+        const reached = deferred(), resume = deferred();
+        const rpc = new FakeRPC({oracle, ledger: {append: event => events.push(event)}, requestBody: () => body,
+            [releaseByExit ? "onReceipt" : "onAccepted"]: effect => {
+                if (effect.handle.id === 1) { reached.resolve(effect); return resume.promise; }
+            }});
+        async function submit(id, manualNonce) {
+            const handle = {id, token: String(id), profileIdentifier: "profile-" + id};
+            const execution = {...consentProcess, epoch: id === 1 ? "approval-1" : "approval-2", handle, executionID: String(id), claimID: String(id)};
+            oracle.register({handle, provider: "ethereum", name: "signTransaction"});
+            oracle.approvalIntent({handle, label: String(id), manualNonce});
+            oracle.acceptConsent({...execution, label: String(id)});
+            oracle.authorized(execution);
+            const transfer = ethereumTransfer(0, id);
+            body = transfer.body;
+            const bytes = Buffer.from(transfer.request.params[0].slice(2), "hex");
+            observeSignedEthereumBroadcast(oracle, execution, bytes, body, ...(activeOwner ? [activeOwner] : []));
+            oracle.checkpoint(execution);
+            if (id === 1) { activeOwner = execution; }
+            return rpc.respond({...execution, endpoint: "https://rpc.fixture.invalid/1", request: transfer.request});
+        }
+        const first = submit(1);
+        try {
+            const owner = await Promise.race([first.then(() => assert.fail("Expected an RPC gate")), reached.promise]);
+            await assert.rejects(submit(2), error => error.invariant === "broadcast");
+            await assert.rejects(submit(3, "0"), error => error.invariant === "broadcast");
+            if (releaseByExit) {
+                oracle.processExited(owner.epoch);
+            } else {
+                resume.resolve();
+                await first;
+                await assert.rejects(submit(7, "0"), error => error.invariant === "broadcast");
+                oracle.releaseExecution(owner);
+            }
+            activeOwner = null;
+            await assert.rejects(submit(4), error => error.invariant === "broadcast");
+            await assert.rejects(submit(5, "1"), error => error.invariant === "broadcast");
+            await submit(6, "0");
+        } finally { resume.resolve(); await first; }
+        for (const type of ["rpc.received", "rpc.accepted"]) {
+            assert.deepEqual(events.filter(event => event.type === type).map(event => event.handle.id).sort(), [1, 6]);
+        }
+    });
+}
+
+test("accepted Ethereum broadcasts advance the contiguous pending nonce for their signer and chain", async () => {
+    let body, beforeAcceptance;
+    const endpoint = "https://rpc.fixture.invalid/1";
+    const sender = address(transactionPrivateKey);
+    const rpc = new FakeRPC({oracle: {dispatch() {}, accepted() {}}, ledger: {append() {}},
+        requestBody: () => body, onReceipt: async () => { beforeAcceptance = await count(); }});
+    async function count(from = sender, target = endpoint) {
+        return (await rpc.respond({endpoint: target, request: {method: "eth_getTransactionCount", params: [from, "pending"]}})).result;
+    }
+    async function submit(nonce) {
+        const transfer = ethereumTransfer(nonce);
+        body = transfer.body;
+        await rpc.respond({endpoint, request: transfer.request});
+    }
+    await submit(1);
+    assert.equal(await count(), "0x0");
+    await submit(0);
+    assert.equal(beforeAcceptance, "0x0");
+    assert.equal(await count(), "0x2");
+    await submit(0);
+    assert.equal(await count(), "0x2");
+    assert.equal(await count(sender, "https://rpc.fixture.invalid/10"), "0x0");
+    assert.equal(await count(address(Buffer.alloc(32, 2))), "0x0");
 });

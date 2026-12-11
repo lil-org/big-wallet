@@ -21,6 +21,7 @@ struct EditTransactionView: View {
     private let chain: EthereumNetwork
     private let feeMode: FeeMode
     private let suggestedNonce: String?
+    private let canResetNonce: Bool
     private let suggestedFee: PreparedTransactionFee?
     private let completion: (WalletDomain.Transaction.Edits?) -> Void
 
@@ -28,6 +29,7 @@ struct EditTransactionView: View {
     @State private var maxPriorityFee: String
     @State private var maxFee: String
     @State private var nonce: String
+    @State private var usesSuggestedNonce: Bool
     @State private var selectedSuggestedFee: PreparedTransactionFee?
 
     private var pendingEdits: WalletDomain.Transaction.Edits? {
@@ -77,6 +79,7 @@ struct EditTransactionView: View {
         initialTransaction: WalletDomain.Transaction,
         chain: EthereumNetwork,
         suggestedNonce: String?,
+        canResetNonce: Bool,
         suggestedFee: PreparedTransactionFee?,
         completion: @escaping (WalletDomain.Transaction.Edits?) -> Void
     ) {
@@ -89,12 +92,14 @@ struct EditTransactionView: View {
         self.chain = chain
         self.feeMode = feeMode
         self.suggestedNonce = suggestedNonce
+        self.canResetNonce = canResetNonce
         self.suggestedFee = suggestedFee
         self.completion = completion
         self._gasPrice = State(initialValue: fields.gasPriceGwei)
         self._maxPriorityFee = State(initialValue: fields.maxPriorityFeePerGasGwei)
         self._maxFee = State(initialValue: fields.maxFeePerGasGwei)
         self._nonce = State(initialValue: fields.nonce)
+        self._usesSuggestedNonce = State(initialValue: initialTransaction.nonceIsAutomatic)
     }
 
     var body: some View {
@@ -235,18 +240,18 @@ struct EditTransactionView: View {
             HStack {
                 Text(Strings.nonce).fontWeight(.medium)
                 Spacer()
-                if let suggestedNonce, suggestedNonce != nonce {
-                    Button(
-                        Strings.resetTo + " " + suggestedNonce,
-                        action: resetNonce
-                    )
-                    .buttonStyle(.plain)
-                    .foregroundColor(.secondary)
+                if let nonceResetTitle {
+                    Button(nonceResetTitle, action: resetNonce)
+                        .buttonStyle(.plain)
+                        .foregroundColor(.secondary)
                 }
             }
             TransactionTextField(
                 placeholder: Strings.customNonce,
-                text: $nonce,
+                text: Binding(get: { nonce }, set: { value in
+                    nonce = value
+                    usesSuggestedNonce = false
+                }),
                 keyboard: .number,
                 suffix: nil,
                 identifier: "transactionNonceField"
@@ -268,8 +273,16 @@ struct EditTransactionView: View {
     }
 
     private func resetNonce() {
-        guard let suggestedNonce else { return }
-        nonce = suggestedNonce
+        nonce = canResetNonce ? "" : suggestedNonce ?? ""
+        usesSuggestedNonce = true
+    }
+
+    private var nonceResetTitle: String? {
+        if canResetNonce { return usesSuggestedNonce ? nil : Strings.resetNonce }
+        if let suggestedNonce {
+            return !usesSuggestedNonce || nonce != suggestedNonce ? Strings.resetTo + " " + suggestedNonce : nil
+        }
+        return nil
     }
 
     private func cancel() {
@@ -290,7 +303,8 @@ struct EditTransactionView: View {
                 maxFeePerGasGwei: maxFee
             ),
             on: chain,
-            resettingFeeTo: selectedSuggestedFee
+            resettingFeeTo: selectedSuggestedFee,
+            nonceInput: usesSuggestedNonce ? .automatic : .manual
         )
     }
 

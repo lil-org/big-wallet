@@ -470,8 +470,10 @@ final class UpgradeVerification {
                     rejected = true
                 }
                 let reloaded = await services.wallets.reloadFromStore()
-                try require(!reloaded && services.wallets.wallets == originalWallets,
-                    "Locked read discarded the last good wallet state")
+                let preserved = services.wallets.wallets.elementsEqual(originalWallets) { current, original in
+                    current.id == original.id && current.isMnemonic == original.isMnemonic && current.accounts == original.accounts
+                }
+                try require(!reloaded && preserved, "Locked read discarded the last good wallet state")
             case "failed-add":
                 storage.setFault(.failedAdd)
                 do {
@@ -500,8 +502,7 @@ final class UpgradeVerification {
             report.failureCases?.append(.init(name: name, rejected: true, before: before, after: after,
                 keychainWrites: storage.keychainWrites, preferenceWrites: storage.preferenceWrites))
             report.checks.append(name + "-rejected")
-            report.counts.wallets = originalWallets.count
-            report.counts.accounts = originalWallets.reduce(0) { $0 + $1.accounts.count }
+            updateCounts(services)
         }
         report.checks.append("failures-preserve-storage")
     }

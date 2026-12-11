@@ -82,6 +82,9 @@ enum HarnessOperation {
     @TaskLocal static var name = "idle"
     @TaskLocal static var identity = HarnessValue.null
     @TaskLocal static var taskID: String?
+    @TaskLocal static var requestProfileFile: String?
+    @TaskLocal static var popupApprovalLabel: String?
+    @TaskLocal static var popupNoncePublications: [HarnessValue] = []
 }
 
 final class HarnessIPC: Sendable {
@@ -133,6 +136,7 @@ final class HarnessIPC: Sendable {
         let operation: String?
         let label: String?
         let requestToken: String?
+        let requestProfileFile: String?
         let occurrence: Int
         let action: String
         let errorNumber: Int32
@@ -176,7 +180,7 @@ final class HarnessIPC: Sendable {
                 throw HarnessError.invalid("Invalid checkpoint request token")
             }
             return Rule(name: try value.requiredString("name"), operation: value["operation"].string, label: label,
-                requestToken: requestToken,
+                requestToken: requestToken, requestProfileFile: value["requestProfileFile"].string,
                 occurrence: max(1, value["occurrence"].int ?? 1), action: action,
                 errorNumber: Int32(clamping: value["errno"].int ?? Int(EIO)))
         }
@@ -328,8 +332,8 @@ final class HarnessIPC: Sendable {
         } onCancel: { [self] in release(identifier, result: .failure(CancellationError())) }
     }
 
-    func publishGrantSync(_ details: HarnessValue) throws {
-        let (_, gate) = try makeGate(name: "grantProof", details: details)
+    func publishSync(_ name: String, details: HarnessValue) throws {
+        let (_, gate) = try makeGate(name: name, details: details)
         try validateRelease(gate.waitSync())
     }
 
@@ -348,6 +352,8 @@ final class HarnessIPC: Sendable {
                 "name": .string(name), "hold": .bool(decision != nil),
             ]))
             try validateRelease(value)
+        } else if name == "authorize.after", HarnessOperation.popupApprovalLabel != nil {
+            try publishSync("checkpoint", details: details.merging(["name": .string(name)]))
         } else if !name.hasPrefix("persistence.") {
             event("checkpoint", details: details.merging(["name": .string(name)]))
         }
@@ -393,6 +399,7 @@ final class HarnessIPC: Sendable {
 
     private func checkpointDetails(_ details: HarnessValue, decision: Rule? = nil) -> HarnessValue {
         var fields: [String: HarnessValue] = ["operation": .string(HarnessOperation.name), "identity": HarnessOperation.identity]
+        if let file = HarnessOperation.requestProfileFile { fields["requestProfileFile"] = .string(file) }
         let handle = (try? harnessDecodeHandle(details["handle"])) ?? AuthorityExecutionContext.current?.handle
         let taskID = HarnessOperation.taskID ?? handle.flatMap { handle in state.withLock { $0.requestTasks[handle] } }
         if let taskID { fields["taskID"] = .string(taskID) }
@@ -408,6 +415,7 @@ final class HarnessIPC: Sendable {
         return state.withLock { state in
             for index in state.rules.indices where state.rules[index].name == name &&
                 (state.rules[index].operation == nil || state.rules[index].operation == HarnessOperation.name) &&
+                (state.rules[index].requestProfileFile == nil || state.rules[index].requestProfileFile == HarnessOperation.requestProfileFile) &&
                 (state.rules[index].requestToken == nil || state.rules[index].requestToken == token) {
                 state.rules[index].matches += 1
                 if state.rules[index].matches == state.rules[index].occurrence { return state.rules[index] }

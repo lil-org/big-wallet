@@ -14,12 +14,14 @@ final class PopupTransactionSession {
 
     init(
         action: SendTransactionAction,
-        operations: TransactionApprovalOperations
+        operations: TransactionApprovalOperations,
+        monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         coordinator = TransactionApprovalCoordinator(
             transaction: action.transaction,
             network: action.chain,
-            operations: operations
+            operations: operations,
+            monotonicClock: monotonicClock
         )
         coordinator.onSnapshot = { [weak self] _ in self?.onChange() }
     }
@@ -30,8 +32,8 @@ final class PopupTransactionSession {
         return coordinator.snapshot
     }
 
-    func start() {
-        coordinator.startPreparation(forceGasCheck: false)
+    func start(forceGasCheck: Bool = false) {
+        coordinator.startPreparation(forceGasCheck: forceGasCheck)
     }
 
     func loadContext(using load: @escaping @MainActor @Sendable () async -> String?) {
@@ -88,14 +90,19 @@ final class PopupTransactionSession {
         let transaction = transactionSnapshot.transaction
         let fields: Transaction.EditableFields
         let selectedSuggestedFee: PreparedTransactionFee?
+        let nonceInput: Transaction.NonceInput
 
         switch payload {
+        case .resetNonce:
+            guard transactionSnapshot.canResetNonce else { return false }
+            selectedSuggestedFee = nil
+            nonceInput = .automatic
+            fields = transaction.editableFields
         case .suggested:
-            guard let suggestedFee = transactionSnapshot.latestWalletSuggestedFee else {
-                return false
-            }
+            guard let suggestedFee = transactionSnapshot.latestWalletSuggestedFee else { return false }
             selectedSuggestedFee = suggestedFee
-            let nonce = transactionSnapshot.suggestedNonce ?? transaction.editableFields.nonce
+            nonceInput = .fieldValue
+            let nonce = transaction.editableFields.nonce
             switch suggestedFee {
             case .legacy(let gasPrice):
                 fields = Transaction.EditableFields(
@@ -114,8 +121,9 @@ final class PopupTransactionSession {
             }
         case .custom(let custom):
             selectedSuggestedFee = nil
+            nonceInput = custom.nonce != nil ? .manual : .fieldValue
             fields = Transaction.EditableFields(
-                nonce: custom.nonce,
+                nonce: custom.nonce ?? transaction.editableFields.nonce,
                 gasPriceGwei: custom.gasPriceGwei ?? "",
                 maxPriorityFeePerGasGwei: custom.maxPriorityFeePerGasGwei ?? "",
                 maxFeePerGasGwei: custom.maxFeePerGasGwei ?? ""
@@ -124,7 +132,8 @@ final class PopupTransactionSession {
         guard let edits = transaction.edits(
             from: fields,
             on: chain,
-            resettingFeeTo: selectedSuggestedFee
+            resettingFeeTo: selectedSuggestedFee,
+            nonceInput: nonceInput
         ) else { return false }
         guard edits != Transaction.Edits() else { return true }
         return commit(edits)

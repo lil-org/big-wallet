@@ -40,7 +40,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         raw["subject"] = "openApp"
         raw[WireProtocol.nativeContextKey] = ["source": "worker", "privateBrowsing": false]
         let reply = try await dispatcher.dispatch(request)
-        XCTAssertEqual(reply.contract, .popupResponse)
+        XCTAssertEqual(reply.payload.contract, .popupResponse)
         let recorded = await calls.values
         XCTAssertEqual(recorded, ["privatePopup"])
     }
@@ -110,6 +110,56 @@ final class PublicFlowBoundaryTests: XCTestCase {
         admission.finish()
         XCTAssertEqual(gate.statistics.retainedBytes, 0)
         XCTAssertEqual(gate.statistics.ordinary, 0)
+    }
+
+    func testTransactionReplayReportsStatusWithoutAHandleOrRPCDetails() async throws {
+        let gate = NativeIngressGate()
+        var raw = transport(subject: "", source: "site")
+        raw.removeValue(forKey: "subject")
+        raw.merge([
+            "provider": "ethereum", "name": "signTransaction", "host": "wallet.example", "configurationKey": "https://wallet.example",
+            "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
+            "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 2, "solana": 3],
+                          "ethereumNonceEpoch": String(repeating: "c", count: 64)],
+            "body": ["address": "0x0000000000000000000000000000000000000001", "chainId": "0x1",
+                     "object": ["to": "0x0000000000000000000000000000000000000002"]],
+        ]) { _, value in value }
+        let admission = try gate.admit(raw, profileIdentifier: nil)
+        defer { admission.finish() }
+        let cases: [(ExtensionBridge.EnqueueResult, AuthorityMessages.Key)] = [
+            (.submissionUnknown, .transactionSubmissionUnknownWithoutID), (.submissionRejected, .failedToSend), (.rejected, .somethingWentWrong),
+        ]
+        for (result, message) in cases {
+            let calls = Calls()
+            let dispatcher = makeDispatcher(policy: .native, calls: calls, bridge: UnavailableBridge(enqueueResult: result))
+            let reply = try await dispatcher.dispatch(admission)
+            XCTAssertEqual(reply.payload.contract, .nativeResponse)
+            let error = try XCTUnwrap(reply.json["error"] as? [String: Any])
+            XCTAssertEqual(error["message"] as? String, message.rawValue)
+            XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
+            XCTAssertNil(error["data"])
+            XCTAssertNil(reply.json["requestToken"])
+            XCTAssertNil(reply.json["result"])
+            let recorded = await calls.values
+            XCTAssertTrue(recorded.isEmpty)
+        }
+        let version = try XCTUnwrap(RequestAuthorityVersion(rawValue: raw["authority"]))
+        let state = RequestAuthoritySnapshot(version: version, ethereumAccount: nil, ethereumChainId: "0x1", solanaAccount: nil)
+        let refusals: [(ExtensionBridge.EnqueueResult, String)] = [
+            (.expired, "expired"), (.unauthorized(state), "unauthorized"),
+            (.unauthorized(state, staleNonceEpoch: true), "staleNonceEpoch"),
+        ]
+        for (result, reason) in refusals {
+            let dispatcher = makeDispatcher(policy: .native, calls: Calls(), bridge: UnavailableBridge(enqueueResult: result))
+            let reply = try await dispatcher.dispatch(admission)
+            XCTAssertEqual(Set(reply.json.keys), ["admissionRefusal", "reply"])
+            XCTAssertEqual(reply.json["admissionRefusal"] as? String, reason)
+            let payload = try XCTUnwrap(reply.json["reply"] as? [String: Any])
+            let terminal = payload["response"] as? [String: Any] ?? payload
+            let error = try XCTUnwrap(terminal["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? Int, reason == "expired" ? 4001 : 4100)
+            XCTAssertNil(error["data"])
+        }
     }
 
     func testCancellationKeepsTheDispatchLeaseUntilTheDependencyExits() async throws {
@@ -229,11 +279,12 @@ private struct UnavailableRPC: PublicRPCForwarding {
 }
 
 private struct UnavailableBridge: NativeMessageBridge {
+    var enqueueResult: ExtensionBridge.EnqueueResult = .unavailable
     var onEnqueue: @Sendable (ExtensionBridge.Ingress, UUID?, Bool) async -> Void = { _, _, _ in }
 
     func enqueue(ingress: ExtensionBridge.Ingress, profileIdentifier: UUID?, privateBrowsing: Bool) async -> ExtensionBridge.EnqueueResult {
         await onEnqueue(ingress, profileIdentifier, privateBrowsing)
-        return .unavailable
+        return enqueueResult
     }
     func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityReadResult { .unavailable }
     func revoke(configurationKey: String, provider: InpageProvider, attempt: String, expected: RequestAuthorityVersion,

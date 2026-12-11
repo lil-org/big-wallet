@@ -450,6 +450,9 @@ final class WalletLoadRecoveryTests: XCTestCase {
         typealias Vectors = WalletCoreProxyTestVectors
         var privateKeyRecord = try XCTUnwrap(JSONSerialization.jsonObject(with: Vectors.walletCoreJSONPrivateKeyFixture) as? [String: Any])
         privateKeyRecord["address"] = Vectors.walletCoreJSONPrivateKeyAddress.cleanHex
+        var accountless = try XCTUnwrap(JSONSerialization.jsonObject(with: Vectors.ownedMnemonicWalletJSON) as? [String: Any])
+        accountless["activeAccounts"] = []
+        accountless.removeValue(forKey: "address")
         let markedMnemonic = SecretBytes(utf8: "\u{feff}" + Vectors.abandonMnemonic)
         let password = SecretBytes(copying: Vectors.walletCoreJSONMnemonicPassword)
         defer { markedMnemonic.invalidate(); password.invalidate() }
@@ -461,6 +464,8 @@ final class WalletLoadRecoveryTests: XCTestCase {
              WalletCrypto.hexString(data: Vectors.walletCoreJSONPrivateKeyData)),
             (.mnemonic, Vectors.ownedMnemonicWalletJSON, Vectors.walletCoreJSONMnemonicPassword,
              Vectors.walletCoreJSONMnemonic),
+            (.mnemonic, try JSONSerialization.data(withJSONObject: accountless), Vectors.walletCoreJSONMnemonicPassword,
+             Vectors.walletCoreJSONMnemonic),
             (.mnemonic, try XCTUnwrap(markedKey.exportJSON()), Vectors.walletCoreJSONMnemonicPassword, Vectors.abandonMnemonic)
         ]
         for (kind, data, password, expected) in cases {
@@ -469,7 +474,10 @@ final class WalletLoadRecoveryTests: XCTestCase {
             reader.walletData["broken"] = Data("invalid".utf8)
             reader.walletData["wallet"] = data
             reader.passwordData = password
-            let keychain = Keychain(copyMatching: reader.copyMatching)
+            let keychain = Keychain(copyMatching: reader.copyMatching,
+                add: { _, _ in XCTFail("Backup added a Keychain item"); return errSecParam },
+                update: { _, _ in XCTFail("Backup modified a Keychain item"); return errSecParam },
+                delete: { _ in XCTFail("Backup deleted a Keychain item"); return errSecParam })
             let manager = WalletsManager(keychain: keychain)
 #if os(iOS) || os(visionOS)
             let credentials = WalletCredentials(keychain: keychain, messages: .testingEnglish, authorityID: manager.authorityID,
@@ -486,6 +494,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
             XCTAssertEqual(manager.walletsForDisplay.map(\.id), ["wallet"])
             let wallet = try XCTUnwrap(manager.walletsForDisplay.first)
             XCTAssertFalse(manager.canEdit(wallet))
+            XCTAssertTrue(manager.canExport(wallet))
             let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: kind)
             XCTAssertNil(try credentials.verify(password: "wrong password", challenge: challenge))
             let grant = try XCTUnwrap(credentials.verify(password: String(decoding: password, as: UTF8.self), challenge: challenge))
@@ -502,6 +511,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
             XCTAssertEqual(exported, expected)
             let validation = await manager.validateWalletInput(exported)
             XCTAssertTrue(validation.canSubmit)
+            XCTAssertEqual(reader.walletData["wallet"], data)
             XCTAssertEqual(reader.walletData["broken"], Data("invalid".utf8))
 
             reader.walletData["wallet"] = Data("changed".utf8)
@@ -517,7 +527,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
         }
     }
 
-    func testAccountlessMnemonicIsEditableButCannotAuthorizeBackupOrSigning() async throws {
+    func testAccountlessMnemonicOffersEditingInAHealthyCatalogAndOnlyMnemonicBackupInRecovery() async throws {
         var record = try XCTUnwrap(JSONSerialization.jsonObject(with: WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture) as? [String: Any])
         record["activeAccounts"] = []
         record.removeValue(forKey: "address")
@@ -552,7 +562,36 @@ final class WalletLoadRecoveryTests: XCTestCase {
         reader.attributes.append(reader.walletAttributes(id: "broken"))
         reader.walletData["broken"] = Data()
         await assertWalletReload(manager, succeeds: false)
-        XCTAssertEqual(manager.walletsForDisplay.map(\.id), ["healthy"])
+        XCTAssertEqual(Set(manager.walletsForDisplay.map(\.id)), ["healthy", "wallet"])
+        XCTAssertFalse(manager.canEdit(wallet))
+        XCTAssertTrue(manager.canExport(wallet))
+        XCTAssertNil(manager.reviewCatalog())
+        do {
+            _ = try await manager.makeExportChallenge(wallet: wallet, kind: .privateKey)
+            XCTFail("Recovery authorized an accountless private-key backup")
+        } catch WalletsManager.Error.unreadableBackup {}
+    }
+
+    func testAccountlessRecoveryRejectsAnInvalidEncryptedMnemonic() async throws {
+        let password = SecretBytes(utf8: "password")
+        let invalidPhrase = SecretBytes(utf8: Array(repeating: "abandon", count: 12).joined(separator: " "))
+        defer { password.invalidate(); invalidPhrase.invalidate() }
+        let key = try XCTUnwrap(StoredKeyStorage(type: .mnemonic, name: "", payload: invalidPhrase, password: password))
+        let reader = makeReader()
+        reader.walletData["wallet"] = try XCTUnwrap(key.exportJSON())
+        reader.passwordData = Data("password".utf8)
+        reader.attributes.append(reader.walletAttributes(id: "broken"))
+        reader.walletData["broken"] = Data()
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager, succeeds: false)
+        let wallet = try XCTUnwrap(manager.walletsForDisplay.first)
+        let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current })))
+        do {
+            let secret = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
+            secret.invalidate()
+            XCTFail("Recovery revealed an invalid mnemonic")
+        } catch WalletsManager.Error.unreadableBackup {}
     }
 
     func testOrdinaryBackupRejectsAnAddressTheMnemonicDoesNotControl() async throws {

@@ -83,6 +83,13 @@ public final class CrossProcessFileLock:
         return try tryAcquire(createIfMissing: false)
     }
 
+    package var heldFileMetadata: FileDescriptorMetadata? {
+        descriptorState.withLock { state in
+            guard state.descriptor >= 0 else { return nil }
+            return try? FileSystemCall.retryInterrupted { try operations.files.metadata(state.descriptor) }
+        }
+    }
+
     private func tryAcquire(createIfMissing: Bool) throws -> Bool {
         guard let fileURL, let directoryBoundary else { throw FileLockError.missingFileURL }
 

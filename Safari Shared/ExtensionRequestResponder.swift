@@ -1,6 +1,6 @@
 import Foundation
 import Synchronization
-import WalletDomain
+import WalletFlows
 
 final class ExtensionRequestResponder: Sendable {
     private let context: Mutex<NSExtensionContext?>
@@ -17,7 +17,7 @@ final class ExtensionRequestResponder: Sendable {
         }
     }
 
-    func complete(with response: WireProtocol.ValidatedObject) {
+    func complete(with response: NativeMessageDispatcher.Reply) {
         context.withLock { context in
             guard let current = context else { return }
             context = nil

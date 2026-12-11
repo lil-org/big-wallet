@@ -377,6 +377,8 @@ validate_mobile_bundle_entitlements() {
     [ -s "$vmobile_output" ] &&
         /usr/bin/plutil -lint "$vmobile_output" >/dev/null 2>&1 ||
         fail "$vmobile_description has invalid signed entitlements"
+    require_entitlement_array "$vmobile_output" com.apple.security.application-groups \
+        "$vmobile_description" group.org.lil.wallet
 }
 
 validate_mobile_entitlements() {

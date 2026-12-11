@@ -1,5 +1,8 @@
 {
     "private_browsing_unsupported": {
         "message": "ਨਿੱਜੀ ਬ੍ਰਾਊਜ਼ਿੰਗ ਵਿੱਚ Big Wallet ਬੇਨਤੀਆਂ ਉਪਲਬਧ ਨਹੀਂ ਹਨ।"
+    },
+    "transaction_submission_unknown": {
+        "message": "ਲੈਣ-ਦੇਣ ਭੇਜਣ ਦੀ ਸਥਿਤੀ ਅਣਜਾਣ ਹੈ।"
     }
 }
