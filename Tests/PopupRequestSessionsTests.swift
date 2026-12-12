@@ -10168,9 +10168,8 @@ extension PopupRequestSessionsTests {
             var signerCreations = 0
             let signingAccess = PopupSigningProbe()
             let request = try XCTUnwrap(snapshot.request)
-            _ = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(
-                to: request, transactionHash: try popupTransactionHashForTesting()
-            )
+            let notSubmitted = EthereumDappRequestProcessor.transactionNotSubmittedResponse(to: request)
+                .markingApprovalCommitted()
             let sender = PopupBroadcastSender { _, _ in
                         sends += 1
                         return .rejected(.ethereum(.rpc(.serverError(-32603, Strings.somethingWentWrong))))
@@ -10210,9 +10209,8 @@ extension PopupRequestSessionsTests {
             XCTAssertEqual(result, .interruptionRequired)
             let storedResponse = await store.response(handle: snapshot.handle)
             let terminal = try XCTUnwrap(storedResponse)
-            let error = try XCTUnwrap(terminal["error"] as? [String: Any])
-            XCTAssertEqual(error["message"] as? String, committedBeforeFailure
-                ? Strings.transactionSubmissionStatusUnknown : Strings.approvalInterrupted)
+            let expected = committedBeforeFailure ? notSubmitted : request.response(error: .approvalInterrupted)
+            XCTAssertEqual(terminal as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
             let repeated = await finalizer.attempt(consent: authorization)
             XCTAssertEqual(repeated, .responseReady)
             XCTAssertEqual(executions, 1)
@@ -10937,9 +10935,8 @@ extension PopupRequestSessionsTests {
             let action = nativeIntegrationAction()
             var executions = 0
             var sends = 0
-            let recovery = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(
-                to: request, transactionHash: try popupTransactionHashForTesting()
-            )
+            let notSubmitted = EthereumDappRequestProcessor.transactionNotSubmittedResponse(to: request)
+                .markingApprovalCommitted()
             let sender = PopupBroadcastSender { _, _ in
                         sends += 1
                         return .rejected(.ethereum(.rpc(.serverError(-32603, Strings.somethingWentWrong))))
@@ -10995,7 +10992,8 @@ extension PopupRequestSessionsTests {
                 return XCTFail("Expected a terminal response for \(failure)")
             }
             if failure == "checkpointAfter" {
-                XCTAssertEqual(terminal.json(messages: .testingEnglish) as NSDictionary, recovery.markingApprovalCommitted().json(messages: .testingEnglish) as NSDictionary)
+                XCTAssertEqual(terminal.json(messages: .testingEnglish) as NSDictionary,
+                               notSubmitted.json(messages: .testingEnglish) as NSDictionary)
                 guard case .finished? = coordinator.currentPresentation?.presentation else {
                     return XCTFail("A persisted broadcast checkpoint must remain recoverable")
                 }
@@ -11060,9 +11058,8 @@ extension PopupRequestSessionsTests {
             ), in: store)
             let request = try XCTUnwrap(snapshot.request)
             let action = nativeIntegrationAction()
-            let recovery = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(
-                to: request, transactionHash: try popupTransactionHashForTesting()
-            )
+            let notSubmitted = EthereumDappRequestProcessor.transactionNotSubmittedResponse(to: request)
+                .markingApprovalCommitted()
             var retired = false
             let workAfterRelease = expectation(description: "retired coordinator cannot resume work")
             workAfterRelease.isInverted = true
@@ -11131,8 +11128,7 @@ extension PopupRequestSessionsTests {
             guard case .response(let json) = response else {
                 return XCTFail("Expected orphaned execution recovery")
             }
-            let expected = failure == "checkpointAfter"
-                ? recovery.markingApprovalCommitted() : request.response(error: .approvalInterrupted)
+            let expected = failure == "checkpointAfter" ? notSubmitted : request.response(error: .approvalInterrupted)
             XCTAssertEqual(json["response"] as? NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
             let authorization = try XCTUnwrap(captured)
             let repeated = await finalizer.attempt(consent: authorization)

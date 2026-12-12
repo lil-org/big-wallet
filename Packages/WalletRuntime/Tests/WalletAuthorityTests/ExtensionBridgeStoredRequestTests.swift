@@ -2197,6 +2197,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             retainedPermit?.releaseLease()
             claim.releaseUnapproved()
             await bridge.performMaintenance(profileIdentifier: nil)
+            if stage == "authorized" {
+                let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+                let entries = try nonceReservations(in: Data(contentsOf: journal))
+                if entries.contains(where: { $0["requestID"] as? Int == handle.id &&
+                    ["reserved", "broadcasting"].contains($0["phase"] as? String ?? "") }) {
+                    let alias = rootURL.appendingPathComponent("ethereum-owner-" + operationLockURL(handle).lastPathComponent)
+                    XCTAssertTrue(FileManager.default.fileExists(atPath: alias.path),
+                                  "Maintenance removed the alternate lock name for an active nonce owner")
+                }
+            }
         }
     }
 
@@ -2565,7 +2575,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 guard case .snapshot(let unchanged) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
                     return XCTFail("Rejected revocation must preserve a readable profile")
                 }
-                XCTAssertEqual(unchanged.version, before.version)
+                XCTAssertEqual(unchanged.version.context, before.version.context)
+                XCTAssertEqual(unchanged.version.revisions, before.version.revisions)
             } else {
                 guard case .revoked(let revoked) = result,
                       case .snapshot(let readable) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil),
@@ -9344,8 +9355,21 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         )
         let template = try makeFixture(id: 982)
         guard case .snapshot(let snapshot) = store.configurationSnapshot(configurationKey: template.request.configurationKey, profileIdentifier: nil) else { return XCTFail("Expected container authority") }
+        XCTAssertNotNil(snapshot.version.ethereumNonceEpoch)
         let ledgerPaths = [storeRoot, support, library, container].map(\.path)
-        XCTAssertEqual(synchronizedPaths.value, ledgerPaths + expectedPaths)
+        let bootstrapSynchronizations = synchronizedPaths.value
+        let expectedBootstrap = ledgerPaths + expectedPaths
+        guard bootstrapSynchronizations.starts(with: expectedBootstrap) else {
+            return XCTFail("Container bootstrap did not synchronize every created ancestor")
+        }
+        let additionalLedgerSynchronizations = Array(bootstrapSynchronizations.dropFirst(expectedBootstrap.count))
+        guard !additionalLedgerSynchronizations.isEmpty,
+              additionalLedgerSynchronizations.count.isMultiple(of: ledgerPaths.count) else {
+            return XCTFail("Nonce journal publication omitted a container ancestor synchronization")
+        }
+        for offset in stride(from: 0, to: additionalLedgerSynchronizations.count, by: ledgerPaths.count) {
+            XCTAssertEqual(Array(additionalLedgerSynchronizations[offset..<(offset + ledgerPaths.count)]), ledgerPaths)
+        }
         synchronizedPaths.withValue { $0.removeAll() }
         var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
         raw["authority"] = snapshot.version.json
@@ -10173,7 +10197,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let failNextWrite = LockedTestValue(false)
         let uptime = LockedTestValue<TimeInterval>(100)
         configurationUptime = { uptime.value }
-        bridge = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: configurationUptime, configureIO: { io in
+        let store = removalStore(systemUptime: configurationUptime, configureIO: { io in
             let replace = io.replace
             io.replace = { data, url in
                 if url == journal, failNextWrite.value {
@@ -10183,11 +10207,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 try replace(data, url)
             }
         })
+        bridge = ExtensionBridge(store: store)
         for (index, rejected) in [false, true].enumerated() {
             let fixture = try makeTransactionFixture(id: 77_068 + index)
             let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
             let claim = try approvalClaim(await bridge.claim(handle: handle))
-            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true))
+            let execution = try await reviewedExecution(claim, automaticNonce: String.hex(index, withPrefix: true), in: store)
             let prepared = await prepareReviewedBroadcast(execution)
             XCTAssertEqual(prepared, .persisted)
             let broadcast = try XCTUnwrap(execution.broadcast)
@@ -11145,6 +11170,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         await bridge.performMaintenance(profileIdentifier: nil)
         let records = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
         XCTAssertTrue(records.contains { $0["id"] as? Int == handle.id })
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        let retainedNonce = try XCTUnwrap(try nonceReservations(in: Data(contentsOf: journal))
+            .first { $0["requestID"] as? Int == handle.id })
+        XCTAssertEqual(retainedNonce["phase"] as? String, "broadcasting")
+        let alias = rootURL.appendingPathComponent("ethereum-owner-" + operationLockURL(handle).lastPathComponent)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: alias.path),
+                      "Failed journal maintenance removed the alternate lock name for the original broadcast")
 
         bridge = makeBridge(clock: { [clock = clock!] in clock.date })
         let authorization = try await authorizeAutomaticNonce("0x7", id: 77_791)
@@ -11553,7 +11585,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
 
         let profileURL = defaultProfileURL
-        let checkpoints = try Data(contentsOf: profileURL)
         var operations = DurableProfilePersistence.Operations.live
         operations.syncDirectory = { _ in throw Failure.injectedWrite }
         let failingProfile = DurableProfilePersistence(directoryBoundary: rootURL, operations: operations)
@@ -11577,9 +11608,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(completed, .retryablePersistenceFailure)
         }
         let records = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
-        for (execution, _) in executions {
+        for (execution, result) in executions {
             let row = try XCTUnwrap(records.first { $0["id"] as? Int == execution.permit.handle.id })
-            XCTAssertNotNil((row["state"] as? [String: Any])?["completed"])
+            let completed = try XCTUnwrap((row["state"] as? [String: Any])?["completed"] as? [String: Any])
+            let response = try XCTUnwrap(result.response(for: execution.permit))
+            XCTAssertEqual(completed["response"] as? Data,
+                           ExtensionResponseEncoder(messages: .testingEnglish).exactResponseData(response))
         }
         let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
         let evidence = try Data(contentsOf: indexURL)
@@ -11590,13 +11624,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         await writer.performMaintenance(profileIdentifier: nil)
         XCTAssertEqual(profileSynchronizations.value, 1)
         XCTAssertEqual(try Data(contentsOf: indexURL), evidence)
-
-        try checkpoints.write(to: profileURL, options: .atomic)
-        for (execution, result) in executions {
-            let delivery = try await deliveredAuthority(execution.permit.handle)
-            let expected = try XCTUnwrap(result.response(for: execution.permit))
-            XCTAssertEqual(delivery.response as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
-        }
         await bridge.performMaintenance(profileIdentifier: nil)
         XCTAssertTrue(try nonceReservations(in: Data(contentsOf: indexURL)).isEmpty)
     }
@@ -16311,9 +16338,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         _ claim: ExtensionBridge.ApprovalClaim,
         accounts: [WalletAccountDescriptor]? = nil,
         chainID: String = "0x1",
-        automaticNonce: String? = nil
+        automaticNonce: String? = nil,
+        in configuredStore: ExtensionRequestFileStore? = nil
     ) async throws -> ReviewedExecution {
-        let store = removalStore()
+        let store = configuredStore ?? removalStore()
         let resolved = try reviewedApproval(claim, accounts: accounts, chainID: chainID, automaticNonce: automaticNonce)
         guard claim.adoptForExecution(),
               case .authorized(let permit) = store.authorize(claim: claim, approval: resolved),

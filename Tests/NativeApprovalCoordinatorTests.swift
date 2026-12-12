@@ -1059,7 +1059,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             extendedPublicKey: ""
         )
         var outgoingCloses = 0
-        let outgoing = WaitingViewController.with(reason: "Waiting") { outgoingCloses += 1 }
+        let outgoing = WaitingViewController.with(reason: "Waiting", closeCompletion: { outgoingCloses += 1 })
         windowController.contentViewController = outgoing
         outgoing.viewDidAppear()
         let controller = ApproveViewController.with(

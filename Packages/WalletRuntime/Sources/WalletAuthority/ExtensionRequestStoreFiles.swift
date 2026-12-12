@@ -702,8 +702,9 @@ final class ExtensionRequestStoreFiles: Sendable {
         _ = try? updateNonceIndexLocked(for: nil, failureRecovery: .readBack)
         guard let aliases = try? nonceOwnerLinksLocked(), !aliases.isEmpty, let url = nonceIndexURL,
               let index = try? readNonceIndexLocked(url).index else { return }
-        let active = Set(index.reservations.filter { $0.phase == .reserved || $0.phase == .broadcasting }.map { nonceOwnerURL($0.owner) })
-        for alias in aliases where !active.contains(alias) { removeOperationLockLocked(at: alias) }
+        let active = Set(index.reservations.filter { $0.phase == .reserved || $0.phase == .broadcasting }
+            .map { nonceOwnerURL($0.owner).lastPathComponent })
+        for alias in aliases where !active.contains(alias.lastPathComponent) { removeOperationLockLocked(at: alias) }
     }
 
     func settleVerifiedBroadcastLocked(_ settlement: EthereumBroadcastSettlement, handle: RequestHandle, fingerprint: Data) throws -> Bool {
