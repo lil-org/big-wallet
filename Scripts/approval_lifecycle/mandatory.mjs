@@ -130,8 +130,18 @@ async function success(session) {
     if (session.mode === "popup") {
         session.browser.closePopup(profiles[0]);
         await session.browser.openPopup(profiles[0]);
-        await session.pumpUntil(() => vm.runInContext("popupQueue?.canSwitchAccount === true",
-            session.browser.profile(profiles[0]).popup.harness.context), {advance: true});
+        const canSwitchAccount = () => vm.runInContext("popupQueue?.canSwitchAccount === true",
+            session.browser.profile(profiles[0]).popup.harness.context);
+        const deadline = performance.now() + session.options.timeout;
+        while (!canSwitchAccount()) {
+            if (performance.now() >= deadline) { throw new LifecycleFailure("coverage", "Popup account switching did not become available"); }
+            await session.pumpUntil(() => canSwitchAccount() || session.browser.popupQueueRefreshAvailable(profiles[0]),
+                {advance: true, timeout: Math.max(1, deadline - performance.now())});
+            if (canSwitchAccount()) { break; }
+            session.trackPopup(session.browser.clickPopup(profiles[0], "idle-check-status"), profiles[0]);
+            await session.pumpUntil(() => !session.browser.popupQueueRefreshAvailable(profiles[0]),
+                {advance: true, timeout: Math.max(1, deadline - performance.now())});
+        }
         session.trackPopup(session.browser.clickPopup(profiles[0], "idle-switch-account"), profiles[0]);
     } else { session.browser.toolbar(session.tabs[0].id); }
     const manual = await awaitReview(session, "unknown", {name: "switchAccount"});
@@ -813,7 +823,11 @@ async function admissionRollback(session) {
     session.record({type: "admission-rollback", evidence: released});
     await session.pumpUntil(() => operation.handle && handleKey(operation.handle) !== handleKey(first.handle), {advance: true});
     assert.equal(operation.handle.id, first.handle.id);
-    const admitted = await bridge().command("native", {profileIdentifier, message: original});
+    let replaySettled = false;
+    const replay = bridge().command("native", {profileIdentifier, message: original});
+    session.track(replay.finally(() => { replaySettled = true; }));
+    await session.pumpUntil(() => replaySettled, {advance: true});
+    const admitted = await replay;
     assert.equal(admitted.admissionKind, "replay");
     assert.equal(admitted.requestToken, operation.handle.token);
     if (session.mode === "popup") {

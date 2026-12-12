@@ -520,6 +520,7 @@ final class SafariLifecycleTests: XCTestCase {
                              "The fee control did not change the reviewed transaction")
 #else
             let fee = self.popup.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Fee:")).firstMatch
+            try self.revealPopupElement(slider, "transaction fee slider")
             try self.require(fee.waitForExistence(timeout: 10) && slider.isHittable,
                              "The transaction fee review is not available for a slider gesture")
             let previous = fee.label
@@ -613,7 +614,8 @@ final class SafariLifecycleTests: XCTestCase {
             try self.require(self.popup.waitForNonExistence(timeout: 10),
                              "The pre-termination popup did not close before loading a fresh native review")
 #endif
-            try await self.showApproval(control: control)
+            // Recovery maintenance can wait 30 seconds before relaunching the helper.
+            try await self.showApproval(control: control, timeout: 60)
             try await control.waitForNewNativeIncarnation(role: self.nativeRole, excluding: incarnations)
 #if os(iOS)
             try await self.restoreInterruptedReview()
@@ -1474,14 +1476,14 @@ final class SafariLifecycleTests: XCTestCase {
 #endif
 
     @MainActor
-    private func showApproval(control: SafariUIControl) async throws {
+    private func showApproval(control: SafariUIControl, timeout: TimeInterval = 25) async throws {
 #if os(macOS)
         safari.activate()
         if helperIsRunning { helper.activate() }
 #else
         try showPopup()
 #endif
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             try await authenticateIfPresent(control: control)
             if approvalButton.exists { return }
@@ -3005,7 +3007,13 @@ final class SafariLifecycleTests: XCTestCase {
                 break
             }
             guard menu.exists && menu.isHittable else { continue }
-            _ = try waitForStableTarget(menu, "Safari Page Menu control", until: deadline)
+            do {
+                _ = try waitForStableTarget(menu, "Safari Page Menu control", until: deadline)
+            } catch let error as SafariUIFailure {
+                if try popupIsPresented(contentExists: popup.exists) { return }
+                throw error
+            }
+            if try popupIsPresented(contentExists: popup.exists) { return }
             menu.tap()
         }
         if try popupIsPresented(contentExists: popup.exists) { return }

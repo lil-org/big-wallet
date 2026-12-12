@@ -333,27 +333,37 @@ export class SafariFixtureServer {
         const pending = this.originRegistryQueue.then(async () => {
             const root = this.originRegistryRoot;
             if (process.platform !== "darwin") { throw new Error("Safari fixture locking requires macOS"); }
-            const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK | darwinOExlock;
+            const original = await lstat(root);
+            if (!original.isDirectory() || original.isSymbolicLink() || original.uid !== process.getuid() ||
+                original.mode & 0o077 || await realpath(root) !== root) { throw new Error("Unsafe website origin registry directory"); }
+            const lockPath = join(root, "website-origins.flock");
+            const flags = constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK | darwinOExlock;
             for (let attempt = 0; attempt < 50; attempt += 1) {
-                let directory;
-                try { directory = await open(root, flags); }
+                let lock;
+                try { lock = await open(lockPath, flags, 0o600); }
                 catch (error) {
                     if (error.code !== "EAGAIN") { throw error; }
                     await new Promise(resolve => setTimeout(resolve, 20));
                     continue;
                 }
                 try {
-                    const held = await directory.stat();
+                    const held = await lock.stat();
                     const verifyDirectory = async () => {
                         const current = await lstat(root);
-                        if (current.uid !== process.getuid() || current.mode & 0o077 || current.dev !== held.dev ||
-                            current.ino !== held.ino || await realpath(root) !== root) { throw new Error("Unsafe website origin registry directory"); }
+                        const currentLock = await lstat(lockPath);
+                        if (!current.isDirectory() || current.isSymbolicLink() || current.uid !== process.getuid() ||
+                            current.mode & 0o077 || current.dev !== original.dev || current.ino !== original.ino ||
+                            await realpath(root) !== root) { throw new Error("Unsafe website origin registry directory"); }
+                        if (!held.isFile() || held.uid !== process.getuid() || held.nlink !== 1 || (held.mode & 0o7777) !== 0o600 ||
+                            !currentLock.isFile() || currentLock.uid !== process.getuid() || currentLock.nlink !== 1 ||
+                            (currentLock.mode & 0o7777) !== 0o600 || currentLock.dev !== held.dev || currentLock.ino !== held.ino ||
+                            await realpath(lockPath) !== lockPath) { throw new Error("Unsafe website origin registry lock"); }
                     };
                     await verifyDirectory();
                     const result = await operation();
                     await verifyDirectory();
                     return result;
-                } finally { await directory.close(); }
+                } finally { await lock.close(); }
             }
             throw new Error("Website origin registry is busy");
         });

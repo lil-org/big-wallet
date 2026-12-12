@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdtemp, rm, readFile, appendFile, writeFile, chmod, realpath, readdir, unlink, symlink, mkdir, rename} from "node:fs/promises";
+import {mkdtemp, rm, readFile, appendFile, writeFile, chmod, realpath, unlink, symlink, mkdir, rename, open} from "node:fs/promises";
+import {constants} from "node:fs";
 import {createServer, request as httpRequest} from "node:http";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
@@ -938,7 +939,6 @@ test("a later stage rejects a reoffered website port before serving any scenario
     assert.ok(!registry.origins.includes(first.url) && !registry.origins.includes(second.url));
     assert.equal(await readFile(retainedStore, "utf8"), "unchanged fixture grant storage");
     assert.equal(second.candidateServers.size, 0);
-    assert.ok(!(await readdir(root)).includes(".website-origins.lock"));
 });
 
 test("Apple-signed Debug and Release share website origin reservations", async context => {
@@ -1056,7 +1056,6 @@ test("malformed, mismatched, oversized, and unsafe origin registries fail before
             }});
         await assert.rejects(server.start());
         assert.equal(listeners, 0);
-        assert.ok(!(await readdir(root)).includes(".website-origins.lock"));
     }
 });
 
@@ -1200,6 +1199,25 @@ test("custom Ethereum broadcast requires the reviewed endpoint even on the same 
     assert.equal(await fixture.server.ethereumTransactionCount(customNetwork.chainId, addresses.ethereum, "pending"), "0x0");
     await fixture.broadcast(await fixture.start(), {reviewedEndpoint: customNetwork.replacementRPCURL});
     assert.equal(fixture.server.broadcasts.length, 1);
+});
+
+test("Ethereum broadcast completes while the wallet holds its shared container lock", async context => {
+    const fixture = await broadcastHarness(context, "ethereum-send");
+    const requestId = await fixture.start();
+    const darwinOSharedLock = 0x10;
+    const lock = await open(fixture.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW |
+        constants.O_NONBLOCK | darwinOSharedLock);
+    try {
+        assert.equal((await fixture.server.state()).rpc.pendingNonce, "0x0");
+        const sent = await fixture.broadcast(requestId);
+        assert.equal(sent.result, sent.hash);
+        assert.equal(fixture.server.broadcasts.length, 1);
+        assert.equal((await fixture.server.state()).rpc.pendingNonce, "0x1");
+        assert.equal((await fixture.settle(requestId, sent.result)).status, 200);
+        const completed = await fixture.finish();
+        assert.equal(completed.status, 200);
+        assert.deepEqual((await completed.json()).issues, []);
+    } finally { await lock.close(); }
 });
 
 for (const action of ["ethereum-send", "ethereum-send-custom", "ethereum-send-estimated", "solana-send"]) {

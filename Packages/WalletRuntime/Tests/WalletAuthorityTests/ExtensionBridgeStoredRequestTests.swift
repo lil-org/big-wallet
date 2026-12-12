@@ -2173,8 +2173,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 let approval = try consent.resolve(context: approvalResolutionContextForTesting(
                     action: consent.intent.action, decision: consent.decision
                 )).get()
-                guard case .authorized(let permit) = await bridge.authorize(claim: claim, approval: approval) else {
-                    return XCTFail("Expected permit")
+                let authorization = await bridge.authorize(claim: claim, approval: approval)
+                guard case .authorized(let permit) = authorization else {
+                    return XCTFail("Expected permit for \(stage), received \(authorization)")
                 }
                 retainedPermit = permit
                 if stage != "authorized" { XCTAssertTrue(permit.consumeExecution()) }
@@ -10496,7 +10497,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let failWrites = LockedTestValue(false)
         let failSync = LockedTestValue(false)
         let failures = LockedTestValue(0)
-        let store = removalStore { io in
+        let store = removalStore(configureIO: { io in
             let replace = io.replace
             io.replace = { data, url in
                 if failWrites.value, url == journal || (url == marker && data.count == SHA256.Digest.byteCount) {
@@ -10510,7 +10511,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 if url == journal, failSync.value { throw Failure.injectedWrite }
                 try synchronize(url)
             }
-        }
+        })
         bridge = ExtensionBridge(store: store)
         let fixture = try makeTransactionFixture(id: 77_719)
         guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
@@ -10570,13 +10571,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let claim = try approvalClaim(await bridge.claim(handle: handle))
         let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
         let profileURL = defaultProfileURL
-        let writer = removalStore { io in
+        let writer = removalStore(configureIO: { io in
             let replace = io.replace
             io.replace = { data, url in
                 try replace(data, url)
                 if url == profileURL { throw Failure.injectedWrite }
             }
-        }
+        })
         let prepared = prepareReviewedBroadcast(execution, in: writer)
         XCTAssertEqual(prepared, .retryablePersistenceFailure)
         XCTAssertNil(execution.dispatch)
@@ -10795,13 +10796,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
         let result = try XCTUnwrap(sent)
         let profileURL = defaultProfileURL
-        let writer = removalStore { io in
+        let writer = removalStore(configureIO: { io in
             let replace = io.replace
             io.replace = { data, url in
                 if url == profileURL { throw CocoaError(.fileWriteOutOfSpace) }
                 try replace(data, url)
             }
-        }
+        })
         guard case .finished(.retryablePersistenceFailure) = writer.attemptCompletion(permit: execution.permit, result: result)
         else { return XCTFail("Expected the terminal profile write to fail") }
         let canonical = execution.recoveryResponse.json(messages: .testingEnglish)
@@ -10992,7 +10993,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             else { try Data([0x42]).write(to: directory) }
             let damagedJournal = LockedTestValue(true)
             let journalReads = LockedTestValue(0)
-            let writer = removalStore { io in
+            let writer = removalStore(configureIO: { io in
                 let base = io
                 io.readSnapshot = { url, limit in
                     if url.deletingLastPathComponent().path == directory.path { XCTFail("Read through unsafe profiles directory"); return .unsafe }
@@ -11014,7 +11015,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     }
                     try base.synchronizePublishedFile(url)
                 }
-            }
+            })
 
             let savedLock = rootURL.appendingPathComponent("saved-store-lock")
             try files.moveItem(at: lock, to: savedLock)
@@ -11146,8 +11147,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertTrue(records.contains { $0["id"] as? Int == handle.id })
 
         bridge = makeBridge(clock: { [clock = clock!] in clock.date })
-        guard case .authorized(let permit) = try await authorizeAutomaticNonce("0x7", id: 77_791) else {
-            return XCTFail("An expired response must preserve the definitive rejection until nonce reuse is safe")
+        let authorization = try await authorizeAutomaticNonce("0x7", id: 77_791)
+        guard case .authorized(let permit) = authorization else {
+            return XCTFail("An expired response must preserve the definitive rejection until nonce reuse is safe; received \(authorization)")
         }
         permit.releaseLease()
         await bridge.performMaintenance(profileIdentifier: nil)

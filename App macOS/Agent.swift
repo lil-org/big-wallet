@@ -748,7 +748,7 @@ extension Agent.ActiveApproval {
         review: NativeApprovalReview
     ) {
         guard let controller = approvalWindow(), validateActions(for: review) else { return }
-        installWaitingSurface(reason: Strings.loading, in: controller) { [weak self, weak controller] in
+        installWaitingSurface(reason: Strings.loading, in: controller, didInstall: { [weak self, weak controller] in
             guard let self, let controller, validateActions(for: review) else { return }
             guard let window = controller.window else {
                 coordinator.reject(review: review)
@@ -769,7 +769,7 @@ extension Agent.ActiveApproval {
                     coordinator.reject(review: review)
                 }
             }
-        }
+        })
     }
 
     static func chainApprovalDescription(_ network: EthereumNetworkFromDapp) -> String {
