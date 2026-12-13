@@ -81,6 +81,42 @@ final class AccountsListViewControllerTests: XCTestCase {
         }
     }
 
+    func testDeferredRenameFailureWaitsForNetworkRepairToFinish() async throws {
+        for needsReset in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let rename = TestGate<Void>()
+            defer { rename.resolve(()) }
+            let failed = expectation(description: "Rename failed during export")
+            host.controller.saveName(for: try XCTUnwrap(host.manager.wallets.first)) { _ in
+                await rename.wait()
+                failed.fulfill()
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try await host.begin(.export)
+            rename.resolve(())
+            await fulfillment(of: [failed], timeout: 3)
+
+            let inspection = TestGate<Void>()
+            defer { inspection.resolve(()) }
+            host.controller.prepareCustomNetworkRecovery = { _ in
+                await inspection.wait()
+                return needsReset ? CustomNetworkRecovery(archive: Data()) : nil
+            }
+            host.controller.recoverCustomNetworks = { _, _ in XCTFail("Unexpected reset") }
+            host.controller.repairCustomNetworks()
+            await fulfillment(of: [host.authentication.cancelled], timeout: 3)
+            host.authentication.complete()
+            await fulfillment(of: [host.authentication.returned], timeout: 3)
+            XCTAssertNil(host.window.attachedSheet)
+            inspection.resolve(())
+
+            await expectEventually { host.sheetContains(needsReset ? Strings.resetCustomNetworks : Strings.customNetworksReady) }
+            host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertFirstButtonReturn)
+            await expectEventually { host.sheetContains(Strings.failedToSaveName) }
+        }
+    }
+
     func testPendingCustomNetworkRecoveryIsCancelledOnLockOrRetirement() async throws {
         for lock in [false, true] {
             let host = try await WalletOperationRecoveryHost()
@@ -539,16 +575,26 @@ final class AccountsListViewControllerTests: XCTestCase {
                 let menu = PopupRecordingMenu()
                 menu.delegate = header
                 header.titleButton.menu = menu
-                var exportEnabled = [Bool]()
+                var menuOpenCount = 0
                 menu.onPopup = {
-                    exportEnabled.append(menu.items.first { $0.action == NSSelectorFromString("didClickShowSecretWords") }?.isEnabled ?? true)
+                    menuOpenCount += 1
+                    for action in ["didClickEditAccounts", "didClickEditName", "didClickShowSecretWords", "didClickRemoveWallet"] {
+                        XCTAssertEqual(menu.items.first { $0.action == NSSelectorFromString(action) }?.isEnabled, false, action)
+                    }
                 }
                 header.titleButtonTapped(header.titleButton)
                 NotificationCenter.default.post(name: Notification.Name("walletsLoadStateChanged"), object: host.manager, userInfo: nil)
                 XCTAssertTrue(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: false) === header)
                 header.titleButtonTapped(header.titleButton)
-                XCTAssertEqual(exportEnabled, [false, false])
+                XCTAssertEqual(menuOpenCount, 2)
                 menu.onPopup = nil
+                let accountMenu = try XCTUnwrap(host.controller.menuForRow(1))
+                XCTAssertTrue(try XCTUnwrap(accountMenu.items.first { $0.action == NSSelectorFromString("didClickCopyAddress:") }).isEnabled)
+                for action in ["didClickEditAccountName:", "didClickShowKey:", "didClickShowSpecificPrivateKey:", "didClickRemoveAccount:"] {
+                    XCTAssertEqual(accountMenu.items.first { $0.action == NSSelectorFromString(action) }?.isEnabled, false, action)
+                }
+                host.controller.didClickEditAccounts(sender: header)
+                XCTAssertTrue(host.window.contentViewController === host.controller)
             }
             host.inventory.release()
             await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
@@ -558,6 +604,131 @@ final class AccountsListViewControllerTests: XCTestCase {
             host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
             await expectEventually { host.controller.content.addButton.isEnabled }
             XCTAssertTrue(host.controller.content.loadStatusView?.isHidden == true)
+        }
+    }
+
+    func testRenameFailureDuringCreationWarningWaitsForCancelOrBackup() async throws {
+        try await checkRenameFailureDuringWarning(creating: true)
+    }
+
+    func testRenameFailureDuringExportWarningWaitsForCancelOrBackup() async throws {
+        try await checkRenameFailureDuringWarning(creating: false)
+    }
+
+    private func checkRenameFailureDuringWarning(creating: Bool) async throws {
+        for confirm in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let before = host.manager.wallets.count
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()) }
+            let failed = Mutex(false)
+            host.controller.saveName(for: try XCTUnwrap(host.manager.wallets.first)) { _ in
+                await gate.wait()
+                failed.withLock { $0 = true }
+                throw CocoaError(.fileWriteUnknown)
+            }
+
+            let showWarning: @MainActor () -> Void
+            if creating {
+                showWarning = { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+            } else {
+                let showKey = NSSelectorFromString("didClickShowKey:")
+                let item = try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == showKey })
+                showWarning = { _ = host.controller.perform(showKey, with: item) }
+            }
+            let dismissed = expectation(description: "Backup warning dismissed")
+            let deadline = ContinuousClock.now + .seconds(3)
+            let respond = Timer(timeInterval: 0.05, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    gate.resolve(())
+                    guard failed.withLock({ $0 }) || ContinuousClock.now >= deadline else { return }
+                    XCTAssertTrue(failed.withLock { $0 })
+                    XCTAssertNil(host.window.attachedSheet)
+                    let warning = NSApp.modalWindow
+                    NSApp.stopModal(withCode: confirm ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+                    warning?.orderOut(nil)
+                    host.window.makeKeyAndOrderFront(nil)
+                }
+            }
+            RunLoop.main.add(respond, forMode: .modalPanel)
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated {
+                    showWarning()
+                    dismissed.fulfill()
+                }
+            }
+            await fulfillment(of: [dismissed], timeout: 5)
+            respond.invalidate()
+            if confirm {
+                if !creating {
+                    await fulfillment(of: [host.authentication.entered], timeout: 3)
+                    XCTAssertNil(host.window.attachedSheet)
+                    host.authentication.complete()
+                }
+                await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
+                host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertFirstButtonReturn)
+            }
+            await expectEventually { host.sheetContains(Strings.failedToSaveName) }
+            XCTAssertEqual(host.manager.wallets.count, before + (creating && confirm ? 1 : 0))
+            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+        }
+    }
+
+    func testPendingRenameFailureWaitsForInitialBackupAndRetiresOnLock() async throws {
+        for lock in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()) }
+            let started = expectation(description: "Saving name")
+            let failed = expectation(description: "Rename failed")
+            let wallet = try XCTUnwrap(host.manager.wallets.first)
+            host.controller.saveName(for: wallet) { _ in
+                started.fulfill()
+                await gate.wait()
+                XCTAssertFalse(Task.isCancelled)
+                failed.fulfill()
+                throw CocoaError(.fileWriteUnknown)
+            }
+            await fulfillment(of: [started], timeout: 3)
+            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+            let before = host.manager.wallets.count
+            host.inventory.holdNextRead()
+            defer { host.inventory.release() }
+            host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
+            await fulfillment(of: [host.inventory.entered], timeout: 5)
+            let unexpectedModal = Timer(timeInterval: 0.05, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    guard let modal = NSApp.modalWindow else { return }
+                    XCTFail("An application modal interrupted wallet creation")
+                    NSApp.stopModal(withCode: .abort)
+                    modal.orderOut(nil)
+                }
+            }
+            defer { unexpectedModal.invalidate() }
+            RunLoop.main.add(unexpectedModal, forMode: .modalPanel)
+            gate.resolve(())
+            await fulfillment(of: [failed], timeout: 3)
+            XCTAssertNil(host.window.attachedSheet)
+            XCTAssertTrue(host.window.isKeyWindow)
+            host.inventory.release()
+            await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
+            XCTAssertEqual(host.manager.wallets.count, before + 1)
+            XCTAssertFalse(host.controller.content.addButton.isEnabled)
+            let backup = try XCTUnwrap(host.window.attachedSheet)
+            if lock {
+                host.access.access.lock(reason: .idle)
+                await expectEventually { host.window.attachedSheet == nil }
+                XCTAssertTrue(host.window.contentViewController is WalletLockedViewController)
+            } else {
+                host.window.endSheet(backup, returnCode: .alertFirstButtonReturn)
+                await expectEventually { host.sheetContains(Strings.failedToSaveName) }
+                XCTAssertTrue(host.controller.content.addButton.isEnabled)
+                let error = try XCTUnwrap(host.window.attachedSheet)
+                host.window.endSheet(error, returnCode: .alertFirstButtonReturn)
+                await expectEventually { host.window.attachedSheet == nil }
+            }
         }
     }
 
@@ -577,10 +748,19 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertFalse(host.controller.content.addButton.isEnabled)
         XCTAssertNil(host.window.attachedSheet)
         _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount"))
+        let header = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true))
+        host.controller.didClickEditAccounts(sender: header)
+        XCTAssertTrue(host.window.contentViewController === host.controller)
         XCTAssertNil(NSApp.modalWindow)
         export.release()
         await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
         XCTAssertEqual(host.manager.wallets.count, before + 1)
+        let sheet = try XCTUnwrap(host.window.attachedSheet)
+        host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        await expectEventually { host.controller.content.addButton.isEnabled }
+        let restoredHeader = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true))
+        host.controller.didClickEditAccounts(sender: restoredHeader)
+        XCTAssertTrue(host.window.contentViewController is EditAccountsViewController)
     }
 
     func testCreationRemainsBusyWhenItsRevealEndsBeforeItsMutation() async throws {

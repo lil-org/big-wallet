@@ -1159,7 +1159,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
         let token = try validity.token()
         validity.recordLoad(.corrupt(recoveryWallets: []), revision: 3, observedExternalChange: 0)
         validity.recordLoad(.valid, revision: 2, observedExternalChange: 0)
-        validity.recordMutation(revision: 4)
+        validity.recordMutation(.init(revision: 4, externalChangeRevision: 0, wallets: []))
         XCTAssertEqual(validity.snapshot.status, .loaded(.corrupt(recoveryWallets: [])))
         XCTAssertThrowsError(try validity.token())
         validity.recordLoad(.valid, revision: 5, observedExternalChange: 0)

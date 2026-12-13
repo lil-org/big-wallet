@@ -344,6 +344,79 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         })
     }
 
+    func testUnlockReusesLockedApprovalAndClosesExtrasAfterPrimaryWindowCloses() async throws {
+        try await checkUnlockWindowAfterPrimaryCloses(reopen: false)
+    }
+
+    func testUnlockUsesInitiatingApprovalAfterReopeningLockedWallet() async throws {
+        try await checkUnlockWindowAfterPrimaryCloses(reopen: true)
+    }
+
+    private func checkUnlockWindowAfterPrimaryCloses(reopen: Bool) async throws {
+        let access = WalletAccessTestFixture(authorityID: NativeApprovalTestAuthorization.authorityID)
+        try access.unlock()
+        let first = try makeFixture()
+        let second = try makeFixture(key: approvalKey(id: 101))
+        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+            credentials: access.credentials,
+            attemptBiometrics: { _, challenge in .granted(NativeApprovalTestAuthorization.grant(challenge)) },
+            access: access.access
+        ), makeApprovalCoordinator: { handle, _ in
+            handle == first.key.handle ? first.coordinator : second.coordinator
+        })
+        let priorWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        defer {
+            for fixture in [first, second] {
+                fixture.coordinator.onEvent = nil
+                fixture.coordinator.reject()
+            }
+            NSApp.windows.filter { !priorWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+        }
+        agent.start(openOnLaunch: true, runtimeIdentity: .init(
+            instanceIdentifier: first.runtime, processIdentifier: 42,
+            bundlePath: "/tmp/Big Wallet.app", version: .init(marketing: "1.0.99", build: "148"),
+            workflowVersion: ExtensionBridge.workflowVersion,
+            launchedAt: Date(timeIntervalSince1970: 1_800_000_000)
+        ))
+        let primary = try XCTUnwrap(NSApp.windows.first {
+            !priorWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is AccountsListViewController
+        })
+        var approvals = [NSWindow]()
+        for fixture in [first, second] {
+            fixture.store.rejectHandler = { _, _, _ in .persisted }
+            agent.process(route: .approval(workflowVersion: ExtensionBridge.workflowVersion,
+                handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
+            await waitForState(fixture.coordinator, .reviewing)
+            let window = try XCTUnwrap(NSApp.windows.first {
+                !priorWindows.contains(ObjectIdentifier($0)) && !approvals.contains($0) &&
+                    $0.isVisible && $0.contentViewController is NativeAccountSelectionViewController
+            })
+            approvals.append(window)
+        }
+        access.access.lock(reason: .systemSleep)
+        XCTAssertTrue(primary.contentViewController is WalletLockedViewController)
+        XCTAssertTrue(approvals.allSatisfy { $0.contentViewController is WalletLockedViewController })
+        primary.close()
+        if reopen {
+            agent.process(route: .showWallet(workflowVersion: ExtensionBridge.workflowVersion))
+            let fallback = try XCTUnwrap(approvals.last)
+            await expectEventually { fallback.isKeyWindow }
+            XCTAssertTrue(access.access.isLocked)
+        }
+        let initiator = try XCTUnwrap(approvals.first)
+        Window.activateWindow(initiator)
+        await expectEventually { initiator.isKeyWindow }
+        let locked = try XCTUnwrap(initiator.contentViewController as? WalletLockedViewController)
+        locked.unlockWallet()
+
+        await expectEventually { access.access.validateCurrentAccess() }
+        let visible = NSApp.windows.filter { !priorWindows.contains(ObjectIdentifier($0)) && $0.isVisible }
+        XCTAssertEqual(visible.count, 1)
+        let wallet = try XCTUnwrap(visible.first)
+        XCTAssertTrue(wallet === initiator)
+        XCTAssertTrue(wallet.contentViewController is AccountsListViewController)
+    }
+
     func testExplicitWalletRouteShowsLockedSurfaceWithoutStartingAuthentication() throws {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()

@@ -33,10 +33,12 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     private var walletMutationTasks = [UUID: Task<Void, Never>]()
     private struct WalletCreation {
         let id: UUID
+        var confirmed = false
         var mutationFinished = false
         var revealFinished = false
     }
     private var walletCreation: WalletCreation?
+    private var deferredMutationFailures = [String]()
     private var nameSaveTask: Task<Void, Never>?
     private var secretPresentation: NativeSecretAlertPresentation?
     private var exportWarning: (wallet: WalletSnapshot, confirm: NSButton)?
@@ -90,12 +92,13 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     private var shouldShowPreferencesButton: Bool { CurrentApp.isDockApp }
 
     private var hasCurrentPresentation: Bool { !isClosed && walletAccess.hasCurrentPresentation }
-    private var hasReadyStorePresentation: Bool { hasCurrentPresentation && customNetworkRecoveryID == nil && walletsManager.isStoreReady }
-    private var canStartWalletCreation: Bool { hasReadyStorePresentation && walletCreation == nil }
+    private var canStartWalletMutation: Bool {
+        hasCurrentPresentation && customNetworkRecoveryID == nil && walletCreation == nil && walletsManager.isStoreReady
+    }
 
     private func validateManagementActions() -> Bool { walletAccess.validateCurrentAccess() && hasCurrentPresentation }
 
-    private func validateStoreActions() -> Bool { customNetworkRecoveryID == nil && validateManagementActions() && walletsManager.isStoreReady }
+    private func validateStoreActions() -> Bool { canStartWalletMutation && validateManagementActions() }
     private func validateExportActions() -> Bool { customNetworkRecoveryID == nil && validateManagementActions() && walletsManager.canExportWallets }
 
     func retire() {
@@ -192,7 +195,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     private func reloadHeader() {
         titleLabel.stringValue = Strings.wallets
         addButton.isHidden = wallets.isEmpty
-        addButton.isEnabled = canStartWalletCreation
+        addButton.isEnabled = canStartWalletMutation
         preferencesButton?.isHidden = !shouldShowPreferencesButton
         preferencesButton?.isEnabled = customNetworkRecoveryID == nil
         tableView.isEnabled = customNetworkRecoveryID == nil
@@ -228,7 +231,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
     
     @IBAction func addButtonTapped(_ sender: NSButton) {
-        guard canStartWalletCreation, walletAccess.beginAction() else { return }
+        guard canStartWalletMutation, walletAccess.beginAction() else { return }
         let menu = sender.menu
         let createItem = NSMenuItem(title: AddAccountOption.createNew.title, action: #selector(didClickCreateAccount), keyEquivalent: "")
         let importItem = NSMenuItem(title: AddAccountOption.importExisting.title, action: #selector(didClickImportAccount), keyEquivalent: "")
@@ -297,7 +300,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                       canContinueCustomNetworkRecovery(id: id, session: session, window: window),
                       window.attachedSheet == nil else { return }
                 guard let recovery else {
-                    showCustomNetworkRecoveryMessage(Strings.customNetworksReady, message: Strings.customNetworksNoRepairNeeded, in: window)
+                    showMessageSheet(Strings.customNetworksReady, message: Strings.customNetworksNoRepairNeeded, in: window)
                     return
                 }
                 let confirmed = await withCheckedContinuation { continuation in
@@ -322,7 +325,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 try await recover(recovery, session)
                 guard canContinueCustomNetworkRecovery(id: id, session: session, window: window),
                       window.attachedSheet == nil else { return }
-                showCustomNetworkRecoveryMessage(Strings.customNetworksReset, message: Strings.customNetworksCanBeAddedAgain, in: window)
+                showMessageSheet(Strings.customNetworksReset, message: Strings.customNetworksCanBeAddedAgain, in: window)
             } catch {
                 guard let self, let window, !(error is CancellationError),
                       canContinueCustomNetworkRecovery(id: id, session: session, window: window),
@@ -331,18 +334,18 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 case CustomNetworkRecoveryError.changed: Strings.customNetworkRecoveryChanged
                 default: Strings.customNetworkRecoveryRetry
                 }
-                showCustomNetworkRecoveryMessage(Strings.customNetworkRecoveryFailed, message: message, in: window)
+                showMessageSheet(Strings.customNetworkRecoveryFailed, message: message, in: window)
             }
         }
         reloadHeader()
     }
 
-    private func showCustomNetworkRecoveryMessage(_ title: String, message: String, in window: NSWindow) {
+    private func showMessageSheet(_ title: String, message: String = "", in window: NSWindow) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.addButton(withTitle: Strings.ok)
-        alert.beginSheetModal(for: window, completionHandler: nil)
+        alert.beginSheetModal(for: window) { [weak self] _ in self?.showDeferredMutationFailures() }
     }
 
     private func canContinueCustomNetworkRecovery(id: UUID, session: WalletAccessSession, window: NSWindow?) -> Bool {
@@ -356,9 +359,11 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         customNetworkRecoveryID = nil
         customNetworkRecoveryTask = nil
         if hasCurrentPresentation { reloadHeader() }
+        if viewIfLoaded?.window?.attachedSheet == nil { showDeferredMutationFailures() }
     }
 
     private func cancelCustomNetworkRecovery() {
+        guard customNetworkRecoveryID != nil else { return }
         customNetworkRecoveryTask?.cancel()
         customNetworkRecoveryTask = nil
         customNetworkRecoveryID = nil
@@ -369,22 +374,27 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         continuation?.resume(returning: false)
         if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .abort); sheet.orderOut(nil) }
         if hasCurrentPresentation, isViewLoaded { reloadHeader() }
+        showDeferredMutationFailures()
     }
 
     @objc private func didClickCreateAccount() {
-        guard canStartWalletCreation, walletAccess.beginAction() else { return }
+        guard canStartWalletMutation, walletAccess.beginAction() else { return }
         let alert = NSAlert()
         alert.messageText = Strings.backUpNewWallet
         alert.informativeText = Strings.youWillSeeSecretWords
         alert.alertStyle = .critical
         alert.addButton(withTitle: Strings.ok)
         alert.addButton(withTitle: Strings.cancel)
+        let id = UUID()
+        walletCreation = WalletCreation(id: id)
         presentAlert(alert) { [weak self] response in
-            guard let self,
-                  validateStoreActions() else { return }
-            if response == .alertFirstButtonReturn, walletAccess.beginAction() {
-                createNewAccountAndShowSecretWords()
+            guard let self, walletCreation?.id == id else { return }
+            guard validateManagementActions(), response == .alertFirstButtonReturn,
+                  walletsManager.isStoreReady, walletAccess.beginAction() else {
+                endWalletCreation(id: id)
+                return
             }
+            createNewAccountAndShowSecretWords(id: id)
         }
     }
     
@@ -402,25 +412,40 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 let session = try access.requireCurrentAccess()
                 try await operation(session)
             } catch {
-                guard let self, !Task.isCancelled, !(error is CancellationError), validateManagementActions() else { return }
+                guard let self, !Task.isCancelled, !(error is CancellationError) else { return }
                 let message = if case WalletsManager.Error.lastAccountChanged = error { Strings.reviewChanged }
                     else { failureMessage }
-                presentMessageAlert(message, style: .informational)
+                reportMutationFailure(message)
             }
         }
     }
 
-    private func createNewAccountAndShowSecretWords() {
-        guard canStartWalletCreation, validateStoreActions(), let window = viewIfLoaded?.window else { return }
-        let id = UUID()
-        walletCreation = WalletCreation(id: id)
-        guard let token = secretPresentation?.begin(in: window, title: Strings.secretWords, onEnd: { [weak self] in
+    private func reportMutationFailure(_ message: String) {
+        guard validateManagementActions(), let window = viewIfLoaded?.window,
+              window.contentViewController === self else { return }
+        if customNetworkRecoveryID != nil || walletCreation != nil || exportWarning != nil || secretPresentation?.isActive == true {
+            deferredMutationFailures.append(message)
+        } else {
+            showMessageSheet(message, in: window)
+        }
+    }
+
+    private func showDeferredMutationFailures() {
+        guard customNetworkRecoveryID == nil, !deferredMutationFailures.isEmpty else { return }
+        let message = deferredMutationFailures.joined(separator: "\n")
+        deferredMutationFailures.removeAll()
+        Task { [weak self] in self?.reportMutationFailure(message) }
+    }
+
+    private func createNewAccountAndShowSecretWords(id: UUID) {
+        guard let window = viewIfLoaded?.window,
+              let token = secretPresentation?.begin(in: window, title: Strings.secretWords, onEnd: { [weak self] in
             self?.finishWalletCreation(id: id, reveal: true)
         }) else {
-            walletCreation = nil
-            updateCreationPresentation()
+            endWalletCreation(id: id)
             return
         }
+        walletCreation?.confirmed = true
         updateCreationPresentation()
         let access = walletAccess
         walletMutationTasks[id] = Task { [weak self, walletsManager] in
@@ -445,10 +470,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 guard let self, !Task.isCancelled, !(error is CancellationError), validateManagementActions(),
                       viewIfLoaded?.window === window, NSApp.isActive, window.isVisible, !window.isMiniaturized,
                       NativeSecretAlertPresentation.acceptsKeyWindow(NSApp.keyWindow, owner: window) else { return }
-                let alert = NSAlert()
-                alert.messageText = Strings.somethingWentWrong
-                alert.addButton(withTitle: Strings.ok)
-                alert.beginSheetModal(for: window, completionHandler: nil)
+                showMessageSheet(Strings.somethingWentWrong, in: window)
             }
         }
     }
@@ -457,10 +479,16 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         guard walletCreation?.id == id else { return }
         if reveal { walletCreation?.revealFinished = true }
         else { walletCreation?.mutationFinished = true }
-        if walletCreation?.mutationFinished == true, walletCreation?.revealFinished == true {
-            walletCreation = nil
-            updateCreationPresentation()
+        if walletCreation?.mutationFinished == true && walletCreation?.revealFinished == true {
+            endWalletCreation(id: id)
         }
+    }
+
+    private func endWalletCreation(id: UUID) {
+        guard walletCreation?.id == id else { return }
+        walletCreation = nil
+        updateCreationPresentation()
+        showDeferredMutationFailures()
     }
 
     private func updateCreationPresentation() {
@@ -490,7 +518,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
     
     @objc private func didClickImportAccount() {
-        guard canStartWalletCreation, walletAccess.beginAction() else { return }
+        guard canStartWalletMutation, walletAccess.beginAction() else { return }
         guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController else { return }
         let importViewController = ImportViewController.with(access: walletAccess)
         window.installProtectedContent(importViewController, access: walletAccess)
@@ -564,14 +592,14 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
 
     @objc private func didClickRemoveWallet(_ sender: NSMenuItem) {
-        guard hasReadyStorePresentation, walletAccess.beginAction() else { return }
+        guard canStartWalletMutation, walletAccess.beginAction() else { return }
         if let wallet = menuAccount(sender)?.wallet {
             warnBeforeRemoving(wallet: wallet)
         }
     }
     
     @objc private func didClickRemoveAccount(_ sender: NSMenuItem) {
-        guard hasReadyStorePresentation, walletAccess.beginAction() else { return }
+        guard canStartWalletMutation, walletAccess.beginAction() else { return }
         guard let (wallet, account) = menuAccount(sender) else { return }
         
         guard wallet.accounts.count > 1 else {
@@ -683,12 +711,17 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
             tableView.enumerateAvailableRowViews { [weak self] rowView, row in
                 guard let self, let header = rowView as? AccountsHeaderRowView,
                       let wallet = walletForRow(row) else { return }
-                header.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet),
-                    multicoinWallet: true, delegate: walletsManager.canExportWallets ? self : nil,
-                    canEditAccounts: walletsManager.isStoreReady, canExport: walletCreation == nil && walletsManager.canExport(wallet),
-                    canRename: nameSaveTask == nil && walletsManager.canRename(wallet))
+                configureHeader(header, for: wallet)
             }
         }
+    }
+
+    private func configureHeader(_ header: AccountsHeaderRowView, for wallet: WalletSnapshot) {
+        header.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet),
+            multicoinWallet: true, delegate: hasCurrentPresentation && walletsManager.canExportWallets ? self : nil,
+            canEditAccounts: walletCreation == nil && walletsManager.isStoreReady,
+            canExport: walletCreation == nil && walletsManager.canExport(wallet),
+            canRename: walletCreation == nil && nameSaveTask == nil && walletsManager.canRename(wallet))
     }
 
     private func startLoadingIfNeeded() {
@@ -704,7 +737,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
 
     private func updateLoadStatus() {
-        content.updateLoadState(walletsManager, isLoading: loadTask != nil, isCreating: walletCreation != nil,
+        content.updateLoadState(walletsManager, isLoading: loadTask != nil, isCreating: walletCreation?.confirmed == true,
             offersRecovery: walletsManager.offersWalletRecovery) { [weak self] in self?.retryWalletLoad() }
     }
 
@@ -727,7 +760,8 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
     
     private func editName(for wallet: WalletSnapshot, account: WalletAccount? = nil, initialName: String?) {
-        guard customNetworkRecoveryID == nil, validateManagementActions(), nameSaveTask == nil, walletsManager.canRename(wallet, account: account) else { return }
+        guard customNetworkRecoveryID == nil, walletCreation == nil, validateManagementActions(),
+              nameSaveTask == nil, walletsManager.canRename(wallet, account: account) else { return }
         presentNameEditor(for: wallet, account: account, initialName: initialName, placeholder: account?.croppedAddress ?? Strings.multicoinWallet) { [weak self] name in
             self?.saveName(for: wallet, account: account) { session in
                 try await ApplicationServices.shared.rename(wallet, account: account, to: name, access: session)
@@ -749,9 +783,9 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 let session = try access.requireCurrentAccess()
                 try await operation(session)
             } catch {
-                guard let self, !Task.isCancelled, !(error is CancellationError), validateManagementActions() else { return }
+                guard let self, !Task.isCancelled, !(error is CancellationError) else { return }
                 let message = error is WalletsMetadataService.LegacyNameMigrationRequired ? Strings.nameMigrationRequired : Strings.failedToSaveName
-                presentMessageAlert(message, style: .informational)
+                reportMutationFailure(message)
             }
         }
         updateLoadPresentation()
@@ -799,8 +833,11 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
             guard response == .alertFirstButtonReturn, walletCreation == nil, validateManagementActions(),
                   walletsManager.canExport(wallet), walletAccess.beginAction(),
                   let window = viewIfLoaded?.window, let secretPresentation,
-                  let token = secretPresentation.begin(in: window, title: showingMnemonic ? Strings.secretWords : Strings.privateKey)
-            else { return }
+                  let token = secretPresentation.begin(in: window, title: showingMnemonic ? Strings.secretWords : Strings.privateKey,
+                    onEnd: { [weak self] in self?.showDeferredMutationFailures() }) else {
+                showDeferredMutationFailures()
+                return
+            }
             deletionAuthenticationTask?.cancel()
             deletionAuthenticationTask = nil
             let reason: AuthenticationReason = showingMnemonic ? .showSecretWords : .showPrivateKey
@@ -927,31 +964,24 @@ extension AccountsListViewController: TableViewMenuSource {
         let currentName = account.name(walletId: wallet.id)
         let nameActionTitle = currentName == nil ? Strings.setName : Strings.editName
         let rename = NSMenuItem(title: nameActionTitle, action: #selector(didClickEditAccountName(_:)), keyEquivalent: "")
-        rename.isEnabled = nameSaveTask == nil && walletsManager.canRename(wallet, account: account)
+        rename.isEnabled = walletCreation == nil && nameSaveTask == nil && walletsManager.canRename(wallet, account: account)
         menu.addItem(rename)
         menu.addItem(.separator())
         let showKey = NSMenuItem(title: wallet.isMnemonic ? Strings.showSecretWords : Strings.showPrivateKey, action: #selector(didClickShowKey(_:)), keyEquivalent: "")
-        showKey.isEnabled = walletCreation == nil
+        showKey.isEnabled = walletCreation == nil && walletsManager.canExport(wallet)
         menu.addItem(showKey)
         
         if wallet.isMnemonic {
             let showPrivateKey = NSMenuItem(title: Strings.showPrivateKey, action: #selector(didClickShowSpecificPrivateKey(_:)), keyEquivalent: "")
-            showPrivateKey.isEnabled = walletCreation == nil
+            showPrivateKey.isEnabled = showKey.isEnabled
             menu.addItem(showPrivateKey)
-            menu.addItem(NSMenuItem(title: Strings.removeAccount, action: #selector(didClickRemoveAccount(_:)), keyEquivalent: ""))
-        } else {
-            menu.addItem(NSMenuItem(title: Strings.removeWallet, action: #selector(didClickRemoveWallet(_:)), keyEquivalent: ""))
         }
+        let remove = NSMenuItem(title: wallet.isMnemonic ? Strings.removeAccount : Strings.removeWallet,
+            action: wallet.isMnemonic ? #selector(didClickRemoveAccount(_:)) : #selector(didClickRemoveWallet(_:)), keyEquivalent: "")
+        remove.isEnabled = canStartWalletMutation
+        menu.addItem(remove)
         for item in menu.items where item.action != nil && item.representedObject == nil {
             item.representedObject = target
-        }
-        
-        if !walletsManager.isStoreReady {
-            for item in menu.items where item.action != #selector(didClickCopyAddress(_:)) &&
-                item.action != #selector(didClickViewOnExplorer(_:)) && item !== rename {
-                item.isEnabled = walletCreation == nil && walletsManager.offersWalletRecovery && (item.action == #selector(didClickShowKey(_:)) ||
-                    item.action == #selector(didClickShowSpecificPrivateKey(_:)))
-            }
         }
         return menu
     }
@@ -969,7 +999,7 @@ extension AccountsListViewController: AccountsHeaderDelegate {
     }
     
     func didClickEditAccounts(sender: NSTableRowView) {
-        guard hasReadyStorePresentation, walletAccess.beginAction() else { return }
+        guard canStartWalletMutation, walletAccess.beginAction() else { return }
         guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController else { return }
         let row = tableView.row(for: sender)
         guard let wallet = walletForRow(row) else { return }
@@ -988,7 +1018,7 @@ extension AccountsListViewController: AccountsHeaderDelegate {
     }
     
     func didClickRemoveWallet(sender: NSTableRowView) {
-        guard hasReadyStorePresentation, walletAccess.beginAction() else { return }
+        guard canStartWalletMutation, walletAccess.beginAction() else { return }
         let row = tableView.row(for: sender)
         guard let wallet = walletForRow(row) else { return }
         warnBeforeRemoving(wallet: wallet)
@@ -1008,7 +1038,7 @@ extension AccountsListViewController: NSTableViewDelegate {
     
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
         guard !isClosed, cellModels.indices.contains(row) else { return false }
-        if case .addAccountOption = cellModels[row] { return canStartWalletCreation && self.tableView.isHandlingKeyDown }
+        if case .addAccountOption = cellModels[row] { return canStartWalletMutation && self.tableView.isHandlingKeyDown }
         guard accountForRow(row) != nil else { return false }
         return tableView.selectedRow < 0
     }
@@ -1025,10 +1055,7 @@ extension AccountsListViewController: NSTableViewDataSource {
             return rowView
         case .wallet(.mnemonicWalletHeader(let wallet)):
             let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
-            rowView.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet),
-                multicoinWallet: true, delegate: hasCurrentPresentation && walletsManager.canExportWallets ? self : nil,
-                canEditAccounts: walletsManager.isStoreReady, canExport: walletCreation == nil && walletsManager.canExport(wallet),
-                canRename: nameSaveTask == nil && walletsManager.canRename(wallet))
+            configureHeader(rowView, for: wallet)
             return rowView
         case .wallet(.privateKeyWalletsHeader):
             let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
@@ -1036,7 +1063,7 @@ extension AccountsListViewController: NSTableViewDataSource {
             return rowView
         case .addAccountOption(let option):
             let rowView = tableView.makeViewOfType(AddAccountOptionCellView.self)
-            rowView.setup(title: option.title, isEnabled: canStartWalletCreation)
+            rowView.setup(title: option.title, isEnabled: canStartWalletMutation)
             return rowView
         }
     }
@@ -1057,6 +1084,7 @@ extension AccountsListViewController {
 
     private func closeManagement() {
         walletCreation = nil
+        deferredMutationFailures.removeAll()
         cancelCustomNetworkRecovery()
         loadTask?.cancel()
         loadTask = nil

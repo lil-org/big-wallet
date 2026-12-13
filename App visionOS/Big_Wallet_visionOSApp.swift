@@ -47,9 +47,8 @@ private struct WalletSceneView: View {
                 guard scenePhase == .active else { return }
                 access.validateCurrentAccess()
                 ApplicationServices.shared.prewarm()
-                _ = await ApplicationServices.shared.wallets.reloadFromStore()
+                await ApplicationServices.shared.wallets.reloadForForeground()
                 guard !Task.isCancelled else { return }
-                await ApplicationServices.shared.reconcileVault()
                 await ApplicationServices.shared.requests.performMaintenance()
             }
     }

@@ -75,6 +75,7 @@ final class PopupTransactionSession {
     ) {
         switch payload.interaction {
         case .ended:
+            guard payload.value != snapshot.gasSliderPosition else { return }
             coordinator.setFeeForSpeed(value: payload.value)
             coordinator.endSliderInteraction()
         case .cancelled:

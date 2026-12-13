@@ -2837,6 +2837,50 @@ test("update recovery renders pending approvals first and keeps a drained popup 
     assert.equal(harness.workerMessages.filter(message => message.subject === "getLatestConfiguration").length, 0);
 });
 
+test("an unchanged rounded fee slider preserves the manual cap and resumes transaction refresh", async () => {
+    const request = pendingRequest();
+    const harness = popupHarness({requests: [request]});
+    const slider = harness.get("tx-slider");
+    let displayedValue;
+    Object.defineProperty(slider, "value", {
+        get() { return displayedValue; },
+        set(value) { displayedValue = String(Math.round(Number(value))); },
+    });
+    harness.setState(request, transactionState(request, {
+        slider: {maximum: 200, position: 99.75, visible: true},
+        editor: {usesEIP1559: true, nonce: "1", maxPriorityFeePerGasGwei: "2", maxFeePerGasGwei: "25"},
+    }));
+    await harness.boot();
+    harness.clearMessages();
+    const original = slider.value;
+    assert.equal(original, "100");
+    assert.equal(harness.controller.state.review.slider.position, 99.75);
+    for (const moveBack of [false, true]) {
+        slider.emit("pointerdown");
+        assert.equal(harness.get("button-approve").disabled, true);
+        assert.equal(harness.followUpTimerId(), null);
+        if (moveBack) {
+            slider.value = "145";
+            slider.emit("input");
+            slider.value = original;
+            slider.emit("input");
+        }
+        slider.emit("pointerup");
+        slider.emit("change");
+        await flushPopup();
+        assert.deepEqual(harness.nativeMessages, []);
+        assert.equal(harness.controller.state.review.editor.maxFeePerGasGwei, "25");
+        assert.equal(harness.get("button-approve").disabled, false);
+        assert.equal(harness.timers.get(harness.followUpTimerId()).delay, 600);
+    }
+    slider.value = "101";
+    slider.emit("input");
+    slider.emit("change");
+    await flushPopup();
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["setTransactionSpeed"]);
+    assert.equal(harness.nativeMessages[0].payload.value, 101);
+});
+
 test("keyboard slider input stays local and one terminal command adopts its rotated token", async () => {
     const harness = await reviewedPopup(transactionState);
     const controller = harness.controller;

@@ -689,28 +689,31 @@ struct ExtensionRequestProfile: Sendable {
                   Set(response.approvedAccounts.map(\.coin)).count == response.approvedAccounts.count else { return false }
             var matched = Set<WalletAccountDescriptor>()
             for update in updates {
-                guard let revision = Self.nextRevision(in: &self.state) else { return false }
                 switch update {
                 case .ethereum(let address, let chainId):
                     guard let account = response.approvedAccounts.first(where: {
                         $0.coin == .ethereum && $0.normalizedAddress == WalletCoin.ethereum.normalizedAddress(address)
                     }), Self.canonicalChainID(chainId) else { return false }
+                    matched.insert(account)
+                    if origin.ethereumAccount == account && origin.ethereumChainId == chainId { continue }
                     origin.ethereumAccount = account
                     origin.ethereumChainId = chainId
-                    origin.revisions = Self.revisions(ethereum: revision, solana: origin.revisions.solana)
-                    matched.insert(account)
                 case .solana(let publicKey):
                     guard let account = response.approvedAccounts.first(where: {
                         $0.coin == .solana && $0.normalizedAddress == publicKey
                     }) else { return false }
-                    origin.solanaAccount = account
-                    origin.revisions = Self.revisions(ethereum: origin.revisions.ethereum, solana: revision)
                     matched.insert(account)
+                    if origin.solanaAccount == account { continue }
+                    origin.solanaAccount = account
                 case .disconnectEthereum:
                     origin.ethereumAccount = nil
-                    origin.revisions = Self.revisions(ethereum: revision, solana: origin.revisions.solana)
                 case .disconnectSolana:
                     origin.solanaAccount = nil
+                }
+                guard let revision = Self.nextRevision(in: &self.state) else { return false }
+                if update.provider == .ethereum {
+                    origin.revisions = Self.revisions(ethereum: revision, solana: origin.revisions.solana)
+                } else {
                     origin.revisions = Self.revisions(ethereum: origin.revisions.ethereum, solana: revision)
                 }
             }

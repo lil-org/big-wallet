@@ -45,9 +45,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         ApplicationServices.shared.prewarm()
         foregroundTask?.cancel()
         foregroundTask = Task {
-            _ = await ApplicationServices.shared.wallets.reloadFromStore()
+            await ApplicationServices.shared.wallets.reloadForForeground()
             guard !Task.isCancelled else { return }
-            await ApplicationServices.shared.reconcileVault()
 #if BW_SAFARI_VM_TESTING
             await ApplicationServices.shared.waitForVaultReconciliation()
             await SafariVMMutations.shared.processPending()

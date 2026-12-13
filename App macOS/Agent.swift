@@ -87,7 +87,7 @@ class Agent: NSObject, WalletAccessObserver {
         private let authenticate: Authentication
         let coordinator: NativeApprovalCoordinator
         let walletAccess: NativeWalletAccess
-        private let unlockWallet: () -> Void
+        private let unlockWallet: (WalletWindowController) -> Void
         private lazy var windowCloseObserver = NativeApprovalWindowCloseObserver { [weak self] in
             guard let self else { return }
             isDismissed = true
@@ -109,7 +109,9 @@ class Agent: NSObject, WalletAccessObserver {
         var windowController: WalletWindowController? {
             didSet {
                 guard !isRetired else { return }
-                windowController?.bindAccess(walletAccess.controller, unlock: unlockWallet)
+                windowController?.bindAccess(walletAccess.controller) { [weak windowController, unlockWallet] in
+                    if let windowController { unlockWallet(windowController) }
+                }
                 if let window = windowController?.window {
 #if BW_SAFARI_VM_TESTING
                     fixtureWindowIdentifier = "safari.approval.window.\(UUID().uuidString)"
@@ -122,7 +124,7 @@ class Agent: NSObject, WalletAccessObserver {
 
         init(coordinator: NativeApprovalCoordinator, access: WalletAccessController,
              authenticate: @escaping Authentication = { await Window.authenticate(in: $0, reason: $1, challenge: $2, review: $3) },
-             unlock: @escaping () -> Void = {}) {
+             unlock: @escaping (WalletWindowController) -> Void = { _ in }) {
             self.authenticate = authenticate
             self.coordinator = coordinator
             walletAccess = NativeWalletAccess(access)
@@ -490,31 +492,36 @@ class Agent: NSObject, WalletAccessObserver {
             let key = ApprovalRouteKey(handle: coordinator.handle, nativeDeliveryNonce: coordinator.nativeDeliveryNonce)
             if let controller = approvalInbox.active(for: key)?.detachForWalletLock(),
                let window = controller.window, Window.isVisibleContentWindow(window) {
-                if walletWindowController?.window.map(Window.isVisibleContentWindow) != true {
-                    walletWindowController = controller
-                } else {
-                    lockedApprovalWindows.append(controller)
-                }
+                lockedApprovalWindows.append(controller)
             }
             coordinator.reject()
         }
     }
 
-    private func showLockedWallet() {
-        let controller: WalletWindowController
-        if let existing = walletWindowController,
-           existing.window.map(Window.isVisibleContentWindow) == true {
-            controller = existing
-        } else {
-            controller = Window.showNew(closeOthers: false, activates: false)
-            walletWindowController = controller
+    private func reusableWalletWindow() -> WalletWindowController? {
+        if let walletWindowController, walletWindowController.window.map(Window.isVisibleContentWindow) == true {
+            return walletWindowController
         }
+        lockedApprovalWindows.removeAll { $0.window.map(Window.isVisibleContentWindow) != true }
+        return lockedApprovalWindows.last
+    }
+
+    private func showLockedWallet() {
+        if let existing = reusableWalletWindow() {
+            Window.reactivateWindow(existing)
+            return
+        }
+        let controller = Window.showNew(closeOthers: false, activates: false)
+        walletWindowController = controller
         controller.bindAccess(access) { [weak self] in self?.unlockWallet() }
         Window.reactivateWindow(controller)
     }
 
-    private func unlockWallet() {
+    private func unlockWallet(from controller: WalletWindowController? = nil) {
         guard !access.validateCurrentAccess() else { return }
+        if let index = lockedApprovalWindows.firstIndex(where: { $0 === controller }) {
+            lockedApprovalWindows.swapAt(index, lockedApprovalWindows.count - 1)
+        }
         if !approvalInbox.hasAwaitingAuthentication { pendingWalletOpenIntent.record() }
         startupCredentials.requestAccess()
     }
@@ -531,9 +538,9 @@ class Agent: NSObject, WalletAccessObserver {
 
     private func showWallet() {
         guard access.validateCurrentAccess() else { return }
-        if let walletWindowController,
-           let window = walletWindowController.window,
-           Window.isVisibleContentWindow(window) {
+        if let walletWindowController = reusableWalletWindow() {
+            self.walletWindowController = walletWindowController
+            lockedApprovalWindows.removeAll { $0 === walletWindowController }
             let didInstall = { [weak self, weak walletWindowController] in
                 guard let self, let walletWindowController,
                       self.walletWindowController === walletWindowController,
@@ -566,7 +573,7 @@ class Agent: NSObject, WalletAccessObserver {
         guard let coordinator = approvalInbox.coordinator(for: key),
               coordinator.isAwaitingAuthentication else { return }
         if approvalInbox.active(for: key) == nil {
-            let approval = ActiveApproval(coordinator: coordinator, access: access, unlock: { [weak self] in self?.unlockWallet() })
+            let approval = ActiveApproval(coordinator: coordinator, access: access, unlock: { [weak self] in self?.unlockWallet(from: $0) })
             guard approvalInbox.activate(approval, for: key) else { return }
         }
         coordinator.resumeAfterAuthentication(authorization: authorization)

@@ -931,7 +931,7 @@ final class SafariApprovalVault: Sendable {
             case .present, .authenticationRequired:
                 break
             case .missing:
-                throw Error.keychainFailure(errSecItemNotFound)
+                throw Error.unavailable
             case .unavailable(let status):
                 throw Error.keychainFailure(status)
             }
@@ -1489,6 +1489,28 @@ private final class VaultProtectedDataObservation: Sendable {
 
 #if os(iOS) || os(visionOS)
 actor SafariApprovalVaultHost {
+    private enum ReconciliationResult {
+        case complete, deferred, retryableFailure
+
+        static func failure(_ error: any Error) -> Self {
+            switch error {
+            case WalletCredentialError.failedToRead(let status), SafariApprovalVault.Error.keychainFailure(let status):
+                return status == errSecIO || status == errSecNotAvailable ? .retryableFailure : .deferred
+            case WalletsManager.LoadFailure.unavailable, SafariApprovalVault.Error.unavailable:
+                return .retryableFailure
+            case let error as POSIXError:
+                switch error.code {
+                case .ENOENT, .EIO, .EACCES, .EAGAIN, .EMFILE, .ENFILE, .ENOSPC:
+                    return .retryableFailure
+                default:
+                    return .deferred
+                }
+            default:
+                return .deferred
+            }
+        }
+    }
+
     private struct PublicationMetadata: Codable, Sendable {
         let generation: UUID
         let envelopeDigest: Data
@@ -1533,6 +1555,9 @@ actor SafariApprovalVaultHost {
     private var reconciliationRetry: Task<Void, Never>?
     private var isPublishing = false
     private var reconciliationRequested = false
+    private var canRetryFailure = false
+    private let retryOnReload = Mutex(false)
+    nonisolated var needsRecovery: Bool { retryOnReload.withLock { $0 } }
     private let waitToReconcile: @Sendable () async -> Void
 
     init(
@@ -1572,6 +1597,11 @@ actor SafariApprovalVaultHost {
     }
 
     func reconcile() {
+        canRetryFailure = true
+        enqueueReconciliation()
+    }
+
+    private func enqueueReconciliation() {
         reconciliationRequested = true
         guard reconciliationTask == nil else { return }
         reconciliationTask = Task { [weak self] in
@@ -1603,6 +1633,7 @@ actor SafariApprovalVaultHost {
         guard let begin = backgroundTask,
               let activity = SafariApprovalReconciliationActivity(begin: begin) else { return }
         defer { activity.finish() }
+        let result: ReconciliationResult
         do {
             guard let coordinationLease = try activity.acquireLease(from: vault) else {
                 try activity.withActive { scheduleRetry() }
@@ -1611,12 +1642,27 @@ actor SafariApprovalVaultHost {
             cancelReconciliationRetry()
             isPublishing = true
             defer { isPublishing = false }
-            await reconcilePublishedSource(coordinationLease: coordinationLease, activity: activity)
+            result = await reconcilePublishedSource(coordinationLease: coordinationLease, activity: activity)
         } catch is CancellationError {
             return
         } catch {
             cancelReconciliationRetry()
             SafariApprovalDiagnostics.record("acquire coordination lock", error: error)
+            result = .failure(error)
+        }
+
+        switch result {
+        case .complete:
+            retryOnReload.withLock { $0 = false }
+        case .deferred:
+            break
+        case .retryableFailure:
+            retryOnReload.withLock { $0 = true }
+            guard canRetryFailure, !reconciliationRequested else { return }
+            try? activity.withActive {
+                canRetryFailure = false
+                scheduleRetry()
+            }
         }
     }
 
@@ -1624,16 +1670,15 @@ actor SafariApprovalVaultHost {
         guard reconciliationRetry == nil else { return }
         let waitForReconciliationRetry = waitForReconciliationRetry
         reconciliationRetry = Task { [weak self] in
-            do { try await waitForReconciliationRetry() }
-            catch { return }
-            await self?.retryReconciliation()
+            let elapsed = (try? await waitForReconciliationRetry()) != nil
+            await self?.finishRetryDelay(elapsed: elapsed)
         }
     }
 
-    private func retryReconciliation() {
+    private func finishRetryDelay(elapsed: Bool) {
         guard !Task.isCancelled else { return }
         reconciliationRetry = nil
-        reconcile()
+        if elapsed { enqueueReconciliation() }
     }
 
     private func cancelReconciliationRetry() {
@@ -1710,66 +1755,45 @@ actor SafariApprovalVaultHost {
 
     private func reconcilePublishedSource(
         coordinationLease: SafariApprovalVault.CoordinationLease,
-        activity: SafariApprovalReconciliationActivity? = nil
-    ) async {
+        activity: SafariApprovalReconciliationActivity
+    ) async -> ReconciliationResult {
+        func clearAfterFailure(_ operation: String, _ error: any Error) -> ReconciliationResult {
+            SafariApprovalDiagnostics.record(operation, error: error)
+            let cleanup = clearVaultLocked(coordinationLease: coordinationLease, activity: activity)
+            return ReconciliationResult.failure(error) == .retryableFailure ? .retryableFailure : cleanup
+        }
+
         var source: SafariApprovalSourceSnapshot
         do {
-            try activity?.checkCancellation()
-            guard let loaded = try await loadSourceSnapshot()
-            else {
-                clearVaultLocked(
-                    coordinationLease: coordinationLease,
-                    activity: activity
-                )
-                return
+            try activity.checkCancellation()
+            guard let loaded = try await loadSourceSnapshot() else {
+                return clearVaultLocked(coordinationLease: coordinationLease, activity: activity)
             }
             source = loaded
         } catch is CancellationError {
-            return
+            return .deferred
         } catch WalletCredentialError.failedToRead(let status)
             where status == errSecInteractionNotAllowed {
-            return
+            return .deferred
         } catch {
-            SafariApprovalDiagnostics.record("load source snapshot", error: error)
-            clearVaultLocked(
-                coordinationLease: coordinationLease,
-                activity: activity
-            )
-            return
+            return clearAfterFailure("load source snapshot", error)
         }
         defer { source.resetSecrets() }
 
         let integrityKey: SecretBytes
         do {
-            if let activity {
-                integrityKey = try activity.withActive { try integrityKeyStore.loadOrCreate() }
-            } else {
-                integrityKey = try integrityKeyStore.loadOrCreate()
-            }
+            integrityKey = try activity.withActive { try integrityKeyStore.loadOrCreate() }
         } catch is CancellationError {
-            return
+            return .deferred
         } catch SafariApprovalVault.Error.keychainFailure(let status)
             where status == errSecInteractionNotAllowed {
-            return
+            return .deferred
         } catch {
-            SafariApprovalDiagnostics.record("load integrity key", error: error)
-            clearVaultLocked(
-                coordinationLease: coordinationLease,
-                activity: activity
-            )
-            return
+            return clearAfterFailure("load integrity key", error)
         }
         defer { integrityKey.invalidate() }
         guard integrityKey.count == 32 else {
-            SafariApprovalDiagnostics.record(
-                "validate integrity key",
-                error: SafariApprovalVault.Error.invalidKey
-            )
-            clearVaultLocked(
-                coordinationLease: coordinationLease,
-                activity: activity
-            )
-            return
+            return clearAfterFailure("validate integrity key", SafariApprovalVault.Error.invalidKey)
         }
 
         if let metadata = publicationMetadata() {
@@ -1782,7 +1806,7 @@ actor SafariApprovalVaultHost {
             ) {
             case .current:
                 persistPublicationMetadata(metadata, activity: activity)
-                return
+                return .complete
             case .stale:
                 break
             case .unavailable(let status):
@@ -1790,7 +1814,7 @@ actor SafariApprovalVaultHost {
                     "verify publication key",
                     error: SafariApprovalVault.Error.keychainFailure(status)
                 )
-                return
+                return .failure(SafariApprovalVault.Error.keychainFailure(status))
             }
         }
 
@@ -1806,14 +1830,11 @@ actor SafariApprovalVaultHost {
                 envelopeDigest: publication.envelopeDigest,
                 sourceMAC: publication.sourceMAC
             ), activity: activity)
+            return .complete
         } catch is CancellationError {
-            return
+            return .deferred
         } catch {
-            SafariApprovalDiagnostics.record("publish approval vault", error: error)
-            clearVaultLocked(
-                coordinationLease: coordinationLease,
-                activity: activity
-            )
+            return clearAfterFailure("publish approval vault", error)
         }
     }
 
@@ -1852,29 +1873,23 @@ actor SafariApprovalVaultHost {
         }
     }
 
-    @discardableResult
     private func clearVaultLocked(
         coordinationLease: SafariApprovalVault.CoordinationLease,
-        activity: SafariApprovalReconciliationActivity? = nil
-    ) -> Bool {
-        if let activity {
-            return (try? activity.withActive {
-                clearVaultLocked(coordinationLease: coordinationLease)
-            }) ?? false
-        }
-        let cleared: Bool
-        do {
-            try vault.clear(coordinationLease: coordinationLease)
-            cleared = true
-        } catch {
-            try? vault.deleteAllKeys(
-                coordinationLease: coordinationLease
-            )
-            cleared = false
-        }
-        metadata.remove()
-        _ = metadata.synchronize()
-        return cleared
+        activity: SafariApprovalReconciliationActivity
+    ) -> ReconciliationResult {
+        (try? activity.withActive {
+            defer {
+                metadata.remove()
+                _ = metadata.synchronize()
+            }
+            do {
+                try vault.clear(coordinationLease: coordinationLease)
+                return ReconciliationResult.complete
+            } catch {
+                try? vault.deleteAllKeys(coordinationLease: coordinationLease)
+                return .failure(error)
+            }
+        }) ?? .deferred
     }
 
     private static let publicationMetadataKey =

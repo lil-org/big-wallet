@@ -165,19 +165,19 @@ extension WalletRepository.Source {
 }
 
 extension WalletRepository {
-    func saveNewWallet(_ prepared: PreparedCreation, willMutateSource: @Sendable () throws -> Void) throws -> Change {
+    func saveNewWallet(_ prepared: PreparedCreation, willMutateSource: @Sendable () throws -> Void) throws -> WalletSnapshot {
         try saveNewWallet(prepared, willMutateSource: willMutateSource, validateAccess: {})
     }
 
-    func delete(_ prepared: PreparedDeletion, willMutateSource: @Sendable () throws -> Void) throws -> Change {
+    func delete(_ prepared: PreparedDeletion, willMutateSource: @Sendable () throws -> Void) throws -> WalletSnapshot {
         try delete(prepared, willMutateSource: willMutateSource, validateAccess: {})
     }
 
-    func update(wallet: WalletSnapshot, enabledAccounts: [WalletAccount], willMutateSource: @Sendable () throws -> Void) throws -> Change {
+    func update(wallet: WalletSnapshot, enabledAccounts: [WalletAccount], willMutateSource: @Sendable () throws -> Void) throws -> WalletSnapshot {
         try update(wallet: wallet, enabledAccounts: enabledAccounts, willMutateSource: willMutateSource, validateAccess: {})
     }
 
-    func update(wallet: WalletSnapshot, removeAccounts: [WalletAccount], willMutateSource: @Sendable () throws -> Void) throws -> Change {
+    func update(wallet: WalletSnapshot, removeAccounts: [WalletAccount], willMutateSource: @Sendable () throws -> Void) throws -> WalletSnapshot {
         try update(wallet: wallet, removeAccounts: removeAccounts, willMutateSource: willMutateSource, validateAccess: {})
     }
 }

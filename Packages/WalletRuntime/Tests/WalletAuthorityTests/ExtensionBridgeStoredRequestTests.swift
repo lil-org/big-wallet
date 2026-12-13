@@ -161,22 +161,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let grantResponse = try await deliveredAuthority(grant.handle)
             for (index, replaceAccount) in [false, true].enumerated() {
                 try originalData.write(to: defaultProfileURL, options: .atomic)
-                func admit(_ id: Int) async throws -> (request: SafariRequest, handle: RequestHandle) {
-                    let fixture = try makeFixture(id: id)
-                    var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
-                    if account.coin == .ethereum {
-                        raw["name"] = "signPersonalMessage"
-                    } else {
-                        raw["provider"] = "solana"
-                        raw["name"] = "signMessage"
-                        raw["body"] = ["publicKey": account.normalizedAddress, "object": ["params": ["message": "1111"]]]
-                    }
-                    let signing = try authorityFixture(raw)
-                    let handle = try accepted(await bridge.enqueue(ingress: signing.ingress, profileIdentifier: nil)).handle
-                    return (signing.request, handle)
-                }
-                let pending = try await admit(baseID + index * 5 + 1)
-                let claimed = try await admit(baseID + index * 5 + 2)
+                let pending = try await admittedSigning(account, id: baseID + index * 5 + 1)
+                let claimed = try await admittedSigning(account, id: baseID + index * 5 + 2)
                 let claim = try approvalClaim(await bridge.claim(handle: claimed.handle))
                 let permit = try await reviewedExecution(claim)
                 let broadcast = try await admittedBroadcast(account, id: baseID + index * 5 + 3)
@@ -240,6 +226,61 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let recovered = try await removalSnapshot(profileIdentifier: inactiveProfile)
         XCTAssertNil(recovered.ethereumAccount)
         XCTAssertNil(recovered.solanaAccount)
+    }
+
+    @MainActor
+    func testManualSwitchInvalidatesOnlySigningRequestsForChangedProviders() async throws {
+        let ethereum = authorityTestAccount()
+        let solana = WalletAccountDescriptor(walletID: "solana-wallet", coin: .solana,
+            normalizedAddress: String(repeating: "1", count: 32), derivationPath: "m/44'/501'/0'/0'")
+        let otherWallet = WalletAccountDescriptor(walletID: "other-wallet", account: solana.account)
+        let otherPath = WalletAccountDescriptor(walletID: ethereum.walletID, coin: .ethereum,
+            normalizedAddress: ethereum.normalizedAddress, derivationPath: "m/44'/60'/0'/0/1")
+        _ = try await grantAuthority(ethereum, id: 68_120)
+        _ = try await grantAuthority(solana, id: 68_121)
+
+        let selections: [(ethereum: WalletAccountDescriptor, solana: WalletAccountDescriptor, chainID: String, changed: WalletCoin?)] = [
+            (ethereum, solana, "0x1", nil),
+            (ethereum, solana, "0xa", .ethereum),
+            (ethereum, otherWallet, "0xa", .solana),
+            (otherPath, otherWallet, "0xa", .ethereum),
+        ]
+        for (index, selection) in selections.enumerated() {
+            let id = 68_122 + index * 3
+            let before = try await removalSnapshot()
+            let manual = try makeManualFixture(id: id, enqueueAttempt: attempt(for: id))
+            let handle = try accepted(await bridge.enqueue(ingress: manual.ingress, profileIdentifier: nil)).handle
+            let pendingEthereum = try await admittedSigning(XCTUnwrap(before.ethereumAccount), id: id + 1)
+            let pendingSolana = try await admittedSigning(XCTUnwrap(before.solanaAccount), id: id + 2)
+            let completion = try await completeApprovedSelection(
+                handle: handle, accounts: [selection.ethereum, selection.solana], chainID: selection.chainID
+            )
+            XCTAssertEqual(completion, .persisted)
+            let after = try await removalSnapshot()
+            XCTAssertEqual(after.ethereumAccount, selection.ethereum)
+            XCTAssertEqual(after.solanaAccount, selection.solana)
+            XCTAssertEqual(after.ethereumChainId, selection.chainID)
+            for (coin, pending, previousRevision, revision) in [
+                (WalletCoin.ethereum, pendingEthereum.handle, before.version.revisions.ethereum, after.version.revisions.ethereum),
+                (WalletCoin.solana, pendingSolana.handle, before.version.revisions.solana, after.version.revisions.solana),
+            ] {
+                if selection.changed == coin {
+                    XCTAssertGreaterThan(revision, previousRevision)
+                    let delivery = try await deliveredAuthority(pending)
+                    XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int, 4100)
+                } else {
+                    XCTAssertEqual(revision, previousRevision)
+                    guard case .found(let snapshot) = await bridge.load(handle: pending) else { throw Failure.expectedValue }
+                    XCTAssertEqual(snapshot.phase, .queued)
+                    let current = await bridge.authorityIsCurrent(handle: pending)
+                    XCTAssertTrue(current)
+                    let rejected = await bridge.reject(handle: pending)
+                    XCTAssertEqual(rejected, .persisted)
+                }
+            }
+            let acknowledged = await bridge.acknowledgeResponse(handle: handle, configurationKey: manual.request.configurationKey, access: .worker)
+            XCTAssertEqual(acknowledged, .persisted)
+        }
     }
 
     @MainActor
@@ -3470,10 +3511,17 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     private func admittedSigning(_ account: WalletAccountDescriptor, id: Int) async throws -> (request: SafariRequest, handle: RequestHandle) {
-        let fixture = try makeFixture(id: id)
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
-        raw["name"] = "signPersonalMessage"
-        let signing = try authorityFixture(raw)
+        let signing: Fixture
+        if account.coin == .ethereum {
+            signing = try makeFixture(id: id, name: "signPersonalMessage")
+        } else {
+            let fixture = try makeFixture(id: id)
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            raw["provider"] = "solana"
+            raw["name"] = "signMessage"
+            raw["body"] = ["publicKey": account.normalizedAddress, "object": ["params": ["message": "1111"]]]
+            signing = try authorityFixture(raw)
+        }
         let handle = try accepted(await bridge.enqueue(ingress: signing.ingress, profileIdentifier: nil)).handle
         guard case .found(let stored) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
         XCTAssertEqual(stored.request?.authorizedAccount, account)

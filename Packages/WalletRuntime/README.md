@@ -95,7 +95,9 @@ Ethereum transaction nonces must be below `2^64 − 1` (EIP-2681).
 Retry after a failed gas estimate fetches a fresh automatic nonce. Both approval
 summaries show the current manual nonce. Reset nonce fetches the pending nonce
 and returns to automatic selection. Reset fees preserves the selected nonce.
-In the popup, a typed nonce stays in the editor until Apply.
+In the popup, a typed nonce stays in the editor until Apply. Releasing the fee
+slider at its starting position preserves the reviewed fees and their sources,
+including a manual or dapp-supplied cap.
 Gas estimation includes the reviewed nonce. For deployments and manual replacements
 with pending successors, the wallet verifies the sender nonce at the selected
 confirmed height before and after estimation. An unconfirmed predecessor prevents
@@ -261,6 +263,10 @@ after awaiting them. Host publication metadata remains advisory.
 
 Native storage owns connected accounts, selected chains, and permission revisions, partitioned by Safari profile and origin. Permission changes and request results commit together.
 
+Switch Account advances a provider's revision only when its selected account
+changes or, for Ethereum, its chain changes. Account identity includes the
+wallet ID and derivation path. Pending approvals for unchanged providers stay valid.
+
 Account grants and catalog-dependent switches for a connected Ethereum account
 recheck the selected accounts immediately before committing permission changes.
 Connected switches use the store-bound account even when the page omits its address.
@@ -287,7 +293,7 @@ Within a supported native profile, any corruption in the site-permission map dis
 
 Disconnect revokes uncommitted requests immediately. Explicitly approved work can finish after its tab closes, and a transaction already committed for broadcast can finish after disconnect. Response retries never restore a revoked grant or repeat its mutation.
 
-Removing a wallet or account durably records its revocation before changing the wallet and clears its saved names. Each Safari profile applies outstanding revocations before its next authoritative operation, so an unrelated damaged profile does not block removal. Reimporting or re-enabling the account requires reconnecting. Committed transaction results remain available for recovery until their normal expiry.
+Removing a wallet or account durably records its revocation before changing the wallet. Each Safari profile applies outstanding revocations before its next authoritative operation, so an unrelated damaged profile does not block removal. Reimporting or re-enabling the account requires reconnecting. Committed transaction results remain available for recovery until their normal expiry.
 
 Revocation history coalesces repeated removals and is bounded to 8 MiB and 65,536 combined wallet/account entries. If a new removal would exceed either limit, a new history generation records the complete current removal batch and disconnects existing sites as their profiles are next accessed. Sites must reconnect; dependent approvals are invalidated, while selected chains, completed responses, and committed transaction recovery records remain available. A batch too large for an empty history is rejected before changing the wallet or approval vault. Publication precedes the wallet mutation; a later mutation failure does not restore old permissions.
 
@@ -357,6 +363,33 @@ reviving pre-failure tokens. One shared reload task finishes independently of it
 callers. Cancelled callers discard its result; cancellation cannot suppress the
 current snapshot or an observed storage failure.
 Source, credential, and capacity validation still run at the operation boundary.
+
+After a successful write, the app publishes the full inventory read under the
+mutation lock with the committed change applied. This includes changes from
+other processes even if their notifications never arrived. The app tracks the
+last complete inventory and the last read failure separately. A failed refresh
+can disable editing and signing without bringing back a deleted wallet.
+When writes overlap, the first completion publishes the latest committed inventory.
+Copy and explorer actions wait until the displayed list covers the latest write.
+On iOS and visionOS, a successful reload also schedules Safari vault reconciliation
+if a read failed since the last published inventory, even while the reload was queued.
+Foreground callers share that request with wallet recovery and with other
+callers waiting on the same reload. A cancelled foreground caller leaves
+the shared reload and any required recovery running.
+
+The vault tracks temporary failures independently of wallet inventory reads.
+After a Keychain I/O or availability error, or an unavailable publication
+store, it releases the coordination lease and schedules one delayed retry.
+This includes a wallet missing after enumeration or an approval key missing
+when the vault verifies a new publication.
+If that retry fails, the next successful wallet reload can request recovery
+again. A locked Keychain still waits for protected data to become available.
+
+After creating or importing a wallet, the app reads Keychain metadata to order
+wallets by creation date, then by ID. Wallets without dates come last. If that
+read fails or the IDs disagree with the committed inventory, the new wallet
+stays at the end until the next successful refresh.
+
 When an enumerated wallet record is corrupt, the native account list offers
 authenticated backup of the other independently readable records. Each backup
 is bound to the exact record and current credential, and verifies the derived
@@ -412,6 +445,12 @@ can still lose accounts when neither serialized size grows; whole-wallet deletio
 remains available.
 
 ### Password setup and secret exports
+
+On macOS, the wallet list pauses account editing, renaming, removal, and other
+exports while creating a wallet and presenting its first backup. Public address
+actions remain available. For both new and existing wallets, errors from earlier
+renames or removals wait until the backup ends or the user cancels the warning.
+Locking or closing the wallet discards those pending messages.
 
 New wallet imports accept at most 1 MiB of UTF-8 input. Imported PBKDF2 keystores
 must fit a budget of 2,000,000 iterations across all SHA-256 output blocks

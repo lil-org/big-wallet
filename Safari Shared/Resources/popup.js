@@ -458,6 +458,7 @@ class PopupRequestController {
             chainId: null, hasDisplayedNetwork: false, networksKey: null, cluster: null,
             selectedNetwork: null, selectedNetworkPage: null, networkCatalogRevision: null,
             messageReviewToken: null, messagePage: null,
+            displayedSliderValue: null,
             lastStateJSON: null,
         };
         this.nativeState = null;
@@ -1107,8 +1108,12 @@ class PopupRequestController {
             const firstFeeLine = feeLines.children[0]?.textContent ||
                 localized("calculating", "Calculating...");
             slider.max = sliderState.maximum || 200;
-            slider.value = this.interaction.kind === "dragging"
-                ? this.interaction.gesture.value : sliderState.position ?? 100;
+            if (this.interaction.kind === "dragging") {
+                slider.value = this.interaction.gesture.value;
+            } else {
+                slider.value = sliderState.position ?? 100;
+                this.presentation.displayedSliderValue = Number(slider.value);
+            }
             slider.setAttribute("aria-valuetext", firstFeeLine);
         }
 
@@ -1264,6 +1269,12 @@ class PopupRequestController {
         this.updateSliderValue();
         const gesture = this.interaction.gesture;
         this.interaction = {kind: "viewing"};
+        if (interaction === "ended" && gesture.reviewToken === this.state?.review?.reviewToken &&
+            gesture.value === this.presentation.displayedSliderValue) {
+            this.updateInteractionControls();
+            this.scheduleNextRead();
+            return null;
+        }
         return this.setSpeed({interaction, value: gesture.value}, gesture.reviewToken);
     }
 

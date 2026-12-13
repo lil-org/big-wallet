@@ -88,7 +88,6 @@ final class ApplicationServices {
         await runtime.startVaultReconciliation(backgroundTask: backgroundTask, protectedDataDidBecomeAvailable: protectedDataDidBecomeAvailable)
     }
 
-    func reconcileVault() async { await runtime.reconcileVault() }
     func waitForVaultReconciliation() async { await runtime.waitForVaultReconciliation() }
 
 #if BW_SAFARI_VM_TESTING

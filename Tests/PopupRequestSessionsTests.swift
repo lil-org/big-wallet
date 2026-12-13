@@ -2299,6 +2299,30 @@ final class PopupRequestSessionsTests: XCTestCase {
         XCTAssertEqual(preparationCount, 1)
     }
 
+    func testUnchangedPopupSpeedPreservesManualFeeCapAndReview() async throws {
+        let fee = PreparedTransactionFee.eip1559(maxPriorityFeePerGas: 2_000_000_000, maxFeePerGas: 25_000_000_000)
+        let transaction = Transaction(
+            from: popupTestAccount().address, to: "0x0000000000000000000000000000000000000002",
+            nonce: "0x0", gas: "0x5208", value: "0x0", data: "0x", preparedFee: fee, feeSource: .manual,
+            currentBaseFeePerGas: 20_000_000_000
+        )
+        let session = await makeTransactionApprovalSession(transaction: transaction) { _, _ in .safe(popupTransactionEstimate()) }
+        defer { session.invalidate() }
+        let original = session.snapshot
+        XCTAssertEqual(original.gasSliderPosition, 100)
+        let payload = try JSONDecoder().decode(
+            InternalSafariRequest.TransactionSpeedPayload.self,
+            from: JSONSerialization.data(withJSONObject: ["interaction": "ended", "value": original.gasSliderPosition])
+        )
+
+        session.setSpeed(payload)
+
+        XCTAssertEqual(session.snapshot.transaction.preparedFee, fee)
+        XCTAssertEqual(session.snapshot.transaction.feeProvenance, transaction.feeProvenance)
+        XCTAssertEqual(session.snapshot.attemptID, original.attemptID)
+        XCTAssertTrue(session.snapshot.canApprove)
+    }
+
     func testCompletedPopupSpeedChangePublishesConsistentSelectionAndPreparesOnce() async throws {
         let transaction = Transaction(
             from: popupTestAccount().address,

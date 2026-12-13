@@ -6117,6 +6117,405 @@ final class SafariApprovalVaultTests: XCTestCase {
 #endif
 
 #if os(iOS) || os(visionOS)
+    private func startForegroundVault(
+        at url: URL,
+        keys: MemoryApprovalKeyStore = MemoryApprovalKeyStore(),
+        integrityKeys: MemoryApprovalIntegrityKeyStore? = nil,
+        waitForRetry: @escaping @Sendable () async throws -> Void = { throw CancellationError() },
+        beforeInventoryRead: @escaping @Sendable () -> Void = {}
+    ) async -> (WalletsManager, KeychainCopyMatchingStub, SafariApprovalVault, SafariApprovalVaultHost) {
+        let reader = KeychainCopyMatchingStub()
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        reader.attributes = [reader.walletAttributes(id: "wallet")]
+        reader.walletData = ["wallet": WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture]
+        let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+            if (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true { beforeInventoryRead() }
+            return reader.copyMatching(query, result)
+        }))
+        let vault = SafariApprovalVault(fileURL: url, keyStore: keys)
+        let host = SafariApprovalVaultHost(
+            vault: vault, defaults: MetadataPreferenceStorage(),
+            integrityKeyStore: integrityKeys ?? MemoryApprovalIntegrityKeyStore(key: integrityKey),
+            notificationCenter: NotificationCenter(), waitForReconciliationRetry: waitForRetry,
+            sourceSnapshot: manager.makeSafariApprovalSourceReader()
+        )
+        manager.approvalVaultHost = host
+        await assertWalletReload(manager)
+        await host.start(backgroundTask: { _ in {} }, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+        await host.waitForReconciliation()
+        return (manager, reader, vault, host)
+    }
+
+    func testForegroundReloadReconcilesVaultOnceOnSuccessFailureAndRecovery() async throws {
+        let url = temporaryURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("coordination-lock"))
+        }
+        let (manager, reader, vault, host) = await startForegroundVault(at: url)
+        let original = try XCTUnwrap(vault.reviewCatalog())
+        let initialReads = reader.passwordReadCount
+
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertEqual(reader.passwordReadCount, initialReads + 1)
+        XCTAssertEqual(vault.reviewCatalog()?.identity, original.identity)
+
+        reader.walletReadStatuses["wallet"] = errSecIO
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertEqual(reader.passwordReadCount, initialReads + 2)
+        XCTAssertEqual(manager.loadState, .failed(.unavailable))
+        XCTAssertNil(vault.reviewCatalog())
+
+        reader.walletReadStatuses = [:]
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertEqual(reader.passwordReadCount, initialReads + 3)
+        XCTAssertTrue(manager.isStoreReady)
+        let recovered = try XCTUnwrap(vault.reviewCatalog())
+        XCTAssertEqual(recovered.orderedAccounts, original.orderedAccounts)
+        XCTAssertNotEqual(recovered.identity.generation, original.identity.generation)
+    }
+
+    func testForegroundWaitersShareOneVaultReconciliationWithAnOrdinaryReload() async {
+        await assertSharedForegroundReload(cancelForeground: false)
+        await assertSharedForegroundReload(cancelForeground: false, walletStatus: errSecIO)
+    }
+
+    func testCancelledForegroundWaitersSkipVaultReconciliationOnAHealthyReload() async {
+        await assertSharedForegroundReload(cancelForeground: true)
+    }
+
+    func testTransientVaultFailureAfterWalletRecoveryRetriesOnce() async throws {
+        try await assertVaultRetryAfterWalletRecovery(persistent: false)
+    }
+
+    func testPersistentVaultFailureWaitsForAnotherReloadAfterOneRetry() async throws {
+        try await assertVaultRetryAfterWalletRecovery(persistent: true)
+    }
+
+    func testMissingEnumeratedWalletRetriesWithFreshSource() async throws {
+        let url = temporaryURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("coordination-lock"))
+        }
+        let keys = MemoryApprovalKeyStore()
+        let retry = TestGate<Void>()
+        defer { retry.resolve(()) }
+        let scheduled = expectation(description: "Missing wallet schedules a retry")
+        let (manager, reader, vault, host) = await startForegroundVault(at: url, keys: keys, waitForRetry: {
+            scheduled.fulfill()
+            await retry.wait()
+        })
+        let original = try XCTUnwrap(vault.reviewCatalog())
+        reader.walletReadStatuses["wallet"] = errSecItemNotFound
+        await host.reconcile()
+        await host.waitForReconciliation()
+        await fulfillment(of: [scheduled], timeout: 3)
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertEqual(manager.loadState, .failed(.unavailable))
+
+        let stored = expectation(description: "Retry republishes the wallet")
+        keys.onStore = { _ in stored.fulfill() }
+        reader.walletReadStatuses = [:]
+        retry.resolve(())
+        await fulfillment(of: [stored], timeout: 3)
+        await host.waitForReconciliation()
+        XCTAssertEqual(vault.reviewCatalog()?.orderedAccounts, original.orderedAccounts)
+        XCTAssertFalse(host.needsRecovery)
+        XCTAssertFalse(manager.isStoreReady)
+        await assertWalletReload(manager)
+        await host.waitForReconciliation()
+    }
+
+    func testMissingKeyDuringPublicationRetriesThenRecoversOnReload() async throws {
+        let url = temporaryURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("coordination-lock"))
+        }
+        let keys = MemoryApprovalKeyStore()
+        let stores = LockedTestValue(0)
+        let retried = expectation(description: "Retry stores a new approval key")
+        keys.onStore = { [weak keys] identity in
+            keys?.availabilityOverrides[identity] = .missing
+            if stores.increment() == 2 { retried.fulfill() }
+        }
+        let (manager, _, vault, host) = await startForegroundVault(at: url, keys: keys, waitForRetry: {})
+        await fulfillment(of: [retried], timeout: 3)
+        await host.waitForReconciliation()
+        XCTAssertTrue(manager.isStoreReady)
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertTrue(keys.keys.isEmpty)
+        XCTAssertTrue(host.needsRecovery)
+
+        keys.onStore = nil
+        await assertWalletReload(manager)
+        await host.waitForReconciliation()
+        XCTAssertNotNil(vault.reviewCatalog())
+        XCTAssertFalse(host.needsRecovery)
+    }
+
+    func testCoordinationOpenFailureAfterMutationRecoversOnReload() async throws {
+        let directory = temporaryURL()
+        let offline = temporaryURL()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: offline)
+        }
+        let scheduled = expectation(description: "Lock failure schedules a retry")
+        let (manager, _, vault, host) = await startForegroundVault(
+            at: directory.appendingPathComponent("vault"),
+            waitForRetry: {
+                scheduled.fulfill()
+                throw CancellationError()
+            }
+        )
+        let original = try XCTUnwrap(vault.reviewCatalog())
+        try await host.performSourceMutation(preparing: {}) { _ in
+            try FileManager.default.moveItem(at: directory, to: offline)
+        }
+        await host.waitForReconciliation()
+        await fulfillment(of: [scheduled], timeout: 3)
+        XCTAssertTrue(host.needsRecovery)
+
+        try FileManager.default.moveItem(at: offline, to: directory)
+        XCTAssertNil(vault.reviewCatalog())
+        await assertWalletReload(manager)
+        await host.waitForReconciliation()
+        XCTAssertEqual(vault.reviewCatalog()?.orderedAccounts, original.orderedAccounts)
+        XCTAssertFalse(host.needsRecovery)
+    }
+
+    func testMissingSourceRetriesFailedKeyDeletion() async throws {
+        try await assertKeyDeletionRetries { reader, _ in reader.passwordData = nil }
+    }
+
+    func testInvalidSourceRetriesFailedKeyDeletion() async throws {
+        try await assertKeyDeletionRetries { reader, _ in reader.passwordData = Data() }
+    }
+
+    func testInvalidIntegrityKeyRetriesFailedKeyDeletion() async throws {
+        try await assertKeyDeletionRetries { _, integrity in integrity.error = SafariApprovalVault.Error.invalidKey }
+    }
+
+    private func assertKeyDeletionRetries(
+        _ invalidate: (KeychainCopyMatchingStub, MemoryApprovalIntegrityKeyStore) -> Void
+    ) async throws {
+        let url = temporaryURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("coordination-lock"))
+        }
+        let keys = MemoryApprovalKeyStore()
+        let integrity = MemoryApprovalIntegrityKeyStore(key: integrityKey)
+        let retried = expectation(description: "Retry deletes leftover approval keys")
+        let (_, reader, vault, host) = await startForegroundVault(at: url, keys: keys, integrityKeys: integrity, waitForRetry: {
+            XCTAssertFalse(keys.keys.isEmpty)
+            keys.removeError = nil
+            keys.onRemove = { retried.fulfill() }
+        })
+        invalidate(reader, integrity)
+        keys.removeError = SafariApprovalVault.Error.keychainFailure(errSecIO)
+        await host.reconcile()
+        await fulfillment(of: [retried], timeout: 3)
+        await host.waitForReconciliation()
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertTrue(keys.keys.isEmpty)
+        XCTAssertFalse(host.needsRecovery)
+    }
+
+    private func assertVaultRetryAfterWalletRecovery(persistent: Bool) async throws {
+        let url = temporaryURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("coordination-lock"))
+        }
+        let keys = MemoryApprovalIntegrityKeyStore(key: integrityKey)
+        let retry = TestGate<Void>()
+        defer { retry.resolve(()) }
+        let scheduled = expectation(description: "One automatic retry scheduled")
+        let repeated = expectation(description: "No extra automatic retries")
+        repeated.isInverted = true
+        let retryRead = expectation(description: "Retry reads the source again")
+        let waiting = LockedTestValue(false)
+        let released = LockedTestValue(false)
+        let (manager, reader, vault, host) = await startForegroundVault(at: url, integrityKeys: keys, waitForRetry: {
+            guard !waiting.value else {
+                repeated.fulfill()
+                throw CancellationError()
+            }
+            waiting.value = true
+            scheduled.fulfill()
+            await retry.wait()
+        }, beforeInventoryRead: {
+            if released.value {
+                released.value = false
+                retryRead.fulfill()
+            }
+        })
+        let original = try XCTUnwrap(vault.reviewCatalog())
+        reader.attributesStatus = errSecIO
+        await assertWalletReload(manager, succeeds: false)
+        reader.attributesStatus = errSecSuccess
+        keys.error = SafariApprovalVault.Error.keychainFailure(errSecIO)
+        await assertWalletReload(manager)
+        await host.waitForReconciliation()
+        await fulfillment(of: [scheduled], timeout: 3)
+        XCTAssertTrue(manager.isStoreReady)
+        XCTAssertNil(vault.reviewCatalog())
+        let reads = reader.passwordReadCount
+        if !persistent { keys.error = nil }
+        released.value = true
+        retry.resolve(())
+        await fulfillment(of: [retryRead], timeout: 3)
+        await host.waitForReconciliation()
+        await fulfillment(of: [repeated], timeout: 0.1)
+        XCTAssertEqual(reader.passwordReadCount, reads + 1)
+
+        if persistent {
+            XCTAssertTrue(manager.isStoreReady)
+            XCTAssertNil(vault.reviewCatalog())
+            keys.error = nil
+            await assertWalletReload(manager)
+            await host.waitForReconciliation()
+            XCTAssertEqual(reader.passwordReadCount, reads + 2)
+        }
+        let recovered = try XCTUnwrap(vault.reviewCatalog())
+        XCTAssertEqual(recovered.orderedAccounts, original.orderedAccounts)
+        XCTAssertNotEqual(recovered.identity.generation, original.identity.generation)
+        let recoveredReads = reader.passwordReadCount
+        await assertWalletReload(manager)
+        await host.waitForReconciliation()
+        XCTAssertEqual(reader.passwordReadCount, recoveredReads)
+    }
+
+    private func assertSharedForegroundReload(cancelForeground: Bool, walletStatus: OSStatus = errSecSuccess) async {
+        let url = temporaryURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("coordination-lock"))
+        }
+        let entered = expectation(description: "The ordinary reload started reading the inventory")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let hold = LockedTestValue(false)
+        let (manager, reader, vault, host) = await startForegroundVault(at: url, beforeInventoryRead: {
+            guard hold.value else { return }
+            entered.fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+        })
+        XCTAssertNotNil(vault.reviewCatalog())
+        let initialWalletReads = reader.walletReadCount
+        let initialSourceReads = reader.passwordReadCount
+
+        reader.walletReadStatuses["wallet"] = walletStatus
+        hold.value = true
+        let ordinary = Task { await manager.reloadFromStore() }
+        await fulfillment(of: [entered], timeout: 5)
+        let joined = expectation(description: "Both foreground callers joined the reload")
+        joined.expectedFulfillmentCount = 2
+        let foreground = (0..<2).map { _ in
+            Task { @MainActor in
+                joined.fulfill()
+                await manager.reloadForForeground()
+            }
+        }
+        await fulfillment(of: [joined], timeout: 5)
+        if cancelForeground { foreground.forEach { $0.cancel() } }
+        hold.value = false
+        release.signal()
+        let loaded = await ordinary.value
+        for task in foreground { await task.value }
+        await host.waitForReconciliation()
+        XCTAssertEqual(loaded, walletStatus == errSecSuccess)
+        let expectedSourceReads = cancelForeground ? 0 : 1
+        XCTAssertEqual(reader.passwordReadCount, initialSourceReads + expectedSourceReads)
+        XCTAssertEqual(reader.walletReadCount, initialWalletReads + 1 + expectedSourceReads)
+    }
+
+    func testWalletReloadRepublishesVaultAfterSourceReadFailure() async throws {
+        try await assertWalletReloadRepublishesVault(overlappingFailure: false)
+    }
+
+    func testWalletReloadRepublishesVaultAfterOverlappingSourceReadFailure() async throws {
+        try await assertWalletReloadRepublishesVault(overlappingFailure: true)
+    }
+
+    private func assertWalletReloadRepublishesVault(overlappingFailure: Bool) async throws {
+        let url = temporaryURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("coordination-lock"))
+        }
+        let suite = "SafariApprovalVaultHostTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reader = KeychainCopyMatchingStub()
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        reader.attributes = [reader.walletAttributes(id: "wallet")]
+        reader.walletData = ["wallet": WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture]
+        let reading = expectation(description: "Vault source read is in progress")
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+            let status = reader.copyMatching(query, result)
+            if status == errSecIO {
+                reading.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 5), .success)
+            }
+            return status
+        }))
+        let vault = SafariApprovalVault(fileURL: url, keyStore: MemoryApprovalKeyStore())
+        let host = SafariApprovalVaultHost(
+            vault: vault, defaults: defaults, integrityKeyStore: MemoryApprovalIntegrityKeyStore(key: integrityKey),
+            notificationCenter: NotificationCenter(), waitForReconciliationRetry: { throw CancellationError() },
+            sourceSnapshot: manager.makeSafariApprovalSourceReader()
+        )
+        manager.approvalVaultHost = host
+        await assertWalletReload(manager)
+        await host.start(backgroundTask: { _ in {} }, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+        await host.waitForReconciliation()
+        let original = try XCTUnwrap(vault.reviewCatalog())
+        let token = try manager.repository.validity.token()
+
+        reader.walletReadStatuses["wallet"] = errSecIO
+        await host.reconcile()
+        await fulfillment(of: [reading], timeout: 5)
+        reader.walletReadStatuses = [:]
+        if overlappingFailure {
+            let started = expectation(description: "Reload started during the vault read")
+            let reload = Task { @MainActor in
+                started.fulfill()
+                return await manager.reloadFromStore()
+            }
+            await fulfillment(of: [started], timeout: 5)
+            await Task { @MainActor in _ = resume.signal() }.value
+            let loaded = await reload.value
+            XCTAssertTrue(loaded)
+        } else {
+            resume.signal()
+            await host.waitForReconciliation()
+            XCTAssertEqual(manager.loadState, .failed(.unavailable))
+            XCTAssertNil(vault.reviewCatalog())
+            await assertWalletReload(manager)
+        }
+        await host.waitForReconciliation()
+        XCTAssertFalse(token.isCurrent)
+        XCTAssertTrue(manager.isStoreReady)
+        let recovered = try XCTUnwrap(vault.reviewCatalog())
+        XCTAssertEqual(recovered.orderedAccounts, original.orderedAccounts)
+        XCTAssertNotEqual(recovered.identity.generation, original.identity.generation)
+
+        let reads = reader.walletReadCount
+        await assertWalletReload(manager)
+        await host.waitForReconciliation()
+        XCTAssertEqual(reader.walletReadCount, reads + 1)
+    }
+
     func testLockedKeychainPreservesPublicationAndRetriesAfterUnlock() async throws {
         for sourceIsLocked in [true, false] {
             let url = temporaryURL()

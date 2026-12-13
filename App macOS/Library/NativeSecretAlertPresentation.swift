@@ -102,6 +102,7 @@ final class NativeSecretAlertPresentation {
     private let keyWindow: () -> NSWindow?
     private var observers = [NSObjectProtocol]()
 
+    var isActive: Bool { active != nil }
     var alert: NSAlert? { active?.sheet?.alert }
 
     init(
