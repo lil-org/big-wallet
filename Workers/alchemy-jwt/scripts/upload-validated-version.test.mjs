@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   createHash,
   generateKeyPairSync,
@@ -24,12 +25,13 @@ import { afterEach, before, test } from "node:test";
 
 import {
   createProtectedProductionSnapshot,
-  PINNED_WRANGLER_VERSION,
+  loadProductionCloudflareContract,
+  PINNED_CF_PATH,
 } from "./production-contract.mjs";
 import {
   parseUploadArguments,
   parseVersionUploadOutput,
-  runPinnedWrangler,
+  runPinnedCloudflare,
   SafeUploadError,
   safeUploadVersion,
   UploadInterruptedError,
@@ -39,68 +41,38 @@ import {
 const EXPECTED_KID = "upload-test-kid";
 const EXPECTED_WORKER_NAME = "upload-test-worker";
 const UPLOADED_VERSION = "db7cd8d3-4425-4fe7-8c81-01bf963b6067";
-const WRANGLER_OUTPUT_TIMESTAMP = "2026-07-20T00:00:00.000Z";
+const EXPECTED_ACCOUNT_ID = "a".repeat(32);
 const REQUEST_PROOF_KEY =
   "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 const REQUEST_PROOF_KEY_FINGERPRINT = createHash("sha256")
   .update(REQUEST_PROOF_KEY, "ascii")
   .digest("hex");
-const PRODUCTION_OBSERVABILITY = {
-  enabled: true,
-  logs: {
-    enabled: true,
-    head_sampling_rate: 1,
-    invocation_logs: false,
-  },
-  traces: {
-    enabled: false,
-  },
-};
 const temporaryDirectories = [];
 let privatePem;
 let publicPem;
+let production;
 
-function wranglerSession(overrides = {}) {
-  return {
-    type: "wrangler-session",
-    version: 1,
-    wrangler_version: PINNED_WRANGLER_VERSION,
-    command_line_args: [
-      "versions",
-      "upload",
-      "--strict",
-      "--secrets-file",
-      "/protected/secrets.json",
-    ],
-    log_file_path: "/protected/wrangler.log",
-    timestamp: WRANGLER_OUTPUT_TIMESTAMP,
-    ...overrides,
-  };
-}
-
-function wranglerUpload(overrides = {}) {
-  return {
+function uploadReceipt(overrides = {}) {
+  const receipt = {
     type: "version-upload",
     version: 1,
     worker_name: EXPECTED_WORKER_NAME,
     worker_tag: "worker-tag",
     version_id: UPLOADED_VERSION,
-    preview_url: null,
-    preview_alias_url: null,
-    wrangler_environment: "",
     worker_name_overridden: false,
-    timestamp: WRANGLER_OUTPUT_TIMESTAMP,
+    bundle_size: { raw_bytes: 2048, gzip_bytes: 1024 },
+    timestamp: "2026-12-10T00:00:00.000Z",
     ...overrides,
   };
+  return Buffer.from(`${JSON.stringify(receipt)}\n`);
 }
 
-function wranglerOutput(...entries) {
-  return Buffer.from(
-    `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
-  );
+async function recordUpload({ outputFilePath, workerName }) {
+  await writeFile(outputFilePath, uploadReceipt({ worker_name: workerName }));
 }
 
-before(() => {
+before(async () => {
+  production = await loadProductionCloudflareContract();
   const { privateKey, publicKey } = generateKeyPairSync("rsa", {
     modulusLength: 2_048,
     publicExponent: 65_537,
@@ -123,7 +95,7 @@ afterEach(async () => {
 
 async function uploadOptions({
   configuredKid = EXPECTED_KID,
-  wranglerConfig,
+  changeConfig = (config) => config,
 } = {}) {
   const directory = await realpath(
     await mkdtemp(
@@ -140,19 +112,13 @@ async function uploadOptions({
   }));
   await writeFile(secretsFile, secretsBytes, { mode: 0o600 });
   await writeFile(publicKeyFile, publicPem, { mode: 0o644 });
-  const wranglerConfigPath = join(directory, "wrangler.jsonc");
-  const configBytes = Buffer.from(
-    wranglerConfig ?? JSON.stringify({
-      name: EXPECTED_WORKER_NAME,
-      main: "src/index.ts",
-      vars: {
-        ALCHEMY_KEY_ID: configuredKid,
-      },
-      observability: PRODUCTION_OBSERVABILITY,
-    }),
-  );
+  const cloudflareConfigPath = join(directory, "cloudflare.config.ts");
+  const configBytes = Buffer.from(changeConfig(
+    production.configBytes.toString("utf8")
+      .replace(production.keyId, configuredKid),
+  ));
   await writeFile(
-    wranglerConfigPath,
+    cloudflareConfigPath,
     configBytes,
     { mode: 0o600 },
   );
@@ -169,7 +135,7 @@ async function uploadOptions({
     message: "Validated upload test",
     secretsBytes,
     configBytes,
-    wranglerConfigPath,
+    cloudflareConfigPath,
     sourceBytes,
     sourcePath,
   };
@@ -177,7 +143,7 @@ async function uploadOptions({
 
 function uploadDependencies(options, overrides = {}) {
   return {
-    wranglerConfigPath: options.wranglerConfigPath,
+    cloudflareConfigPath: options.cloudflareConfigPath,
     expectedRequestProofKeyFingerprint:
       REQUEST_PROOF_KEY_FINGERPRINT,
     requestProofKeyReader: async () =>
@@ -185,7 +151,7 @@ function uploadDependencies(options, overrides = {}) {
     cloudflareEnvironmentLoader: async () => ({
       CLOUDFLARE_API_TOKEN: "test-auth-token",
     }),
-    uploadedVersionReader: async () => UPLOADED_VERSION,
+    runner: async () => assert.fail("unexpected upload"),
     stdout: () => undefined,
     ...overrides,
   };
@@ -222,65 +188,32 @@ test("parses only the fixed validated-upload interface", () => {
   );
 });
 
-test("parses the pinned Wrangler session and one canonical upload", () => {
-  const validSession = wranglerSession();
-  const validUpload = wranglerUpload();
+test("parses one version receipt from the pinned cf upload", () => {
+  const valid = uploadReceipt();
+  const text = valid.toString("utf8");
   assert.equal(
-    parseVersionUploadOutput(
-      wranglerOutput(validSession, validUpload),
-      EXPECTED_WORKER_NAME,
-    ),
+    parseVersionUploadOutput(valid, EXPECTED_WORKER_NAME),
     UPLOADED_VERSION,
   );
   for (const bytes of [
     Buffer.alloc(0),
-    Buffer.from(
-      `${JSON.stringify(validSession)}\n${JSON.stringify(validUpload)}`,
-    ),
-    wranglerOutput(validUpload),
-    wranglerOutput(validSession),
-    Buffer.from("{}\n"),
-    Buffer.from("not-json\n"),
-    wranglerOutput(validUpload, validSession),
-    wranglerOutput(validSession, validSession),
-    wranglerOutput(validUpload, validUpload),
-    wranglerOutput(validSession, validUpload, validUpload),
-    wranglerOutput(validSession, {
-      type: "command-failed",
-      version: 1,
-      timestamp: WRANGLER_OUTPUT_TIMESTAMP,
-    }),
-    wranglerOutput(
-      wranglerSession({ wrangler_version: "4.111.0" }),
-      validUpload,
-    ),
-    wranglerOutput(
-      wranglerSession({ command_line_args: ["versions", 1] }),
-      validUpload,
-    ),
-    wranglerOutput(
-      wranglerSession({
-        command_line_args: ["deployments", "status", "--strict"],
-      }),
-      validUpload,
-    ),
-    wranglerOutput(
-      wranglerSession({ log_file_path: "relative.log" }),
-      validUpload,
-    ),
-    wranglerOutput(
-      wranglerSession({ timestamp: "2026-07-20" }),
-      validUpload,
-    ),
-    wranglerOutput(validSession, wranglerUpload({
-      type: "deploy",
-    })),
-    wranglerOutput(validSession, wranglerUpload({
-      version_id: UPLOADED_VERSION.toUpperCase(),
-    })),
-    wranglerOutput(validSession, wranglerUpload({
-      timestamp: "not-a-timestamp",
-    })),
+    Buffer.alloc(64 * 1024 + 1),
+    Buffer.concat([Buffer.from([0xff]), valid]),
+    valid.subarray(0, -1),
+    Buffer.from("Version upload complete\n"),
+    Buffer.from("null\n"),
+    Buffer.from(text.replace('{"type":', '{"type":"deploy","type":')),
+    Buffer.concat([valid, valid]),
+    uploadReceipt({ type: "deploy" }),
+    uploadReceipt({ version: 2 }),
+    uploadReceipt({ worker_name: "another-worker" }),
+    uploadReceipt({ worker_name_overridden: true }),
+    uploadReceipt({ preview_url: "https://example.invalid/" }),
+    uploadReceipt({ preview_alias_url: "https://example.invalid/" }),
+    uploadReceipt({ timestamp: "2026-12-10" }),
+    uploadReceipt({ version_id: null }),
+    uploadReceipt({ version_id: UPLOADED_VERSION.toUpperCase() }),
+    uploadReceipt({ version_id: `${UPLOADED_VERSION} extra` }),
   ]) {
     assert.throws(
       () => parseVersionUploadOutput(bytes, EXPECTED_WORKER_NAME),
@@ -292,42 +225,30 @@ test("parses the pinned Wrangler session and one canonical upload", () => {
 test("uploads an immutable protected snapshot and cleans it up", async () => {
   const options = await uploadOptions();
   let snapshotPath;
-  let emptyEnvironmentPath;
   let stagedConfigPath;
   let outputFilePath;
 
   await safeUploadVersion(options, uploadDependencies(options, {
     runner: async (invocation) => {
       snapshotPath = invocation.snapshotPath;
-      emptyEnvironmentPath = invocation.emptyEnvironmentPath;
-      stagedConfigPath = invocation.wranglerConfigPath;
       outputFilePath = invocation.outputFilePath;
+      stagedConfigPath = invocation.cloudflareConfigPath;
       assert.notEqual(snapshotPath, options.secretsFile);
-      assert.notEqual(stagedConfigPath, options.wranglerConfigPath);
+      assert.notEqual(stagedConfigPath, options.cloudflareConfigPath);
       const fileStats = await stat(snapshotPath);
       const directoryStats = await stat(dirname(snapshotPath));
       assert.equal(fileStats.mode & 0o777, 0o600);
       assert.equal(directoryStats.mode & 0o777, 0o700);
-      assert.equal(
-        (await stat(emptyEnvironmentPath)).mode & 0o777,
-        0o600,
-      );
-      assert.deepEqual(
-        await readFile(emptyEnvironmentPath),
-        Buffer.alloc(0),
-      );
-      assert.equal(
-        (await stat(outputFilePath)).mode & 0o777,
-        0o600,
-      );
+      assert.equal(dirname(snapshotPath), dirname(dirname(stagedConfigPath)));
+      assert.equal(dirname(outputFilePath), dirname(snapshotPath));
+      assert.equal((await stat(outputFilePath)).mode & 0o777, 0o600);
       assert.deepEqual(await readFile(outputFilePath), Buffer.alloc(0));
-
       await writeFile(
         options.secretsFile,
         Buffer.alloc(options.secretsBytes.byteLength, 0x78),
       );
       await writeFile(
-        options.wranglerConfigPath,
+        options.cloudflareConfigPath,
         Buffer.from("{}"),
       );
       await writeFile(
@@ -350,16 +271,16 @@ test("uploads an immutable protected snapshot and cleans it up", async () => {
       );
       assert.equal(invocation.tag, options.tag);
       assert.equal(invocation.message, options.message);
-      assert.equal(invocation.workerName, EXPECTED_WORKER_NAME);
-      assert.equal(invocation.expectedKid, options.expectedKid);
+      assert.equal(invocation.workerName, production.workerName);
+      assert.equal(invocation.accountId, production.accountId);
       assert.deepEqual(invocation.parentEnvironment, {
         CLOUDFLARE_API_TOKEN: "test-auth-token",
       });
+      await recordUpload(invocation);
     },
   }));
 
   await assert.rejects(access(snapshotPath));
-  await assert.rejects(access(emptyEnvironmentPath));
   await assert.rejects(access(stagedConfigPath));
   await assert.rejects(access(outputFilePath));
 });
@@ -367,21 +288,32 @@ test("uploads an immutable protected snapshot and cleans it up", async () => {
 test("validated upload emits only the parsed uploaded version after cleanup", async () => {
   const options = await uploadOptions();
   const output = [];
-  let outputFilePath;
+  let snapshotPath;
+  let cleaned = false;
   const version = await safeUploadVersion(
     options,
     uploadDependencies(options, {
-      uploadedVersionReader: undefined,
-      stdout: (message) => output.push(message),
+      stdout: (message) => {
+        assert.equal(cleaned, true);
+        output.push(message);
+      },
       runner: async (invocation) => {
-        outputFilePath = invocation.outputFilePath;
-        await writeFile(
-          outputFilePath,
-          wranglerOutput(
-            wranglerSession(),
-            wranglerUpload(),
-          ),
-        );
+        snapshotPath = invocation.snapshotPath;
+        return runPinnedCloudflare({
+          ...invocation,
+          spawnProcess: () => {
+            const child = fakeChild(() => true);
+            recordUpload(invocation).then(
+              () => child.emit("close", 0),
+              () => child.emit("close", 1),
+            );
+            return child;
+          },
+        });
+      },
+      removeTemporaryDirectory: async (path) => {
+        await rm(path, { recursive: true, force: true });
+        cleaned = true;
       },
     }),
   );
@@ -389,7 +321,7 @@ test("validated upload emits only the parsed uploaded version after cleanup", as
   assert.deepEqual(output, [
     `validated-upload: pass version=${UPLOADED_VERSION}\n`,
   ]);
-  await assert.rejects(access(outputFilePath));
+  await assert.rejects(access(snapshotPath));
 });
 
 test("validated upload clears retained signing-bundle bytes", async () => {
@@ -402,10 +334,11 @@ test("validated upload clears retained signing-bundle bytes", async () => {
         keypairPreparer: async () => ({
           secretsBytes: retainedSecrets,
         }),
-        runner: async () => {
+        runner: async (invocation) => {
           if (failRunner) {
             throw new SafeUploadError("test runner failure");
           }
+          await recordUpload(invocation);
         },
       }),
     );
@@ -493,7 +426,7 @@ test("validated upload captures and disposes the proof environment before config
       parentEnvironment,
       requestProofKeyReader: undefined,
       cloudflareEnvironmentLoader: undefined,
-      readWranglerConfiguration: async () => {
+      contractLoader: async () => {
         configReads += 1;
         assert.equal(
           Object.hasOwn(
@@ -510,7 +443,7 @@ test("validated upload captures and disposes the proof environment before config
         keypairPreparations += 1;
       },
     })),
-    /Wrangler configuration could not be validated/u,
+    /Cloudflare configuration could not be validated/u,
   );
 
   assert.equal(configReads, 1);
@@ -552,6 +485,7 @@ test("validated upload resolves both secrets from its supplied environment", asy
       },
       runner: async (invocation) => {
         runnerEnvironment = invocation.parentEnvironment;
+        await recordUpload(invocation);
       },
     }),
   );
@@ -597,7 +531,7 @@ test("Cloudflare credential interruption keeps signal identity and stops later w
           CLOUDFLARE_API_TOKEN: "injected-token-after-interruption",
         };
       },
-      readWranglerConfiguration: async () => {
+      contractLoader: async () => {
         configReads += 1;
       },
       keypairPreparer: async () => {
@@ -630,14 +564,9 @@ test("proof credential interruption keeps signal identity and stops later work",
   await assert.rejects(
     safeUploadVersion(options, uploadDependencies(options, {
       abortSignal: controller.signal,
-      readWranglerConfiguration: async (configPath) => {
+      contractLoader: async (input) => {
         configReads += 1;
-        return {
-          redirected: false,
-          configPath,
-          userConfigPath: configPath,
-          rawConfig: JSON.parse(options.configBytes),
-        };
+        return loadProductionCloudflareContract(input);
       },
       requestProofKeyReader: async (dependencies) => {
         assert.equal(
@@ -662,22 +591,21 @@ test("proof credential interruption keeps signal identity and stops later work",
   assert.equal(runnerCalls, 0);
 });
 
-test("missing Wrangler upload output fails closed and is cleaned", async () => {
+test("missing cf upload output fails closed and is cleaned", async () => {
   const options = await uploadOptions();
-  let outputFilePath;
+  let snapshotPath;
   await assert.rejects(
     safeUploadVersion(options, uploadDependencies(options, {
-      uploadedVersionReader: undefined,
       runner: async (invocation) => {
-        outputFilePath = invocation.outputFilePath;
+        snapshotPath = invocation.snapshotPath;
       },
     })),
-    /could not be read safely/u,
+    /upload result could not be read safely/u,
   );
-  await assert.rejects(access(outputFilePath));
+  await assert.rejects(access(snapshotPath));
 });
 
-test("detects snapshot mutation before invoking Wrangler", async () => {
+test("detects snapshot mutation before invoking Cloudflare", async () => {
   const options = await uploadOptions();
   let runnerCalled = false;
 
@@ -719,7 +647,7 @@ test("concurrent Worker source changes block upload and clean snapshots", async 
     },
     symlink: async (options) => {
       await unlink(options.sourcePath);
-      await symlink(options.wranglerConfigPath, options.sourcePath);
+      await symlink(options.cloudflareConfigPath, options.sourcePath);
     },
   };
 
@@ -776,8 +704,9 @@ test("fails closed and redacts a protected snapshot cleanup failure", async () =
 
   await assert.rejects(
     safeUploadVersion(options, uploadDependencies(options, {
-      runner: async () => undefined,
-      removeTemporaryDirectory: async () => {
+      runner: recordUpload,
+      removeTemporaryDirectory: async (path) => {
+        temporaryDirectories.push(path);
         throw new Error(`cleanup sentinel: ${options.secretsFile}`);
       },
     })),
@@ -795,16 +724,17 @@ test("reports cleanup failure without hiding the primary upload failure", async 
   await assert.rejects(
     safeUploadVersion(options, uploadDependencies(options, {
       runner: async () => {
-        throw new SafeUploadError("Wrangler version upload failed");
+        throw new SafeUploadError("Cloudflare version upload failed");
       },
-      removeTemporaryDirectory: async () => {
+      removeTemporaryDirectory: async (path) => {
+        temporaryDirectories.push(path);
         throw new Error("cleanup sentinel");
       },
     })),
     (error) =>
       error instanceof SafeUploadError &&
       error.message ===
-        "Wrangler version upload failed; protected upload snapshot cleanup also failed" &&
+        "Cloudflare version upload failed; protected upload snapshot cleanup also failed" &&
       !error.message.includes(options.secretsFile) &&
       !error.message.includes("cleanup sentinel"),
   );
@@ -828,41 +758,73 @@ test("rejects a mismatched configured kid before snapshot or upload", async () =
     (error) =>
       error instanceof SafeUploadError &&
       error.message ===
-        "Wrangler key ID configuration does not match expected metadata" &&
+        "Cloudflare key ID configuration does not match expected metadata" &&
       !error.message.includes(configuredKid) &&
       !error.message.includes(EXPECTED_KID) &&
-      !error.message.includes(options.wranglerConfigPath),
+      !error.message.includes(options.cloudflareConfigPath),
   );
   assert.equal(snapshotCreated, false);
   assert.equal(runnerCalled, false);
 });
 
-test("validated upload requires the production observability policy", async () => {
-  for (const observability of [
-    undefined,
-    true,
-    {
-      ...PRODUCTION_OBSERVABILITY,
-      traces: { enabled: true },
-    },
-    {
-      ...PRODUCTION_OBSERVABILITY,
-      traces: { enabled: false, head_sampling_rate: 0 },
-    },
+test("rejects unsafe Cloudflare configuration before reading the bundle", async () => {
+  for (const changeConfig of [
+    (config) => config.replace("observability:", "unexpected:"),
+    (config) => config.replace(
+      /invocationLogs:\s*false/u,
+      "invocationLogs: true",
+    ),
+    (config) => config.replace(
+      "ALCHEMY_KEY_ID:",
+      'ALCHEMY_KEY_ID: bindings.text("other"), ALCHEMY_KEY_ID:',
+    ),
+    (config) => config.replace(
+      "bindings.text(",
+      "process.env.ALCHEMY_KEY_ID ?? bindings.text(",
+    ),
+    (config) => config.slice(0, -10),
   ]) {
-    const options = await uploadOptions({
-      wranglerConfig: JSON.stringify({
-        name: EXPECTED_WORKER_NAME,
-        main: "src/index.ts",
-        vars: {
-          ALCHEMY_KEY_ID: EXPECTED_KID,
-        },
-        observability,
-      }),
-    });
+    const options = await uploadOptions({ changeConfig });
+    let prepared = false;
     let runnerCalled = false;
     await assert.rejects(
       safeUploadVersion(options, uploadDependencies(options, {
+        keypairPreparer: async () => {
+          prepared = true;
+        },
+        runner: async () => {
+          runnerCalled = true;
+        },
+      })),
+      (error) =>
+        error instanceof SafeUploadError &&
+        error.message === "Cloudflare configuration could not be validated" &&
+        !error.message.includes(EXPECTED_KID) &&
+        !error.message.includes(options.cloudflareConfigPath),
+    );
+    assert.equal(prepared, false);
+    assert.equal(runnerCalled, false);
+  }
+});
+
+test("rejects source or staged config changes before starting cf", async () => {
+  for (const staged of [false, true]) {
+    const options = await uploadOptions();
+    let stagedConfigPath;
+    let runnerCalled = false;
+    await assert.rejects(
+      safeUploadVersion(options, uploadDependencies(options, {
+        productionSnapshotFactory: async (...args) => {
+          const snapshot = await createProtectedProductionSnapshot(...args);
+          stagedConfigPath = snapshot.configPath;
+          return snapshot;
+        },
+        beforeSnapshotVerification: async () => {
+          await writeFile(
+            staged ? stagedConfigPath : options.cloudflareConfigPath,
+            Buffer.concat([options.configBytes, Buffer.from("\n")]),
+          );
+        },
         runner: async () => {
           runnerCalled = true;
         },
@@ -870,92 +832,8 @@ test("validated upload requires the production observability policy", async () =
       SafeUploadError,
     );
     assert.equal(runnerCalled, false);
+    await assert.rejects(access(stagedConfigPath));
   }
-});
-
-test("accepts comments and trailing commas supported by Wrangler JSONC", async () => {
-  const options = await uploadOptions({
-    wranglerConfig: [
-      "{",
-      "  // The pinned Wrangler parser owns JSONC semantics.",
-      `  "name": "${EXPECTED_WORKER_NAME}",`,
-      "  \"main\": \"src/index.ts\",",
-      "  \"vars\": {",
-      `    "ALCHEMY_KEY_ID": "${EXPECTED_KID}",`,
-      "  },",
-      "  \"observability\": {",
-      "    \"enabled\": true,",
-      "    \"logs\": {",
-      "      \"enabled\": true,",
-      "      \"head_sampling_rate\": 1,",
-      "      \"invocation_logs\": false,",
-      "    },",
-      "    \"traces\": { \"enabled\": false },",
-      "  },",
-      "}",
-    ].join("\n"),
-  });
-  let runnerCalled = false;
-
-  await safeUploadVersion(options, uploadDependencies(options, {
-    runner: async () => {
-      runnerCalled = true;
-    },
-  }));
-  assert.equal(runnerCalled, true);
-});
-
-test("rejects malformed Wrangler configuration without disclosing input", async () => {
-  const configuredKid = "malformed-config-kid";
-  const options = await uploadOptions({
-    wranglerConfig:
-      `{"vars":{"ALCHEMY_KEY_ID":"${configuredKid}"`,
-  });
-  let runnerCalled = false;
-
-  await assert.rejects(
-    safeUploadVersion(options, uploadDependencies(options, {
-      runner: async () => {
-        runnerCalled = true;
-      },
-    })),
-    (error) =>
-      error instanceof SafeUploadError &&
-      error.message ===
-        "Wrangler configuration could not be validated" &&
-      !error.message.includes(configuredKid) &&
-      !error.message.includes(EXPECTED_KID) &&
-      !error.message.includes(options.wranglerConfigPath),
-  );
-  assert.equal(runnerCalled, false);
-});
-
-test("rejects duplicate Wrangler properties as ambiguous", async () => {
-  const options = await uploadOptions({
-    wranglerConfig: [
-      "{",
-      "  \"vars\": {",
-      `    "ALCHEMY_KEY_ID": "${EXPECTED_KID}",`,
-      `    "ALCHEMY_KEY_ID": "${EXPECTED_KID}"`,
-      "  }",
-      "}",
-    ].join("\n"),
-  });
-  let runnerCalled = false;
-
-  await assert.rejects(
-    safeUploadVersion(options, uploadDependencies(options, {
-      runner: async () => {
-        runnerCalled = true;
-      },
-    })),
-    (error) =>
-      error instanceof SafeUploadError &&
-      error.message === "Wrangler configuration is ambiguous" &&
-      !error.message.includes(EXPECTED_KID) &&
-      !error.message.includes(options.wranglerConfigPath),
-  );
-  assert.equal(runnerCalled, false);
 });
 
 function fakeChild(onKill) {
@@ -968,16 +846,13 @@ function fakeChild(onKill) {
 
 function pinnedRunnerOptions(overrides = {}) {
   return {
-    snapshotPath: "/protected/snapshot.json",
-    emptyEnvironmentPath: "/protected/empty.env",
-    outputFilePath: "/protected/wrangler-output.ndjson",
-    wranglerConfigPath: "/worker/wrangler.jsonc",
+    snapshotPath: "/protected/cloudflare-secrets.json",
+    outputFilePath: "/protected/cf-output.ndjson",
+    cloudflareConfigPath: "/protected/worker/cloudflare.config.ts",
     workerName: EXPECTED_WORKER_NAME,
-    expectedKid: EXPECTED_KID,
+    accountId: EXPECTED_ACCOUNT_ID,
     tag: "test-tag",
     message: "Test upload",
-    stdout: () => undefined,
-    stderr: () => undefined,
     parentEnvironment: {
       CLOUDFLARE_API_TOKEN: "test-auth-token",
     },
@@ -985,13 +860,13 @@ function pinnedRunnerOptions(overrides = {}) {
   };
 }
 
-test("interrupting Wrangler terminates and settles the child", async () => {
+test("interrupting Cloudflare terminates and settles the child", async () => {
   const controller = new AbortController();
   const killSignals = [];
   let spawnArguments;
   let child;
 
-  const run = runPinnedWrangler(pinnedRunnerOptions({
+  const run = runPinnedCloudflare(pinnedRunnerOptions({
     abortSignal: controller.signal,
     childTerminationGraceMilliseconds: 50,
     spawnProcess: (...arguments_) => {
@@ -1013,22 +888,21 @@ test("interrupting Wrangler terminates and settles the child", async () => {
       error.signal === "SIGTERM",
   );
   assert.deepEqual(killSignals, ["SIGTERM"]);
-  assert.deepEqual(
-    spawnArguments[1].slice(1, 12),
-    [
-      "versions",
-      "upload",
-      "--config",
-      "/worker/wrangler.jsonc",
-      "--env-file",
-      "/protected/empty.env",
-      "--env=",
-      "--name",
-      EXPECTED_WORKER_NAME,
-      "--var",
-      `ALCHEMY_KEY_ID:${EXPECTED_KID}`,
-    ],
-  );
+  assert.equal(spawnArguments[0], process.execPath);
+  assert.deepEqual(spawnArguments[1], [
+    PINNED_CF_PATH,
+    "workers",
+    "versions",
+    "create",
+    "--worker",
+    EXPECTED_WORKER_NAME,
+    "--tag=test-tag",
+    "--message=Test upload",
+    "--secrets-file",
+    "/protected/cloudflare-secrets.json",
+  ]);
+  assert.equal(spawnArguments[2].cwd, "/protected/worker");
+  assert.equal(spawnArguments[2].shell, false);
 });
 
 test("a hostile non-Error upload abort reason normalizes before spawn", async () => {
@@ -1039,7 +913,7 @@ test("a hostile non-Error upload abort reason normalizes before spawn", async ()
   let spawnCalls = 0;
 
   await assert.rejects(
-    runPinnedWrangler(pinnedRunnerOptions({
+    runPinnedCloudflare(pinnedRunnerOptions({
       abortSignal: controller.signal,
       spawnProcess: () => {
         spawnCalls += 1;
@@ -1053,7 +927,7 @@ test("a hostile non-Error upload abort reason normalizes before spawn", async ()
   assert.equal(spawnCalls, 0);
 });
 
-test("Wrangler spawn cannot inherit a named Worker environment", async () => {
+test("Cloudflare spawn cannot inherit a named Worker environment", async () => {
   const parentEnvironment = {
     CLOUDFLARE_API_TOKEN: "test-auth-token",
     CLOUDFLARE_API_BASE_URL: "https://attacker.invalid",
@@ -1064,21 +938,20 @@ test("Wrangler spawn cannot inherit a named Worker environment", async () => {
     https_proxy: "http://attacker.invalid",
     NODE_OPTIONS: "--require=/tmp/attacker.cjs",
     PATH: "/test/bin",
-    WRANGLER_API_ENVIRONMENT: "staging",
-    WRANGLER_CI_OVERRIDE_NAME: "wrong-worker",
-    WRANGLER_LOG: "debug",
-    WRANGLER_LOG_PATH: "/tmp/exposed-logs",
-    WRANGLER_LOG_SANITIZE: "false",
-    WRANGLER_OUTPUT_FILE_PATH: "/tmp/attacker-output.ndjson",
-    WRANGLER_WRITE_LOGS: "true",
-    wrangler_log_path: "/tmp/lowercase-exposed-logs",
-    wrangler_log_sanitize: "false",
+    CLOUDFLARE_ACCOUNT_ID: "b".repeat(32),
+    CLOUDFLARE_API_HEADERS: "{}",
+    CLOUDFLARE_AUTH_PROFILE: "inherited",
+    CF_DELEGATION: "0",
+    DEBUG: "1",
+    CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: "wrong-worker",
+    CLOUDFLARE_CI_MATCH_WORKER_TAG: "wrong-tag",
+    WRANGLER_OUTPUT_FILE_PATH: "/tmp/alternate-result",
   };
   let spawnOptions;
   let spawnArguments;
   let child;
 
-  await runPinnedWrangler(pinnedRunnerOptions({
+  await runPinnedCloudflare(pinnedRunnerOptions({
     parentEnvironment,
     spawnProcess: (...arguments_) => {
       spawnArguments = arguments_;
@@ -1089,20 +962,19 @@ test("Wrangler spawn cannot inherit a named Worker environment", async () => {
     },
   }));
 
-  assert.ok(spawnArguments[1].includes("--env="));
-  assert.ok(spawnArguments[1].includes("--env-file"));
-  assert.ok(spawnArguments[1].includes("--name"));
+  assert.ok(spawnArguments[1].includes("--worker"));
+  assert.equal(spawnArguments[1].includes("--mode"), false);
   assert.notEqual(spawnOptions.env, parentEnvironment);
   assert.deepEqual(spawnOptions.env, {
     CI: "1",
+    CF_DELEGATION: "1",
+    CF_SEND_TELEMETRY: "false",
+    NO_COLOR: "1",
     CLOUDFLARE_COMPLIANCE_REGION: "public",
+    CLOUDFLARE_ACCOUNT_ID: EXPECTED_ACCOUNT_ID,
     CLOUDFLARE_API_TOKEN: "test-auth-token",
     PATH: "/test/bin",
-    WRANGLER_API_ENVIRONMENT: "production",
-    WRANGLER_LOG: "log",
-    WRANGLER_LOG_SANITIZE: "true",
-    WRANGLER_OUTPUT_FILE_PATH: "/protected/wrangler-output.ndjson",
-    WRANGLER_WRITE_LOGS: "false",
+    WRANGLER_OUTPUT_FILE_PATH: "/protected/cf-output.ndjson",
   });
   assert.equal(
     parentEnvironment.CLOUDFLARE_ENV,
@@ -1110,7 +982,7 @@ test("Wrangler spawn cannot inherit a named Worker environment", async () => {
   );
 });
 
-test("Wrangler upload requires one API token and rejects legacy auth", async () => {
+test("Cloudflare upload requires one API token and rejects legacy auth", async () => {
   for (const parentEnvironment of [
     {},
     { CLOUDFLARE_API_TOKEN: "" },
@@ -1126,7 +998,7 @@ test("Wrangler upload requires one API token and rejects legacy auth", async () 
   ]) {
     let spawned = false;
     await assert.rejects(
-      runPinnedWrangler(pinnedRunnerOptions({
+      runPinnedCloudflare(pinnedRunnerOptions({
         parentEnvironment,
         spawnProcess: () => {
           spawned = true;
@@ -1139,11 +1011,11 @@ test("Wrangler upload requires one API token and rejects legacy auth", async () 
   }
 });
 
-test("upload metadata cannot be reinterpreted as Wrangler flags", async () => {
+test("upload metadata cannot be reinterpreted as Cloudflare flags", async () => {
   let spawnArguments;
   let child;
-  await runPinnedWrangler(pinnedRunnerOptions({
-    tag: "--config=/tmp/attacker.jsonc",
+  await runPinnedCloudflare(pinnedRunnerOptions({
+    tag: "--worker=other-worker",
     message: "--profile",
     spawnProcess: (...arguments_) => {
       spawnArguments = arguments_[1];
@@ -1153,10 +1025,36 @@ test("upload metadata cannot be reinterpreted as Wrangler flags", async () => {
     },
   }));
 
-  assert.ok(spawnArguments.includes("--tag=--config=/tmp/attacker.jsonc"));
+  assert.ok(spawnArguments.includes("--tag=--worker=other-worker"));
   assert.ok(spawnArguments.includes("--message=--profile"));
-  assert.equal(spawnArguments.includes("/tmp/attacker.jsonc"), false);
+  assert.equal(spawnArguments.includes("--worker=other-worker"), false);
   assert.equal(spawnArguments.includes("--profile"), false);
+});
+
+test("interruption lets cf reap its detached build before escalation", async () => {
+  const controller = new AbortController();
+  const scale = 0.2;
+  const cli = `
+    const { spawn } = require("node:child_process");
+    const build = spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], {
+      detached: true, stdio: ["ignore", "ignore", "inherit"],
+    });
+    process.on("SIGTERM", () => setTimeout(() => build.kill("SIGKILL"), ${5_000 * scale}));
+    build.once("exit", (_, signal) => process.exit(signal === "SIGKILL" ? 0 : 1));
+    process.stdout.write("ready");
+  `;
+  let child;
+  const run = runPinnedCloudflare(pinnedRunnerOptions({
+    abortSignal: controller.signal,
+    setTimeoutFunction: (fn, ms) => setTimeout(fn, ms * scale),
+    spawnProcess: () => {
+      child = spawn(process.execPath, ["-e", cli], { env: {} });
+      child.stdout.once("data", () => controller.abort());
+      return child;
+    },
+  }));
+  await assert.rejects(run, UploadInterruptedError);
+  assert.equal(child.exitCode, 0);
 });
 
 test("an interrupted child that does not settle is escalated to SIGKILL", async () => {
@@ -1164,7 +1062,7 @@ test("an interrupted child that does not settle is escalated to SIGKILL", async 
   const killSignals = [];
   let child;
 
-  const run = runPinnedWrangler(pinnedRunnerOptions({
+  const run = runPinnedCloudflare(pinnedRunnerOptions({
     abortSignal: controller.signal,
     childTerminationGraceMilliseconds: 0,
     spawnProcess: () => {
@@ -1186,62 +1084,52 @@ test("an interrupted child that does not settle is escalated to SIGKILL", async 
   assert.deepEqual(killSignals, ["SIGTERM", "SIGKILL"]);
 });
 
-test("failed Wrangler output redacts upload metadata", async () => {
-  const output = [];
-  const errors = [];
-  const options = pinnedRunnerOptions({
-    stdout: (message) => output.push(message),
-    stderr: (message) => errors.push(message),
-  });
-  let child;
-
-  const run = runPinnedWrangler({
-    ...options,
-    spawnProcess: () => {
-      child = fakeChild(() => true);
-      queueMicrotask(() => {
-        child.stdout.emit(
-          "data",
-          `snapshot=${options.snapshotPath} kid=${options.expectedKid}\n`,
-        );
-        child.stderr.emit(
-          "data",
-          `config=${options.wranglerConfigPath} output=${options.outputFilePath}\n`,
-        );
-        child.emit("close", 1);
-      });
-      return child;
-    },
-  });
-
-  await assert.rejects(run, SafeUploadError);
-  assert.deepEqual(output, [
-    "snapshot=<protected-secrets-file> kid=<expected-kid>\n",
-  ]);
-  assert.deepEqual(errors, [
-    "config=<wrangler-config> output=<wrangler-output-file>\n",
-  ]);
+test("cf never relays raw child output on failure", async () => {
+  for (const [diagnostic, expected] of [
+    ["private failure detail", "Cloudflare version upload failed"],
+    [
+      "Aborting the upload operation because of conflicts. private detail",
+      "reconcile conflicting remote changes before uploading",
+    ],
+  ]) {
+    await assert.rejects(
+      runPinnedCloudflare(pinnedRunnerOptions({
+        spawnProcess: () => {
+          const child = fakeChild(() => true);
+          queueMicrotask(() => {
+            child.stdout.emit("data", uploadReceipt());
+            child.stderr.emit("data", Buffer.from(diagnostic));
+            child.emit("close", 1);
+          });
+          return child;
+        },
+      })),
+      (error) =>
+        error instanceof SafeUploadError &&
+        error.message === expected,
+    );
+  }
 });
 
-test("successful Wrangler output is suppressed until the UUID is parsed", async () => {
-  const output = [];
-  const errors = [];
-  let child;
-  await runPinnedWrangler(pinnedRunnerOptions({
-    stdout: (message) => output.push(message),
-    stderr: (message) => errors.push(message),
-    spawnProcess: () => {
-      child = fakeChild(() => true);
-      queueMicrotask(() => {
-        child.stdout.emit("data", "Wrangler success detail\n");
-        child.stderr.emit("data", "Wrangler warning detail\n");
-        child.emit("close", 0);
-      });
-      return child;
-    },
-  }));
-  assert.deepEqual(output, []);
-  assert.deepEqual(errors, []);
+test("excessive cf output terminates the child", async () => {
+  const signals = [];
+  await assert.rejects(
+    runPinnedCloudflare(pinnedRunnerOptions({
+      spawnProcess: () => {
+        const child = fakeChild((signal) => {
+          signals.push(signal);
+          queueMicrotask(() => child.emit("close", 0));
+        });
+        queueMicrotask(() => {
+          child.stderr.emit("data", uploadReceipt());
+          child.stdout.emit("data", Buffer.alloc(2 * 1024 * 1024));
+        });
+        return child;
+      },
+    })),
+    SafeUploadError,
+  );
+  assert.deepEqual(signals, ["SIGTERM"]);
 });
 
 test("interruption cleans the protected snapshot after runner settlement", async () => {
@@ -1290,7 +1178,7 @@ test("uploadMain re-signals only after interruption and removes listeners", asyn
     signalEmitter,
     resignal: (signal) => resignals.push(signal),
     uploader: async (_options, dependencies) => {
-      dependencies.stdout("wrangler output\n");
+      dependencies.stdout("cf output\n");
       queueMicrotask(() => signalEmitter.emit("SIGINT"));
       await new Promise((resolve, reject) => {
         const onAbort = () => reject(
@@ -1306,7 +1194,7 @@ test("uploadMain re-signals only after interruption and removes listeners", asyn
   });
 
   assert.equal(result, 130);
-  assert.deepEqual(output, ["wrangler output\n"]);
+  assert.deepEqual(output, ["cf output\n"]);
   assert.deepEqual(errors, []);
   assert.deepEqual(resignals, ["SIGINT"]);
   for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {

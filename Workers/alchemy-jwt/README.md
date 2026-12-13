@@ -113,38 +113,39 @@ retain the configured Alchemy app's downstream access.
 
 ## Pinned local toolchain
 
-Use the exact Node release in `.nvmrc`; this project also pins the npm version
-in `package.json` and rejects other Node major versions during installation.
+The Worker uses Node `24.22.0`, npm `11.16.0`, and the project-local
+Cloudflare CLI (`cf`) pinned in `package.json`. Release preflight checks
+Node and npm. From this directory, install npm in the selected nvm environment.
 
 ```sh
 nvm install
 nvm use
+npm install --global npm@11.16.0
 node --version
 npm --version
 npm ci
 ```
 
-Expected versions are Node `24.18.0` and npm `11.16.0`.
-
-Run the complete local suite:
+Run the Worker suite from the repository root in the test VM.
 
 ```sh
-npm run types
-npm run check
-npm test
-npm run validate:self
-npm run validate:live -- --dry-run
-npm run deploy:dry-run
-npm run startup
+Scripts/test_vm.sh run all --stage worker
 ```
 
-`wrangler types` generates `worker-configuration.d.ts` from `wrangler.jsonc`,
-including both required secrets and the version metadata binding. Do not
-hand-edit that file.
+The VM installs the locked dependencies and runs type checks, Worker and
+tool tests, validator self-checks, a deployment dry run, and a startup
+profile. Tests use ephemeral keys, test bindings, and local HTTP fixtures.
+The suite needs no production credentials and changes no Cloudflare resources.
 
-Worker tests generate ephemeral RSA keys inside the local Workers runtime.
-Tool tests use only ephemeral keys and local fake HTTP responses. No production
-secret is required for either suite.
+The Worker uses `cloudflare.config.ts` for its entrypoint, bindings, custom
+domain, and observability settings. The Vite plugin handles bundling.
+`npm run types` runs `cf workers types` to generate the editor declarations
+in `.cloudflare/types/index.d.ts`. The VM's `npm run check` regenerates them
+before checking the Worker, tests, and tooling.
+`npm run deploy:dry-run` runs `cf build` and checks that same artifact with
+`cf deploy --prebuilt --dry-run`. `npm run startup` runs `cf workers check`.
+Keep generated types, local state, and Build Output under `.cloudflare/`
+out of version control.
 
 ### Fee-market catalog probe
 
@@ -177,11 +178,11 @@ does not expose the internal persistence decision, so an inconclusive
 
 This remediation rollout does **not** rotate the Alchemy signing key. Reuse the
 existing unencrypted RSA-2048 PKCS8 private key, its matching registered SPKI
-public key, and the existing `ALCHEMY_KEY_ID` in `wrangler.jsonc`. Do not
+public key, and the existing `ALCHEMY_KEY_ID` in `cloudflare.config.ts`. Do not
 generate or register a replacement key for this deployment.
 
-Create a temporary Wrangler secrets bundle outside this repository from that
-existing private key and the app request-proof key. The containing directory
+Create a temporary Cloudflare secrets bundle outside this repository with
+the existing private key and the app request-proof key. The containing directory
 must deny group and world access, and the JSON file mode must be exactly
 `0600`; the JSON shape is exactly:
 
@@ -214,7 +215,7 @@ The Cloudflare token must be one printable, whitespace-free value. Keychain
 passwords must not contain a trailing newline; tooling removes exactly the
 single presentation newline emitted by `security -w` and validates all
 remaining bytes. The proof key is necessarily present in the shipped app, but
-its environment/Keychain source, the Cloudflare token, and the Wrangler bundle
+its environment/Keychain source, the Cloudflare token, and the secrets bundle
 must remain out of version control and logs.
 
 Node-based Worker tooling and the POSIX shell helper used by Xcode and ASC
@@ -264,39 +265,32 @@ Confirm those values in the intended Alchemy app's Security settings. The
 strict live validation below is the end-to-end proof that Alchemy accepts
 the deployed private-key/`kid` combination.
 
-For production uploads, use `npm run upload:validated` rather than invoking
-`wrangler versions upload` directly. Before reading the signing bundle, the
-wrapper parses the explicitly selected `wrangler.jsonc` with the pinned local
-Wrangler, rejects redirected or ambiguous configuration, and requires its
-root `vars.ALCHEMY_KEY_ID` to match `--expected-kid`. It then validates the
-signing inputs once and copies their exact bytes to a fresh owner-only
-snapshot. Immediately before upload it takes one protected snapshot of the
-Worker project with stable per-file reads and a complete second source-tree
-comparison, writes the exact validated configuration bytes into that snapshot,
-revalidates the entire staged tree, and runs Wrangler from it. Concurrent
-rewrites, swaps, additions, removals, or symbolic links fail closed; edits after
-staging cannot change the configuration or source Wrangler consumes.
+Use `npm run upload:validated` for production. It runs the pinned
+`cf workers versions create` command to upload an inactive version. Before
+reading the signing bundle, the wrapper checks the static configuration in
+`cloudflare.config.ts`. It rejects dynamic expressions, duplicate properties,
+and unexpected imports and requires `worker.env.ALCHEMY_KEY_ID` to match
+`--expected-kid`. Keep the production configuration declarative.
 
-The child uses an explicit empty env file, the validated Worker name, the
-already-verified key ID, Wrangler's top-level environment, and the production
-public Cloudflare API. The wrapper resolves exactly one
-`CLOUDFLARE_API_TOKEN` from the environment or login Keychain, rejects legacy
-or ambiguously cased Cloudflare credentials, and passes only that token plus
-basic process-runtime variables to the child. Cached Wrangler authentication
-is never a fallback. In
-particular, dotenv files, auth-profile locations, proxies, alternate API
-targets, CI Worker-name overrides, Node injection options, and Wrangler logging
-controls are not inherited. Wrangler output remains sanitized and disk logging
-is disabled while the signing key is in scope. The checked-in `account_id`
-therefore remains authoritative, so credentials for another account fail
-closed instead of targeting a same-named Worker. Make the scoped Workers-edit
-token available through `CLOUDFLARE_API_TOKEN` or its login-Keychain item
-immediately before running the wrapper; local dotenv credentials are
-intentionally ignored.
+The wrapper validates the signing inputs once and retains their exact bytes
+in an owner-only file. It snapshots the reviewed Worker project, checks the
+source tree again, and revalidates the staged files before starting `cf`.
+The build uses the staged source and Vite configuration with the project's
+installed dependencies. Review these inputs and use `npm ci` before release.
+The snapshot excludes local state, prior builds, dotenv files, and local keys.
 
-The wrapper removes the signing, environment, and staged-Worker snapshots after
-Wrangler has fully closed on success, failure, `SIGHUP`, `SIGINT`, or
-`SIGTERM`. On an interrupt it asks Wrangler to terminate with `SIGTERM`,
+The wrapper sets the Worker name and account ID from the validated configuration.
+It resolves `CLOUDFLARE_API_TOKEN` from the environment or login Keychain,
+rejects legacy and ambiguously cased credentials, and passes the scoped token
+and a limited set of process variables to the CLI. It fixes the public API
+region and disables CLI delegation and telemetry. It discards inherited
+account overrides, profiles, proxies, alternate API targets, Node injection
+options, and output paths. The wrapper suppresses raw child output and reads
+the structured upload receipt from a private file.
+
+The wrapper removes the signing bundle copy, receipt, and staged project
+after the CLI has fully closed on success, failure, `SIGHUP`, `SIGINT`, or
+`SIGTERM`. On interruption it asks the CLI to terminate with `SIGTERM`,
 escalates to `SIGKILL` after a bounded grace period if necessary, waits for
 child settlement, cleans up, and then re-raises the original signal for
 conventional parent-process exit behavior. No process can clean up after it
@@ -349,22 +343,17 @@ there is no proof-key ID, previous-key slot, dual-key acceptance window, or
 scheduled rotation. Changing that key would immediately break every shipped
 build and is outside this procedure.
 
-Do not bypass the validated uploader with `wrangler secret put` or a one-step
-`wrangler deploy`; either can immediately activate a mismatched
-code/config/secret combination.
+Do not bypass the validated uploader with a separate secret update or
+`cf deploy`. Either can immediately activate a mismatched combination of
+code, configuration, and secrets.
 
-Run these commands from this directory after `npm ci`. Every rollout Wrangler
-operation below goes through `npm run rollout`. The wrapper derives the Worker
-name from stable bounded reads of the exact checked-in configuration, then
-runs from a protected snapshot containing those retained config bytes, the
-required Worker tree, relative schema reference, and an empty env file. It
-revalidates the snapshot immediately before spawn, supplies Wrangler's
-top-level environment, forces the production public Cloudflare API, and strips
-environment inputs that could redirect the command. It accepts no
-configuration, environment, Worker-name, account-profile, or arbitrary
-Wrangler flags. Every traffic mutation also reads the fixed deployment-status
-endpoint immediately beforehand and aborts unless it exactly matches the
-required UUID/percentage precondition supplied in the command.
+Run these commands from this directory after `npm ci`. Use `npm run rollout`
+for every traffic change. The wrapper verifies a protected snapshot of
+the Worker project before each CLI command, fixes the Worker name and
+account, and accepts no arbitrary flags. Before shifting traffic, it reads
+the active deployment with `cf workers deployments list --page=1 --per-page=1`
+and requires an exact match for the UUIDs and percentages supplied with
+`--require-current`.
 
 1. Inspect the current deployment for audit context. Record the pre-HMAC
    version only as the temporary prelaunch recovery anchor; never treat it as a
@@ -375,9 +364,9 @@ required UUID/percentage precondition supplied in the command.
    npm run rollout -- versions-list
    ```
 
-2. Run the complete local suite and keypair preflight. Then upload the code,
-   `kid`, TTL, and exact validated signing/proof secrets as one undeployed
-   version:
+2. Run the Worker suite in the VM and complete the keypair preflight.
+   Upload the code, `kid`, TTL, and validated signing and proof secrets
+   together as one inactive version.
 
    ```sh
    npm run upload:validated -- \
@@ -388,12 +377,10 @@ required UUID/percentage precondition supplied in the command.
      --message "Establish HMAC-gated Alchemy JWT issuance"
    ```
 
-   The upload wrapper uses a protected, internally selected Wrangler output
-   file and prints exactly one non-secret success result containing the
-   canonical uploaded UUID. Record it as `HMAC_INITIAL_VERSION_ID` and confirm
-   it with `npm run rollout -- versions-list`. The upload wrapper enables
-   Wrangler strict mode. If it reports remote changes, stop and reconcile them
-   instead of overriding them.
+   The wrapper prints one non-secret success result with the uploaded UUID.
+   Record it as `HMAC_INITIAL_VERSION_ID` and confirm it with
+   `npm run rollout -- versions-list`. If the CLI reports remote changes,
+   stop and reconcile them before uploading again.
 
 3. Require the currently active prelaunch version to remain the sole version
    at 100% traffic and record its UUID as `PRELAUNCH_ANCHOR_VERSION_ID`. The
@@ -413,9 +400,10 @@ required UUID/percentage precondition supplied in the command.
    including disabled automatic tracing. Do not use the prelaunch anchor as a
    post-launch compatibility or rollback version.
 
-   Pinned Wrangler creates the traffic deployment before it patches
-   non-versioned script settings. Treat every deploy exit—success or
-   failure—as potentially partial. Immediately inspect both remote states:
+   After `cf workers deployments create`, the wrapper reads the active
+   deployment again. It updates observability settings only if the Worker
+   versions and percentages match the requested split. A failure can leave
+   traffic changed. After every attempt, immediately inspect both remote states.
 
    ```sh
    npm run rollout -- deployments-list
@@ -475,10 +463,10 @@ required UUID/percentage precondition supplied in the command.
 
    The scoped token must be available through `CLOUDFLARE_API_TOKEN` or its
    login-Keychain item. Legacy API-key, account-email, and service-key auth
-   variables are rejected. This command can only run pinned
-   `wrangler deployments status --json`, perform a fixed read-only Cloudflare
-   API GET for this checked-in account and Worker, and validate the fixed
-   public issuer plus `eth-mainnet` canary. It requires the expected UUID to be
+   variables are rejected. The verifier reads the active deployment using
+   `cf workers deployments list --page=1 --per-page=1`, checks the Worker
+   settings with a read-only API request, and validates the public issuer
+   and `eth-mainnet` canary. It requires the expected UUID to be
    the only version at 100%, automatic traces to be disabled remotely, and the
    intended logs policy. It exposes no upload, deploy, secret, rollback,
    routing override, Worker-name, account, or catalog option.
@@ -499,7 +487,7 @@ prelaunch anchor when necessary and keep release verification blocked. After
 every restoration attempt, inspect both states again. Once any HMAC client
 ships, the pre-HMAC anchor must never be restored; failures are then fix-forward
 or roll back only to a previously validated HMAC-compatible baseline. Delete
-the temporary Wrangler secrets bundle only after Worker and artifact validation
+the temporary Cloudflare secrets bundle only after Worker and artifact validation
 complete; retain the separately protected source keys and the recorded HMAC
 baseline.
 

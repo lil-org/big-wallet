@@ -121,12 +121,13 @@ test("wrong guest macOS blocks every stage before native or repository work star
 
 test("environment drops host credentials and proof material until a native stage explicitly requests it", () => {
     const env = cleanEnvironment({PATH: "/fixture/bin", HOME: "/Users/fixture", USER: "fixture", ALCHEMY_JWT_REQUEST_PROOF_KEY: "secret",
-        CLOUDFLARE_API_TOKEN: "secret", APP_STORE_CONNECT_API_KEY: "secret", BW_TEST_VM_EXCHANGE: "/bypass", NODE_OPTIONS: "--require exploit"});
+        CLOUDFLARE_API_TOKEN: "secret", CF_SEND_TELEMETRY: "true", APP_STORE_CONNECT_API_KEY: "secret", BW_TEST_VM_EXCHANGE: "/bypass", NODE_OPTIONS: "--require exploit"});
     assert.equal(env.PATH, "/fixture/bin");
     assert.equal(env.ALCHEMY_JWT_REQUEST_PROOF_KEY, undefined);
     assert.equal(env.CLOUDFLARE_API_TOKEN, undefined);
     assert.equal(env.NODE_OPTIONS, undefined);
     assert.equal(env.BW_TEST_VM_EXCHANGE, undefined);
+    assert.equal(env.CF_SEND_TELEMETRY, "false");
     assert.equal(env.WRANGLER_SEND_METRICS, "false");
 });
 

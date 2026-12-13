@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { test } from "node:test";
 
-import { PINNED_WRANGLER_PATH } from "./production-contract.mjs";
+import { PINNED_CF_PATH } from "./production-contract.mjs";
 import {
   assertExpectedProductionDeployment,
   assertRemoteObservabilityPolicy,
@@ -11,6 +13,7 @@ import {
   releaseVerificationEnvironment,
   releaseVerificationMain,
   readRemoteScriptSettings,
+  runPinnedDeploymentStatus,
   SafeReleaseVerificationError,
 } from "./verify-release.mjs";
 
@@ -23,9 +26,22 @@ const OPTIONS = {
   expectedVersion: VERSION,
 };
 const WORKER_DIRECTORY = "/protected/release/worker";
+const STATUS_ARGUMENTS = [
+  PINNED_CF_PATH,
+  "workers",
+  "deployments",
+  "list",
+  "--page=1",
+  "--per-page=1",
+  "--worker=alchemy-jwt-proxy",
+];
 
 function deployment(versions = [{ version_id: VERSION, percentage: 100 }]) {
   return { id: "deployment-id", versions };
+}
+
+function statusBytes(versions) {
+  return Buffer.from(JSON.stringify({ deployments: [deployment(versions)] }));
 }
 
 function settingsEnvelope(overrides = {}) {
@@ -55,8 +71,7 @@ function settingsEnvelope(overrides = {}) {
 
 function snapshot(onCleanup = () => undefined) {
   return {
-    configPath: `${WORKER_DIRECTORY}/wrangler.jsonc`,
-    emptyEnvironmentPath: "/protected/release/empty.env",
+    configPath: `${WORKER_DIRECTORY}/cloudflare.config.ts`,
     workerDirectory: WORKER_DIRECTORY,
     verify: async () => undefined,
     cleanup: async () => onCleanup(),
@@ -91,9 +106,7 @@ test("release verifier accepts only the two fixed attestation options", () => {
 });
 
 test("release verifier requires exactly the pinned version at 100 percent", () => {
-  const parsed = parseDeploymentStatus(
-    Buffer.from(JSON.stringify(deployment())),
-  );
+  const parsed = parseDeploymentStatus(statusBytes());
   assert.doesNotThrow(() =>
     assertExpectedProductionDeployment(parsed, VERSION),
   );
@@ -114,7 +127,14 @@ test("release verifier requires exactly the pinned version at 100 percent", () =
       SafeReleaseVerificationError,
     );
   }
-  for (const invalid of [Buffer.alloc(0), Buffer.from("[]"), Buffer.from("{")]) {
+  for (const invalid of [
+    Buffer.alloc(0),
+    Buffer.from("[]"),
+    Buffer.from("{"),
+    Buffer.from(JSON.stringify({ deployments: [] })),
+    Buffer.from(JSON.stringify({ deployments: [null] })),
+    Buffer.from(JSON.stringify({ deployments: [deployment(), deployment()] })),
+  ]) {
     assert.throws(
       () => parseDeploymentStatus(invalid),
       SafeReleaseVerificationError,
@@ -125,8 +145,10 @@ test("release verifier requires exactly the pinned version at 100 percent", () =
 test("release verifier accepts only one Cloudflare API token auth mode", () => {
   const environment = releaseVerificationEnvironment({
     CLOUDFLARE_API_TOKEN: "scoped-token",
+    CLOUDFLARE_ACCOUNT_ID: "overridden",
     PATH: "/usr/bin",
-  });
+  }, ACCOUNT_ID);
+  assert.equal(environment.CLOUDFLARE_ACCOUNT_ID, ACCOUNT_ID);
   assert.equal(environment.CLOUDFLARE_API_TOKEN, "scoped-token");
   assert.equal(environment.PATH, "/usr/bin");
   assert.equal(environment.CLOUDFLARE_API_KEY, undefined);
@@ -150,10 +172,47 @@ test("release verifier accepts only one Cloudflare API token auth mode", () => {
     },
   ]) {
     assert.throws(
-      () => releaseVerificationEnvironment(parentEnvironment),
+      () => releaseVerificationEnvironment(parentEnvironment, ACCOUNT_ID),
       SafeReleaseVerificationError,
     );
   }
+});
+
+test("the pinned status reader runs only the first deployment query", async () => {
+  let launches = 0;
+  const request = {
+    arguments_: STATUS_ARGUMENTS,
+    accountId: ACCOUNT_ID,
+    workingDirectory: WORKER_DIRECTORY,
+    parentEnvironment: { CLOUDFLARE_API_TOKEN: "scoped-token" },
+    spawnProcess: (executable, args, options) => {
+      launches += 1;
+      assert.equal(executable, process.execPath);
+      assert.deepEqual(args, STATUS_ARGUMENTS);
+      assert.equal(options.cwd, WORKER_DIRECTORY);
+      assert.equal(options.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT_ID);
+      assert.equal(options.shell, false);
+      const child = new EventEmitter();
+      child.stdout = Readable.from([statusBytes()]);
+      child.stderr = Readable.from([Buffer.from("result_info: {}\n")]);
+      queueMicrotask(() => child.emit("close", 0));
+      return child;
+    },
+  };
+  assert.deepEqual(await runPinnedDeploymentStatus(request), statusBytes());
+  for (const overrides of [
+    { arguments_: STATUS_ARGUMENTS.with(3, "create") },
+    { arguments_: STATUS_ARGUMENTS.with(4, "--page=2") },
+    { arguments_: STATUS_ARGUMENTS.with(6, "--profile=attacker") },
+    { arguments_: [...STATUS_ARGUMENTS, "--local"] },
+    { accountId: "invalid" },
+  ]) {
+    await assert.rejects(
+      runPinnedDeploymentStatus({ ...request, ...overrides }),
+      SafeReleaseVerificationError,
+    );
+  }
+  assert.equal(launches, 1);
 });
 
 test("remote settings require disabled traces and the intended log policy", () => {
@@ -242,23 +301,16 @@ test("release verification checks status and settings before live probes", async
     snapshotFactory: async () => snapshot(() => events.push("cleanup")),
     deploymentStatusRunner: async ({
       arguments_,
+      accountId,
       workingDirectory,
       parentEnvironment,
     }) => {
       events.push("status");
-      assert.deepEqual(arguments_, [
-        PINNED_WRANGLER_PATH,
-        "deployments",
-        "status",
-        "--json",
-        `--config=${WORKER_DIRECTORY}/wrangler.jsonc`,
-        "--env-file=/protected/release/empty.env",
-        "--env=",
-        "--name=alchemy-jwt-proxy",
-      ]);
+      assert.deepEqual(arguments_, STATUS_ARGUMENTS);
+      assert.equal(accountId, ACCOUNT_ID);
       assert.equal(workingDirectory, WORKER_DIRECTORY);
       assert.equal(parentEnvironment.CLOUDFLARE_API_TOKEN, "scoped-token");
-      return Buffer.from(JSON.stringify(deployment()));
+      return statusBytes();
     },
     scriptSettingsReader: async ({ accountId, workerName, apiToken }) => {
       events.push("settings");
@@ -305,9 +357,9 @@ test("deployment mismatch blocks public probes", async () => {
       }),
       snapshotFactory: async () => snapshot(),
       deploymentStatusRunner: async () =>
-        Buffer.from(JSON.stringify(deployment([
+        statusBytes([
           { version_id: OTHER_VERSION, percentage: 100 },
-        ]))),
+        ]),
       scriptSettingsReader: async () => {
         assert.fail("deployment mismatch must block settings verification");
       },
@@ -330,8 +382,7 @@ test("remote settings API failure blocks public probes", async () => {
         accountId: ACCOUNT_ID,
       }),
       snapshotFactory: async () => snapshot(),
-      deploymentStatusRunner: async () =>
-        Buffer.from(JSON.stringify(deployment())),
+      deploymentStatusRunner: async () => statusBytes(),
       scriptSettingsReader: async () => {
         throw new SafeReleaseVerificationError(
           "remote Worker settings request failed",

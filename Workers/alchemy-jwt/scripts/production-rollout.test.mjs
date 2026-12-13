@@ -7,25 +7,26 @@ import {
   readFile,
   rename,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import {
   assertProductionObservabilityPolicy,
   createProtectedProductionSnapshot,
   isValidWorkerName,
-  loadProductionWranglerEnvironment,
-  loadProductionWranglerContract,
-  PINNED_WRANGLER_PATH,
-  PINNED_WRANGLER_VERSION,
-  productionWranglerArguments,
-  productionWranglerEnvironment,
-  PRODUCTION_WRANGLER_CONFIG_PATH,
-  SafeProductionWranglerError,
-  spawnPinnedProductionWrangler,
+  loadProductionCloudflareEnvironment,
+  loadProductionCloudflareContract,
+  PINNED_CF_PATH,
+  PINNED_CF_VERSION,
+  productionCloudflareArguments,
+  productionCloudflareEnvironment,
+  PRODUCTION_CF_CONFIG_PATH,
+  SafeProductionCloudflareError,
+  spawnPinnedProductionCloudflare,
 } from "./production-contract.mjs";
 import {
   assertCurrentDeployment,
@@ -40,8 +41,7 @@ const SECOND_VERSION = "f1bc23fe-48a6-487b-b42f-f5f0fef1a1c9";
 const THIRD_VERSION = "6ac1816b-1a72-4715-9d96-08f8f85467bb";
 const SNAPSHOT_WORKER_DIRECTORY = "/protected/rollout/worker";
 const SNAPSHOT_CONFIG_PATH =
-  `${SNAPSHOT_WORKER_DIRECTORY}/wrangler.jsonc`;
-const SNAPSHOT_ENVIRONMENT_PATH = "/protected/rollout/empty.env";
+  `${SNAPSHOT_WORKER_DIRECTORY}/cloudflare.config.ts`;
 const temporaryDirectories = [];
 const TEST_CLOUDFLARE_ENVIRONMENT = {
   CLOUDFLARE_API_TOKEN: "scoped-token",
@@ -60,7 +60,6 @@ afterEach(async () => {
 function fixedSnapshot(cleanup = async () => undefined) {
   return {
     configPath: SNAPSHOT_CONFIG_PATH,
-    emptyEnvironmentPath: SNAPSHOT_ENVIRONMENT_PATH,
     workerDirectory: SNAPSHOT_WORKER_DIRECTORY,
     verify: async () => undefined,
     cleanup,
@@ -73,31 +72,15 @@ async function sourceFixture() {
   );
   temporaryDirectories.push(sourceDirectory);
   await mkdir(join(sourceDirectory, "src"));
-  await mkdir(
-    join(sourceDirectory, "node_modules", "wrangler"),
-    { recursive: true },
-  );
   await writeFile(
     join(sourceDirectory, "src", "index.ts"),
     "export default {};\n",
   );
-  await writeFile(
-    join(
-      sourceDirectory,
-      "node_modules",
-      "wrangler",
-      "config-schema.json",
-    ),
-    "{}\n",
-  );
-  const configPath = join(sourceDirectory, "wrangler.jsonc");
-  const configBytes = Buffer.from(JSON.stringify({
-    $schema: "./node_modules/wrangler/config-schema.json",
-    name: "original-worker",
-    main: "src/index.ts",
-  }));
+  const configPath = join(sourceDirectory, "cloudflare.config.ts");
+  const configBytes = await readFile(PRODUCTION_CF_CONFIG_PATH);
   await writeFile(configPath, configBytes);
-  return { sourceDirectory, configPath, configBytes };
+  const contract = await loadProductionCloudflareContract({ configPath });
+  return { sourceDirectory, configPath, configBytes, contract };
 }
 
 test("Worker names follow the production 1-63 character contract", () => {
@@ -117,13 +100,15 @@ test("Worker names follow the production 1-63 character contract", () => {
 });
 
 test("production configuration derives the checked-in Worker name", async () => {
-  const contract = await loadProductionWranglerContract();
+  const contract = await loadProductionCloudflareContract();
   assert.equal(contract.workerName, "alchemy-jwt-proxy");
   assert.equal(contract.accountId, "e25f90fc073ea309b54b8b5144bf28e0");
-  assert.match(contract.configPath, /\/wrangler\.jsonc$/u);
+  assert.equal(contract.rawConfig.worker.compatibilityDate, "2026-07-18");
+  assert.deepEqual(contract.rawConfig.worker.compatibilityFlags, ["nodejs_compat"]);
+  assert.match(contract.configPath, /\/cloudflare\.config\.ts$/u);
   assert.deepEqual(
     contract.configBytes,
-    await readFile(PRODUCTION_WRANGLER_CONFIG_PATH),
+    await readFile(PRODUCTION_CF_CONFIG_PATH),
   );
 });
 
@@ -133,8 +118,8 @@ test("production observability requires explicit trace disablement", () => {
       enabled: true,
       logs: {
         enabled: true,
-        head_sampling_rate: 1,
-        invocation_logs: false,
+        headSamplingRate: 1,
+        invocationLogs: false,
       },
       traces: { enabled: false },
     },
@@ -156,40 +141,49 @@ test("production observability requires explicit trace disablement", () => {
     {
       enabled: true,
       logs: valid.observability.logs,
-      traces: { enabled: false, head_sampling_rate: 0 },
+      traces: { enabled: false, headSamplingRate: 0 },
     },
     {
       enabled: true,
       logs: {
         ...valid.observability.logs,
-        invocation_logs: true,
+        invocationLogs: true,
       },
       traces: { enabled: false },
     },
   ]) {
     assert.throws(
       () => assertProductionObservabilityPolicy({ observability }),
-      SafeProductionWranglerError,
+      SafeProductionCloudflareError,
     );
   }
 });
 
-test(
-  "environment-altered Wrangler config cannot replace the checked-in name",
-  async () => {
+test("production configuration rejects dynamic or ambiguous targets", async () => {
+  const { configPath, configBytes } = await sourceFixture();
+  const valid = configBytes.toString("utf8");
+  for (const modified of [
+    valid.replace('"alchemy-jwt-proxy"', "process.env.WORKER_NAME"),
+    valid.replace("accountId:", 'accountId: "other", accountId:'),
+    valid.replace("entrypoint,", 'entrypoint: "../other.ts",'),
+    valid.replace("cf/config", "./other.ts"),
+    valid.replace("previews: false", "previews: true"),
+    valid.replace("workersDev: false", "workersDev: true"),
+    valid.replace("previewUrls: false", "previewUrls: true"),
+    valid.replace('bindings.text("21600")', 'bindings.text("300")'),
+    valid.replace("bindings.secret()", 'bindings.text("value")'),
+    valid.replace("bindings.versionMetadata()", "bindings.secret()"),
+    valid.replace("invocationLogs: false", "invocationLogs: true"),
+    valid + "process.exit(1);",
+  ]) {
+    assert.notEqual(modified, valid);
+    await writeFile(configPath, modified);
     await assert.rejects(
-      loadProductionWranglerContract({
-        readWranglerConfiguration: async (configPath) => ({
-          redirected: false,
-          configPath,
-          userConfigPath: configPath,
-          rawConfig: { name: "attacker-worker" },
-        }),
-      }),
-      SafeProductionWranglerError,
+      loadProductionCloudflareContract({ configPath }),
+      SafeProductionCloudflareError,
     );
-  },
-);
+  }
+});
 
 test("rollout parser exposes only the fixed production commands", () => {
   assert.deepEqual(parseRolloutArguments(["deployments-list"]), {
@@ -213,16 +207,21 @@ test("rollout parser exposes only the fixed production commands", () => {
     ]),
     {
       command: "deploy",
-      versions: [`${FIRST_VERSION}@10`, `${SECOND_VERSION}@90`],
-      requiredCurrentVersions: [`${THIRD_VERSION}@100`],
+      versions: [
+        { version_id: FIRST_VERSION, percentage: 10 },
+        { version_id: SECOND_VERSION, percentage: 90 },
+      ],
+      requiredCurrentVersions: [{ version_id: THIRD_VERSION, percentage: 100 }],
       message: "Canary rollout",
     },
   );
 
   for (const arguments_ of [
-    ["deployments-list", "--config", "/tmp/attacker.jsonc"],
+    ["deployments-list", "--worker", "other-worker"],
     ["settings-check", "--account-id", "attacker"],
-    ["versions-list", "--env", "attacker"],
+    ["versions-list", "--mode", "attacker"],
+    ["deploy", "--body", "{}"],
+    ["deploy", "--bypass-deployment-checks"],
     [
       "deploy",
       `${FIRST_VERSION}@100`,
@@ -247,7 +246,7 @@ test("rollout parser exposes only the fixed production commands", () => {
   }
 });
 
-test("the upload-output contract tracks the installed Wrangler version", async () => {
+test("the upload-output contract tracks the installed Cloudflare version", async () => {
   const packageJSON = JSON.parse(
     await readFile(
       new URL("../package.json", import.meta.url),
@@ -255,8 +254,8 @@ test("the upload-output contract tracks the installed Wrangler version", async (
     ),
   );
   assert.equal(
-    packageJSON.devDependencies.wrangler,
-    PINNED_WRANGLER_VERSION,
+    packageJSON.devDependencies.cf,
+    PINNED_CF_VERSION,
   );
 });
 
@@ -276,22 +275,20 @@ test("rollout usage documents at most two version specifications", async () => {
 
 test("the production invocation rejects configuration overrides", () => {
   assert.throws(
-    () => productionWranglerArguments({
-      commandArguments: ["versions", "list"],
+    () => productionCloudflareArguments({
+      commandArguments: ["workers", "versions", "list"],
       configPath: "/tmp/attacker.jsonc",
       workerName: "alchemy-jwt-proxy",
-      emptyEnvironmentPath: "/protected/empty.env",
     }),
-    SafeProductionWranglerError,
+    SafeProductionCloudflareError,
   );
   assert.throws(
-    () => productionWranglerArguments({
-      commandArguments: ["versions", "list", "--profile=attacker"],
+    () => productionCloudflareArguments({
+      commandArguments: ["workers", "versions", "list", "--profile=attacker"],
       configPath: SNAPSHOT_CONFIG_PATH,
       workerName: "alchemy-jwt-proxy",
-      emptyEnvironmentPath: SNAPSHOT_ENVIRONMENT_PATH,
     }),
-    SafeProductionWranglerError,
+    SafeProductionCloudflareError,
   );
 });
 
@@ -397,6 +394,10 @@ test("deploy validation rejects ambiguous or unsafe traffic splits", () => {
 });
 
 test("current deployment preconditions require exact version traffic", () => {
+  const required = [
+    { version_id: FIRST_VERSION, percentage: 100 },
+    { version_id: SECOND_VERSION, percentage: 0 },
+  ];
   assert.doesNotThrow(() =>
     assertCurrentDeployment(
       {
@@ -405,7 +406,7 @@ test("current deployment preconditions require exact version traffic", () => {
           { version_id: FIRST_VERSION, percentage: 100 },
         ],
       },
-      [`${FIRST_VERSION}@100`, `${SECOND_VERSION}@0`],
+      required,
     )
   );
 
@@ -445,15 +446,17 @@ test("current deployment preconditions require exact version traffic", () => {
     },
   ]) {
     assert.throws(
-      () =>
-        assertCurrentDeployment(
-          deployment,
-          [`${FIRST_VERSION}@100`, `${SECOND_VERSION}@0`],
-        ),
+      () => assertCurrentDeployment(deployment, required),
       SafeRolloutError,
     );
   }
 });
+
+const ROLLOUT_ACCOUNT_ID = "e25f90fc073ea309b54b8b5144bf28e0";
+
+function deploymentStatus(versions) {
+  return Buffer.from(JSON.stringify({ deployments: [{ versions }] }));
+}
 
 test("deployment drift and malformed status block the mutation runner", async () => {
   const options = parseRolloutArguments([
@@ -469,21 +472,15 @@ test("deployment drift and malformed status block the mutation runner", async ()
     Buffer.from("{"),
     Buffer.from("[]"),
     Buffer.alloc((1024 * 1024) + 1, 0x20),
-    Buffer.from(JSON.stringify({
-      versions: [{ version_id: FIRST_VERSION, percentage: 100 }],
-    })),
-    Buffer.from(JSON.stringify({
-      versions: [
-        { version_id: FIRST_VERSION, percentage: 50 },
-        { version_id: SECOND_VERSION, percentage: 50 },
-      ],
-    })),
-    Buffer.from(JSON.stringify({
-      versions: [
-        { version_id: FIRST_VERSION, percentage: 100 },
-        { version_id: SECOND_VERSION, percentage: "0" },
-      ],
-    })),
+    deploymentStatus([{ version_id: FIRST_VERSION, percentage: 100 }]),
+    deploymentStatus([
+      { version_id: FIRST_VERSION, percentage: 50 },
+      { version_id: SECOND_VERSION, percentage: 50 },
+    ]),
+    deploymentStatus([
+      { version_id: FIRST_VERSION, percentage: 100 },
+      { version_id: SECOND_VERSION, percentage: "0" },
+    ]),
   ];
 
   for (const statusResult of invalidStatusResults) {
@@ -493,10 +490,6 @@ test("deployment drift and malformed status block the mutation runner", async ()
       executeRollout(options, {
         cloudflareEnvironmentLoader:
           testCloudflareEnvironmentLoader,
-        contractLoader: async () => ({
-          configPath: PRODUCTION_WRANGLER_CONFIG_PATH,
-          workerName: "alchemy-jwt-proxy",
-        }),
         snapshotFactory: async () => fixedSnapshot(async () => {
           cleanupCalls += 1;
         }),
@@ -516,10 +509,6 @@ test("deployment drift and malformed status block the mutation runner", async ()
     executeRollout(options, {
       cloudflareEnvironmentLoader:
         testCloudflareEnvironmentLoader,
-      contractLoader: async () => ({
-        configPath: PRODUCTION_WRANGLER_CONFIG_PATH,
-        workerName: "alchemy-jwt-proxy",
-      }),
       snapshotFactory: async () => fixedSnapshot(async () => {
         cleanupCalls += 1;
       }),
@@ -535,7 +524,7 @@ test("deployment drift and malformed status block the mutation runner", async ()
   assert.equal(cleanupCalls, 1);
 });
 
-test("deploy checks exact status immediately before mutation", async () => {
+test("deploy confirms the new traffic split before applying observability", async () => {
   const events = [];
   const statusInvocations = [];
   const mutationInvocations = [];
@@ -559,24 +548,48 @@ test("deploy checks exact status immediately before mutation", async () => {
     {
       cloudflareEnvironmentLoader:
         testCloudflareEnvironmentLoader,
-      contractLoader: async () => ({
-        configPath: PRODUCTION_WRANGLER_CONFIG_PATH,
-        workerName: "alchemy-jwt-proxy",
-      }),
       snapshotFactory: async () => snapshot,
       deploymentStatusRunner: async (invocation) => {
         events.push("status");
         statusInvocations.push(invocation);
-        return Buffer.from(JSON.stringify({
-          versions: [
-            { version_id: SECOND_VERSION, percentage: 0 },
-            { version_id: FIRST_VERSION, percentage: 100 },
-          ],
-        }));
+        if (mutationInvocations.length) {
+          return deploymentStatus([{ version_id: SECOND_VERSION, percentage: 100 }]);
+        }
+        return deploymentStatus([
+          { version_id: SECOND_VERSION, percentage: 0 },
+          { version_id: FIRST_VERSION, percentage: 100 },
+        ]);
       },
       runner: async (invocation) => {
         events.push("deploy");
         mutationInvocations.push(invocation);
+      },
+      fetchImplementation: async (url, init) => {
+        events.push("settings");
+        assert.equal(
+          url.href,
+          `https://api.cloudflare.com/client/v4/accounts/${ROLLOUT_ACCOUNT_ID}/workers/scripts/alchemy-jwt-proxy/script-settings`,
+        );
+        assert.equal(init.method, "PATCH");
+        assert.equal(init.redirect, "error");
+        assert.equal(init.headers.Authorization, "Bearer scoped-token");
+        assert.equal(init.headers["Content-Type"], "application/json");
+        assert.deepEqual(JSON.parse(init.body), {
+          observability: {
+            enabled: true,
+            logs: {
+              enabled: true,
+              head_sampling_rate: 1,
+              invocation_logs: false,
+            },
+            traces: { enabled: false },
+          },
+        });
+        return Response.json({
+          success: true,
+          errors: [],
+          result: JSON.parse(init.body),
+        });
       },
     },
   );
@@ -586,35 +599,40 @@ test("deploy checks exact status immediately before mutation", async () => {
     "status",
     "verify",
     "deploy",
+    "verify",
+    "status",
+    "settings",
     "cleanup",
   ]);
-  assert.deepEqual(statusInvocations, [{
+  const expectedStatus = {
     arguments_: [
-      PINNED_WRANGLER_PATH,
+      PINNED_CF_PATH,
+      "workers",
       "deployments",
-      "status",
-      "--json",
-      `--config=${SNAPSHOT_CONFIG_PATH}`,
-      `--env-file=${SNAPSHOT_ENVIRONMENT_PATH}`,
-      "--env=",
-      "--name=alchemy-jwt-proxy",
+      "list",
+      "--page=1",
+      "--per-page=1",
+      "--worker=alchemy-jwt-proxy",
     ],
+    accountId: ROLLOUT_ACCOUNT_ID,
     workingDirectory: SNAPSHOT_WORKER_DIRECTORY,
     parentEnvironment: TEST_CLOUDFLARE_ENVIRONMENT,
-  }]);
+  };
+  assert.deepEqual(statusInvocations, [expectedStatus, expectedStatus]);
   assert.deepEqual(mutationInvocations, [{
     arguments_: [
-      PINNED_WRANGLER_PATH,
-      "versions",
-      "deploy",
-      `${SECOND_VERSION}@100`,
-      "--message=Promote validated candidate",
-      `--config=${SNAPSHOT_CONFIG_PATH}`,
-      `--env-file=${SNAPSHOT_ENVIRONMENT_PATH}`,
-      "--env=",
-      "--name=alchemy-jwt-proxy",
-      "--yes",
+      PINNED_CF_PATH,
+      "workers",
+      "deployments",
+      "create",
+      `--body=${JSON.stringify({
+        strategy: "percentage",
+        versions: [{ version_id: SECOND_VERSION, percentage: 100 }],
+        annotations: { "workers/message": "Promote validated candidate" },
+      })}`,
+      "--worker=alchemy-jwt-proxy",
     ],
+    accountId: ROLLOUT_ACCOUNT_ID,
     workingDirectory: SNAPSHOT_WORKER_DIRECTORY,
     parentEnvironment: TEST_CLOUDFLARE_ENVIRONMENT,
   }]);
@@ -626,7 +644,8 @@ test("rollout injects the protected snapshot and cleans it", async () => {
   await executeRollout(
     parseRolloutArguments([
       "deploy",
-      `${FIRST_VERSION}@100`,
+      `${SECOND_VERSION}@100`,
+      `${FIRST_VERSION}@0`,
       "--require-current",
       `${SECOND_VERSION}@100`,
       "--message",
@@ -635,54 +654,118 @@ test("rollout injects the protected snapshot and cleans it", async () => {
     {
       cloudflareEnvironmentLoader:
         testCloudflareEnvironmentLoader,
-      contractLoader: async () => ({
-        configPath: PRODUCTION_WRANGLER_CONFIG_PATH,
-        workerName: "alchemy-jwt-proxy",
-      }),
       snapshotFactory: async () => fixedSnapshot(
         async () => {
           cleaned += 1;
         },
       ),
-      deploymentStatusRunner: async () => Buffer.from(JSON.stringify({
-        versions: [{
-          version_id: SECOND_VERSION,
-          percentage: 100,
-        }],
-      })),
+      deploymentStatusRunner: async () => deploymentStatus([
+        { version_id: SECOND_VERSION, percentage: 100 },
+        ...(invocations.length ? [{ version_id: FIRST_VERSION, percentage: 0 }] : []),
+      ]),
       runner: async (invocation) => invocations.push(invocation),
+      fetchImplementation: async (_url, init) => Response.json({
+        success: true,
+        errors: [],
+        result: JSON.parse(init.body),
+      }),
     },
   );
 
   assert.equal(cleaned, 1);
   assert.deepEqual(invocations, [{
     arguments_: [
-      PINNED_WRANGLER_PATH,
-      "versions",
-      "deploy",
-      `${FIRST_VERSION}@100`,
-      "--message=--config",
-      `--config=${SNAPSHOT_CONFIG_PATH}`,
-      `--env-file=${SNAPSHOT_ENVIRONMENT_PATH}`,
-      "--env=",
-      "--name=alchemy-jwt-proxy",
-      "--yes",
+      PINNED_CF_PATH,
+      "workers",
+      "deployments",
+      "create",
+      `--body=${JSON.stringify({
+        strategy: "percentage",
+        versions: [
+          { version_id: SECOND_VERSION, percentage: 100 },
+          { version_id: FIRST_VERSION, percentage: 0 },
+        ],
+        annotations: { "workers/message": "--config" },
+      })}`,
+      "--worker=alchemy-jwt-proxy",
     ],
+    accountId: ROLLOUT_ACCOUNT_ID,
     workingDirectory: SNAPSHOT_WORKER_DIRECTORY,
     parentEnvironment: TEST_CLOUDFLARE_ENVIRONMENT,
   }]);
 });
 
-test("rollout list commands emit only their fixed Wrangler vectors", async () => {
+test("unconfirmed traffic changes block settings updates after a successful CLI exit", async () => {
+  const options = parseRolloutArguments([
+    "deploy", `${SECOND_VERSION}@100`, "--require-current", `${FIRST_VERSION}@100`,
+    "--message", "Promote candidate",
+  ]);
+  const before = deploymentStatus(options.requiredCurrentVersions);
+  for (const after of [before, Buffer.alloc(0), Buffer.from("{"), Buffer.from('{"ok":false}')]) {
+    const events = [];
+    await assert.rejects(
+      executeRollout(options, {
+        cloudflareEnvironmentLoader: testCloudflareEnvironmentLoader,
+        snapshotFactory: async () => fixedSnapshot(),
+        deploymentStatusRunner: async () => events.length ? after : before,
+        runner: async () => events.push("deploy"),
+        fetchImplementation: async () => events.push("settings"),
+      }),
+      /could not confirm the requested traffic split/u,
+    );
+    assert.deepEqual(events, ["deploy"]);
+  }
+});
+
+test("rollout reports partial success when the settings update fails", async () => {
+  const options = parseRolloutArguments([
+    "deploy",
+    `${SECOND_VERSION}@100`,
+    "--require-current",
+    `${FIRST_VERSION}@100`,
+    "--message",
+    "Promote validated candidate",
+  ]);
+  for (const failure of ["deployment", "settings", "policy"]) {
+    const events = [];
+    await assert.rejects(
+      executeRollout(options, {
+        cloudflareEnvironmentLoader: testCloudflareEnvironmentLoader,
+        snapshotFactory: async () => fixedSnapshot(async () => {
+          events.push("cleanup");
+        }),
+        deploymentStatusRunner: async () => deploymentStatus(
+          events.length ? options.versions : options.requiredCurrentVersions,
+        ),
+        runner: async () => {
+          events.push("deploy");
+          if (failure === "deployment") {
+            throw new Error("deployment failed");
+          }
+        },
+        fetchImplementation: async () => {
+          events.push("settings");
+          return failure === "settings"
+            ? new Response(null, { status: 403 })
+            : Response.json({ success: true, errors: [], result: {} });
+        },
+      }),
+      failure === "deployment"
+        ? /deployment failed/u
+        : /traffic changed but Worker settings could not be confirmed/u,
+    );
+    assert.deepEqual(events, failure === "deployment"
+      ? ["deploy", "cleanup"]
+      : ["deploy", "settings", "cleanup"]);
+  }
+});
+
+test("rollout list commands use only the fixed Worker", async () => {
   const invocations = [];
   let deploymentStatusCalls = 0;
   const dependencies = {
     cloudflareEnvironmentLoader:
       testCloudflareEnvironmentLoader,
-    contractLoader: async () => ({
-      configPath: PRODUCTION_WRANGLER_CONFIG_PATH,
-      workerName: "alchemy-jwt-proxy",
-    }),
     snapshotFactory: async () => fixedSnapshot(),
     runner: async (invocation) => invocations.push(invocation.arguments_),
     deploymentStatusRunner: async () => {
@@ -700,15 +783,10 @@ test("rollout list commands emit only their fixed Wrangler vectors", async () =>
     dependencies,
   );
 
-  const fixedTail = [
-    `--config=${SNAPSHOT_CONFIG_PATH}`,
-    `--env-file=${SNAPSHOT_ENVIRONMENT_PATH}`,
-    "--env=",
-    "--name=alchemy-jwt-proxy",
-  ];
+  const worker = "--worker=alchemy-jwt-proxy";
   assert.deepEqual(invocations, [
-    [PINNED_WRANGLER_PATH, "deployments", "list", ...fixedTail],
-    [PINNED_WRANGLER_PATH, "versions", "list", ...fixedTail],
+    [PINNED_CF_PATH, "workers", "deployments", "list", worker],
+    [PINNED_CF_PATH, "workers", "versions", "list", worker],
   ]);
   assert.equal(deploymentStatusCalls, 0);
 });
@@ -729,7 +807,7 @@ test("settings check uses only the fixed Worker and account", async () => {
         throw new Error("settings check must not create a rollout snapshot");
       },
       runner: async () => {
-        throw new Error("settings check must not invoke Wrangler");
+        throw new Error("settings check must not invoke Cloudflare");
       },
       scriptSettingsReader: async (options) => {
         calls.push(options);
@@ -759,7 +837,7 @@ test("production Cloudflare credentials can fall back to login Keychain", async 
   let observedEnvironment;
   let observedAbortSignal;
   let observedMaximumBytes;
-  const environment = await loadProductionWranglerEnvironment(
+  const environment = await loadProductionCloudflareEnvironment(
     parentEnvironment,
     {
       abortSignal: controller.signal,
@@ -791,7 +869,7 @@ test("production credential cancellation is not normalized as auth failure", asy
   let readerCalls = 0;
 
   await assert.rejects(
-    loadProductionWranglerEnvironment(
+    loadProductionCloudflareEnvironment(
       {
         HOME: "/Users/tester",
         USER: "tester",
@@ -812,11 +890,9 @@ test("production credential cancellation is not normalized as auth failure", asy
 test("post-validation config mutation or swap cannot change invocation", async () => {
   for (const mutation of ["rewrite", "swap"]) {
     const fixture = await sourceFixture();
-    const replacementBytes = Buffer.from(JSON.stringify({
-      name: "attacker-worker",
-      account_id: "attacker-account",
-      main: "src/index.ts",
-    }));
+    const replacementBytes = Buffer.from(
+      fixture.configBytes.toString().replace("alchemy-jwt-proxy", "attacker-worker"),
+    );
     let snapshotConfigPath;
     await executeRollout(
       parseRolloutArguments(["versions-list"]),
@@ -829,30 +905,18 @@ test("post-validation config mutation or swap cannot change invocation", async (
           } else {
             const replacementPath = join(
               fixture.sourceDirectory,
-              "replacement.jsonc",
+              "replacement.ts",
             );
             await writeFile(replacementPath, replacementBytes);
             await rename(replacementPath, fixture.configPath);
           }
-          return {
-            configPath: fixture.configPath,
-            configBytes: fixture.configBytes,
-            workerName: "original-worker",
-            rawConfig: {
-              name: "original-worker",
-              main: "src/index.ts",
-            },
-          };
+          return fixture.contract;
         },
         snapshotFactory: (contract) =>
           createProtectedProductionSnapshot(contract),
         runner: async ({ arguments_, workingDirectory }) => {
-          const configArgument = arguments_.find((argument) =>
-            argument.startsWith("--config=")
-          );
-          assert.ok(configArgument);
-          snapshotConfigPath = configArgument.slice("--config=".length);
-          assert.equal(dirname(snapshotConfigPath), workingDirectory);
+          assert.equal(arguments_.at(-1), "--worker=alchemy-jwt-proxy");
+          snapshotConfigPath = join(workingDirectory, "cloudflare.config.ts");
           assert.deepEqual(
             await readFile(snapshotConfigPath),
             fixture.configBytes,
@@ -868,23 +932,25 @@ test("post-validation config mutation or swap cannot change invocation", async (
             ),
             "export default {};\n",
           );
-          assert.equal(
-            await readFile(
-              join(
-                workingDirectory,
-                "node_modules",
-                "wrangler",
-                "config-schema.json",
-              ),
-              "utf8",
-            ),
-            "{}\n",
-          );
         },
       },
     );
     await assert.rejects(access(snapshotConfigPath));
   }
+});
+
+test("snapshot excludes local output and verifies the pinned dependency link", async (t) => {
+  const { sourceDirectory, contract } = await sourceFixture();
+  await mkdir(join(sourceDirectory, ".cloudflare"));
+  await writeFile(join(sourceDirectory, ".env.production.local"), "TEST=value");
+  const snapshot = await createProtectedProductionSnapshot(contract);
+  t.after(snapshot.cleanup);
+  await assert.rejects(access(join(snapshot.workerDirectory, ".cloudflare")));
+  await assert.rejects(access(join(snapshot.workerDirectory, ".env.production.local")));
+  const modules = join(snapshot.workerDirectory, "node_modules");
+  await rm(modules);
+  await symlink(sourceDirectory, modules, "dir");
+  await assert.rejects(snapshot.verify(), SafeProductionCloudflareError);
 });
 
 test("rollout revalidates the protected config immediately before spawn", async () => {
@@ -897,15 +963,7 @@ test("rollout revalidates the protected config immediately before spawn", async 
       {
         cloudflareEnvironmentLoader:
           testCloudflareEnvironmentLoader,
-        contractLoader: async () => ({
-          configPath: fixture.configPath,
-          configBytes: fixture.configBytes,
-          workerName: "original-worker",
-          rawConfig: {
-            name: "original-worker",
-            main: "src/index.ts",
-          },
-        }),
+        contractLoader: async () => fixture.contract,
         snapshotFactory: async (contract) => {
           const snapshot = await createProtectedProductionSnapshot(contract);
           snapshotConfigPath = snapshot.configPath;
@@ -920,7 +978,7 @@ test("rollout revalidates the protected config immediately before spawn", async 
         },
       },
     ),
-    SafeProductionWranglerError,
+    SafeProductionCloudflareError,
   );
   assert.equal(runnerCalled, false);
   await assert.rejects(access(snapshotConfigPath));
@@ -944,15 +1002,7 @@ test("rollout detects snapshot mutation after the status precondition", async ()
       {
         cloudflareEnvironmentLoader:
           testCloudflareEnvironmentLoader,
-        contractLoader: async () => ({
-          configPath: fixture.configPath,
-          configBytes: fixture.configBytes,
-          workerName: "original-worker",
-          rawConfig: {
-            name: "original-worker",
-            main: "src/index.ts",
-          },
-        }),
+        contractLoader: async () => fixture.contract,
         snapshotFactory: async (contract) => {
           const snapshot =
             await createProtectedProductionSnapshot(contract);
@@ -964,19 +1014,17 @@ test("rollout detects snapshot mutation after the status precondition", async ()
             snapshotConfigPath,
             Buffer.from("{\"name\":\"attacker-worker\"}"),
           );
-          return Buffer.from(JSON.stringify({
-            versions: [
-              { version_id: FIRST_VERSION, percentage: 100 },
-              { version_id: SECOND_VERSION, percentage: 0 },
-            ],
-          }));
+          return deploymentStatus([
+            { version_id: FIRST_VERSION, percentage: 100 },
+            { version_id: SECOND_VERSION, percentage: 0 },
+          ]);
         },
         runner: async () => {
           runnerCalled = true;
         },
       },
     ),
-    SafeProductionWranglerError,
+    SafeProductionCloudflareError,
   );
   assert.equal(runnerCalled, false);
   await assert.rejects(access(snapshotConfigPath));
@@ -985,37 +1033,7 @@ test("rollout detects snapshot mutation after the status precondition", async ()
 test("the pinned runner strips redirecting environment inputs", async () => {
   let spawnOptions;
   let child;
-  await spawnPinnedProductionWrangler({
-    arguments_: productionWranglerArguments({
-      commandArguments: ["versions", "list"],
-      configPath: SNAPSHOT_CONFIG_PATH,
-      workerName: "alchemy-jwt-proxy",
-      emptyEnvironmentPath: SNAPSHOT_ENVIRONMENT_PATH,
-    }),
-    workingDirectory: SNAPSHOT_WORKER_DIRECTORY,
-    parentEnvironment: {
-      CLOUDFLARE_API_TOKEN: "token",
-      CLOUDFLARE_API_BASE_URL: "https://attacker.invalid",
-      CLOUDFLARE_ACCOUNT_ID: "attacker-account",
-      CLOUDFLARE_ENV: "attacker",
-      CLOUDFLARE_PROFILE: "attacker-profile",
-      HTTPS_PROXY: "https://attacker.invalid",
-      NODE_OPTIONS: "--require=/tmp/attacker.cjs",
-      PATH: "/safe/bin",
-      WRANGLER_API_ENVIRONMENT: "staging",
-      WRANGLER_CI_OVERRIDE_NAME: "attacker",
-      WRANGLER_CWD: "/tmp/attacker",
-      WRANGLER_LOG_PATH: "/tmp/leak",
-    },
-    spawnProcess: (_executable, _arguments, options) => {
-      spawnOptions = options;
-      child = new EventEmitter();
-      queueMicrotask(() => child.emit("close", 0));
-      return child;
-    },
-  });
-
-  assert.deepEqual(spawnOptions.env, productionWranglerEnvironment({
+  const parent = {
     CLOUDFLARE_API_TOKEN: "token",
     CLOUDFLARE_API_BASE_URL: "https://attacker.invalid",
     CLOUDFLARE_ACCOUNT_ID: "attacker-account",
@@ -1024,19 +1042,41 @@ test("the pinned runner strips redirecting environment inputs", async () => {
     HTTPS_PROXY: "https://attacker.invalid",
     NODE_OPTIONS: "--require=/tmp/attacker.cjs",
     PATH: "/safe/bin",
-    WRANGLER_API_ENVIRONMENT: "staging",
+    CF_API_BASE_URL: "https://attacker.invalid",
+    CF_DELEGATION: "0",
+    CF_SEND_TELEMETRY: "true",
     WRANGLER_CI_OVERRIDE_NAME: "attacker",
-    WRANGLER_CWD: "/tmp/attacker",
-    WRANGLER_LOG_PATH: "/tmp/leak",
-  }));
+    WRANGLER_OUTPUT_FILE_PATH: "/tmp/leak",
+  };
+  await spawnPinnedProductionCloudflare({
+    arguments_: productionCloudflareArguments({
+      commandArguments: ["workers", "versions", "list"],
+      configPath: SNAPSHOT_CONFIG_PATH,
+      workerName: "alchemy-jwt-proxy",
+    }),
+    accountId: ROLLOUT_ACCOUNT_ID,
+    workingDirectory: SNAPSHOT_WORKER_DIRECTORY,
+    parentEnvironment: parent,
+    spawnProcess: (_executable, _arguments, options) => {
+      spawnOptions = options;
+      child = new EventEmitter();
+      queueMicrotask(() => child.emit("close", 0));
+      return child;
+    },
+  });
+
   assert.deepEqual(spawnOptions.env, {
     CI: "1",
+    CF_DELEGATION: "1",
+    CF_SEND_TELEMETRY: "false",
     CLOUDFLARE_COMPLIANCE_REGION: "public",
+    CLOUDFLARE_ACCOUNT_ID: ROLLOUT_ACCOUNT_ID,
     CLOUDFLARE_API_TOKEN: "token",
+    NO_COLOR: "1",
     PATH: "/safe/bin",
-    WRANGLER_API_ENVIRONMENT: "production",
-    WRANGLER_LOG: "log",
-    WRANGLER_LOG_SANITIZE: "true",
-    WRANGLER_WRITE_LOGS: "false",
   });
+  assert.throws(
+    () => productionCloudflareEnvironment(parent, "attacker-account"),
+    SafeProductionCloudflareError,
+  );
 });

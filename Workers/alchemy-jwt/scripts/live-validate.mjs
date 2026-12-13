@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   isValidWorkerName,
-  loadProductionWranglerContract,
+  loadProductionCloudflareContract,
 } from "./production-contract.mjs";
 import {
   readBoundedRegularFile,
@@ -73,7 +73,7 @@ const defaultCatalogPath = resolve(
   "../../../Shared/Ethereum/NetworkCatalog.json",
 );
 const DEFAULT_WORKER_NAME = (
-  await loadProductionWranglerContract()
+  await loadProductionCloudflareContract()
 ).workerName;
 
 export class SafeValidationError extends Error {

@@ -13,25 +13,26 @@ import {
 } from "./live-validate.mjs";
 import {
   createProtectedProductionSnapshot,
-  loadProductionWranglerEnvironment,
-  loadProductionWranglerContract,
-  PINNED_WRANGLER_PATH,
-  productionWranglerArguments,
-  productionWranglerEnvironment,
-  SafeProductionWranglerError,
+  isValidWorkerName,
+  loadProductionCloudflareEnvironment,
+  loadProductionCloudflareContract,
+  PINNED_CF_PATH,
+  productionCloudflareArguments,
+  productionCloudflareEnvironment,
+  SafeProductionCloudflareError,
 } from "./production-contract.mjs";
 
-const MAX_WRANGLER_OUTPUT_BYTES = 1024 * 1024;
+const MAX_CF_OUTPUT_BYTES = 1024 * 1024;
 const MAX_SCRIPT_SETTINGS_BYTES = 256 * 1024;
 const SCRIPT_SETTINGS_TIMEOUT_MS = 15_000;
 const CLOUDFLARE_API_ORIGIN = "https://api.cloudflare.com";
 const CANONICAL_UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const PRINTABLE_KEY_ID = /^[\u0021-\u007e]{1,256}$/u;
-const WORKER_NAME_PATTERN =
-  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const PRINTABLE_API_TOKEN = /^[\u0021-\u007e]{1,4096}$/u;
-const STATUS_COMMAND = ["deployments", "status", "--json"];
+const STATUS_COMMAND = [
+  "workers", "deployments", "list", "--page=1", "--per-page=1",
+];
 const LEGACY_CLOUDFLARE_CREDENTIALS = [
   "CLOUDFLARE_API_KEY",
   "CLOUDFLARE_API_USER_SERVICE_KEY",
@@ -123,7 +124,7 @@ export function parseDeploymentStatus(bytes) {
   if (
     !(bytes instanceof Uint8Array) ||
     bytes.byteLength === 0 ||
-    bytes.byteLength > MAX_WRANGLER_OUTPUT_BYTES
+    bytes.byteLength > MAX_CF_OUTPUT_BYTES
   ) {
     throw fail("deployment status output is invalid");
   }
@@ -134,10 +135,15 @@ export function parseDeploymentStatus(bytes) {
   } catch {
     throw fail("deployment status output is invalid");
   }
-  if (!isPlainObject(parsed)) {
+  if (
+    !isPlainObject(parsed) ||
+    !Array.isArray(parsed.deployments) ||
+    parsed.deployments.length !== 1 ||
+    !isPlainObject(parsed.deployments[0])
+  ) {
     throw fail("deployment status output is invalid");
   }
-  return parsed;
+  return parsed.deployments[0];
 }
 
 export function assertExpectedProductionDeployment(
@@ -186,15 +192,21 @@ export function assertRemoteObservabilityPolicy(settingsEnvelope) {
   }
 }
 
-export async function readRemoteScriptSettings({
+export function readRemoteScriptSettings(options) {
+  return requestScriptSettings(options, { method: "GET" });
+}
+
+export async function requestScriptSettings({
   accountId,
   workerName,
   apiToken,
   fetchImplementation = fetch,
-}) {
+}, { method, body }) {
   if (
+    typeof accountId !== "string" ||
     !/^[0-9a-f]{32}$/u.test(accountId) ||
-    !WORKER_NAME_PATTERN.test(workerName) ||
+    !isValidWorkerName(workerName) ||
+    typeof apiToken !== "string" ||
     !PRINTABLE_API_TOKEN.test(apiToken)
   ) {
     throw fail("remote Worker settings request is invalid");
@@ -207,12 +219,14 @@ export async function readRemoteScriptSettings({
     const { response, bytes } = await fetchBoundedWithTimeout(
       url,
       {
-        method: "GET",
+        method,
         redirect: "error",
         headers: {
           Accept: "application/json",
           Authorization: `Bearer ${apiToken}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
+        body,
       },
       SCRIPT_SETTINGS_TIMEOUT_MS,
       MAX_SCRIPT_SETTINGS_BYTES,
@@ -245,7 +259,7 @@ async function collectBoundedOutput(stream, description) {
   let totalBytes = 0;
   for await (const chunk of stream) {
     totalBytes += chunk.byteLength;
-    if (totalBytes > MAX_WRANGLER_OUTPUT_BYTES) {
+    if (totalBytes > MAX_CF_OUTPUT_BYTES) {
       throw fail(`${description} exceeded the safe size limit`);
     }
     chunks.push(chunk);
@@ -253,7 +267,7 @@ async function collectBoundedOutput(stream, description) {
   return Buffer.concat(chunks, totalBytes);
 }
 
-export function releaseVerificationEnvironment(parentEnvironment) {
+export function releaseVerificationEnvironment(parentEnvironment, accountId) {
   const apiToken = parentEnvironment.CLOUDFLARE_API_TOKEN;
   if (
     typeof apiToken !== "string" ||
@@ -269,47 +283,42 @@ export function releaseVerificationEnvironment(parentEnvironment) {
       throw fail("legacy Cloudflare credentials are not supported");
     }
   }
-  const childEnvironment = productionWranglerEnvironment(parentEnvironment);
-  for (const name of LEGACY_CLOUDFLARE_CREDENTIALS) {
-    delete childEnvironment[name];
-  }
-  childEnvironment.CLOUDFLARE_API_TOKEN = apiToken;
-  return childEnvironment;
+  return productionCloudflareEnvironment(parentEnvironment, accountId);
 }
 
 export async function runPinnedDeploymentStatus({
   arguments_,
+  accountId,
   workingDirectory,
   parentEnvironment = process.env,
   spawnProcess = spawn,
 }) {
   if (
     !Array.isArray(arguments_) ||
-    arguments_.length !== 8 ||
-    arguments_[0] !== PINNED_WRANGLER_PATH ||
+    arguments_.length !== STATUS_COMMAND.length + 2 ||
+    arguments_[0] !== PINNED_CF_PATH ||
     !STATUS_COMMAND.every(
       (argument, index) => arguments_[index + 1] === argument,
     ) ||
     typeof workingDirectory !== "string" ||
     resolve(workingDirectory) !== workingDirectory ||
-    arguments_[4] !== `--config=${workingDirectory}/wrangler.jsonc` ||
-    arguments_[5] !==
-      `--env-file=${resolve(workingDirectory, "..", "empty.env")}` ||
-    arguments_[6] !== "--env=" ||
-    !arguments_[7].startsWith("--name=") ||
-    !WORKER_NAME_PATTERN.test(arguments_[7].slice("--name=".length))
+    typeof accountId !== "string" ||
+    !/^[0-9a-f]{32}$/u.test(accountId) ||
+    typeof arguments_.at(-1) !== "string" ||
+    !arguments_.at(-1).startsWith("--worker=") ||
+    !isValidWorkerName(arguments_.at(-1).slice("--worker=".length))
   ) {
-    throw fail("release verification Wrangler command is invalid");
+    throw fail("release verification Cloudflare command is invalid");
   }
 
   const child = spawnProcess(process.execPath, arguments_, {
     cwd: workingDirectory,
-    env: releaseVerificationEnvironment(parentEnvironment),
+    env: releaseVerificationEnvironment(parentEnvironment, accountId),
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (child.stdout === null || child.stderr === null) {
-    throw fail("release verification Wrangler command could not be captured");
+    throw fail("release verification Cloudflare command could not be captured");
   }
 
   try {
@@ -318,8 +327,8 @@ export async function runPinnedDeploymentStatus({
       child.once("close", resolveExit);
     });
     const [stdout, , exitCode] = await Promise.all([
-      collectBoundedOutput(child.stdout, "Wrangler standard output"),
-      collectBoundedOutput(child.stderr, "Wrangler standard error"),
+      collectBoundedOutput(child.stdout, "Cloudflare standard output"),
+      collectBoundedOutput(child.stderr, "Cloudflare standard error"),
       exitCodePromise,
     ]);
     if (exitCode !== 0) {
@@ -335,17 +344,38 @@ export async function runPinnedDeploymentStatus({
   }
 }
 
+export async function readCurrentDeployment({
+  contract,
+  snapshot,
+  parentEnvironment,
+  deploymentStatusRunner = runPinnedDeploymentStatus,
+}) {
+  const arguments_ = productionCloudflareArguments({
+    commandArguments: STATUS_COMMAND,
+    configPath: snapshot.configPath,
+    workerName: contract.workerName,
+  });
+  await snapshot.verify();
+  const bytes = await deploymentStatusRunner({
+    arguments_,
+    accountId: contract.accountId,
+    workingDirectory: snapshot.workerDirectory,
+    parentEnvironment,
+  });
+  return parseDeploymentStatus(bytes);
+}
+
 export async function executeReleaseVerification(
   options,
   {
-    contractLoader = loadProductionWranglerContract,
+    contractLoader = loadProductionCloudflareContract,
     snapshotFactory = createProtectedProductionSnapshot,
-    deploymentStatusRunner = runPinnedDeploymentStatus,
+    deploymentStatusRunner,
     scriptSettingsReader = readRemoteScriptSettings,
     liveVerifier = verifyReleaseLiveContract,
     parentEnvironment = process.env,
     cloudflareEnvironmentLoader =
-      loadProductionWranglerEnvironment,
+      loadProductionCloudflareEnvironment,
     proofKeyReader = readAppProofKey,
   } = {},
 ) {
@@ -354,25 +384,18 @@ export async function executeReleaseVerification(
     parentEnvironment,
   );
   const snapshot = await snapshotFactory(contract);
-  let statusBytes;
+  let deployment;
   try {
-    const arguments_ = productionWranglerArguments({
-      commandArguments: STATUS_COMMAND,
-      configPath: snapshot.configPath,
-      workerName: contract.workerName,
-      emptyEnvironmentPath: snapshot.emptyEnvironmentPath,
-    });
-    await snapshot.verify();
-    statusBytes = await deploymentStatusRunner({
-      arguments_,
-      workingDirectory: snapshot.workerDirectory,
+    deployment = await readCurrentDeployment({
+      contract,
+      snapshot,
+      deploymentStatusRunner,
       parentEnvironment: childEnvironment,
     });
   } finally {
     await snapshot.cleanup();
   }
 
-  const deployment = parseDeploymentStatus(statusBytes);
   assertExpectedProductionDeployment(
     deployment,
     options.expectedVersion,
@@ -412,7 +435,7 @@ export async function releaseVerificationMain(
   } catch (error) {
     const message =
       error instanceof SafeReleaseVerificationError ||
-      error instanceof SafeProductionWranglerError ||
+      error instanceof SafeProductionCloudflareError ||
       error instanceof SafeValidationError
         ? error.message
         : "release verification failed";

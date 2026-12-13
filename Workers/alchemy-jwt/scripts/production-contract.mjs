@@ -8,8 +8,10 @@ import {
   mkdtemp,
   open,
   readdir,
+  readlink,
   realpath,
   rm,
+  symlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
@@ -22,8 +24,11 @@ import {
 } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
-import { experimental_readRawConfig } from "wrangler";
+import { bindings } from "cf/config";
+import cliPackage from "cf/package.json" with { type: "json" };
+import ts from "typescript";
 
 import {
   readEnvironmentOrLoginKeychainSecret,
@@ -31,13 +36,14 @@ import {
   throwIfLocalSecretAborted,
 } from "./local-secret.mjs";
 
-export const PRODUCTION_WRANGLER_CONFIG_PATH = fileURLToPath(
-  new URL("../wrangler.jsonc", import.meta.url),
+export const PRODUCTION_CF_CONFIG_PATH = fileURLToPath(
+  new URL("../cloudflare.config.ts", import.meta.url),
 );
-export const PINNED_WRANGLER_PATH = fileURLToPath(
-  new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url),
+export const PINNED_CF_PATH = fileURLToPath(
+  new URL("../node_modules/cf/bin/cf", import.meta.url),
 );
-export const PINNED_WRANGLER_VERSION = "4.112.0";
+export const PINNED_CF_VERSION = "1.1.0";
+const DEPENDENCIES = fileURLToPath(new URL("../node_modules", import.meta.url));
 export const CLOUDFLARE_API_TOKEN_NAME = "CLOUDFLARE_API_TOKEN";
 
 const WORKER_NAME_PATTERN =
@@ -47,12 +53,16 @@ const MAX_CONFIGURATION_BYTES = 1_024 * 1_024;
 const MAX_SNAPSHOT_FILE_BYTES = 8 * 1_024 * 1_024;
 const PRINTABLE_API_TOKEN = /^[\u0021-\u007e]{1,4096}$/u;
 const LEGACY_CLOUDFLARE_CREDENTIALS = new Set([
+  "CF_API_KEY",
+  "CF_API_TOKEN",
+  "CF_EMAIL",
   "CLOUDFLARE_API_KEY",
   "CLOUDFLARE_API_USER_SERVICE_KEY",
   "CLOUDFLARE_EMAIL",
 ]);
 const EXCLUDED_SNAPSHOT_ROOTS = new Set([
   ".git",
+  ".cloudflare",
   ".wrangler",
   "coverage",
   "dist",
@@ -64,7 +74,6 @@ const ENVIRONMENT_ALLOWLIST = new Set([
   "LC_ALL",
   "LC_CTYPE",
   "LOGNAME",
-  "NO_COLOR",
   "PATH",
   "PATHEXT",
   "SHELL",
@@ -79,21 +88,20 @@ const ENVIRONMENT_ALLOWLIST = new Set([
 const FORCED_ENVIRONMENT = {
   CI: "1",
   CLOUDFLARE_COMPLIANCE_REGION: "public",
-  WRANGLER_API_ENVIRONMENT: "production",
-  WRANGLER_LOG: "log",
-  WRANGLER_LOG_SANITIZE: "true",
-  WRANGLER_WRITE_LOGS: "false",
+  CF_DELEGATION: "1",
+  CF_SEND_TELEMETRY: "false",
+  NO_COLOR: "1",
 };
 
-export class SafeProductionWranglerError extends Error {
+export class SafeProductionCloudflareError extends Error {
   constructor(message) {
     super(message);
-    this.name = "SafeProductionWranglerError";
+    this.name = "SafeProductionCloudflareError";
   }
 }
 
 function fail(message) {
-  return new SafeProductionWranglerError(message);
+  return new SafeProductionCloudflareError(message);
 }
 
 function isPlainObject(value) {
@@ -120,24 +128,12 @@ function hasExactKeys(value, expectedKeys) {
 }
 
 export function assertProductionObservabilityPolicy(config) {
-  const observability = config?.observability;
-  const logs = observability?.logs;
-  const traces = observability?.traces;
-  if (
-    !hasExactKeys(observability, ["enabled", "logs", "traces"]) ||
-    observability.enabled !== true ||
-    !hasExactKeys(logs, [
-      "enabled",
-      "head_sampling_rate",
-      "invocation_logs",
-    ]) ||
-    logs.enabled !== true ||
-    logs.head_sampling_rate !== 1 ||
-    logs.invocation_logs !== false ||
-    !hasExactKeys(traces, ["enabled"]) ||
-    traces.enabled !== false
-  ) {
-    throw fail("production Wrangler observability policy is invalid");
+  if (!isDeepStrictEqual(config?.observability, {
+    enabled: true,
+    logs: { enabled: true, headSamplingRate: 1, invocationLogs: false },
+    traces: { enabled: false },
+  })) {
+    throw fail("production Cloudflare observability policy is invalid");
   }
 }
 
@@ -210,7 +206,7 @@ async function readStableRegularFile(path, maximumBytes) {
     }
     return { bytes: firstRead, stats: before };
   } catch (error) {
-    if (error instanceof SafeProductionWranglerError) {
+    if (error instanceof SafeProductionCloudflareError) {
       throw error;
     }
     throw fail("production file could not be read safely");
@@ -246,188 +242,138 @@ async function writeProtectedFile(directory, name, bytes, mode = 0o600) {
   return path;
 }
 
-function skipJSONCTrivia(text, start) {
-  let index = start;
-  while (index < text.length) {
-    if (/\s/u.test(text[index])) {
-      index += 1;
-      continue;
-    }
-    if (text[index] !== "/") {
-      return index;
-    }
-    if (text[index + 1] === "/") {
-      index += 2;
-      while (
-        index < text.length &&
-        text[index] !== "\n" &&
-        text[index] !== "\r"
-      ) {
-        index += 1;
-      }
-      continue;
-    }
-    if (text[index + 1] === "*") {
-      const end = text.indexOf("*/", index + 2);
-      if (end === -1) {
-        throw fail("production Wrangler configuration is invalid");
-      }
-      index = end + 2;
-      continue;
-    }
-    return index;
-  }
-  return index;
+function invalidConfig() {
+  return fail("production Cloudflare configuration is invalid");
 }
 
-function rejectDuplicateJSONCProperties(text) {
-  const stack = [];
-  let index = 0;
-  while (index < text.length) {
-    index = skipJSONCTrivia(text, index);
-    if (index >= text.length) {
-      return;
-    }
-    const character = text[index];
-    if (character === "{") {
-      stack.push({ type: "object", keys: new Set() });
-      index += 1;
-      continue;
-    }
-    if (character === "[") {
-      stack.push({ type: "array" });
-      index += 1;
-      continue;
-    }
-    if (character === "}" || character === "]") {
-      stack.pop();
-      index += 1;
-      continue;
-    }
-    if (character !== "\"") {
-      index += 1;
-      continue;
-    }
-
-    const start = index;
-    index += 1;
-    let escaped = false;
-    while (index < text.length) {
-      const current = text[index];
-      index += 1;
-      if (escaped) {
-        escaped = false;
-      } else if (current === "\\") {
-        escaped = true;
-      } else if (current === "\"") {
-        break;
+// Validate the static configuration without executing project code in the
+// process that handles production credentials.
+function readLiteral(node) {
+  if (ts.isStringLiteral(node)) return node.text;
+  if (ts.isNumericLiteral(node)) return Number(node.text);
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.map(readLiteral);
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    const result = {};
+    for (const property of node.properties) {
+      const entrypoint = ts.isShorthandPropertyAssignment(property) &&
+        property.getText() === "entrypoint";
+      if (
+        (!entrypoint && !ts.isPropertyAssignment(property)) ||
+        !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+      ) {
+        throw invalidConfig();
       }
-    }
-    if (text[index - 1] !== "\"") {
-      throw fail("production Wrangler configuration is invalid");
-    }
-    const next = skipJSONCTrivia(text, index);
-    const context = stack.at(-1);
-    if (text[next] === ":" && context?.type === "object") {
-      let key;
-      try {
-        key = JSON.parse(text.slice(start, index));
-      } catch {
-        throw fail("production Wrangler configuration is invalid");
+      const key = property.name.text;
+      if (key === "__proto__" || Object.hasOwn(result, key)) {
+        throw fail("production Cloudflare configuration is ambiguous");
       }
-      if (context.keys.has(key)) {
-        throw fail("production Wrangler configuration is ambiguous");
-      }
-      context.keys.add(key);
+      result[key] = entrypoint ? "src/index.ts" : readLiteral(property.initializer);
+    }
+    return result;
+  }
+  if (ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments) {
+    const method = node.expression.getText();
+    const args = node.arguments;
+    if (
+      method === "bindings.text" &&
+      args.length === 1 &&
+      ts.isStringLiteral(args[0])
+    ) {
+      return bindings.text(args[0].text);
+    }
+    if (method === "bindings.secret" && !args.length) return bindings.secret();
+    if (method === "bindings.versionMetadata" && !args.length) {
+      return bindings.versionMetadata();
     }
   }
+  throw invalidConfig();
 }
 
-function stripJSONC(text) {
-  let result = "";
-  let index = 0;
-  let inString = false;
-  let escaped = false;
-  while (index < text.length) {
-    const character = text[index];
-    if (inString) {
-      result += character;
-      if (escaped) {
-        escaped = false;
-      } else if (character === "\\") {
-        escaped = true;
-      } else if (character === "\"") {
-        inString = false;
-      }
-      index += 1;
-      continue;
-    }
-    if (character === "\"") {
-      inString = true;
-      result += character;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && text[index + 1] === "/") {
-      result += " ";
-      index += 2;
-      while (
-        index < text.length &&
-        text[index] !== "\n" &&
-        text[index] !== "\r"
-      ) {
-        index += 1;
-      }
-      continue;
-    }
-    if (character === "/" && text[index + 1] === "*") {
-      const end = text.indexOf("*/", index + 2);
-      if (end === -1) {
-        throw fail("production Wrangler configuration is invalid");
-      }
-      result += " ";
-      index = end + 2;
-      continue;
-    }
-    if (character === ",") {
-      const next = skipJSONCTrivia(text, index + 1);
-      if (text[next] === "}" || text[next] === "]") {
-        index += 1;
-        continue;
-      }
-    }
-    result += character;
-    index += 1;
+function validConfigImports(helpers, entrypoint) {
+  if (!ts.isImportDeclaration(helpers) || !ts.isImportDeclaration(entrypoint)) {
+    return false;
   }
-  return result;
+  const named = helpers.importClause?.namedBindings;
+  const module = entrypoint.importClause?.namedBindings;
+  const attributes = entrypoint.attributes?.elements;
+  return (
+    helpers.moduleSpecifier.text === "cf/config" &&
+    !helpers.attributes && !helpers.importClause?.isTypeOnly &&
+    !helpers.importClause?.name && named && ts.isNamedImports(named) &&
+    named.elements.length === 2 &&
+    named.elements.every((spec) => !spec.propertyName && !spec.isTypeOnly) &&
+    named.elements.some((spec) => spec.name.text === "bindings") &&
+    named.elements.some((spec) => spec.name.text === "defineConfig") &&
+    entrypoint.moduleSpecifier.text === "./src/index.ts" &&
+    !entrypoint.importClause?.isTypeOnly && !entrypoint.importClause?.name &&
+    module && ts.isNamespaceImport(module) && module.name.text === "entrypoint" &&
+    attributes?.length === 1 &&
+    attributes[0].name.text === "type" && attributes[0].value.text === "cf-worker"
+  );
 }
 
 function parseExactConfiguration(bytes) {
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_CONFIGURATION_BYTES) {
-    throw fail("production Wrangler configuration is invalid");
+  if (!bytes.byteLength || bytes.byteLength > MAX_CONFIGURATION_BYTES) {
+    throw invalidConfig();
   }
-  let text;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw fail("production Wrangler configuration is invalid");
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const source = ts.createSourceFile(
+    "cloudflare.config.ts", text, ts.ScriptTarget.Latest, true,
+  );
+  const [helpers, entrypoint, declaration] = source.statements;
+  if (
+    source.parseDiagnostics.length !== 0 ||
+    source.statements.length !== 3 ||
+    !validConfigImports(helpers, entrypoint) ||
+    !ts.isExportAssignment(declaration) || declaration.isExportEquals ||
+    !ts.isCallExpression(declaration.expression) ||
+    declaration.expression.expression.getText() !== "defineConfig" ||
+    declaration.expression.arguments.length !== 1 ||
+    declaration.expression.typeArguments || declaration.expression.questionDotToken
+  ) {
+    throw invalidConfig();
   }
-  rejectDuplicateJSONCProperties(text);
-  try {
-    return JSON.parse(stripJSONC(text));
-  } catch (error) {
-    if (error instanceof SafeProductionWranglerError) {
-      throw error;
-    }
-    throw fail("production Wrangler configuration is invalid");
+  const config = readLiteral(declaration.expression.arguments[0]);
+  const worker = config?.worker;
+  const keyId = worker?.env?.ALCHEMY_KEY_ID?.value;
+  if (
+    !hasExactKeys(config, ["accountId", "worker"]) ||
+    typeof config.accountId !== "string" ||
+    !CLOUDFLARE_ACCOUNT_ID_PATTERN.test(config.accountId) ||
+    !hasExactKeys(worker, [
+      "name", "entrypoint", "compatibilityDate", "compatibilityFlags",
+      "workersDev", "previewUrls", "domains", "env", "observability",
+    ]) ||
+    !isValidWorkerName(worker.name) ||
+    worker.entrypoint !== "src/index.ts" ||
+    worker.workersDev !== false || worker.previewUrls !== false ||
+    !isDeepStrictEqual(worker.domains, [
+      { hostname: "api.lil.org", production: true, previews: false },
+    ]) ||
+    typeof keyId !== "string" || !/^[\u0021-\u007e]{1,256}$/u.test(keyId) ||
+    !isDeepStrictEqual(worker.env, {
+      ALCHEMY_KEY_ID: bindings.text(keyId),
+      JWT_TTL_SECONDS: bindings.text("21600"),
+      ALCHEMY_JWT_PRIVATE_KEY: bindings.secret(),
+      ALCHEMY_JWT_REQUEST_PROOF_KEY: bindings.secret(),
+      CF_VERSION_METADATA: bindings.versionMetadata(),
+    })
+  ) {
+    throw invalidConfig();
   }
+  assertProductionObservabilityPolicy(worker);
+  return config;
 }
 
 export function isValidWorkerName(value) {
   return typeof value === "string" && WORKER_NAME_PATTERN.test(value);
 }
 
-export function productionWranglerEnvironment(parentEnvironment) {
+function validatedEnvironment(parentEnvironment) {
   if (
     typeof parentEnvironment !== "object" ||
     parentEnvironment === null ||
@@ -438,7 +384,7 @@ export function productionWranglerEnvironment(parentEnvironment) {
     )
   ) {
     throw fail(
-      "CLOUDFLARE_API_TOKEN is required for production Wrangler commands",
+      "CLOUDFLARE_API_TOKEN is required for production Cloudflare commands",
     );
   }
   const childEnvironment = {};
@@ -473,7 +419,7 @@ export function productionWranglerEnvironment(parentEnvironment) {
   };
 }
 
-export async function loadProductionWranglerEnvironment(
+export async function loadProductionCloudflareEnvironment(
   parentEnvironment = process.env,
   {
     cloudflareApiTokenReader =
@@ -500,66 +446,48 @@ export async function loadProductionWranglerEnvironment(
     );
   }
 
-  return productionWranglerEnvironment({
+  return validatedEnvironment({
     ...parentEnvironment,
     [CLOUDFLARE_API_TOKEN_NAME]: apiToken,
   });
 }
 
-export async function loadProductionWranglerContract({
-  readWranglerConfiguration = (configPath) =>
-    experimental_readRawConfig({ config: configPath }),
+export function productionCloudflareEnvironment(parentEnvironment, accountId) {
+  if (typeof accountId !== "string" || !CLOUDFLARE_ACCOUNT_ID_PATTERN.test(accountId)) {
+    throw fail("production Cloudflare account is invalid");
+  }
+  return {
+    ...validatedEnvironment(parentEnvironment),
+    CLOUDFLARE_ACCOUNT_ID: accountId,
+  };
+}
+
+export async function loadProductionCloudflareContract({
+  configPath = PRODUCTION_CF_CONFIG_PATH,
 } = {}) {
-  const configPath = resolve(PRODUCTION_WRANGLER_CONFIG_PATH);
   try {
-    const before = await readStableRegularFile(
-      configPath,
-      MAX_CONFIGURATION_BYTES,
-    );
-    const exactConfig = parseExactConfiguration(before.bytes);
-    const result = await readWranglerConfiguration(configPath);
-    const after = await readStableRegularFile(
-      configPath,
-      MAX_CONFIGURATION_BYTES,
-    );
-    const beforeDigest = digest(before.bytes);
-    const afterDigest = digest(after.bytes);
-    const rawConfig = result?.rawConfig;
-    const workerName = rawConfig?.name;
-    const accountId = rawConfig?.account_id;
-    if (
-      !sameFileIdentity(before.stats, after.stats) ||
-      !stableFileMetadata(before.stats, after.stats) ||
-      beforeDigest.byteLength !== afterDigest.byteLength ||
-      !timingSafeEqual(beforeDigest, afterDigest) ||
-      result?.redirected !== false ||
-      result?.deployConfigPath !== undefined ||
-      resolve(result?.configPath ?? "") !== configPath ||
-      resolve(result?.userConfigPath ?? "") !== configPath ||
-      !isPlainObject(exactConfig) ||
-      !isPlainObject(rawConfig) ||
-      !isValidWorkerName(workerName) ||
-      exactConfig.name !== workerName ||
-      typeof accountId !== "string" ||
-      !CLOUDFLARE_ACCOUNT_ID_PATTERN.test(accountId) ||
-      exactConfig.account_id !== accountId
-    ) {
-      throw fail("production Wrangler configuration is invalid");
+    if (cliPackage.version !== PINNED_CF_VERSION) {
+      throw fail("installed Cloudflare CLI does not match the pinned version");
     }
-    assertProductionObservabilityPolicy(exactConfig);
-    assertProductionObservabilityPolicy(rawConfig);
+    if (
+      resolve(configPath) !== configPath ||
+      basename(configPath) !== "cloudflare.config.ts"
+    ) {
+      throw invalidConfig();
+    }
+    const { bytes } = await readStableRegularFile(configPath, MAX_CONFIGURATION_BYTES);
+    const rawConfig = parseExactConfiguration(bytes);
     return {
       configPath,
-      configBytes: Buffer.from(before.bytes),
-      workerName,
-      accountId,
+      configBytes: bytes,
+      workerName: rawConfig.worker.name,
+      accountId: rawConfig.accountId,
+      keyId: rawConfig.worker.env.ALCHEMY_KEY_ID.value,
       rawConfig,
     };
   } catch (error) {
-    if (error instanceof SafeProductionWranglerError) {
-      throw error;
-    }
-    throw fail("production Wrangler configuration could not be loaded safely");
+    if (error instanceof SafeProductionCloudflareError) throw error;
+    throw fail("production Cloudflare configuration could not be loaded safely");
   }
 }
 
@@ -796,6 +724,13 @@ async function captureProtectedTreeManifest(root) {
       const path = join(directory, entry.name);
       const relativePath = relative(root, path);
       const stats = await lstat(path);
+      if (relativePath === "node_modules") {
+        if (!stats.isSymbolicLink() || await readlink(path) !== DEPENDENCIES) {
+          throw fail("protected Cloudflare dependencies changed");
+        }
+        manifest.set(relativePath, { kind: "dependencies", stats });
+        continue;
+      }
       if (stats.isDirectory() && !stats.isSymbolicLink()) {
         await capture(path);
         continue;
@@ -830,129 +765,20 @@ async function captureProtectedTreeManifest(root) {
 }
 
 async function verifyProtectedTreeManifest(root, manifest) {
-  const observedPaths = new Set();
-
-  async function verify(directory) {
-    const before = await lstat(directory);
-    const directoryPath = relative(root, directory);
-    const expectedDirectory = manifest.get(directoryPath);
+  const current = await captureProtectedTreeManifest(root);
+  if (current.size !== manifest.size) {
+    throw fail("protected production snapshot changed");
+  }
+  for (const [path, expected] of manifest) {
+    const actual = current.get(path);
     if (
-      !before.isDirectory() ||
-      before.isSymbolicLink() ||
-      expectedDirectory?.kind !== "directory" ||
-      !stableFileMetadata(expectedDirectory.stats, before)
+      actual?.kind !== expected.kind ||
+      !stableFileMetadata(expected.stats, actual.stats) ||
+      (expected.kind === "file" && !matchingDigest(expected.digest, actual.digest))
     ) {
       throw fail("protected production snapshot changed");
     }
-    observedPaths.add(directoryPath);
-    const entries = await readdir(directory, { withFileTypes: true });
-    entries.sort((first, second) => first.name.localeCompare(second.name));
-    for (const entry of entries) {
-      const path = join(directory, entry.name);
-      const relativePath = relative(root, path);
-      const stats = await lstat(path);
-      if (stats.isDirectory() && !stats.isSymbolicLink()) {
-        await verify(path);
-        continue;
-      }
-      if (!stats.isFile() || stats.isSymbolicLink()) {
-        throw fail("protected production snapshot changed");
-      }
-      const expectedFile = manifest.get(relativePath);
-      const source = await readStableRegularFile(
-        path,
-        MAX_SNAPSHOT_FILE_BYTES,
-      );
-      if (
-        expectedFile?.kind !== "file" ||
-        !stableFileMetadata(expectedFile.stats, source.stats) ||
-        !matchingDigest(expectedFile.digest, digest(source.bytes))
-      ) {
-        throw fail("protected production snapshot changed");
-      }
-      observedPaths.add(relativePath);
-    }
-    const after = await lstat(directory);
-    if (!stableFileMetadata(before, after)) {
-      throw fail("protected production snapshot changed");
-    }
   }
-
-  await verify(root);
-  if (
-    observedPaths.size !== manifest.size ||
-    [...manifest.keys()].some((path) => !observedPaths.has(path))
-  ) {
-    throw fail("protected production snapshot changed");
-  }
-}
-
-function resolveContainedPath(root, relativePath, description) {
-  if (
-    typeof relativePath !== "string" ||
-    relativePath.length === 0 ||
-    relativePath.includes("\0")
-  ) {
-    throw fail(`${description} is invalid`);
-  }
-  const exactRoot = resolve(root);
-  const path = resolve(exactRoot, relativePath);
-  if (path !== exactRoot && !path.startsWith(`${exactRoot}${sep}`)) {
-    throw fail(`${description} escapes the Worker snapshot`);
-  }
-  return path;
-}
-
-async function copyRelativeSchemaReference({
-  exactConfig,
-  sourceRoot,
-  workerDirectory,
-}) {
-  const schemaReference = exactConfig.$schema;
-  if (
-    typeof schemaReference !== "string" ||
-    /^[a-z][a-z0-9+.-]*:/iu.test(schemaReference)
-  ) {
-    return;
-  }
-  const sourcePath = resolveContainedPath(
-    sourceRoot,
-    schemaReference,
-    "Wrangler schema reference",
-  );
-  const destinationPath = resolveContainedPath(
-    workerDirectory,
-    schemaReference,
-    "Wrangler schema reference",
-  );
-  try {
-    const existing = await lstat(destinationPath);
-    if (existing.isFile() && !existing.isSymbolicLink()) {
-      return;
-    }
-    throw fail("Wrangler schema snapshot is invalid");
-  } catch (error) {
-    if (error instanceof SafeProductionWranglerError) {
-      throw error;
-    }
-    if (error?.code !== "ENOENT") {
-      throw fail("Wrangler schema reference could not be snapshotted");
-    }
-  }
-  const source = await readStableRegularFile(
-    sourcePath,
-    MAX_SNAPSHOT_FILE_BYTES,
-  );
-  await mkdir(dirname(destinationPath), {
-    recursive: true,
-    mode: 0o700,
-  });
-  await chmod(dirname(destinationPath), 0o700);
-  await writeProtectedFile(
-    dirname(destinationPath),
-    basename(destinationPath),
-    source.bytes,
-  );
 }
 
 async function verifyProductionSnapshot(snapshot, contract) {
@@ -970,42 +796,12 @@ async function verifyProductionSnapshot(snapshot, contract) {
     expectedDigest.byteLength !== actualDigest.byteLength ||
     !timingSafeEqual(expectedDigest, actualDigest)
   ) {
-    throw fail("protected Wrangler configuration snapshot changed");
+    throw fail("protected Cloudflare configuration snapshot changed");
   }
-  const emptyEnvironment = await readStableRegularFile(
-    snapshot.emptyEnvironmentPath,
-    0,
+  await readStableRegularFile(
+    join(snapshot.workerDirectory, "src", "index.ts"),
+    MAX_SNAPSHOT_FILE_BYTES,
   );
-  if (emptyEnvironment.bytes.byteLength !== 0) {
-    throw fail("protected Wrangler environment snapshot changed");
-  }
-
-  const exactConfig = parseExactConfiguration(config.bytes);
-  if (
-    !isPlainObject(exactConfig) ||
-    exactConfig.name !== contract.workerName
-  ) {
-    throw fail("protected Wrangler configuration snapshot is invalid");
-  }
-  const mainPath = resolveContainedPath(
-    snapshot.workerDirectory,
-    exactConfig.main,
-    "Wrangler main module",
-  );
-  await readStableRegularFile(mainPath, MAX_SNAPSHOT_FILE_BYTES);
-
-  const schemaReference = exactConfig.$schema;
-  if (
-    typeof schemaReference === "string" &&
-    !/^[a-z][a-z0-9+.-]*:/iu.test(schemaReference)
-  ) {
-    const schemaPath = resolveContainedPath(
-      snapshot.workerDirectory,
-      schemaReference,
-      "Wrangler schema reference",
-    );
-    await readStableRegularFile(schemaPath, MAX_SNAPSHOT_FILE_BYTES);
-  }
 }
 
 export async function createProtectedProductionSnapshot(
@@ -1019,12 +815,12 @@ export async function createProtectedProductionSnapshot(
   const sourceRoot = dirname(resolve(contract.configPath));
   const exactConfig = parseExactConfiguration(contract.configBytes);
   if (
-    basename(contract.configPath) !== "wrangler.jsonc" ||
-    !isPlainObject(exactConfig) ||
-    exactConfig.name !== contract.workerName ||
-    !isValidWorkerName(contract.workerName)
+    basename(contract.configPath) !== "cloudflare.config.ts" ||
+    exactConfig.worker.name !== contract.workerName ||
+    exactConfig.accountId !== contract.accountId ||
+    exactConfig.worker.env.ALCHEMY_KEY_ID.value !== contract.keyId
   ) {
-    throw fail("production Wrangler contract is invalid");
+    throw fail("production Cloudflare contract is invalid");
   }
   if (
     !Array.isArray(excludedPaths) ||
@@ -1079,24 +875,14 @@ export async function createProtectedProductionSnapshot(
     });
     const configPath = await writeProtectedFile(
       workerDirectory,
-      "wrangler.jsonc",
+      "cloudflare.config.ts",
       contract.configBytes,
     );
-    await copyRelativeSchemaReference({
-      exactConfig,
-      sourceRoot,
-      workerDirectory,
-    });
-    const emptyEnvironmentPath = await writeProtectedFile(
-      temporaryDirectory,
-      "empty.env",
-      Buffer.alloc(0),
-    );
+    await symlink(DEPENDENCIES, join(workerDirectory, "node_modules"), "dir");
     const workerManifest =
       await captureProtectedTreeManifest(workerDirectory);
     snapshot = {
       configPath,
-      emptyEnvironmentPath,
       workerDirectory,
       workerManifest,
       verify: () => verifyProductionSnapshot(snapshot, contract),
@@ -1112,62 +898,50 @@ export async function createProtectedProductionSnapshot(
       recursive: true,
       force: true,
     }).catch(() => undefined);
-    if (error instanceof SafeProductionWranglerError) {
+    if (error instanceof SafeProductionCloudflareError) {
       throw error;
     }
     throw fail("protected production snapshot could not be created");
   }
 }
 
-export function productionWranglerArguments({
+export function productionCloudflareArguments({
   commandArguments,
   configPath,
   workerName,
-  emptyEnvironmentPath,
-  assumeYes = false,
 }) {
   if (!isValidWorkerName(workerName)) {
     throw fail("production Worker name is invalid");
   }
-  const exactConfigPath = resolve(configPath);
-  const exactEnvironmentPath = resolve(emptyEnvironmentPath);
-  const workerDirectory = dirname(exactConfigPath);
-  const temporaryDirectory = dirname(workerDirectory);
   if (
-    configPath !== exactConfigPath ||
-    basename(exactConfigPath) !== "wrangler.jsonc" ||
-    emptyEnvironmentPath !== exactEnvironmentPath ||
-    basename(exactEnvironmentPath) !== "empty.env" ||
-    dirname(exactEnvironmentPath) !== temporaryDirectory
+    typeof configPath !== "string" ||
+    configPath !== resolve(configPath) ||
+    basename(configPath) !== "cloudflare.config.ts"
   ) {
-    throw fail("protected production snapshot paths are invalid");
+    throw fail("protected production snapshot path is invalid");
   }
-  if (
-    !Array.isArray(commandArguments) ||
-    commandArguments.some((argument) =>
-      typeof argument !== "string" ||
-      /^(?:-c|-e|-y|--(?:config|cwd|env|env-file|name|profile|yes))(?:=|$)/u
-        .test(argument)
-    )
-  ) {
-    throw fail("production Wrangler command contains a forbidden override");
+  if (!Array.isArray(commandArguments) || commandArguments[0] !== "workers") {
+    throw fail("production Cloudflare command is invalid");
   }
-  const arguments_ = [
-    PINNED_WRANGLER_PATH,
-    ...commandArguments,
-    `--config=${configPath}`,
-    `--env-file=${emptyEnvironmentPath}`,
-    "--env=",
-    `--name=${workerName}`,
-  ];
-  if (assumeYes) {
-    arguments_.push("--yes");
+  const [, resource, action, option, limit] = commandArguments;
+  const list = action === "list" &&
+    (resource === "versions" || resource === "deployments") &&
+    commandArguments.length === 3;
+  const status = resource === "deployments" && action === "list" &&
+    commandArguments.length === 5 &&
+    option === "--page=1" && limit === "--per-page=1";
+  const deploy = resource === "deployments" && action === "create" &&
+    commandArguments.length === 4 &&
+    typeof option === "string" && option.startsWith("--body={");
+  if (!list && !status && !deploy) {
+    throw fail("production Cloudflare command contains a forbidden override");
   }
-  return arguments_;
+  return [PINNED_CF_PATH, ...commandArguments, `--worker=${workerName}`];
 }
 
-export async function spawnPinnedProductionWrangler({
+export async function spawnPinnedProductionCloudflare({
   arguments_,
+  accountId,
   workingDirectory,
   parentEnvironment = process.env,
   spawnProcess = spawn,
@@ -1175,25 +949,18 @@ export async function spawnPinnedProductionWrangler({
 }) {
   if (
     !Array.isArray(arguments_) ||
-    arguments_[0] !== PINNED_WRANGLER_PATH
-  ) {
-    throw fail("pinned Wrangler invocation is invalid");
-  }
-  const configArguments = arguments_.filter((argument) =>
-    argument.startsWith("--config=")
-  );
-  if (
+    arguments_[0] !== PINNED_CF_PATH ||
     typeof workingDirectory !== "string" ||
     resolve(workingDirectory) !== workingDirectory ||
-    configArguments.length !== 1 ||
-    dirname(configArguments[0].slice("--config=".length)) !==
-      workingDirectory
+    typeof arguments_.at(-1) !== "string" ||
+    !arguments_.at(-1).startsWith("--worker=") ||
+    !isValidWorkerName(arguments_.at(-1).slice("--worker=".length))
   ) {
-    throw fail("pinned Wrangler working directory is invalid");
+    throw fail("pinned Cloudflare invocation is invalid");
   }
   const child = spawnProcess(process.execPath, arguments_, {
     cwd: workingDirectory,
-    env: productionWranglerEnvironment(parentEnvironment),
+    env: productionCloudflareEnvironment(parentEnvironment, accountId),
     shell: false,
     stdio,
   });
@@ -1201,9 +968,9 @@ export async function spawnPinnedProductionWrangler({
     child.once("error", rejectExit);
     child.once("close", resolveExit);
   }).catch(() => {
-    throw fail("Wrangler command could not be started");
+    throw fail("Cloudflare command could not be started");
   });
   if (exitCode !== 0) {
-    throw fail("Wrangler command failed");
+    throw fail("Cloudflare command failed");
   }
 }

@@ -5,19 +5,19 @@
   "type": "module",
   "packageManager": "npm@11.16.0",
   "engines": {
-    "node": "24.x"
+    "node": "^24.22.0"
   },
   "scripts": {
-    "check": "npm run types:check && tsc --noEmit && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p tsconfig.node.json",
-    "deploy:dry-run": "wrangler deploy --dry-run --outdir dist",
+    "build": "cf build",
+    "check": "npm run types && tsc --noEmit && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "deploy:dry-run": "npm run build && cf deploy --prebuilt --dry-run",
     "probe:fee-markets": "node scripts/probe-fee-markets.mjs",
     "rollout": "node scripts/production-rollout.mjs",
-    "startup": "wrangler check startup",
+    "startup": "cf workers check",
     "test": "npm run test:worker && npm run test:tools",
     "test:tools": "node --test scripts/*.test.mjs",
     "test:worker": "vitest run test/index.test.ts",
-    "types": "wrangler types",
-    "types:check": "wrangler types --check",
+    "types": "cf workers types",
     "upload:validated": "node scripts/upload-validated-version.mjs",
     "validate:keypair": "node scripts/validate-keypair.mjs",
     "validate:live": "node scripts/live-validate.mjs",
@@ -25,11 +25,12 @@
     "verify:release": "node scripts/verify-release.mjs"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "0.18.6",
-    "@cloudflare/workers-types": "5.20260719.1",
+    "@cloudflare/vite-plugin": "2.0.3",
+    "@cloudflare/vitest-plugin": "1.11.3",
     "@types/node": "24.13.3",
+    "cf": "1.1.0",
     "typescript": "5.9.3",
-    "vitest": "4.1.10",
-    "wrangler": "4.112.0"
+    "vite": "8.4.2",
+    "vitest": "4.1.10"
   }
 }

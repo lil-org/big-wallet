@@ -5,6 +5,7 @@
 *.key
 *.pem
 alchemy-jwt-secrets.json
+.cloudflare/
 .wrangler/
 coverage/
 dist/

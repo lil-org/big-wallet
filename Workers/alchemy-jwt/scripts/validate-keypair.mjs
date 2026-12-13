@@ -224,7 +224,7 @@ function usage() {
     "Usage: node scripts/validate-keypair.mjs [options]",
     "",
     "Required options:",
-    "  --secrets-file PATH     Absolute path to mode-0600 Wrangler JSON secrets",
+    "  --secrets-file PATH     Absolute path to mode-0600 Cloudflare JSON secrets",
     "  --public-key-file PATH  Absolute path to Alchemy's SPKI public key PEM",
     "  --expected-kid KID      Alchemy key ID to place in the test JWT header",
     "",

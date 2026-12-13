@@ -7,7 +7,6 @@ import {
 import { constants } from "node:fs";
 import {
   chmod,
-  lstat,
   mkdtemp,
   open,
   realpath,
@@ -29,8 +28,6 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { types as utilTypes } from "node:util";
 
-import { experimental_readRawConfig } from "wrangler";
-
 import {
   disposeRequestProofKeyCredential,
   prepareValidatedKeypair,
@@ -40,22 +37,21 @@ import {
   SafePreflightError,
 } from "./validate-keypair.mjs";
 import {
-  assertProductionObservabilityPolicy,
   createProtectedProductionSnapshot,
   isValidWorkerName,
-  loadProductionWranglerEnvironment,
-  PINNED_WRANGLER_PATH,
-  PINNED_WRANGLER_VERSION,
-  productionWranglerEnvironment,
-  PRODUCTION_WRANGLER_CONFIG_PATH,
-  SafeProductionWranglerError,
+  loadProductionCloudflareContract,
+  loadProductionCloudflareEnvironment,
+  PINNED_CF_PATH,
+  productionCloudflareEnvironment,
+  PRODUCTION_CF_CONFIG_PATH,
+  SafeProductionCloudflareError,
 } from "./production-contract.mjs";
 
 const MAX_SECRETS_FILE_BYTES = 32 * 1_024;
-const MAX_WRANGLER_CONFIG_BYTES = 1_024 * 1_024;
-const MAX_WRANGLER_OUTPUT_FILE_BYTES = 64 * 1_024;
+const MAX_UPLOAD_RESULT_BYTES = 64 * 1_024;
 const MAX_CAPTURED_OUTPUT_BYTES = 2 * 1_024 * 1_024;
-const CHILD_TERMINATION_GRACE_MILLISECONDS = 2_000;
+// cf needs five seconds to escalate shutdown of its detached Vite build.
+const CHILD_TERMINATION_GRACE_MILLISECONDS = 7_000;
 const PRINTABLE_KEY_ID = /^[\u0021-\u007e]{1,256}$/u;
 const PRINTABLE_TAG = /^[\u0021-\u007e]{1,128}$/u;
 const PRINTABLE_MESSAGE = /^[\u0020-\u007e]{1,512}$/u;
@@ -98,7 +94,7 @@ function usage() {
     "  --message MESSAGE",
     "",
     "The command validates and snapshots the signing bundle before invoking",
-    "the pinned local Wrangler with versions upload --strict.",
+    "the pinned local cf workers versions create command.",
     "ALCHEMY_JWT_REQUEST_PROOF_KEY is read from the environment or login Keychain.",
     "CLOUDFLARE_API_TOKEN is read from the environment or login Keychain.",
   ].join("\n");
@@ -165,256 +161,23 @@ function digest(bytes) {
   return createHash("sha256").update(bytes).digest();
 }
 
-function sameFileIdentity(first, second) {
-  return first.dev === second.dev && first.ino === second.ino;
-}
-
-function stableFileMetadata(first, second) {
-  return (
-    sameFileIdentity(first, second) &&
-    first.mode === second.mode &&
-    first.size === second.size &&
-    first.mtimeMs === second.mtimeMs &&
-    first.ctimeMs === second.ctimeMs
-  );
-}
-
-async function readFileAtPosition(handle, size) {
-  const bytes = Buffer.allocUnsafe(size);
-  let offset = 0;
-  while (offset < size) {
-    const { bytesRead } = await handle.read(
-      bytes,
-      offset,
-      size - offset,
-      offset,
-    );
-    if (bytesRead <= 0) {
-      throw fail("Wrangler configuration changed while it was validated");
-    }
-    offset += bytesRead;
-  }
-  return bytes;
-}
-
-async function readStableWranglerConfigurationBytes(configPath) {
-  let handle;
-  try {
-    const noFollow = constants.O_NOFOLLOW ?? 0;
-    handle = await open(
-      configPath,
-      constants.O_RDONLY | noFollow,
-    );
-    const before = await handle.stat();
-    const pathBefore = await lstat(configPath);
-    if (
-      !before.isFile() ||
-      !pathBefore.isFile() ||
-      !sameFileIdentity(before, pathBefore) ||
-      before.size <= 0 ||
-      before.size > MAX_WRANGLER_CONFIG_BYTES
-    ) {
-      throw fail("Wrangler configuration is invalid");
-    }
-
-    const firstRead = await readFileAtPosition(handle, before.size);
-    const secondRead = await readFileAtPosition(handle, before.size);
-    const after = await handle.stat();
-    const pathAfter = await lstat(configPath);
-    if (
-      !stableFileMetadata(before, after) ||
-      !sameFileIdentity(after, pathAfter) ||
-      firstRead.byteLength !== secondRead.byteLength ||
-      !timingSafeEqual(firstRead, secondRead)
-    ) {
-      throw fail("Wrangler configuration changed while it was validated");
-    }
-    return firstRead;
-  } catch (error) {
-    if (error instanceof SafeUploadError) {
-      throw error;
-    }
-    throw fail("Wrangler configuration could not be read safely");
-  } finally {
-    await handle?.close().catch(() => undefined);
-  }
-}
-
-function isPlainObject(value) {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
-function skipJSONCTrivia(text, start) {
-  let index = start;
-  while (index < text.length) {
-    if (/\s/u.test(text[index])) {
-      index += 1;
-      continue;
-    }
-    if (text[index] !== "/") {
-      return index;
-    }
-    if (text[index + 1] === "/") {
-      index += 2;
-      while (
-        index < text.length &&
-        text[index] !== "\n" &&
-        text[index] !== "\r"
-      ) {
-        index += 1;
-      }
-      continue;
-    }
-    if (text[index + 1] === "*") {
-      const end = text.indexOf("*/", index + 2);
-      if (end === -1) {
-        throw fail("Wrangler configuration is invalid");
-      }
-      index = end + 2;
-      continue;
-    }
-    return index;
-  }
-  return index;
-}
-
-function rejectDuplicateJSONCProperties(text) {
-  const stack = [];
-  let index = 0;
-
-  while (index < text.length) {
-    index = skipJSONCTrivia(text, index);
-    if (index >= text.length) {
-      return;
-    }
-
-    const character = text[index];
-    if (character === "{") {
-      stack.push({ type: "object", keys: new Set() });
-      index += 1;
-      continue;
-    }
-    if (character === "[") {
-      stack.push({ type: "array" });
-      index += 1;
-      continue;
-    }
-    if (character === "}" || character === "]") {
-      stack.pop();
-      index += 1;
-      continue;
-    }
-    if (character !== "\"") {
-      index += 1;
-      continue;
-    }
-
-    const start = index;
-    index += 1;
-    let escaped = false;
-    while (index < text.length) {
-      const current = text[index];
-      index += 1;
-      if (escaped) {
-        escaped = false;
-      } else if (current === "\\") {
-        escaped = true;
-      } else if (current === "\"") {
-        break;
-      }
-    }
-    if (text[index - 1] !== "\"") {
-      throw fail("Wrangler configuration is invalid");
-    }
-
-    const next = skipJSONCTrivia(text, index);
-    const context = stack.at(-1);
-    if (
-      text[next] === ":" &&
-      context?.type === "object"
-    ) {
-      let key;
-      try {
-        key = JSON.parse(text.slice(start, index));
-      } catch {
-        throw fail("Wrangler configuration is invalid");
-      }
-      if (context.keys.has(key)) {
-        throw fail("Wrangler configuration is ambiguous");
-      }
-      context.keys.add(key);
-    }
-  }
-}
-
-function readPinnedWranglerConfiguration(configPath) {
-  return experimental_readRawConfig({ config: configPath });
-}
-
-async function requireMatchingWranglerKeyID(
+async function requireMatchingConfiguration(
   expectedKid,
   configPath,
-  readWranglerConfiguration,
+  contractLoader,
 ) {
+  let contract;
   try {
-    const beforeBytes =
-      await readStableWranglerConfigurationBytes(configPath);
-    const text = new TextDecoder("utf-8", {
-      fatal: true,
-    }).decode(beforeBytes);
-    rejectDuplicateJSONCProperties(text);
-
-    const result = await readWranglerConfiguration(configPath);
-    const afterBytes =
-      await readStableWranglerConfigurationBytes(configPath);
-    const beforeDigest = digest(beforeBytes);
-    const afterDigest = digest(afterBytes);
-    if (
-      beforeDigest.byteLength !== afterDigest.byteLength ||
-      !timingSafeEqual(beforeDigest, afterDigest)
-    ) {
-      throw fail("Wrangler configuration changed while it was validated");
-    }
-
-    const exactConfigPath = resolve(configPath);
-    const rawConfig = result?.rawConfig;
-    const variables = rawConfig?.vars;
-    const configuredKid = variables?.ALCHEMY_KEY_ID;
-    const workerName = rawConfig?.name;
-    if (
-      result?.redirected !== false ||
-      result?.deployConfigPath !== undefined ||
-      resolve(result?.configPath ?? "") !== exactConfigPath ||
-      resolve(result?.userConfigPath ?? "") !== exactConfigPath ||
-      !isPlainObject(rawConfig) ||
-      !isPlainObject(variables) ||
-      !Object.hasOwn(variables, "ALCHEMY_KEY_ID") ||
-      typeof configuredKid !== "string" ||
-      !PRINTABLE_KEY_ID.test(configuredKid) ||
-      configuredKid !== expectedKid ||
-      typeof workerName !== "string" ||
-      !isValidWorkerName(workerName)
-    ) {
-      throw fail(
-        "Wrangler key ID configuration does not match expected metadata",
-      );
-    }
-    assertProductionObservabilityPolicy(rawConfig);
-    return {
-      configBytes: beforeBytes,
-      workerName,
-    };
-  } catch (error) {
-    if (error instanceof SafeUploadError) {
-      throw error;
-    }
-    throw fail("Wrangler configuration could not be validated");
+    contract = await contractLoader({ configPath });
+  } catch {
+    throw fail("Cloudflare configuration could not be validated");
   }
+  if (contract.keyId !== expectedKid) {
+    throw fail(
+      "Cloudflare key ID configuration does not match expected metadata",
+    );
+  }
+  return contract;
 }
 
 function interruptionFromAbortSignal(abortSignal) {
@@ -510,6 +273,7 @@ async function verifyProtectedSnapshot(path, expectedDigest) {
     { requirePrivatePermissions: true },
   );
   const actualDigest = digest(bytes);
+  bytes.fill(0);
   if (
     actualDigest.byteLength !== expectedDigest.byteLength ||
     !timingSafeEqual(actualDigest, expectedDigest)
@@ -518,129 +282,65 @@ async function verifyProtectedSnapshot(path, expectedDigest) {
   }
 }
 
-function redactUploadOutput(
-  text,
-  {
-    snapshotPath,
-    emptyEnvironmentPath,
-    wranglerConfigPath,
-    outputFilePath,
-    expectedKid,
-  },
-) {
-  return text
-    .replaceAll(snapshotPath, "<protected-secrets-file>")
-    .replaceAll(emptyEnvironmentPath, "<empty-environment-file>")
-    .replaceAll(wranglerConfigPath, "<wrangler-config>")
-    .replaceAll(outputFilePath, "<wrangler-output-file>")
-    .replaceAll(expectedKid, "<expected-kid>");
-}
-
-function isCanonicalTimestamp(value) {
-  const milliseconds = Date.parse(value);
-  return (
-    Number.isFinite(milliseconds) &&
-    new Date(milliseconds).toISOString() === value
-  );
-}
-
 export function parseVersionUploadOutput(bytes, expectedWorkerName) {
+  const invalid = () => fail("Cloudflare version upload result is invalid");
   if (
     !(bytes instanceof Uint8Array) ||
     bytes.byteLength === 0 ||
-    bytes.byteLength > MAX_WRANGLER_OUTPUT_FILE_BYTES ||
+    bytes.byteLength > MAX_UPLOAD_RESULT_BYTES ||
     !isValidWorkerName(expectedWorkerName)
   ) {
-    throw fail("Wrangler version upload result is invalid");
+    throw invalid();
   }
   let text;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw fail("Wrangler version upload result is invalid");
-  }
-  if (!text.endsWith("\n")) {
-    throw fail("Wrangler version upload result is invalid");
-  }
-  const lines = text.slice(0, -1).split("\n");
-  if (lines.length !== 2 || lines.some((line) => line === "")) {
-    throw fail("Wrangler version upload result is invalid");
-  }
-  let session;
   let upload;
   try {
-    session = JSON.parse(lines[0]);
-    upload = JSON.parse(lines[1]);
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    upload = JSON.parse(text);
   } catch {
-    throw fail("Wrangler version upload result is invalid");
+    throw invalid();
   }
   if (
-    !isPlainObject(session) ||
-    session.type !== "wrangler-session" ||
-    session.version !== 1 ||
-    session.wrangler_version !== PINNED_WRANGLER_VERSION ||
-    !Array.isArray(session.command_line_args) ||
-    session.command_line_args.length === 0 ||
-    session.command_line_args.length > 64 ||
-    session.command_line_args[0] !== "versions" ||
-    session.command_line_args[1] !== "upload" ||
-    !session.command_line_args.includes("--strict") ||
-    session.command_line_args.some(
-      (argument) =>
-        typeof argument !== "string" ||
-        argument.length === 0 ||
-        argument.length > 4_096,
-    ) ||
-    typeof session.log_file_path !== "string" ||
-    session.log_file_path.length === 0 ||
-    session.log_file_path.length > 4_096 ||
-    resolve(session.log_file_path) !== session.log_file_path ||
-    typeof session.timestamp !== "string" ||
-    !isCanonicalTimestamp(session.timestamp) ||
-    !isPlainObject(upload) ||
-    upload.type !== "version-upload" ||
+    text !== `${JSON.stringify(upload)}\n` ||
+    upload?.type !== "version-upload" ||
     upload.version !== 1 ||
     upload.worker_name !== expectedWorkerName ||
+    upload.worker_name_overridden !== false ||
+    upload.preview_url !== undefined ||
+    upload.preview_alias_url !== undefined ||
     typeof upload.version_id !== "string" ||
     !CANONICAL_UUID.test(upload.version_id) ||
     typeof upload.timestamp !== "string" ||
-    !isCanonicalTimestamp(upload.timestamp)
+    !Number.isFinite(Date.parse(upload.timestamp)) ||
+    new Date(upload.timestamp).toISOString() !== upload.timestamp
   ) {
-    throw fail("Wrangler version upload result is invalid");
+    throw invalid();
   }
   return upload.version_id;
 }
 
-export async function readUploadedVersionID(
-  outputFilePath,
-  expectedWorkerName,
-) {
+async function readUploadedVersionID(outputFilePath, workerName) {
+  let bytes;
   try {
-    const bytes = await readBoundedRegularFile(
+    bytes = await readBoundedRegularFile(
       outputFilePath,
-      MAX_WRANGLER_OUTPUT_FILE_BYTES,
+      MAX_UPLOAD_RESULT_BYTES,
       { requirePrivatePermissions: true },
     );
-    return parseVersionUploadOutput(bytes, expectedWorkerName);
-  } catch (error) {
-    if (error instanceof SafeUploadError) {
-      throw error;
-    }
-    throw fail("Wrangler version upload result could not be read safely");
+  } catch {
+    throw fail("Cloudflare version upload result could not be read safely");
   }
+  return parseVersionUploadOutput(bytes, workerName);
 }
 
-export async function runPinnedWrangler({
+export async function runPinnedCloudflare({
   snapshotPath,
-  emptyEnvironmentPath,
-  wranglerConfigPath,
   outputFilePath,
+  cloudflareConfigPath,
   workerName,
-  expectedKid,
+  accountId,
   tag,
   message,
-  stdout,
-  stderr,
   abortSignal,
   spawnProcess = spawn,
   childTerminationGraceMilliseconds =
@@ -650,49 +350,44 @@ export async function runPinnedWrangler({
   clearTimeoutFunction = clearTimeout,
 }) {
   throwIfInterrupted(abortSignal);
-  const temporaryDirectory = dirname(snapshotPath);
+  const workerDirectory = dirname(cloudflareConfigPath);
   if (
-    resolve(outputFilePath) !== outputFilePath ||
-    dirname(outputFilePath) !== temporaryDirectory ||
-    basename(outputFilePath) !== "wrangler-output.ndjson" ||
-    dirname(emptyEnvironmentPath) !== temporaryDirectory
+    resolve(cloudflareConfigPath) !== cloudflareConfigPath ||
+    basename(cloudflareConfigPath) !== "cloudflare.config.ts" ||
+    snapshotPath !== join(dirname(workerDirectory), "cloudflare-secrets.json") ||
+    outputFilePath !== join(dirname(workerDirectory), "cf-output.ndjson") ||
+    !isValidWorkerName(workerName)
   ) {
-    throw fail("protected Wrangler output path is invalid");
+    throw fail("protected Cloudflare upload target is invalid");
   }
-  const childEnvironment = productionWranglerEnvironment(
-    parentEnvironment,
-  );
-  childEnvironment.WRANGLER_OUTPUT_FILE_PATH = outputFilePath;
   const child = spawnProcess(
     process.execPath,
     [
-      PINNED_WRANGLER_PATH,
+      PINNED_CF_PATH,
+      "workers",
       "versions",
-      "upload",
-      "--config",
-      wranglerConfigPath,
-      "--env-file",
-      emptyEnvironmentPath,
-      "--env=",
-      "--name",
+      "create",
+      "--worker",
       workerName,
-      "--var",
-      `ALCHEMY_KEY_ID:${expectedKid}`,
       `--tag=${tag}`,
       `--message=${message}`,
-      "--strict",
       "--secrets-file",
       snapshotPath,
     ],
     {
-      cwd: dirname(wranglerConfigPath),
-      env: childEnvironment,
+      cwd: workerDirectory,
+      env: {
+        ...productionCloudflareEnvironment(parentEnvironment, accountId),
+        // cf 1.1.0 uses this variable for its structured version upload result.
+        WRANGLER_OUTPUT_FILE_PATH: outputFilePath,
+      },
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
 
-  const captured = { stdout: "", stderr: "", exceeded: false };
+  const stderrChunks = [];
+  let capturedBytes = 0;
   let childError;
   let childClosed = false;
   let forceKillTimer;
@@ -718,21 +413,18 @@ export async function runPinnedWrangler({
     forceKillTimer.unref?.();
   }
 
-  function capture(field, chunk) {
-    if (captured.exceeded) {
-      return;
-    }
-    const next = captured[field] + chunk.toString("utf8");
-    if (next.length > MAX_CAPTURED_OUTPUT_BYTES) {
-      captured.exceeded = true;
-      captured[field] = next.slice(0, MAX_CAPTURED_OUTPUT_BYTES);
+  function capture(chunk, keep) {
+    capturedBytes += Buffer.byteLength(chunk);
+    if (capturedBytes > MAX_CAPTURED_OUTPUT_BYTES) {
       requestTermination("SIGTERM");
       return;
     }
-    captured[field] = next;
+    if (keep) {
+      stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
   }
-  child.stdout.on("data", (chunk) => capture("stdout", chunk));
-  child.stderr.on("data", (chunk) => capture("stderr", chunk));
+  child.stdout.on("data", (chunk) => capture(chunk, false));
+  child.stderr.on("data", (chunk) => capture(chunk, true));
   child.stdout.on("error", (error) => {
     childError ??= error;
     requestTermination("SIGTERM");
@@ -770,39 +462,16 @@ export async function runPinnedWrangler({
     }
   }
 
-  const interruption = interruptionFromAbortSignal(abortSignal);
-  const failed =
-    captured.exceeded ||
-    childError !== undefined ||
-    exitCode !== 0;
-  if (!captured.exceeded && failed && interruption === undefined) {
-    const redactions = {
-      snapshotPath,
-      emptyEnvironmentPath,
-      wranglerConfigPath,
-      outputFilePath,
-      expectedKid,
-    };
-    const safeStdout = redactUploadOutput(
-      captured.stdout,
-      redactions,
-    );
-    const safeStderr = redactUploadOutput(
-      captured.stderr,
-      redactions,
-    );
-    if (safeStdout !== "") {
-      stdout(safeStdout);
-    }
-    if (safeStderr !== "") {
-      stderr(safeStderr);
-    }
+  throwIfInterrupted(abortSignal);
+  if (capturedBytes > MAX_CAPTURED_OUTPUT_BYTES || childError !== undefined) {
+    throw fail("Cloudflare version upload failed");
   }
-  if (interruption !== undefined) {
-    throw interruption;
-  }
-  if (failed) {
-    throw fail("Wrangler version upload failed");
+  if (exitCode !== 0) {
+    const stderr = Buffer.concat(stderrChunks);
+    if (stderr.includes("Aborting the upload operation because of conflicts")) {
+      throw fail("reconcile conflicting remote changes before uploading");
+    }
+    throw fail("Cloudflare version upload failed");
   }
 }
 
@@ -810,25 +479,22 @@ export async function safeUploadVersion(
   options,
   {
     temporaryRoot = tmpdir(),
-    runner = runPinnedWrangler,
-    wranglerConfigPath = PRODUCTION_WRANGLER_CONFIG_PATH,
-    readWranglerConfiguration = readPinnedWranglerConfiguration,
+    runner = runPinnedCloudflare,
+    cloudflareConfigPath = PRODUCTION_CF_CONFIG_PATH,
+    contractLoader = loadProductionCloudflareContract,
     beforeSnapshotVerification,
     removeTemporaryDirectory = (path) => rm(path, {
       recursive: true,
       force: true,
     }),
     stdout = (message) => process.stdout.write(message),
-    stderr = (message) => process.stderr.write(message),
-    uploadedVersionReader = readUploadedVersionID,
     productionSnapshotFactory = createProtectedProductionSnapshot,
     abortSignal,
     expectedRequestProofKeyFingerprint,
     requestProofKeyReader,
     keypairPreparer = prepareValidatedKeypair,
     parentEnvironment = process.env,
-    cloudflareEnvironmentLoader =
-      loadProductionWranglerEnvironment,
+    cloudflareEnvironmentLoader = loadProductionCloudflareEnvironment,
   } = {},
 ) {
   let secretsBytes;
@@ -870,10 +536,10 @@ export async function safeUploadVersion(
         (proofKey) => proofKey?.fill(0),
       );
     throwIfInterrupted(abortSignal);
-    await requireMatchingWranglerKeyID(
+    const contract = await requireMatchingConfiguration(
       options.expectedKid,
-      wranglerConfigPath,
-      readWranglerConfiguration,
+      cloudflareConfigPath,
+      contractLoader,
     );
     throwIfInterrupted(abortSignal);
     const preparedKeypair = await awaitCredentialLookup(
@@ -900,21 +566,8 @@ export async function safeUploadVersion(
     try {
       throwIfInterrupted(abortSignal);
       await chmod(temporaryDirectory, 0o700);
-      const {
-        configBytes,
-        workerName,
-      } = await requireMatchingWranglerKeyID(
-        options.expectedKid,
-        wranglerConfigPath,
-        readWranglerConfiguration,
-      );
-      throwIfInterrupted(abortSignal);
       const productionSnapshot = await productionSnapshotFactory(
-        {
-          configPath: wranglerConfigPath,
-          configBytes,
-          workerName,
-        },
+        contract,
         {
           temporaryRoot: temporaryDirectory,
           excludedPaths: [
@@ -924,12 +577,11 @@ export async function safeUploadVersion(
         },
       );
       const protectedDirectory = dirname(
-        productionSnapshot.emptyEnvironmentPath,
+        productionSnapshot.workerDirectory,
       );
       if (
         resolve(protectedDirectory) !== protectedDirectory ||
         !protectedDirectory.startsWith(`${temporaryDirectory}${sep}`) ||
-        dirname(productionSnapshot.workerDirectory) !== protectedDirectory ||
         dirname(productionSnapshot.configPath) !==
           productionSnapshot.workerDirectory
       ) {
@@ -937,74 +589,42 @@ export async function safeUploadVersion(
       }
       const snapshotPath = await writeProtectedFile(
         protectedDirectory,
-        "wrangler-secrets.json",
+        "cloudflare-secrets.json",
         secretsBytes,
       );
       await beforeSnapshotVerification?.(snapshotPath);
-      await verifyProtectedSnapshot(snapshotPath, expectedDigest);
       throwIfInterrupted(abortSignal);
-      const stagedConfiguration =
-        await requireMatchingWranglerKeyID(
-          options.expectedKid,
-          productionSnapshot.configPath,
-          readWranglerConfiguration,
-        );
-      const originalConfigDigest = digest(configBytes);
-      const stagedConfigDigest = digest(
-        stagedConfiguration.configBytes,
+      const current = await requireMatchingConfiguration(
+        options.expectedKid,
+        cloudflareConfigPath,
+        contractLoader,
       );
-      if (
-        stagedConfiguration.workerName !== workerName ||
-        originalConfigDigest.byteLength !==
-          stagedConfigDigest.byteLength ||
-        !timingSafeEqual(
-          originalConfigDigest,
-          stagedConfigDigest,
-        )
-      ) {
-        throw fail("Worker source snapshot changed before upload");
-      }
-      const currentConfiguration =
-        await requireMatchingWranglerKeyID(
-          options.expectedKid,
-          wranglerConfigPath,
-          readWranglerConfiguration,
-        );
-      const currentConfigDigest = digest(
-        currentConfiguration.configBytes,
-      );
-      if (
-        currentConfiguration.workerName !== workerName ||
-        currentConfigDigest.byteLength !== originalConfigDigest.byteLength ||
-        !timingSafeEqual(currentConfigDigest, originalConfigDigest)
-      ) {
+      if (!current.configBytes.equals(contract.configBytes)) {
         throw fail("Worker source snapshot changed before upload");
       }
       const outputFilePath = await writeProtectedFile(
         protectedDirectory,
-        "wrangler-output.ndjson",
+        "cf-output.ndjson",
         Buffer.alloc(0),
       );
-      throwIfInterrupted(abortSignal);
       await productionSnapshot.verify();
+      await verifyProtectedSnapshot(snapshotPath, expectedDigest);
+      throwIfInterrupted(abortSignal);
       await runner({
         snapshotPath,
-        emptyEnvironmentPath: productionSnapshot.emptyEnvironmentPath,
-        wranglerConfigPath: productionSnapshot.configPath,
         outputFilePath,
-        workerName,
-        expectedKid: options.expectedKid,
+        cloudflareConfigPath: productionSnapshot.configPath,
+        workerName: contract.workerName,
+        accountId: contract.accountId,
         tag: options.tag,
         message: options.message,
-        stdout,
-        stderr,
         abortSignal,
         parentEnvironment: cloudflareEnvironment,
       });
       throwIfInterrupted(abortSignal);
-      uploadedVersionID = await uploadedVersionReader(
+      uploadedVersionID = await readUploadedVersionID(
         outputFilePath,
-        workerName,
+        contract.workerName,
       );
     } catch (error) {
       operationError =
@@ -1028,9 +648,6 @@ export async function safeUploadVersion(
 
     if (operationError !== undefined) {
       throw operationError;
-    }
-    if (!CANONICAL_UUID.test(uploadedVersionID)) {
-      throw fail("Wrangler version upload result is invalid");
     }
     stdout(`validated-upload: pass version=${uploadedVersionID}\n`);
     return uploadedVersionID;
@@ -1108,7 +725,6 @@ export async function uploadMain(
     } else {
       await uploader(options, {
         stdout,
-        stderr,
         abortSignal: abortController.signal,
       });
     }
@@ -1120,7 +736,7 @@ export async function uploadMain(
       const message =
         error instanceof SafeUploadError ||
         error instanceof SafePreflightError ||
-        error instanceof SafeProductionWranglerError
+        error instanceof SafeProductionCloudflareError
           ? error.message
           : "unexpected validated upload failure";
       stderr(`validated-upload: failed: ${message}\n`);

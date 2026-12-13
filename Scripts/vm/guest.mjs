@@ -47,7 +47,7 @@ export function cleanEnvironment(environment = process.env) {
     const allowed = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "DEVELOPER_DIR"];
     return Object.fromEntries([
         ...allowed.flatMap(key => typeof environment[key] === "string" ? [[key, environment[key]]] : []),
-        ["CI", "1"], ["WRANGLER_SEND_METRICS", "false"], ["NO_COLOR", "1"],
+        ["CI", "1"], ["CF_SEND_TELEMETRY", "false"], ["WRANGLER_SEND_METRICS", "false"], ["NO_COLOR", "1"],
     ]);
 }
 

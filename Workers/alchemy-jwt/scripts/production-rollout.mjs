@@ -6,16 +6,16 @@ import { fileURLToPath } from "node:url";
 
 import {
   createProtectedProductionSnapshot,
-  loadProductionWranglerEnvironment,
-  loadProductionWranglerContract,
-  productionWranglerArguments,
-  SafeProductionWranglerError,
-  spawnPinnedProductionWrangler,
+  loadProductionCloudflareEnvironment,
+  loadProductionCloudflareContract,
+  productionCloudflareArguments,
+  SafeProductionCloudflareError,
+  spawnPinnedProductionCloudflare,
 } from "./production-contract.mjs";
 import {
-  parseDeploymentStatus,
+  readCurrentDeployment,
   readRemoteScriptSettings,
-  runPinnedDeploymentStatus,
+  requestScriptSettings,
   SafeReleaseVerificationError,
 } from "./verify-release.mjs";
 
@@ -25,7 +25,6 @@ const VERSION_SPECIFICATION =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})@(0|[1-9][0-9]?|100)$/u;
 const PRINTABLE_MESSAGE =
   /^(?=.{1,512}$)(?=.*[\u0021-\u007e])[\u0020-\u007e]+$/u;
-const STATUS_COMMAND = ["deployments", "status", "--json"];
 
 export class SafeRolloutError extends Error {
   constructor(message) {
@@ -74,7 +73,7 @@ function parseVersionSpecifications(values) {
     seen.add(version);
     const percentage = Number(match[2]);
     totalPercentage += percentage;
-    versions.push(`${version}@${percentage}`);
+    versions.push({ version_id: version, percentage });
   }
   if (totalPercentage !== 100) {
     throw fail("version percentages must total 100");
@@ -150,21 +149,6 @@ function isPlainObject(value) {
   );
 }
 
-function normalizedVersionSpecifications(specifications) {
-  return specifications.map((specification) => {
-    const match = VERSION_SPECIFICATION.exec(specification);
-    if (match === null) {
-      throw fail("deployment precondition is invalid");
-    }
-    return {
-      version: match[1],
-      percentage: Number(match[2]),
-    };
-  }).sort((first, second) =>
-    first.version.localeCompare(second.version)
-  );
-}
-
 export function assertCurrentDeployment(
   deployment,
   requiredCurrentVersions,
@@ -173,57 +157,61 @@ export function assertCurrentDeployment(
     !isPlainObject(deployment) ||
     !Array.isArray(deployment.versions) ||
     !Array.isArray(requiredCurrentVersions) ||
+    requiredCurrentVersions.length === 0 ||
     deployment.versions.length !== requiredCurrentVersions.length
   ) {
     throw fail("current deployment does not match the required precondition");
   }
-  const seen = new Set();
-  const actual = deployment.versions.map((version) => {
+  const expected = new Map(
+    requiredCurrentVersions.map((version) =>
+      [version.version_id, version.percentage]
+    ),
+  );
+  for (const version of deployment.versions) {
     if (
       !isPlainObject(version) ||
       typeof version.version_id !== "string" ||
       !CANONICAL_UUID.test(version.version_id) ||
-      seen.has(version.version_id) ||
       !Number.isInteger(version.percentage) ||
       version.percentage < 0 ||
-      version.percentage > 100
+      version.percentage > 100 ||
+      !expected.has(version.version_id) ||
+      expected.get(version.version_id) !== version.percentage
     ) {
       throw fail(
         "current deployment does not match the required precondition",
       );
     }
-    seen.add(version.version_id);
-    return {
-      version: version.version_id,
-      percentage: version.percentage,
-    };
-  }).sort((first, second) =>
-    first.version.localeCompare(second.version)
-  );
-  const expected = normalizedVersionSpecifications(
-    requiredCurrentVersions,
-  );
-  if (
-    actual.some((version, index) =>
-      version.version !== expected[index].version ||
-      version.percentage !== expected[index].percentage
-    )
-  ) {
-    throw fail("current deployment does not match the required precondition");
+    expected.delete(version.version_id);
   }
+}
+
+function observabilitySettings({ enabled, logs, traces }) {
+  return {
+    observability: {
+      enabled,
+      logs: {
+        enabled: logs.enabled,
+        head_sampling_rate: logs.headSamplingRate,
+        invocation_logs: logs.invocationLogs,
+      },
+      traces: { enabled: traces.enabled },
+    },
+  };
 }
 
 export async function executeRollout(
   options,
   {
-    contractLoader = loadProductionWranglerContract,
+    contractLoader = loadProductionCloudflareContract,
     snapshotFactory = createProtectedProductionSnapshot,
-    runner = spawnPinnedProductionWrangler,
-    deploymentStatusRunner = runPinnedDeploymentStatus,
+    runner = spawnPinnedProductionCloudflare,
+    deploymentStatusRunner,
     scriptSettingsReader = readRemoteScriptSettings,
+    fetchImplementation = fetch,
     parentEnvironment = process.env,
     cloudflareEnvironmentLoader =
-      loadProductionWranglerEnvironment,
+      loadProductionCloudflareEnvironment,
   } = {},
 ) {
   if (options.command === "help") {
@@ -233,60 +221,75 @@ export async function executeRollout(
     parentEnvironment,
   );
   const contract = await contractLoader();
+  const settingsTarget = {
+    accountId: contract.accountId,
+    workerName: contract.workerName,
+    apiToken: environment.CLOUDFLARE_API_TOKEN,
+  };
   if (options.command === "settings-check") {
-    await scriptSettingsReader({
-      accountId: contract.accountId,
-      workerName: contract.workerName,
-      apiToken: environment.CLOUDFLARE_API_TOKEN,
-    });
+    await scriptSettingsReader(settingsTarget);
     return { settingsChecked: true };
   }
   const snapshot = await snapshotFactory(contract);
   try {
+    const readDeployment = () => readCurrentDeployment({
+      contract,
+      snapshot,
+      deploymentStatusRunner,
+      parentEnvironment: environment,
+    });
     let commandArguments;
-    let assumeYes = false;
+    let settings;
     if (options.command === "deployments-list") {
-      commandArguments = ["deployments", "list"];
+      commandArguments = ["workers", "deployments", "list"];
     } else if (options.command === "versions-list") {
-      commandArguments = ["versions", "list"];
-    } else {
-      const statusArguments = productionWranglerArguments({
-        commandArguments: STATUS_COMMAND,
-        configPath: snapshot.configPath,
-        workerName: contract.workerName,
-        emptyEnvironmentPath: snapshot.emptyEnvironmentPath,
-      });
-      await snapshot.verify();
-      const statusBytes = await deploymentStatusRunner({
-        arguments_: statusArguments,
-        workingDirectory: snapshot.workerDirectory,
-        parentEnvironment: environment,
-      });
+      commandArguments = ["workers", "versions", "list"];
+    } else if (options.command === "deploy") {
       assertCurrentDeployment(
-        parseDeploymentStatus(statusBytes),
+        await readDeployment(),
         options.requiredCurrentVersions,
       );
+      settings = observabilitySettings(contract.rawConfig.worker.observability);
+      const body = {
+        strategy: "percentage",
+        versions: options.versions,
+        annotations: { "workers/message": options.message },
+      };
       commandArguments = [
-        "versions",
-        "deploy",
-        ...options.versions,
-        `--message=${options.message}`,
+        "workers", "deployments", "create", `--body=${JSON.stringify(body)}`,
       ];
-      assumeYes = true;
+    } else {
+      throw fail("unknown rollout command");
     }
-    const arguments_ = productionWranglerArguments({
+    const arguments_ = productionCloudflareArguments({
       commandArguments,
       configPath: snapshot.configPath,
       workerName: contract.workerName,
-      emptyEnvironmentPath: snapshot.emptyEnvironmentPath,
-      assumeYes,
     });
     await snapshot.verify();
     await runner({
       arguments_,
+      accountId: contract.accountId,
       workingDirectory: snapshot.workerDirectory,
       parentEnvironment: environment,
     });
+    if (settings !== undefined) {
+      try {
+        assertCurrentDeployment(await readDeployment(), options.versions);
+      } catch {
+        throw fail(
+          "could not confirm the requested traffic split. Check deployment status before retrying",
+        );
+      }
+      try {
+        await requestScriptSettings(
+          { ...settingsTarget, fetchImplementation },
+          { method: "PATCH", body: JSON.stringify(settings) },
+        );
+      } catch {
+        throw fail("traffic changed but Worker settings could not be confirmed");
+      }
+    }
   } finally {
     await snapshot.cleanup();
   }
@@ -316,7 +319,7 @@ export async function rolloutMain(
   } catch (error) {
     const message =
       error instanceof SafeRolloutError ||
-      error instanceof SafeProductionWranglerError ||
+      error instanceof SafeProductionCloudflareError ||
       error instanceof SafeReleaseVerificationError
         ? error.message
         : "production rollout failed";

@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -264,7 +264,7 @@ afterEach(() => {
 
 describe("production entry point", () => {
   it("dispatches the configured main module to the issuer handler", async () => {
-    const response = await SELF.fetch(ENDPOINT, { method: "GET" });
+    const response = await exports.default.fetch(ENDPOINT, { method: "GET" });
 
     expect(response.status).toBe(405);
     expect(response.headers.get("Allow")).toBe("POST");

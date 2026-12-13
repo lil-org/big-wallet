@@ -18,10 +18,12 @@
     "strict": true,
     "skipLibCheck": false,
     "target": "ES2022",
-    "types": []
+    "types": [],
+    "allowImportingTsExtensions": true
   },
   "include": [
-    "worker-configuration.d.ts",
+    ".cloudflare/types",
+    "cloudflare.config.ts",
     "src/**/*.ts"
   ]
 }
