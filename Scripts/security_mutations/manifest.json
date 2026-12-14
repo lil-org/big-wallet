@@ -195,8 +195,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletAuthority/WalletsManager.swift",
       "edits": [
         {
-          "find": "        guard let walletData, Data(SHA256.hash(data: walletData)) == identity.sourceDigest else { return false }",
-          "replace": "        guard walletData != nil else { return false }"
+          "find": "        guard let walletData, Data(SHA256.hash(data: walletData)) == identity.sourceDigest else { return nil }",
+          "replace": "        guard walletData != nil else { return nil }"
         }
       ],
       "witness": {
