@@ -52,6 +52,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     private var initialBackupID: UUID?
     private var nameSaveTask: Task<Void, Never>?
     private var isVisible = false
+    private weak var accountSheet: UIAlertController?
     private var walletActions: (wallet: WalletSnapshot, account: WalletAccount?, store: [UIAlertAction], names: [UIAlertAction], exports: [UIAlertAction])?
     private var statusHeaderView: UIStackView?
     private var loadStatusView: UIStackView?
@@ -277,12 +278,21 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         } else {
             dataState = .hasData
         }
-        let showStatus = !sections.isEmpty && !walletsManager.isStoreReady
+        let hasUnreadableWallets = walletsManager.isStoreReady && wallets.contains(where: walletsManager.isWalletUnreadable)
+        let needsCheck = walletsManager.isStoreReady && wallets.contains(where: walletsManager.needsWalletCheck)
+        let showStatus = !sections.isEmpty && (!walletsManager.isStoreReady || hasUnreadableWallets || needsCheck)
         loadStatusView?.isHidden = !showStatus
-        loadStatusLabel?.text = walletsManager.offersWalletRecovery ? Strings.walletRecoveryAvailable : (failed ? Strings.failedToLoad : Strings.loading)
-        loadRetryButton?.isHidden = !(showStatus && failed)
-        loadRetryButton?.isEnabled = failed && loadTask == nil
-        let showProgress = showStatus && (!failed || loadTask != nil)
+        if hasUnreadableWallets {
+            loadStatusLabel?.text = Strings.walletUnlockRecovery
+        } else if walletsManager.offersWalletRecovery {
+            loadStatusLabel?.text = Strings.walletRecoveryAvailable
+        } else {
+            loadStatusLabel?.text = failed || needsCheck ? Strings.failedToLoad : Strings.loading
+        }
+        let canRetry = failed || hasUnreadableWallets || needsCheck
+        loadRetryButton?.isHidden = !(showStatus && canRetry)
+        loadRetryButton?.isEnabled = canRetry && loadTask == nil
+        let showProgress = showStatus && (!canRetry || loadTask != nil)
         if showProgress { loadSpinner?.startAnimating() }
         else { loadSpinner?.stopAnimating() }
         view.setNeedsLayout()
@@ -368,7 +378,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     private func loadWallets(retry: Bool) {
         guard validateCurrentAccess(), loadTask == nil else { return }
         loadTask = Task { [weak self, walletsManager] in
-            if retry { await walletsManager.reloadFromStore() }
+            if retry { await walletsManager.retryWalletLoad() }
             else { await walletsManager.start() }
             guard let self, !Task.isCancelled, validateCurrentAccess() else { return }
             loadTask = nil
@@ -393,6 +403,10 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         for action in walletActions.store { action.isEnabled = canEdit }
         for action in walletActions.names { action.isEnabled = nameSaveTask == nil && walletsManager.canRename(walletActions.wallet, account: walletActions.account) }
         for action in walletActions.exports { action.isEnabled = canExport }
+        if let sheet = accountSheet, let account = walletActions.account {
+            let canUseAddress = walletsManager.canUsePublicAccount(account, wallet: walletActions.wallet)
+            if canUseAddress != (sheet.message != nil) { sheet.dismissAfterCurrentTransition(animated: false) }
+        }
     }
     
     private func reloadData() {
@@ -686,6 +700,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     
     private func showActionsForWallet(wallet: WalletSnapshot, headerView: AccountsHeaderView) {
         guard beginWalletAction() else { return }
+        if walletsManager.isWalletUnreadable(wallet) { showUnlockRecovery(for: wallet); return }
         let currentName = ApplicationServices.shared.metadata.getWalletName(wallet: wallet)
         
         let actionSheet = UIAlertController(title: currentName ?? Strings.multicoinWallet, message: nil, preferredStyle: .actionSheet)
@@ -800,16 +815,33 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         UIPasteboard.general.string = account.address
     }
 
+    private func showUnlockRecovery(for wallet: WalletSnapshot) {
+        if walletsManager.offersWalletRecovery {
+            didTapExportWallet(wallet, specificAccount: nil)
+            return
+        }
+        let alert = UIAlertController(title: Strings.failedToLoad, message: Strings.walletUnlockRecovery, preferredStyle: .alert)
+        if walletsManager.isStoreReady {
+            alert.addAction(UIAlertAction(title: Strings.importWallet, style: .default) { [weak self] _ in
+                self?.importExistingWallet()
+            })
+        }
+        alert.addAction(UIAlertAction(title: Strings.cancel, style: .cancel))
+        present(alert, animated: true)
+    }
+
     private func showActionsForAccount(_ account: WalletAccount, wallet: WalletSnapshot, cell: AccountTableViewCell?) {
-        guard beginPublicAccountAction(account, wallet: wallet) else { return }
-        let actionSheet = UIAlertController(title: account.coin.name, message: account.address, preferredStyle: .actionSheet)
+        guard !isMutatingWallet, initialBackupID == nil, customNetworkRecoveryID == nil, beginWalletAction() else { return }
+        let canUseAddress = walletsManager.canUsePublicAccount(account, wallet: wallet)
+        if !canUseAddress && !walletsManager.canExport(wallet) {
+            if walletsManager.isWalletUnreadable(wallet) { showUnlockRecovery(for: wallet) }
+            return
+        }
+        let actionSheet = UIAlertController(title: account.coin.name, message: canUseAddress ? account.address : nil, preferredStyle: .actionSheet)
+        accountSheet = actionSheet
         let sourceView = cell?.moreButton ?? cell
         actionSheet.popoverPresentationController?.sourceView = sourceView
         actionSheet.popoverPresentationController?.sourceRect = sourceView?.bounds ?? .zero
-        
-        let copyAddressAction = UIAlertAction(title: Strings.copyAddress, style: .default) { [weak self] _ in
-            self?.copyAddress(account, wallet: wallet)
-        }
         
         let showKeyTitle = wallet.isMnemonic ? Strings.showSecretWords : Strings.showPrivateKey
         let showKeyAction = UIAlertAction(title: showKeyTitle, style: .default) { [weak self] _ in
@@ -827,15 +859,18 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         
         let cancelAction = UIAlertAction(title: Strings.cancel, style: .cancel)
         
-        for (name, url) in account.coin.explorersFor(address: account.address) {
-            let explorerAction = UIAlertAction(title: name, style: .default) { [weak self] _ in
-                guard self?.beginPublicAccountAction(account, wallet: wallet) == true else { return }
-                UIApplication.shared.open(url)
+        if canUseAddress {
+            for (name, url) in account.coin.explorersFor(address: account.address) {
+                let explorerAction = UIAlertAction(title: name, style: .default) { [weak self] _ in
+                    guard self?.beginPublicAccountAction(account, wallet: wallet) == true else { return }
+                    UIApplication.shared.open(url)
+                }
+                actionSheet.addAction(explorerAction)
             }
-            actionSheet.addAction(explorerAction)
+            actionSheet.addAction(UIAlertAction(title: Strings.copyAddress, style: .default) { [weak self] _ in
+                self?.copyAddress(account, wallet: wallet)
+            })
         }
-        
-        actionSheet.addAction(copyAddressAction)
         
         let currentName = account.name(walletId: wallet.id)
         let nameActionTitle = currentName == nil ? Strings.setName : Strings.editName
@@ -860,7 +895,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
     
     private func attemptToRemoveAccount(_ account: WalletAccount, fromWallet wallet: WalletSnapshot) {
-        guard beginStoreAction() else { return }
+        guard beginStoreAction(), !walletsManager.isWalletUnreadable(wallet) else { return }
         guard wallet.accounts.count > 1 else {
             askBeforeRemoving(wallet: wallet, lastAccount: account)
             return
@@ -1047,12 +1082,15 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
 extension AccountsListViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-        return hasCurrentWalletPresentation && walletsManager.isStoreReady
+        guard hasCurrentWalletPresentation, walletsManager.isStoreReady, sections.indices.contains(indexPath.section),
+              sections[indexPath.section].items.indices.contains(indexPath.row) else { return false }
+        return walletsManager.canEdit(walletForIndexPath(indexPath))
     }
     
     func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
         guard editingStyle == .delete, beginStoreAction() else { return }
         let wallet = walletForIndexPath(indexPath)
+        guard walletsManager.canEdit(wallet) else { return }
         let account = accountForIndexPath(indexPath)
         
         if wallet.isMnemonic {
@@ -1094,7 +1132,8 @@ extension AccountsListViewController: UITableViewDataSource {
         let cell = tableView.dequeueReusableCellOfType(AccountTableViewCell.self, for: indexPath)
         let account = accountForIndexPath(indexPath)
         let wallet = walletForIndexPath(indexPath)
-        cell.setup(title: account.nameOrCroppedAddress(walletId: wallet.id),
+        let title = account.nameOrCroppedAddress(walletId: wallet.id)
+        cell.setup(title: walletsManager.isWalletUnreadable(wallet) ? "⚠️ " + title : title,
                    image: account.image,
                    delegate: self)
         

@@ -643,6 +643,7 @@ final class SafariApprovalVault: Sendable {
         let generation: UUID
         let header: Data
         let catalog: Data
+        let excludedWalletIDs: [String]
         let accounts: [EncryptedAccount]
     }
 
@@ -667,8 +668,8 @@ final class SafariApprovalVault: Sendable {
         let catalogDigest: Data
 
         var keyIdentities: [SafariApprovalKeyIdentity] {
-            catalog.catalog.accounts.map {
-                SafariApprovalKeyIdentity(generation: envelope.generation, account: $0)
+            envelope.accounts.map {
+                SafariApprovalKeyIdentity(generation: envelope.generation, account: $0.account)
             }
         }
     }
@@ -823,8 +824,9 @@ final class SafariApprovalVault: Sendable {
             for index in keys.indices { keys[index].resetSecret() }
         }
         var nonces = Set<Data>()
+        var excludedWalletIDs = Set<String>()
         for wallet in wallets {
-            guard try WalletSnapshotValidation.visitOwnedAccountKeys(
+            let result = try WalletSnapshotValidation.visitOwnedAccountKeys(
                 wallet,
                 password: source.password,
                 checkCancellation: { try activity?.checkCancellation() },
@@ -860,10 +862,17 @@ final class SafariApprovalVault: Sendable {
                     ))
                     transferred = true
                 }
-            ) else { throw Error.invalidCatalog }
+            )
+            switch result {
+            case .verified: break
+            case .unreadable, .overBudget:
+                guard activity != nil else { throw Error.invalidCatalog }
+                excludedWalletIDs.insert(wallet.id)
+            case .ownershipMismatch: throw Error.invalidCatalog
+            }
         }
         try activity?.checkCancellation()
-        guard accounts.map(\.account) == source.catalog.accounts else {
+        guard accounts.map(\.account) == source.catalog.accounts.filter({ !excludedWalletIDs.contains($0.walletID) }) else {
             throw Error.invalidCatalog
         }
         let envelope = Envelope(
@@ -871,6 +880,7 @@ final class SafariApprovalVault: Sendable {
             generation: header.generation,
             header: headerData,
             catalog: catalogData,
+            excludedWalletIDs: excludedWalletIDs.sorted(),
             accounts: accounts
         )
         let envelopeData = try Self.canonicalEncoder().encode(envelope)
@@ -962,9 +972,10 @@ final class SafariApprovalVault: Sendable {
     }
 
     func reviewCatalog() -> WalletReviewCatalog? {
-        guard let catalog = approvalCatalog(),
-              catalog.knownAccounts.isEmpty || !catalog.orderedAccounts.isEmpty else { return nil }
-        return catalog
+        withLock {
+            guard let record = loadEnvelopeRecordLocked() else { return nil }
+            return reviewCatalog(in: record)
+        }
     }
 
     func approvalCatalog() -> WalletReviewCatalog? {
@@ -981,7 +992,7 @@ final class SafariApprovalVault: Sendable {
         guard coordinationLease.owner == ObjectIdentifier(self),
               !Task.isCancelled, coordinationLease.isActive,
               let record = loadEnvelopeRecordLocked(),
-              accounts.isSubset(of: Set(record.catalog.catalog.accounts)),
+              accounts.isSubset(of: Set(record.envelope.accounts.map(\.account))),
               !Task.isCancelled, coordinationLease.isActive else { return nil }
         let identities = accounts.map { SafariApprovalKeyIdentity(generation: record.envelope.generation, account: $0) }
         return WalletAccountAvailabilityLease(validate: { [self] in
@@ -996,7 +1007,7 @@ final class SafariApprovalVault: Sendable {
 
     private func reviewCatalog(in record: EnvelopeRecord) -> WalletReviewCatalog? {
         let catalog = approvalCatalog(in: record)
-        return catalog.knownAccounts.isEmpty || !catalog.orderedAccounts.isEmpty ? catalog : nil
+        return record.envelope.accounts.isEmpty || !catalog.orderedAccounts.isEmpty ? catalog : nil
     }
 
     private func approvalCatalog(in record: EnvelopeRecord) -> WalletReviewCatalog {
@@ -1055,6 +1066,16 @@ final class SafariApprovalVault: Sendable {
         )) == expectedSourceMAC else {
             return .stale
         }
+        return publicationStatus(
+            catalogData: catalogData,
+            expectedGeneration: expectedGeneration, expectedEnvelopeDigest: expectedEnvelopeDigest
+        )
+    }
+
+    fileprivate func publicationStatus(
+        catalogData: Data,
+        expectedGeneration: UUID, expectedEnvelopeDigest: Data
+    ) -> PublicationStatus {
         return withLock {
             guard let record = loadEnvelopeRecordLocked() else { return .stale }
             let envelope = record.envelope
@@ -1213,6 +1234,40 @@ final class SafariApprovalVault: Sendable {
         }
     }
 
+    enum Retirement: Sendable {
+        case stale(verifiedDigest: Data?)
+        case unreadable(Set<String>)
+        case corrupt
+    }
+
+    fileprivate func retire(_ reason: Retirement, coordinationLease: CoordinationLease) throws -> Bool {
+        try withCoordination(coordinationLease) {
+            try withLock {
+                guard let fileURL else { throw Error.unavailable }
+                switch fileIO.readSnapshot(fileURL, Self.maximumEnvelopeBytes) {
+                case .data(let data) where !data.isEmpty:
+                    if case .stale(let digest?) = reason, digest == Self.digest(data) { return false }
+                    if case .unreadable(let walletIDs) = reason, let record = decodeEnvelopeRecord(data),
+                       !record.envelope.accounts.contains(where: { walletIDs.contains($0.account.walletID) }) {
+                        return false
+                    }
+                case .missing, .data:
+                    if case .stale = reason { return false }
+                    try deleteAllKeysLocked()
+                    return false
+                default: break
+                }
+                do { try writeTombstoneLocked() }
+                catch {
+                    try? deleteAllKeysLocked()
+                    throw error
+                }
+                try deleteAllKeysLocked()
+                return true
+            }
+        }
+    }
+
     func deleteAllKeys(
         coordinationLease: CoordinationLease? = nil
     ) throws {
@@ -1273,8 +1328,12 @@ final class SafariApprovalVault: Sendable {
 
     private func loadEnvelopeRecordLocked(requiringDurability: Bool = true) -> EnvelopeRecord? {
         guard let fileURL,
-              let data = readEnvelopeData(at: fileURL, requiringDurability: requiringDurability),
-              !data.isEmpty,
+              let data = readEnvelopeData(at: fileURL, requiringDurability: requiringDurability) else { return nil }
+        return decodeEnvelopeRecord(data)
+    }
+
+    private func decodeEnvelopeRecord(_ data: Data) -> EnvelopeRecord? {
+        guard !data.isEmpty,
               data.count <= Self.maximumEnvelopeBytes,
               let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
               envelope.version == Self.envelopeVersion,
@@ -1287,7 +1346,11 @@ final class SafariApprovalVault: Sendable {
               (try? Self.canonicalEncoder().encode(header)) == envelope.header,
               envelope.catalog.count <= Self.maximumEnvelopeBytes,
               let catalog = ValidatedWalletAccountCatalog(data: envelope.catalog),
-              envelope.accounts.map(\.account) == catalog.catalog.accounts,
+              envelope.excludedWalletIDs.count <= catalog.catalog.accounts.count else { return nil }
+        let excluded = Set(envelope.excludedWalletIDs)
+        guard envelope.excludedWalletIDs == excluded.sorted(),
+              excluded.isSubset(of: Set(catalog.catalog.accounts.map(\.walletID))),
+              envelope.accounts.map(\.account) == catalog.catalog.accounts.filter({ !excluded.contains($0.walletID) }),
               envelope.accounts.allSatisfy({
                   $0.nonce.count == 12 && $0.ciphertext.count == 32 && $0.tag.count == 16
               }),
@@ -1392,7 +1455,7 @@ final class SafariApprovalVault: Sendable {
         ))
     }
 
-    private func sourceAuthenticationCode(
+    fileprivate func sourceAuthenticationCode(
         source: SafariApprovalSourceSnapshot,
         catalogData: Data,
         integrityKey: SecretBytes
@@ -1421,6 +1484,7 @@ final class SafariApprovalVault: Sendable {
         let envelope = Envelope(
             version: envelopeVersion, generation: generation,
             header: try canonicalEncoder().encode(header), catalog: catalogData,
+            excludedWalletIDs: [],
             accounts: catalog.accounts.map {
                 EncryptedAccount(account: $0, nonce: nonce, ciphertext: ciphertext, tag: tag)
             }
@@ -1558,6 +1622,7 @@ actor SafariApprovalVaultHost {
     private var canRetryFailure = false
     private let retryOnReload = Mutex(false)
     nonisolated var needsRecovery: Bool { retryOnReload.withLock { $0 } }
+    private var pendingRetirement: SafariApprovalVault.Retirement?
     private let waitToReconcile: @Sendable () async -> Void
 
     init(
@@ -1601,6 +1666,40 @@ actor SafariApprovalVaultHost {
         enqueueReconciliation()
     }
 
+    func retire(_ reason: SafariApprovalVault.Retirement) {
+        if case .unreadable(let ids) = reason, ids.isEmpty {
+            pendingRetirement = nil
+            return
+        }
+        pendingRetirement = reason
+        canRetryFailure = true
+        _ = retirePendingWallets()
+    }
+
+    private func retirePendingWallets() -> Bool {
+        guard let reason = pendingRetirement else { return true }
+        do {
+            guard let lease = try vault.tryAcquireCoordinationLease() else {
+                scheduleRetry()
+                return false
+            }
+            defer { lease.release() }
+            if try vault.retire(reason, coordinationLease: lease) {
+                retryOnReload.withLock { $0 = true }
+            }
+            pendingRetirement = nil
+            return true
+        } catch {
+            SafariApprovalDiagnostics.record("retire unreadable wallets", error: error)
+            retryOnReload.withLock { $0 = true }
+            if canRetryFailure {
+                canRetryFailure = false
+                scheduleRetry()
+            }
+            return false
+        }
+    }
+
     private func enqueueReconciliation() {
         reconciliationRequested = true
         guard reconciliationTask == nil else { return }
@@ -1630,7 +1729,7 @@ actor SafariApprovalVaultHost {
     }
 
     private func reconcileIfAvailable() async {
-        guard let begin = backgroundTask,
+        guard retirePendingWallets(), let begin = backgroundTask,
               let activity = SafariApprovalReconciliationActivity(begin: begin) else { return }
         defer { activity.finish() }
         let result: ReconciliationResult
@@ -1796,35 +1895,28 @@ actor SafariApprovalVaultHost {
             return clearAfterFailure("validate integrity key", SafariApprovalVault.Error.invalidKey)
         }
 
-        if let metadata = publicationMetadata() {
-            switch vault.publicationStatus(
-                source: source,
-                expectedGeneration: metadata.generation,
-                expectedEnvelopeDigest: metadata.envelopeDigest,
-                expectedSourceMAC: metadata.sourceMAC,
-                integrityKey: integrityKey
-            ) {
-            case .current:
-                persistPublicationMetadata(metadata, activity: activity)
-                return .complete
-            case .stale:
-                break
-            case .unavailable(let status):
-                SafariApprovalDiagnostics.record(
-                    "verify publication key",
-                    error: SafariApprovalVault.Error.keychainFailure(status)
-                )
-                return .failure(SafariApprovalVault.Error.keychainFailure(status))
-            }
-        }
-
         do {
-            let publication = try vault.publish(
-                source: source,
-                integrityKey: integrityKey,
-                coordinationLease: coordinationLease,
-                activity: activity
-            )
+            let catalogData = try source.catalog.canonicalData()
+            let current = try vault.sourceAuthenticationCode(source: source, catalogData: catalogData, integrityKey: integrityKey)
+            let existing = publicationMetadata().flatMap { $0.sourceMAC == current ? $0 : nil }
+            if let existing {
+                switch vault.publicationStatus(catalogData: catalogData, expectedGeneration: existing.generation,
+                                               expectedEnvelopeDigest: existing.envelopeDigest) {
+                case .current:
+                    persistPublicationMetadata(existing, activity: activity)
+                    return .complete
+                case .unavailable(let status):
+                    let error = SafariApprovalVault.Error.keychainFailure(status)
+                    SafariApprovalDiagnostics.record("verify publication key", error: error)
+                    return .failure(error)
+                case .stale: break
+                }
+            }
+            try activity.withActive {
+                _ = try vault.retire(.stale(verifiedDigest: existing?.envelopeDigest), coordinationLease: coordinationLease)
+            }
+            let publication = try vault.publish(source: source, integrityKey: integrityKey,
+                                                coordinationLease: coordinationLease, activity: activity)
             persistPublicationMetadata(PublicationMetadata(
                 generation: publication.generation,
                 envelopeDigest: publication.envelopeDigest,

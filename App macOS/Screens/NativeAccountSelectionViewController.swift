@@ -135,8 +135,9 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         let title = accountSelection.mode == .selectAccount ? Strings.selectAccount : Strings.switchAccount
         titleLabel.stringValue = title.replacingOccurrences(of: " ", with: "\n")
         content.addButton.isHidden = true
-        if let peer = nativeApprovalPeer {
-            content.websiteNameLabel.stringValue = peer.name
+        let peer = nativeApprovalPeer
+        content.websiteNameLabel.setApprovalOrigin(peer?.name)
+        if peer != nil {
             content.titleLabelTopConstraint.constant = 14
             content.websiteNameStackView.isHidden = false
         } else {
@@ -280,12 +281,12 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 
     private func updateNetworkButton(_ network: EthereumNetwork) {
         guard !isRetired else { return }
-        let identity = "\(network.chainIdHexString) · \(network.name)"
         networkButton.image = Images.network.with(
             pointSize: 14,
-            weight: .semibold,
-            color: .controlAccentColor.withSystemEffect(.pressed)
+            weight: network.isEthMainnet ? .regular : .semibold,
+            color: network.isEthMainnet ? nil : .controlAccentColor.withSystemEffect(.pressed)
         )
+        let identity = ApprovalTextSanitizer.networkLabel(network)
         networkButton.toolTip = identity
         networkButton.setAccessibilityValue(identity)
     }
@@ -294,15 +295,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         guard !isRetired else { return }
         let isVisible = canSelectEthereumNetwork
         networkButton.isHidden = !isVisible
-        if isVisible, let network = accountSelection.network {
-            if !network.isEthMainnet {
-                updateNetworkButton(network)
-            } else {
-                let identity = "\(network.chainIdHexString) · \(network.name)"
-                networkButton.toolTip = identity
-                networkButton.setAccessibilityValue(identity)
-            }
-        }
+        if isVisible, let network = accountSelection.network { updateNetworkButton(network) }
     }
 
     @objc private func manageWallets() {

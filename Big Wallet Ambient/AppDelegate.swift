@@ -49,7 +49,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        accessLifecycle = MacWalletAccessLifecycle(access: ApplicationServices.shared.access)
+        accessLifecycle = MacWalletAccessLifecycle(
+            access: ApplicationServices.shared.access,
+            containingAppURL: DockAppLauncher.enclosingAppURL(forHelperAt: Bundle.main.bundleURL)
+        )
         prewarmAlchemy()
         installCommandQBlocker()
         guard let runtimeIdentity else {

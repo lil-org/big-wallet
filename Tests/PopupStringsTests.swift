@@ -211,6 +211,7 @@ final class PopupStringsTests: XCTestCase {
             "Manage Wallets",
             "Manage wallets in Big Wallet, then return here to connect.",
             "Approval interrupted. Please try again from the website.",
+            "This Safari profile has reached its website limit. Disconnect unused websites or try again later.",
             "Big Wallet requests are unavailable in Private Browsing.",
             "Safari approvals require a device passcode. Enable one in Settings if needed, then open Big Wallet and return to Safari to retry.",
             "Transaction submission status is unknown. Check the transaction ID before trying again.",
@@ -470,6 +471,29 @@ final class PopupStringsTests: XCTestCase {
     }
 
     @MainActor
+    func testSwitchAccountOffersWalletManagementWhenAllAccountsAreUnavailable() throws {
+        let hidden = WalletAccountDescriptor(walletID: "wallet", coin: .solana,
+            normalizedAddress: String(repeating: "1", count: 32), derivationPath: "m/44'/501'/0'/0'")
+        let catalog = WalletReviewCatalog(identity: .init(generation: UUID(), catalogData: Data()),
+            orderedAccounts: [], knownAccounts: [hidden])
+        let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: RuntimeResources.messages)
+        for connected in [false, true] {
+            let review = PopupReviewSnapshot(
+                reviewToken: UUID(), content: .switchAccount(action: .init(
+                    coinType: nil, selectedAccounts: [], initiallyConnectedProviders: connected ? [.solana] : [], network: nil
+                ), draft: .init(selectedAccounts: [], network: nil)),
+                reviewCatalog: catalog, feedback: nil
+            )
+            let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+            let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
+            let rendered = try XCTUnwrap(response["review"] as? [String: Any])
+            XCTAssertEqual(rendered["emptyMessage"] as? String, Strings.manageWalletsToConnect)
+            XCTAssertEqual(rendered["allowsEmptySelection"] as? Bool, connected)
+            XCTAssertEqual((rendered["accounts"] as? [Any])?.count, 0)
+        }
+    }
+
+    @MainActor
     func testAccountPagingKeepsNetworkSelectionWhenEthereumIsOnAnotherPage() throws {
         let network = EthereumNetwork(chainId: 1_000_001, name: "Custom", symbol: "ETH",
             nativeCurrencyDecimals: 18, rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
@@ -493,6 +517,7 @@ final class PopupStringsTests: XCTestCase {
         let rendered = try XCTUnwrap(state["review"] as? [String: Any])
         XCTAssertEqual(rendered["canSelectNetwork"] as? Bool, true)
         XCTAssertEqual((rendered["accounts"] as? [[String: Any]])?.count, 1)
+        XCTAssertNil(rendered["emptyMessage"])
         let networks = try XCTUnwrap(rendered["networks"] as? [[String: Any]])
         XCTAssertEqual(networks.count, 1)
         XCTAssertEqual(networks.first?["chainId"] as? String, network.chainIdHexString)
@@ -591,7 +616,7 @@ final class PopupStringsTests: XCTestCase {
 
         XCTAssertEqual(response["state"] as? String, "review")
         XCTAssertEqual(response["actions"] as? [String], ["approve", "reject"])
-        XCTAssertEqual(rendered["networkName"] as? String, "Custom\\nNetwork")
+        XCTAssertEqual(rendered["networkName"] as? String, "0x1234 · Custom\\nNetwork")
         for text in [try XCTUnwrap(rendered["balance"] as? String),
                      try XCTUnwrap(rendered["valueLine"] as? String),
                      try XCTUnwrap((rendered["feeLines"] as? [String])?.first)] {
@@ -601,7 +626,7 @@ final class PopupStringsTests: XCTestCase {
         XCTAssertEqual(network.network.symbol, symbol)
 #if os(macOS)
         let nativeDescription = ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
-        XCTAssertTrue(nativeDescription.hasPrefix("🌐 Custom\\nNetwork\n"))
+        XCTAssertTrue(nativeDescription.hasPrefix("🌐 0x1234 · Custom\\nNetwork\n"))
 #endif
     }
 

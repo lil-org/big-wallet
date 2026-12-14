@@ -197,7 +197,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
 
     private func updateRequester() {
         let peer = nativeApprovalPeer
-        peerNameLabel.stringValue = peer?.name ?? ""
+        peerNameLabel.setApprovalOrigin(peer?.name)
         peerNameLabel.superview?.isHidden = peer == nil
     }
 
@@ -377,7 +377,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         if let notice {
             result.append([notice.title, notice.message].compactMap { $0 }.joined(separator: "\n"))
         }
-        result.append("🌐 " + ApprovalTextSanitizer.inline(chain.name))
+        result.append("🌐 " + ApprovalTextSanitizer.networkLabel(chain))
         result.append("\(Strings.to): " + (transaction.to.isEmpty ? Strings.contractCreation : transaction.to))
         if let nonce = transaction.manualNonceDecimalString {
             result.append("\(Strings.customNonce): \(nonce)")

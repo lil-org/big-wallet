@@ -243,7 +243,8 @@ struct EthereumDappRequestProcessor {
         ) -> CustomNetworkInsertionResult
     ) -> Bool {
         guard resolvedNetwork.source == .custom else { return true }
-        return customDefinitionResult(approvedNetwork) == .matching
+        let action = AddEthereumChainAction(chainToAdd: approvedNetwork)
+        return action.matches(resolvedNetwork) && customDefinitionResult(action.chainToAdd) == .matching
     }
 
     static func transactionProviderError(
@@ -299,29 +300,31 @@ struct EthereumDappRequestProcessor {
             return .immediate(.failure(.init(messageKey: .customNetworkRepairRequired, code: ProviderResponseError.internalErrorCode)))
         case .unavailable: return .unavailable
         }
-        switch chainAdditionResolution(chainToAdd, networkResolver: { _ in network },
+        let action = AddEthereumChainAction(chainToAdd: chainToAdd)
+        switch chainAdditionResolution(action, networkResolver: { _ in network },
             customDefinitionResult: customDefinitionResult) {
         case .immediate(let immediate):
             return .immediate(immediate)
         case .unavailable:
             return .unavailable
         case .approvalRequired:
-            return .approval(.addEthereumChain(AddEthereumChainAction(chainToAdd: chainToAdd)))
+            return .approval(.addEthereumChain(action))
         }
     }
 
     static func chainAdditionResolution(
-        _ chainToAdd: EthereumNetworkFromDapp,
+        _ action: AddEthereumChainAction,
         networkResolver: (Int) -> EthereumNetworkResolution,
         customDefinitionResult: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     ) -> ChainAdditionResolution {
+        let chainToAdd = action.chainToAdd
         guard let chainId = Int(hexString: chainToAdd.chainId), chainId > 0 else {
             return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
         }
         switch networkResolver(chainId) {
         case .resolved(let resolvedNetwork):
             if resolvedNetwork.source == .custom {
-                guard !CustomNetworkDefinition.requestedRPCURLs(for: chainToAdd).isEmpty else {
+                guard action.matches(resolvedNetwork) else {
                     return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
                 }
                 switch customDefinitionResult(chainToAdd) {
@@ -357,7 +360,7 @@ struct EthereumDappRequestProcessor {
               let chainId = Int(hexString: action.chainToAdd.chainId), chainId > 0 else { return failure }
         switch catalogResolution(chainId) {
         case .resolved(let network) where network.source != .custom:
-            return .completed
+            return action.matches(network) ? .completed : failure
         case .catalogOwnedButUnavailable:
             return failure
         case .resolved, .unknown:

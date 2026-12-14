@@ -87,7 +87,7 @@ struct NetworksListView: View {
                     }
                 } label: {
                     HStack {
-                        Text(network.name)
+                        Text(verbatim: ApprovalTextSanitizer.networkLabel(network))
                         Spacer()
                         if selectedNetwork?.chainId == network.chainId {
                             Image.checkmark

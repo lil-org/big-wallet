@@ -71,6 +71,8 @@ earlier invocation may already be committed. A first definite rejection becomes
 a provider resource-limit error. Popup decisions require observation and another
 explicit action; overload never means missing, completed, acknowledged, or empty.
 
+If a Safari profile cannot retain another origin without evicting a protected site, the request ends immediately with error `-32005`, `data.reason` set to `origin_capacity`, and `data.dispatched` set to `false`. This terminal reply releases the document's request slot.
+
 For transaction broadcasts, native admission labels an expired deadline, an authority refusal, or a stale Ethereum nonce epoch in a private reply. The first attempt returns the native error. If an earlier attempt lost its acknowledgement, a refusal applies only to the retry and the page receives an unknown submission status. A stale epoch triggers a fresh configuration read. Stored transaction results retain their original outcome.
 
 ## Caller context
@@ -94,6 +96,8 @@ Internal transport currentness checks only read installation state; they do not 
 `RPC_POLICY.knownReadMethods` is the shared exact-name list for native unauthorized-response replay and browser bootstrap chain handling. Forwarded calls preserve an observed native chain. Before the first native configuration, only listed reads may adopt that configuration's chain when the provider copied an unconfigured predecessor; all other forwarded methods retain the copied chain and reject a mismatch. A fresh installation with no copied chain adopts its first native chain for every method. Unknown vendor names remain forwardable after configuration and are never classified by a name prefix.
 
 Ethereum `eth_sign` is unsupported and returns error `4200` without opening an approval. Use `personal_sign` or typed-data signing; there is no raw-signing opt-in or automatic conversion.
+
+For `personal_sign` the optional second parameter selects the signer. Typed-data signing takes the signer first. The provider checks the supplied address against the selected account after loading the native configuration. A malformed address returns `-32602` and an unauthorized account returns `4100` before opening an approval.
 
 Public Ethereum RPC forwarding validates and reconstructs each request in native code. Unknown vendor methods, simulations, traces, raw transaction broadcasts, and user operations remain available. The forwarding path rejects wallet-owned methods and known node administration, account management, development-node control, and debug mutation/file operations. Normal provider methods still use their existing local or approval paths. Legacy `sendAsync` batches dispatch individual calls and return results and errors in caller order. Each explicit JSON-RPC 2.0 batch item must supply an array or object if it includes `params`. Explicit JSON-RPC 2.0 notifications (valid requests with an omitted or `undefined` JavaScript `id`) are dispatched and omitted from the response. A batch containing only notifications completes the callback with no response payload. A capacity error and its dispatch status apply only to the item carrying that error. Forwarding permission does not grant retry permission: unknown methods and submissions are never automatically replayed.
 

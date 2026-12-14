@@ -77,6 +77,27 @@ final class SolanaSendOptionsTests: XCTestCase {
         }
     }
 
+    func testSendOptionsKeepBooleansDistinctFromSmallNumbersAcrossWireSnapshot() throws {
+        func parse(_ input: [String: Any]) throws -> Solana.PreparedSendOptions {
+            let request = try XCTUnwrap(SafariRequest.Solana(name: "signAndSendTransaction", json: [
+                "publicKey": String(repeating: "1", count: 32),
+                "object": ["params": ["options": input]]
+            ]))
+            return try SolanaSigner.preparedSendOptions(from: XCTUnwrap(request.sendOptions)).get()
+        }
+        for number in [0, 1, 2] {
+            let parsed = try parse(["maxRetries": number, "minContextSlot": number, "skipPreflight": false])
+            XCTAssertEqual(parsed.maxRetries, number)
+            XCTAssertEqual(parsed.minContextSlot, number)
+        }
+        for flag in [false, true] {
+            XCTAssertThrowsError(try parse(["maxRetries": flag]))
+            XCTAssertThrowsError(try parse(["minContextSlot": flag]))
+        }
+        XCTAssertThrowsError(try parse(["skipPreflight": 0]))
+        XCTAssertThrowsError(try parse(["maxRetries": UInt64(Int.max) + 1]))
+    }
+
     func testSolanaSendOptionsRejectUnsafeValues() {
         let invalidOptions: [[String: Any]] = [
             ["skipPreflight": true],

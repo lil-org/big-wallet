@@ -318,13 +318,17 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             let controller = try accountSelectionController(manager: manager, mode: mode, selectedAccounts: [])
             let window = accountSelectionWindow(controller: controller)
             let windowController = try XCTUnwrap(window.windowController as? WalletWindowController)
-            windowController.approvalPeer = PeerMeta(title: "wallet.example")
+            let origin = "https://long-subdomain-with-a-shared-prefix.wallet.example:8443"
+            windowController.approvalPeer = PeerMeta(title: origin)
             defer { windowController.close() }
             controller.viewDidAppear()
             var launches = 0
             controller.openWalletManagement = { launches += 1; return true }
             XCTAssertFalse(controller.content.websiteNameStackView.isHidden)
-            XCTAssertEqual(controller.content.websiteNameLabel.stringValue, "wallet.example")
+            XCTAssertEqual(controller.content.websiteNameLabel.stringValue, origin)
+            XCTAssertEqual(controller.content.websiteNameLabel.toolTip, origin)
+            XCTAssertEqual(controller.content.websiteNameLabel.lineBreakMode, .byTruncatingMiddle)
+            XCTAssertTrue(controller.content.websiteNameLabel.isSelectable)
             XCTAssertEqual(controller.content.websiteNameStackView.arrangedSubviews.count, 1)
             XCTAssertTrue(controller.content.websiteNameStackView.arrangedSubviews.first === controller.content.websiteNameLabel)
             XCTAssertEqual(controller.titleLabel.stringValue,
@@ -454,7 +458,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let template = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 58_008))
         let network = EthereumNetwork(
             chainId: template.chainId,
-            name: "Public Goods Network Sepolia With A Very Long Custom Name",
+            name: "\u{202e}Public Goods Network\u{2069}\nSepolia With A Very Long Custom Name",
             symbol: template.symbol,
             nativeCurrencyDecimals: template.nativeCurrencyDecimals,
             rpcEndpoint: template.rpcEndpoint,
@@ -462,7 +466,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             mightShowPrice: template.mightShowPrice,
             explorer: template.explorer
         )
-        let identity = "\(network.chainIdHexString) · \(network.name)"
+        let identity = "\(network.chainIdHexString) · Public Goods Network\\nSepolia With A Very Long Custom Name"
         let action = SelectAccountAction(
             coinType: .ethereum,
             selectedAccounts: [],

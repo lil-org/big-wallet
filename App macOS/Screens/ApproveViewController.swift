@@ -105,7 +105,7 @@ class ApproveViewController: NSViewController, NativeWalletProtectedContent {
         super.viewDidAppear()
         guard !isRetiredForAccess else { return }
         let peer = nativeApprovalPeer
-        peerNameLabel.stringValue = peer?.name ?? ""
+        peerNameLabel.setApprovalOrigin(peer?.name)
         peerNameLabel.superview?.isHidden = peer == nil
         view.window?.delegate = nil
         view.window?.makeFirstResponder(view)

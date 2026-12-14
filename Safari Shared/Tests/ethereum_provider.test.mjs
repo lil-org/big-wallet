@@ -1888,6 +1888,57 @@ test("Ethereum personal signing snapshots data after buffer conversion hooks", a
 });
 
 for (const adapter of ["request", "sendAsync", "batch"]) {
+    test(`Ethereum message signing checks the requested account at dispatch via ${adapter}`, async () => {
+        const signer = "0x" + "aB".repeat(20);
+        for (const method of ["personal_sign", "eth_signTypedData", "eth_signTypedData_v3", "eth_signTypedData_v4"]) {
+            const personal = method === "personal_sign";
+            const payload = address => ({id: "sign", jsonrpc: "2.0", method,
+                params: personal ? ["0x01", address] : [address, "{}"]});
+            for (const loading of [false, true]) {
+                const harness = inpageHarness();
+                const provider = harness.window.ethereum;
+                if (!loading) { dispatchConfigurations(harness, {address: signer}); }
+                const stale = payload(secondEthereumAddress);
+                const mismatch = ethereumRequestOutcome(provider, adapter, stale);
+                stale.params[personal ? 1 : 0] = signer;
+                const malformed = [null, "", "0x1234", {address: signer}].map(value =>
+                    ethereumRequestOutcome(provider, adapter, payload(value)));
+                if (loading) { dispatchConfigurations(harness, {address: signer}); }
+                assert.equal(pageMessages(harness, "request").length, 0);
+                assert.equal(pageMessages(harness, "rpc").length, 0);
+                assert.equal((await mismatch).error.code, 4100);
+                for (const result of await Promise.all(malformed)) { assert.equal(result.error.code, -32602); }
+
+                const valid = ethereumRequestOutcome(provider, adapter, payload(signer));
+                const [request] = pageMessages(harness, "request", "ethereum");
+                assert.equal(request.message.body.address, signer.toLowerCase());
+                dispatchProviderResponse(harness, {id: request.message.id, provider: "ethereum",
+                    name: personal ? "signPersonalMessage" : "signTypedMessage", result: "0xsigned"});
+                assert.equal((await valid).result, "0xsigned");
+            }
+        }
+    });
+
+    test(`Ethereum signing accepts prefixless accounts via ${adapter}`, async () => {
+        const address = "ab".repeat(20);
+        for (const method of ["personal_sign", "eth_signTypedData_v4"]) {
+            for (const signer of [address, "0x" + address.toUpperCase()]) {
+                const harness = inpageHarness();
+                dispatchConfigurations(harness, {address});
+                const provider = harness.window.ethereum;
+                assert.equal((await provider.request({method: "eth_accounts"}))[0], address);
+                const personal = method === "personal_sign";
+                const pending = ethereumRequestOutcome(provider, adapter, {id: "sign", jsonrpc: "2.0", method,
+                    params: personal ? ["0x01", signer] : [signer, "{}"]});
+                const [request] = pageMessages(harness, "request", "ethereum");
+                assert.equal(request.message.body.address, address);
+                dispatchProviderResponse(harness, {id: request.message.id, provider: "ethereum",
+                    name: personal ? "signPersonalMessage" : "signTypedMessage", result: "0xsigned"});
+                assert.equal((await pending).result, "0xsigned");
+            }
+        }
+    });
+
     for (const changed of [false, true]) {
         test(`Ethereum personal signing preserves its account through conversion via ${adapter} changed=${changed}`, async () => {
             for (const address of changed ? [firstEthereumAddress, ""] : [firstEthereumAddress]) {
@@ -1911,7 +1962,7 @@ for (const adapter of ["request", "sendAsync", "batch"]) {
                     };
                     let pending;
                     try {
-                        const payload = {id: "sign", method: "personal_sign", params: ["0x41", address]};
+                        const payload = {id: "sign", method: "personal_sign", params: address ? ["0x41", address] : ["0x41"]};
                         pending = ethereumRequestOutcome(harness.window.ethereum, adapter, payload);
                         if (loading) { dispatchConfigurations(harness, {address}); }
                     } finally {
@@ -7266,7 +7317,7 @@ test("bootstrap failure rejects work and recovers the same providers", async () 
     assert.equal(solanaProvider.isConnected, false);
 
     dispatchConfigurations(harness, {
-        address: "0x1234",
+        address: firstEthereumAddress,
         publicKey: firstSolanaKey,
     });
     assert.equal(harness.window.ethereum, ethereumProvider);
@@ -7284,13 +7335,13 @@ test("bootstrap failure rejects work and recovers the same providers", async () 
     assert.equal(wallet.accounts[0].address, firstSolanaKey);
     assert.deepEqual(normalized(await ethereumProvider.request({
         method: "eth_accounts",
-    })), ["0x1234"]);
+    })), [firstEthereumAddress]);
     assert.equal((await nativeSolanaConnect(harness, solanaProvider)).publicKey.toString(), firstSolanaKey);
     assert.equal(pageMessages(harness, "request").length, 2);
 
     const ethereumSigning = ethereumProvider.request({
         method: "personal_sign",
-        params: ["0x1234", "0x1234"],
+        params: ["0x1234", firstEthereumAddress],
     });
     const solanaSigning = solanaProvider.signMessage(new Uint8Array([1]));
     const ethereumRequest = pageMessages(harness, "request", "ethereum")[0].message;

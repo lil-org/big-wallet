@@ -580,7 +580,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 }
             }
             guard ExtensionRequestProfile.pinOrigin(in: &profile.state, configurationKey: ingress.request.configurationKey, now: now) else {
-                return .completed(.unavailable)
+                return .completed(.originCapacityReached)
             }
             let isManualSwitchRequest = ingress.request.name == "switchAccount" &&
                 ingress.request.provider == .unknown

@@ -154,13 +154,16 @@ final class NativeRPCClientPolicyTests: XCTestCase {
     }
 
     func testSolanaStructuredAlreadyProcessedRetainsSignatureWhenConfirmationFails() async throws {
-        for commitment in [Solana.Commitment.confirmed, .finalized] {
+        let cases: [(Solana.Commitment, String)] = [
+            (.confirmed, "confirmed"), (.finalized, "confirmed"), (.confirmed, "unexpected")
+        ]
+        for (commitment, status) in cases {
             let authorization = NativeClientAuthorization()
             let session = makeSession { request, _ in
                 if request.rpcMethod == "sendTransaction" {
                     return .init(chunks: [Self.alreadyProcessedPreflightFailure])
                 }
-                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[{"err":"AccountNotFound","confirmations":1,"confirmationStatus":"confirmed"}]}}"#.utf8)])
+                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[{"err":"AccountNotFound","confirmations":1,"confirmationStatus":"\#(status)"}]}}"#.utf8)])
             }
             defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
             let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.solana, confirmation: commitment))
@@ -174,14 +177,23 @@ final class NativeRPCClientPolicyTests: XCTestCase {
     }
 
     func testSolanaStructuredAlreadyProcessedRetainsSignatureWhenConfirmationTimesOut() async throws {
-        for commitment in [Solana.Commitment.confirmed, .finalized] {
+        let cases: [(Solana.Commitment, String)] = [
+            (.confirmed, "null"), (.finalized, "null"), (.processed, "{}"),
+            (.processed, #"{"err":null}"#),
+            (.processed, #"{"confirmationStatus":"processed"}"#),
+            (.confirmed, #"{"confirmations":1}"#),
+            (.finalized, #"{"confirmationStatus":"finalized"}"#),
+            (.finalized, #"{"err":null,"confirmations":null,"confirmationStatus":"invalid"}"#),
+            (.processed, #"{"err":null,"confirmationStatus":"processed"},null"#)
+        ]
+        for (commitment, statuses) in cases {
             let authorization = NativeClientAuthorization()
             let sleeps = NativeClientCounter()
             let session = makeSession { request, _ in
                 if request.rpcMethod == "sendTransaction" {
                     return .init(chunks: [Self.alreadyProcessedPreflightFailure])
                 }
-                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}"#.utf8)])
+                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[\#(statuses)]}}"#.utf8)])
             }
             defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
             let client = broadcaster(session, authorization: authorization, timing: .init(
@@ -192,10 +204,27 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             XCTAssertEqual(result, .confirmationFailed(
                 transactionID: NativeChain.solana.transactionID,
                 failure: .solana(.confirmationTimedOut(signature: NativeChain.solana.transactionID))
-            ))
+            ), statuses)
             XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
             XCTAssertEqual(sleeps.value, 1)
             XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
+    func testSolanaProcessedAcceptsExplicitStatusOrLegacyConfirmationCount() async {
+        for status in [#"{"err":null,"confirmationStatus":"processed"}"#, #"{"err":null,"confirmations":0}"#] {
+            let session = makeSession { request, _ in
+                if request.rpcMethod == "sendTransaction" {
+                    return .init(chunks: [Self.alreadyProcessedPreflightFailure])
+                }
+                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[\#(status)]}}"#.utf8)])
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let result = await broadcaster(session, authorization: NativeClientAuthorization()).broadcast(
+                broadcastRequest(.solana, confirmation: .processed)
+            )
+            XCTAssertEqual(result, .accepted(NativeChain.solana.transactionID))
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
         }
     }
 

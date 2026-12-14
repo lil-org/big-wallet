@@ -248,6 +248,18 @@ On iOS and visionOS, the approval vault encrypts each enabled account's private 
 
 The vault publishes a generation only after every account key is stored. If an account key later disappears, its account is hidden while the other accounts remain available; the app rebuilds the full generation during reconciliation. Metadata checks do not read protected key values or prompt for authentication. Generation changes and changes to the published envelope invalidate existing signing sessions.
 
+The mobile app and Safari use the same ownership check. Address actions require
+the wallet to derive the stored addresses. The app reuses successful checks
+only for the same record and credential. Edits recheck the encrypted material
+and credential before writing. A credential change ends the session.
+
+Safari keeps unreadable accounts in the catalog to preserve site permissions,
+but publishes keys only for verified accounts. A corrupt catalog or ownership
+mismatch blocks publication. Recovery retires stale signing keys even when
+iOS denies background execution.
+If no wallets are readable, Safari offers setup guidance and the app offers
+backup import without deleting any records.
+
 Safari vault envelopes and empty invalidation markers use the same durable replacement
 helper as request storage: full file synchronization, atomic replacement, directory
 synchronization, and a final file barrier. Publication succeeds only after those
@@ -266,6 +278,8 @@ Native storage owns connected accounts, selected chains, and permission revision
 Switch Account advances a provider's revision only when its selected account
 changes or, for Ethereum, its chain changes. Account identity includes the
 wallet ID and derivation path. Pending approvals for unchanged providers stay valid.
+Switching a visible account or network preserves hidden connections. Explicit
+Disconnect clears all connections for that site.
 
 Account grants and catalog-dependent switches for a connected Ethereum account
 recheck the selected accounts immediately before committing permission changes.
@@ -284,6 +298,10 @@ available. Only failure to acquire the store lock is retried; persistence failur
 inside completion remain terminal. Immediate switches remain pending and return a
 retryable result. Successful custom-network insertion finishes recording its result
 even if cancellation or expiry occurs during the insertion.
+
+An add-network request uses the preferred RPC endpoint throughout review,
+retry and replay. A concurrent addition must match its endpoint, symbol and decimals.
+Transaction reviews include the chain ID alongside the sanitized network name.
 
 Request preparation and final approval network refreshes wait asynchronously for
 competing cache readers within a bounded deadline. Actual storage unavailability still requires explicit Retry;
@@ -346,6 +364,10 @@ on close. Recovery explicitly reopens a closed window before installing its curr
 presentation; callbacks during close cannot reopen it. Onboarding forms use their
 flow's action validation without an unlocked wallet access requirement.
 
+Quitting the containing macOS app locks its embedded Safari helper. The helper
+matches the bundle identifier and installation path so quitting another copy
+leaves this session alone. Committed broadcasts can finish after the lock.
+
 Root and window replacements drain synchronously through one pending destination.
 Requests during teardown replace that destination instead of installing recursively.
 Lock still hides and clears sensitive content immediately. Installation callbacks
@@ -370,7 +392,8 @@ other processes even if their notifications never arrived. The app tracks the
 last complete inventory and the last read failure separately. A failed refresh
 can disable editing and signing without bringing back a deleted wallet.
 When writes overlap, the first completion publishes the latest committed inventory.
-Copy and explorer actions wait until the displayed list covers the latest write.
+The app verifies changes after releasing the storage lock. Copy and explorer
+actions wait for a current inventory and a successful check.
 On iOS and visionOS, a successful reload also schedules Safari vault reconciliation
 if a read failed since the last published inventory, even while the reload was queued.
 Foreground callers share that request with wallet recovery and with other
@@ -455,8 +478,8 @@ Locking or closing the wallet discards those pending messages.
 New wallet imports accept at most 1 MiB of UTF-8 input. Imported PBKDF2 keystores
 must fit a budget of 2,000,000 iterations across all SHA-256 output blocks
 (`iterations * ceil(derivedKeyBytes / 32)`). Existing scrypt limits still apply.
-These admission limits reject unusually expensive keystores before decryption;
-they do not change stored-wallet loading or the app's encryption settings.
+Automatic checks also skip stored keys above the PBKDF2 budget. Skipped keys
+and temporary credential read failures leave authenticated backup available.
 
 Initial password setup only inserts a missing credential; it never replaces an existing password. Unreadable or malformed credentials, and wallet records without their password, stop setup and offer Retry. Competing setup sessions must authenticate with the credential that was actually stored.
 
@@ -490,6 +513,12 @@ and after UTF-8 normalization. A limit violation discards the response and stops
 the operation without retry or authorization replacement; an observed HTTP 401
 still invalidates its credential. Submission remains uncertain, and a Solana
 confirmation failure retains the already accepted signature.
+
+Solana confirmation requires a single status with an explicit null `err` for
+success and a matching or stronger commitment. Older responses can supply a
+valid `confirmations` count or null instead of `confirmationStatus`. Missing
+evidence keeps the poll pending, including after `AlreadyProcessed`. A
+transaction error takes precedence over an unrecognized confirmation status.
 
 Optional metadata uses the same bounded streaming transport. Price responses are
 limited to 64 KiB and 10 seconds total, with 16 JSON nesting levels and 4,096

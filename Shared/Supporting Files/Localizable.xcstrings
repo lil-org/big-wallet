@@ -27506,6 +27506,286 @@
         }
       }
     },
+    "This Safari profile has reached its website limit. Disconnect unused websites or try again later." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بلغ ملف تعريف Safari هذا الحد الأقصى لعدد مواقع الويب. افصل المواقع التي لا تستخدمها أو حاول مرة أخرى لاحقًا."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এই Safari প্রোফাইলে ওয়েবসাইটের সীমা পূর্ণ হয়েছে। অব্যবহৃত ওয়েবসাইটগুলোর সংযোগ বিচ্ছিন্ন করুন অথবা পরে আবার চেষ্টা করুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aquest perfil del Safari ha arribat al límit de llocs web. Desconnecta els que no facis servir o torna-ho a provar més tard."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tento profil Safari dosáhl limitu webů. Odpojte nepoužívané weby nebo to zkuste znovu později."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denne Safari-profil har nået grænsen for antal websteder. Afbryd forbindelsen til ubrugte websteder, eller prøv igen senere."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die maximale Anzahl an Websites für dieses Safari-Profil ist erreicht. Trenne die Verbindung zu ungenutzten Websites oder versuche es später erneut."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Αυτό το προφίλ Safari έφτασε το όριο ιστότοπων. Αποσυνδέστε τους ιστότοπους που δεν χρησιμοποιείτε ή δοκιμάστε ξανά αργότερα."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Safari profile has reached its website limit. Disconnect unused websites or try again later."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este perfil de Safari ha alcanzado el límite de sitios web. Desconecta los sitios que no uses o vuelve a intentarlo más tarde."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este perfil de Safari alcanzó el límite de sitios web. Desconecta los sitios que no uses o vuelve a intentarlo más tarde."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämän Safari-profiilin verkkosivustojen enimmäismäärä on saavutettu. Katkaise yhteys käyttämättömiin sivustoihin tai yritä myöhemmin uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce profil Safari a atteint la limite de sites web. Déconnectez les sites inutilisés ou réessayez plus tard."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "આ Safari પ્રોફાઇલમાં વેબસાઇટની મર્યાદા પૂરી થઈ ગઈ છે. વપરાતી ન હોય તેવી વેબસાઇટનું કનેક્શન તોડો અથવા પછીથી ફરી પ્રયાસ કરો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "פרופיל Safari זה הגיע למגבלת האתרים. יש לנתק אתרים שאינם בשימוש או לנסות שוב מאוחר יותר."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस Safari प्रोफ़ाइल में वेबसाइटों की सीमा पूरी हो गई है। जिन वेबसाइटों का उपयोग नहीं करते, उन्हें डिस्कनेक्ट करें या बाद में फिर से प्रयास करें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ovaj Safari profil dosegao je ograničenje broja web-mjesta. Prekinite vezu s web-mjestima koja ne upotrebljavate ili pokušajte ponovno kasnije."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ez a Safari-profil elérte a webhelyek maximális számát. Válassza le a nem használt webhelyeket, vagy próbálja újra később."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profil Safari ini telah mencapai batas jumlah situs web. Putuskan koneksi ke situs yang tidak digunakan atau coba lagi nanti."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo profilo Safari ha raggiunto il limite di siti web. Disconnetti i siti che non usi o riprova più tardi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このSafariプロファイルのWebサイト数が上限に達しました。使用していないWebサイトとの接続を解除するか、あとでやり直してください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಈ Safari ಪ್ರೊಫೈಲ್‌ನಲ್ಲಿ ವೆಬ್‌ಸೈಟ್‌ಗಳ ಮಿತಿ ತಲುಪಿದೆ. ಬಳಸದ ವೆಬ್‌ಸೈಟ್‌ಗಳ ಸಂಪರ್ಕ ಕಡಿತಗೊಳಿಸಿ ಅಥವಾ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Safari 프로필의 웹사이트 수가 한도에 도달했습니다. 사용하지 않는 웹사이트의 연결을 해제하거나 나중에 다시 시도하세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ഈ Safari പ്രൊഫൈലിൽ വെബ്‌സൈറ്റുകളുടെ പരിധി എത്തിയിരിക്കുന്നു. ഉപയോഗിക്കാത്ത വെബ്‌സൈറ്റുകളുടെ കണക്ഷൻ വിച്ഛേദിക്കുക അല്ലെങ്കിൽ പിന്നീട് വീണ്ടും ശ്രമിക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "या Safari प्रोफाइलमध्ये वेबसाइटची मर्यादा गाठली आहे. वापरत नसलेल्या वेबसाइट डिस्कनेक्ट करा किंवा नंतर पुन्हा प्रयत्न करा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profil Safari ini telah mencapai had bilangan tapak web. Putuskan sambungan tapak web yang tidak digunakan atau cuba lagi kemudian."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denne Safari-profilen har nådd grensen for antall nettsteder. Koble fra nettsteder du ikke bruker, eller prøv igjen senere."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dit Safari-profiel heeft het maximale aantal websites bereikt. Verbreek de verbinding met ongebruikte websites of probeer het later opnieuw."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ଏହି Safari ପ୍ରୋଫାଇଲରେ ୱେବସାଇଟ୍ ସୀମା ପୂରଣ ହୋଇଛି। ବ୍ୟବହାର କରୁନଥିବା ୱେବସାଇଟଗୁଡ଼ିକୁ ଡିସକନେକ୍ଟ କରନ୍ତୁ କିମ୍ବା ପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਇਸ Safari ਪ੍ਰੋਫ਼ਾਈਲ ਵਿੱਚ ਵੈੱਬਸਾਈਟਾਂ ਦੀ ਸੀਮਾ ਪੂਰੀ ਹੋ ਗਈ ਹੈ। ਨਾ ਵਰਤੀਆਂ ਜਾਣ ਵਾਲੀਆਂ ਵੈੱਬਸਾਈਟਾਂ ਨੂੰ ਡਿਸਕਨੈਕਟ ਕਰੋ ਜਾਂ ਬਾਅਦ ਵਿੱਚ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ten profil Safari osiągnął limit witryn. Odłącz nieużywane witryny lub spróbuj ponownie później."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este perfil do Safari atingiu o limite de sites. Desconecte os sites que não usa ou tente novamente mais tarde."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este perfil do Safari atingiu o limite de sites. Desligue os sites que não utiliza ou tente novamente mais tarde."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acest profil Safari a atins limita de site-uri web. Deconectați site-urile neutilizate sau încercați din nou mai târziu."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этом профиле Safari достигнут лимит сайтов. Отключите неиспользуемые сайты или повторите попытку позже."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tento profil Safari dosiahol limit počtu webových stránok. Odpojte nepoužívané stránky alebo to skúste znova neskôr."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ta profil Safari je dosegel omejitev števila spletnih mest. Prekinite povezavo s spletnimi mesti, ki jih ne uporabljate, ali poskusite znova pozneje."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här Safari-profilen har nått gränsen för antal webbplatser. Koppla från webbplatser du inte använder eller försök igen senare."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "இந்த Safari சுயவிவரத்தில் இணையதளங்களின் எண்ணிக்கை வரம்பை எட்டியுள்ளது. பயன்படுத்தாத இணையதளங்களின் இணைப்பைத் துண்டிக்கவும் அல்லது பிறகு மீண்டும் முயலவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ఈ Safari ప్రొఫైల్‌లో వెబ్‌సైట్‌ల పరిమితి చేరుకుంది. ఉపయోగించని వెబ్‌సైట్‌ల కనెక్షన్‌ను తీసివేయండి లేదా తర్వాత మళ్లీ ప్రయత్నించండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "โปรไฟล์ Safari นี้มีเว็บไซต์ครบจำนวนที่กำหนดแล้ว ยกเลิกการเชื่อมต่อเว็บไซต์ที่ไม่ได้ใช้หรือลองอีกครั้งในภายหลัง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu Safari profili web sitesi sınırına ulaştı. Kullanmadığınız web sitelerinin bağlantısını kesin veya daha sonra tekrar deneyin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У цьому профілі Safari досягнуто ліміту вебсайтів. Від’єднайте сайти, якими не користуєтеся, або повторіть спробу пізніше."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اس Safari پروفائل میں ویب سائٹس کی حد پوری ہو گئی ہے۔ غیر استعمال شدہ ویب سائٹس کا کنکشن منقطع کریں یا بعد میں دوبارہ کوشش کریں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hồ sơ Safari này đã đạt giới hạn số trang web. Hãy ngắt kết nối các trang web không dùng hoặc thử lại sau."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Safari 浏览器个人资料中的网站数量已达上限。请断开与不常用网站的连接，或稍后再试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Safari 描述檔中的網站數量已達上限。請中斷與不常用網站的連線，或稍後再試。"
+          }
+        }
+      }
+    },
     "Too many account switches are pending. Finish one, then try again." : {
       "localizations" : {
         "ar" : {
@@ -45197,6 +45477,286 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "從「應用程式」檔案夾開啟 Big Wallet 並解鎖，然後再次嘗試儲存名稱。"
+          }
+        }
+      }
+    },
+    "Some wallets can’t be unlocked. Their data is unchanged. Import a backup to use them again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّر فتح بعض المحافظ. لم تتغيّر بياناتها. استورد نسخة احتياطية لاستخدامها مجددًا."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কিছু ওয়ালেট আনলক করা যায়নি। সেগুলোর ডেটা অপরিবর্তিত আছে। আবার ব্যবহার করতে একটি ব্যাকআপ ইমপোর্ট করুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No es poden desbloquejar algunes carteres. Les dades no han canviat. Importa una còpia de seguretat per tornar-les a fer servir."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Některé peněženky nelze odemknout. Jejich data zůstala beze změny. Chcete-li je znovu používat, importujte zálohu."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nogle tegnebøger kan ikke låses op. Deres data er uændrede. Importér en sikkerhedskopi for at bruge dem igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Wallets können nicht entsperrt werden. Ihre Daten sind unverändert. Importiere ein Backup, um sie wieder zu verwenden."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Δεν είναι δυνατό το ξεκλείδωμα ορισμένων πορτοφολιών. Τα δεδομένα τους παραμένουν αμετάβλητα. Εισαγάγετε ένα αντίγραφο ασφαλείας για να τα χρησιμοποιήσετε ξανά."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some wallets can’t be unlocked. Their data is unchanged. Import a backup to use them again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pueden desbloquear algunas carteras. Sus datos no han cambiado. Importa una copia de seguridad para volver a utilizarlas."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pueden desbloquear algunas billeteras. Sus datos no cambiaron. Importa una copia de seguridad para volver a usarlas."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joitakin lompakoita ei voi avata. Niiden tiedot ovat ennallaan. Tuo varmuuskopio, jotta voit käyttää niitä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certains portefeuilles ne peuvent pas être déverrouillés. Leurs données restent intactes. Importez une sauvegarde pour les réutiliser."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "કેટલાક વૉલેટ અનલૉક કરી શકાતા નથી. તેમનો ડેટા યથાવત છે. તેમનો ફરી ઉપયોગ કરવા માટે બૅકઅપ ઇમ્પોર્ટ કરો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לא ניתן לפתוח חלק מהארנקים. הנתונים שלהם לא השתנו. כדי להשתמש בהם שוב, יש לייבא גיבוי."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कुछ वॉलेट अनलॉक नहीं हो पा रहे हैं। उनका डेटा जस का तस है। उन्हें फिर से इस्तेमाल करने के लिए बैकअप इम्पोर्ट करें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neke novčanike nije moguće otključati. Njihovi su podaci nepromijenjeni. Uvezite sigurnosnu kopiju kako biste ih ponovno upotrebljavali."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Néhány tárca zárolása nem oldható fel. Az adataik változatlanok. Az újbóli használatukhoz importáljon egy biztonsági mentést."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beberapa dompet tidak dapat dibuka. Datanya tidak berubah. Impor cadangan untuk menggunakannya lagi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non è possibile sbloccare alcuni portafogli. I loro dati sono rimasti invariati. Importa un backup per utilizzarli di nuovo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一部のウォレットのロックを解除できません。データは変更されていません。再び使用するには、バックアップを読み込んでください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಕೆಲವು ವ್ಯಾಲೆಟ್‌ಗಳನ್ನು ಅನ್‌ಲಾಕ್ ಮಾಡಲು ಸಾಧ್ಯವಿಲ್ಲ. ಅವುಗಳ ಡೇಟಾ ಬದಲಾಗಿಲ್ಲ. ಅವುಗಳನ್ನು ಮತ್ತೆ ಬಳಸಲು ಬ್ಯಾಕಪ್ ಆಮದು ಮಾಡಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "일부 지갑의 잠금을 해제할 수 없습니다. 데이터는 변경되지 않았습니다. 다시 사용하려면 백업을 가져오세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ചില വാലറ്റുകൾ അൺലോക്ക് ചെയ്യാനാകുന്നില്ല. അവയിലെ ഡാറ്റയ്ക്ക് മാറ്റമില്ല. വീണ്ടും ഉപയോഗിക്കാൻ ഒരു ബാക്കപ്പ് ഇമ്പോർട്ട് ചെയ്യുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "काही वॉलेट अनलॉक करता येत नाहीत. त्यांचा डेटा बदललेला नाही. ती पुन्हा वापरण्यासाठी बॅकअप इंपोर्ट करा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sesetengah dompet tidak dapat dibuka kuncinya. Datanya tidak berubah. Import sandaran untuk menggunakannya semula."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enkelte lommebøker kan ikke låses opp. Dataene er uendret. Importer en sikkerhetskopi for å bruke dem igjen."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sommige wallets kunnen niet worden ontgrendeld. De gegevens zijn ongewijzigd. Importeer een reservekopie om ze weer te gebruiken."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "କିଛି ୱାଲେଟ୍ ଅନଲକ୍ କରିହେଉନାହିଁ। ସେଗୁଡ଼ିକର ଡାଟା ଅପରିବର୍ତ୍ତିତ ଅଛି। ପୁଣି ବ୍ୟବହାର କରିବାକୁ ଏକ ବ୍ୟାକଅପ୍ ଇମ୍ପୋର୍ଟ କରନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਕੁਝ ਵਾਲਿਟ ਅਨਲੌਕ ਨਹੀਂ ਕੀਤੇ ਜਾ ਸਕਦੇ। ਉਹਨਾਂ ਦਾ ਡਾਟਾ ਨਹੀਂ ਬਦਲਿਆ। ਉਹਨਾਂ ਨੂੰ ਮੁੜ ਵਰਤਣ ਲਈ ਬੈਕਅੱਪ ਇੰਪੋਰਟ ਕਰੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odblokować niektórych portfeli. Ich dane pozostały bez zmian. Aby znów z nich korzystać, zaimportuj kopię zapasową."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível desbloquear algumas carteiras. Os dados não foram alterados. Importe um backup para voltar a usá-las."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível desbloquear algumas carteiras. Os dados permanecem inalterados. Importe uma cópia de segurança para voltar a usá-las."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unele portofele nu pot fi deblocate. Datele lor sunt neschimbate. Importă o copie de rezervă pentru a le folosi din nou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Некоторые кошельки не удаётся разблокировать. Их данные не изменились. Импортируйте резервную копию, чтобы снова пользоваться ими."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Niektoré peňaženky sa nedajú odomknúť. Ich údaje sa nezmenili. Ak ich chcete znova používať, importujte zálohu."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nekaterih denarnic ni mogoče odkleniti. Njihovi podatki so nespremenjeni. Če jih želite znova uporabljati, uvozite varnostno kopijo."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vissa plånböcker kan inte låsas upp. Deras data är oförändrade. Importera en säkerhetskopia för att använda dem igen."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "சில வாலெட்டுகளைத் திறக்க முடியவில்லை. அவற்றின் தரவு மாறவில்லை. மீண்டும் பயன்படுத்தக் காப்புப்பிரதியை இறக்குமதி செய்யவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "కొన్ని వాలెట్‌లను అన్‌లాక్ చేయడం సాధ్యం కాదు. వాటిలోని డేటా మారలేదు. వాటిని మళ్లీ ఉపయోగించడానికి బ్యాకప్‌ను దిగుమతి చేయండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ไม่สามารถปลดล็อกกระเป๋าเงินบางใบได้ ข้อมูลยังคงเดิม โปรดนำเข้าข้อมูลสำรองเพื่อใช้งานอีกครั้ง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bazı cüzdanların kilidi açılamıyor. Verileri değişmedi. Tekrar kullanmak için bir yedek içe aktarın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Деякі гаманці не вдається розблокувати. Їхні дані не змінилися. Імпортуйте резервну копію, щоб знову ними користуватися."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کچھ والیٹس اَن لاک نہیں ہو سکے۔ ان کا ڈیٹا تبدیل نہیں ہوا۔ انہیں دوبارہ استعمال کرنے کے لیے بیک اپ درآمد کریں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể mở khóa một số ví. Dữ liệu của các ví này không thay đổi. Hãy nhập bản sao lưu để dùng lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分钱包无法解锁。数据未更改。请导入备份以重新使用这些钱包。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分錢包無法解鎖。資料未變更。請輸入備份以再次使用這些錢包。"
           }
         }
       }

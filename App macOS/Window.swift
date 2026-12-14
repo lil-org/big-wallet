@@ -311,6 +311,7 @@ final class MacWalletAccessLifecycle: NSObject {
 
     init(
         access: WalletAccessController,
+        containingAppURL: URL? = nil,
         applicationNotifications: NotificationCenter = .default,
         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
         protectedDataAvailable: @escaping @MainActor () -> Bool = { NSApp.isProtectedDataAvailable },
@@ -329,6 +330,18 @@ final class MacWalletAccessLifecycle: NSObject {
         }
         observe(NSWorkspace.sessionDidResignActiveNotification, in: workspaceNotifications) { [weak self] in
             self?.access.lock(reason: .sessionInactive)
+        }
+        if let containingAppURL {
+            let path = containingAppURL.resolvingSymlinksInPath().standardizedFileURL.path
+            let token = workspaceNotifications.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] notification in
+                guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == Identifiers.macOSAppBundle,
+                      app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == path else { return }
+                MainActor.assumeIsolated { self?.access.lock(reason: .containingAppTerminated) }
+            }
+            observations.append((workspaceNotifications, token))
         }
         if monitorsInput { installInputMonitor() }
         checkActivation()
@@ -385,7 +398,10 @@ struct Window {
 
     static func clearText(in view: NSView?) {
         guard let view else { return }
-        if let field = view as? NSTextField { field.stringValue = "" }
+        if let field = view as? NSTextField {
+            field.stringValue = ""
+            field.toolTip = nil
+        }
         if let text = view as? NSTextView { text.string = "" }
         view.subviews.forEach { clearText(in: $0) }
     }

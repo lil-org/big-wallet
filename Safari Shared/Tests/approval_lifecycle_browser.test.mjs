@@ -38,6 +38,32 @@ test("composed harness boots actual provider, content and worker scripts across 
     } finally { browser.close(); }
 });
 
+test("a full profile settles connection requests without retrying or retaining page slots", async () => {
+    const scheduler = new Scheduler;
+    const admissions = [];
+    const error = {code: -32005, message: "Website limit reached", data: {reason: "origin_capacity", dispatched: false}};
+    const browser = new BrowserLifecycle({scheduler, native: message => {
+        if (message.subject) { return bootstrap(message); }
+        admissions.push(message.id);
+        return {id: message.id, name: message.name, provider: message.provider, kind: "error", error,
+            authorizationFailure: false, approvalCommitted: false};
+    }});
+    try {
+        const tab = browser.openTab();
+        const requests = [browser.request(tab.id, "ethereum", {method: "eth_requestAccounts"}),
+            browser.request(tab.id, "solana", {method: "connect"})];
+        await scheduler.until(() => requests.every(request => request.status !== "pending"));
+        browser.check();
+        assert.equal(admissions.length, requests.length);
+        for (const request of requests) {
+            assert.equal(request.status, "rejected");
+            assert.deepEqual(request.error, error);
+            assert.ok(admissions.includes(request.wireID));
+        }
+        assert.equal(tab.document.contentContext.bigWalletRequests.size, 0);
+    } finally { browser.close(); }
+});
+
 for (const kind of ["result", "error"]) {
     test(`an acknowledged transfer delivers its recovered ${kind} across a profile reset`, async () => {
         const scheduler = new Scheduler;

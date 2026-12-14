@@ -57,7 +57,7 @@ private final class WalletAccessExpirationScheduler: WalletAccessExpirationSched
 @MainActor
 final class WalletAccessController {
     enum LockReason: Equatable {
-        case idle, background, protectedDataUnavailable, systemSleep, sessionInactive
+        case idle, background, protectedDataUnavailable, systemSleep, sessionInactive, containingAppTerminated
     }
 
     private struct Observer {

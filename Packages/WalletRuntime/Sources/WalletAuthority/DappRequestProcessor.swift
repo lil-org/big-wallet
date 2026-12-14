@@ -267,10 +267,12 @@ struct DappRequestProcessor: DappRequestProcessing {
             guard updates.count == accounts.count else {
                 return response(to: request, error: .internalError)
             }
-            for provider in disconnectedProviders(
-                initiallyConnectedProviders: action.initiallyConnectedProviders,
-                selectedAccounts: accounts
-            ) {
+            var disconnects = action.initiallyConnectedProviders
+            if !accounts.isEmpty {
+                disconnects.formIntersection(action.selectedAccounts.map(\.account.coin.correspondingInpageProvider))
+                disconnects.subtract(updates.map(\.provider))
+            }
+            for provider in disconnects {
                 switch provider {
                 case .ethereum: updates.append(.disconnectEthereum)
                 case .solana: updates.append(.disconnectSolana)
@@ -317,19 +319,6 @@ struct DappRequestProcessor: DappRequestProcessing {
             return .ethereum(address: account.address, chainId: chain.chainIdHexString)
         case .solana:
             return .solana(publicKey: account.address)
-        }
-    }
-
-    nonisolated private static func disconnectedProviders(
-        initiallyConnectedProviders: Set<InpageProvider>,
-        selectedAccounts: [SpecificWalletAccount]
-    ) -> Set<InpageProvider> {
-        let selectedCoins = Set(selectedAccounts.map { $0.account.coin })
-        return initiallyConnectedProviders.filter { provider in
-            guard let coin = WalletCoin.correspondingToInpageProvider(provider) else {
-                return true
-            }
-            return !selectedCoins.contains(coin)
         }
     }
 

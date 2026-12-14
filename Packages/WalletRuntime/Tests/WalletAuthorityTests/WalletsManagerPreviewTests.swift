@@ -43,11 +43,12 @@ final class WalletsManagerPreviewTests: XCTestCase {
         reader.walletData = ["wallet": Vectors.walletCoreJSONMnemonicFixture]
         reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
         let readingPassword = expectation(description: "Preview read its password off the main actor")
+        let holdPreview = Mutex(false)
         let releaseRead = DispatchSemaphore(value: 0)
         defer { releaseRead.signal() }
         let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
             let attributes = query as NSDictionary
-            if attributes[kSecAttrAccount as String] as? String == "org.lil.wallet.password" {
+            if attributes[kSecAttrAccount as String] as? String == "org.lil.wallet.password", holdPreview.withLock({ $0 }) {
                 readingPassword.fulfill()
                 releaseRead.wait()
             }
@@ -56,6 +57,7 @@ final class WalletsManagerPreviewTests: XCTestCase {
         await assertWalletReload(manager)
         let wallet = try XCTUnwrap(manager.wallets.first)
         let access = manager.accessForTesting()
+        holdPreview.withLock { $0 = true }
         let preview = Task { try await manager.repository.previewSession(wallet: wallet, access: access, authorityID: manager.authorityID) }
         await fulfillment(of: [readingPassword], timeout: 2)
 
@@ -584,9 +586,10 @@ final class WalletsManagerPreviewTests: XCTestCase {
         await assertWalletReload(manager)
         let wallet = try XCTUnwrap(manager.wallets.first)
         let account = try XCTUnwrap(wallet.accounts.first)
+        let readsBeforeExport = reader.passwordReadCount
         let exported = try await exportPrivateKeyForTesting(manager: manager, wallet: wallet, account: account)
         XCTAssertEqual(WalletCrypto.hexData(string: exported), Vectors.walletCoreJSONPrivateKeyData)
-        XCTAssertEqual(reader.passwordReadCount, 3)
+        XCTAssertEqual(reader.passwordReadCount - readsBeforeExport, 3)
     }
 
     func testHealthyRefreshDoesNotAbortPrivateKeyExport() async throws {

@@ -511,36 +511,33 @@ enum WalletSnapshotValidation {
         return wallets
     }
 
+    enum Verification: Sendable {
+        case verified, unreadable, ownershipMismatch, overBudget
+    }
+
     static func visitOwnedAccountKeys(
         _ wallet: WalletContainer,
         password: SecretBytes,
         checkCancellation: () throws -> Void = {},
-        visit: (WalletAccount, WalletPrivateKey) throws -> Void
-    ) throws -> Bool {
+        visit: (WalletAccount, WalletPrivateKey) throws -> Void = { _, _ in }
+    ) throws -> Verification {
         try checkCancellation()
         let accounts = wallet.accounts
-        guard accounts.count == wallet.key.accountCount,
-              let secret = wallet.key.decryptPrivateKey(password: password)
-        else { return false }
+        guard accounts.count == wallet.key.accountCount else { return .ownershipMismatch }
+        guard wallet.key.isWithinDerivationBudget else { return .overBudget }
+        guard let secret = wallet.key.decryptPrivateKey(password: password) else { return .unreadable }
         defer { secret.invalidate() }
         try checkCancellation()
 
+        let owned: Bool
         if wallet.isMnemonic {
-            guard let hdWallet = WalletHDWallet(storedMnemonic: secret) else { return false }
+            guard let hdWallet = WalletHDWallet(storedMnemonic: secret) else { return .ownershipMismatch }
             defer { hdWallet.invalidate() }
-            return try visitMnemonicAccountKeys(
-                accounts,
-                wallet: hdWallet,
-                checkCancellation: checkCancellation,
-                visit: visit
-            )
+            owned = try visitMnemonicAccountKeys(accounts, wallet: hdWallet, checkCancellation: checkCancellation, visit: visit)
+        } else {
+            owned = try visitPrivateKeyAccounts(accounts, secret: secret, checkCancellation: checkCancellation, visit: visit)
         }
-        return try visitPrivateKeyAccounts(
-            accounts,
-            secret: secret,
-            checkCancellation: checkCancellation,
-            visit: visit
-        )
+        return owned ? .verified : .ownershipMismatch
     }
 
     static func visitMnemonicAccountKeys(

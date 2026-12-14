@@ -23,7 +23,7 @@ public enum SolanaSendOptionsParser {
             for (key, value) in options {
                 switch key {
                 case "skipPreflight":
-                    guard let skipPreflight = value as? Bool, !skipPreflight else {
+                    guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), !flag.boolValue else {
                         return .failure(.invalidSendOptions)
                     }
                 case "preflightCommitment":
@@ -90,27 +90,9 @@ public enum SolanaSendOptionsParser {
     }
 
     private static func nonNegativeInt(from value: Any) -> Int? {
-        if value is Bool {
-            return nil
-        }
-
-        if let intValue = value as? Int {
-            return intValue >= 0 ? intValue : nil
-        }
-
-        guard let number = value as? NSNumber else {
-            return nil
-        }
-
-        let doubleValue = number.doubleValue
-        guard doubleValue >= 0,
-              doubleValue.rounded(.towardZero) == doubleValue,
-              doubleValue <= Double(Int.max)
-        else {
-            return nil
-        }
-
-        return number.intValue
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let integer = Int(exactly: number), integer >= 0 else { return nil }
+        return integer
     }
 
 }

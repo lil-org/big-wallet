@@ -6552,7 +6552,7 @@ extension PopupRequestSessionsTests {
         let editor = try XCTUnwrap(review["editor"] as? [String: Any])
         XCTAssertEqual(response["state"] as? String, "review")
         XCTAssertNotEqual(review["reviewToken"] as? String, editedToken)
-        XCTAssertEqual(review["networkName"] as? String, replacementNetwork.name)
+        XCTAssertEqual(review["networkName"] as? String, ApprovalTextSanitizer.networkLabel(replacementNetwork))
         XCTAssertEqual(editor["nonce"] as? String, "0")
         XCTAssertEqual(editor["gasPriceGwei"] as? String, "0.00000001")
         XCTAssertNil(review["manualNonce"])
@@ -6709,8 +6709,8 @@ extension PopupRequestSessionsTests {
             let review = try XCTUnwrap(response["review"] as? [String: Any])
             let editor = try XCTUnwrap(review["editor"] as? [String: Any])
             XCTAssertNotEqual(review["reviewToken"] as? String, token, label)
-            XCTAssertEqual(review["networkName"] as? String,
-                           change == .unchanged ? originalNetwork.name : replacementNetwork.name, label)
+            let displayedNetwork = change == .unchanged ? originalNetwork : replacementNetwork
+            XCTAssertEqual(review["networkName"] as? String, ApprovalTextSanitizer.networkLabel(displayedNetwork), label)
             XCTAssertEqual(editor["nonce"] as? String, change == .unchanged ? "7" : "0", label)
             XCTAssertEqual(editor["gasPriceGwei"] as? String,
                            change == .unchanged ? "0.000000025" : "0.00000001", label)
@@ -6888,7 +6888,7 @@ extension PopupRequestSessionsTests {
                 XCTAssertEqual(recovered["state"] as? String, "review")
                 let review = try XCTUnwrap(recovered["review"] as? [String: Any])
                 XCTAssertNotEqual(review["reviewToken"] as? String, originalToken)
-                XCTAssertEqual(review["networkName"] as? String, definition.chainName)
+                XCTAssertEqual(review["networkName"] as? String, "0xa · \(definition.chainName)")
                 let retained = try await store.snapshot(handle: snapshot.handle)
                 let response = await store.response(handle: snapshot.handle)
                 XCTAssertEqual(retained.phase, .queued)

@@ -1860,6 +1860,14 @@ final class WalletCoreProxyStoredKeyTests: XCTestCase {
         }
     }
 
+    func testAutomaticWalletVerificationSkipsExpensiveStoredKeys() throws {
+        let data = try pbkdf2ImportJSON(iterations: 2_000_001, derivedKeyBytes: 32)
+        let wallet = WalletContainer(id: "stored", key: try XCTUnwrap(WalletStoredKey.importJSON(json: data)))
+        let password = SecretBytes(utf8: "fixture")
+        defer { password.invalidate() }
+        XCTAssertEqual(try WalletSnapshotValidation.visitOwnedAccountKeys(wallet, password: password), .overBudget)
+    }
+
     func testUserJSONImportKeepsMalformedInputDistinctFromLimitFailures() throws {
         let malformed = try [
             Data(), Data("[]".utf8), Data("{}".utf8), Data("not json".utf8),

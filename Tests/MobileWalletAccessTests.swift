@@ -612,7 +612,8 @@ final class MobileWalletAccessTests: XCTestCase {
         let reader = KeychainCopyMatchingStub()
         let ids = (0..<24).map { "cached-wallet-\($0)" }
         reader.attributes = ids.map { reader.walletAttributes(id: $0) }
-        reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture) })
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
+        reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, WalletCoreProxyTestVectors.ownedMnemonicWalletJSON) })
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
         let controller = instantiate(AccountsListViewController.self, from: .main)
@@ -723,12 +724,106 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertFalse(controller.view.isUserInteractionEnabled)
     }
 
+    func testUnavailableCredentialOffersRetryAndBackupWithoutCopyOrRemoval() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let password = host.reader.passwordData
+        let row = IndexPath(row: 0, section: 0)
+        host.controller.tableView(host.controller.tableView, didSelectRowAt: row)
+        let sheet = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(sheet.message, account.address)
+        XCTAssertTrue(sheet.actions.contains { $0.title == Strings.copyAddress })
+
+        host.reader.passwordData = nil
+        await assertWalletReload(host.manager)
+        await expectEventually { host.controller.presentedViewController == nil }
+        XCTAssertFalse(host.manager.isWalletUnreadable(wallet))
+        XCTAssertFalse(host.manager.canEdit(wallet))
+        XCTAssertFalse(host.manager.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertTrue(host.manager.canExport(wallet))
+        XCTAssertEqual(host.controller.loadRetryButton?.isHidden, false)
+        host.controller.tableView(host.controller.tableView, didSelectRowAt: row)
+        let alert = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
+        XCTAssertNil(alert.message)
+        XCTAssertFalse(alert.actions.contains { $0.title == Strings.copyAddress })
+        XCTAssertTrue(alert.actions.contains { $0.title == Strings.showPrivateKey && $0.isEnabled })
+        host.reader.passwordData = password
+        await host.manager.retryWalletLoad()
+        XCTAssertTrue(host.manager.canUsePublicAccount(account, wallet: wallet))
+        await expectEventually { host.controller.presentedViewController == nil }
+    }
+
+    func testUndecryptableWalletOffersBackupImportWithoutAddressOrDeletionActions() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let suite = "UndecryptableWallet.\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let defaults = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let keys = MobileWalletOperationVaultKeys()
+        let vault = SafariApprovalVault(fileURL: directory.appendingPathComponent("vault"), keyStore: keys)
+        let publisher = SafariApprovalVaultHost(vault: vault, defaults: defaults, integrityKeyStore: keys,
+            notificationCenter: NotificationCenter(), sourceSnapshot: host.manager.makeSafariApprovalSourceReader())
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let source = try XCTUnwrap(host.reader.walletData[wallet.id])
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: source) as? [String: Any])
+        var crypto = try XCTUnwrap(object["crypto"] as? [String: Any])
+        crypto["mac"] = String(repeating: "00", count: 32)
+        object["crypto"] = crypto
+        let damaged = try JSONSerialization.data(withJSONObject: object)
+        host.reader.walletData[wallet.id] = damaged
+        host.manager.approvalVaultHost = publisher
+        await assertWalletReload(host.manager)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        XCTAssertFalse(host.manager.canUsePublicAccount(account, wallet: wallet))
+        let copyCount = UIPasteboard.general.changeCount
+        host.controller.copyAddress(account, wallet: wallet)
+        XCTAssertEqual(UIPasteboard.general.changeCount, copyCount)
+        await publisher.start(backgroundTask: { _ in {} }, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+        await publisher.waitForReconciliation()
+        let controller = host.controller
+        let table = try XCTUnwrap(controller.tableView)
+        let row = IndexPath(row: 0, section: 0)
+        await expectEventually { controller.loadRetryButton?.isHidden == false }
+        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.first?.isEnabled == true)
+        XCTAssertFalse(controller.tableView(table, canEditRowAt: row))
+        XCTAssertTrue(try XCTUnwrap(vault.reviewCatalog()).orderedAccounts.isEmpty)
+        controller.tableView(table, didSelectRowAt: row)
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.message, Strings.walletUnlockRecovery)
+        XCTAssertEqual(alert.actions.map(\.title), [Strings.importWallet, Strings.cancel])
+        XCTAssertEqual(host.reader.walletData[wallet.id], damaged)
+
+        await expectEventually { !alert.isBeingPresented }
+        controller.dismiss(animated: false)
+        await expectEventually { controller.presentedViewController == nil }
+        host.reader.walletData[wallet.id] = source
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await host.manager.retryWalletLoad()
+        XCTAssertTrue(host.manager.offersWalletRecovery)
+        XCTAssertFalse(host.manager.isWalletUnreadable(wallet))
+        controller.tableView(table, didSelectRowAt: row)
+        let actions = try XCTUnwrap(controller.presentedViewController as? UIAlertController).actions
+        XCTAssertTrue(actions.contains { $0.title == Strings.showSecretWords && $0.isEnabled })
+        XCTAssertTrue(actions.contains { $0.title == Strings.showPrivateKey && $0.isEnabled })
+    }
+
     func testColdCorruptStoreListsHealthyWalletForBackupWithEditingDisabled() async throws {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()
         let reader = KeychainCopyMatchingStub()
         reader.attributes = ["broken", "healthy"].map { reader.walletAttributes(id: $0) }
-        reader.walletData = ["broken": Data(), "healthy": WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
+        reader.walletData = ["broken": Data(), "healthy": WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         let inventory = HeldMobileWalletInventory()
         let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
             inventory.waitIfHeld()
@@ -822,7 +917,7 @@ final class MobileWalletAccessTests: XCTestCase {
         await assertWalletReload(host.manager, succeeds: false)
         XCTAssertTrue(exports.allSatisfy(\.isEnabled))
 
-        host.reader.walletData["sibling"] = WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture
+        host.reader.walletData["sibling"] = WalletCoreProxyTestVectors.ownedMnemonicWalletJSON
         host.reader.walletData[wallet.id] = Data()
         await assertWalletReload(host.manager, succeeds: false)
         XCTAssertTrue(host.manager.canExportWallets)

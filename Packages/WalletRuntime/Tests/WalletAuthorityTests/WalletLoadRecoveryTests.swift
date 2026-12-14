@@ -1119,7 +1119,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
     }
 
     func testCancelledInventoryReadPreservesObservedCorruptionWithoutPublishingPartialRecovery() async throws {
-        for corrupt in [false, true] {
+        for (corrupt, cancelledID) in [(false, "b"), (true, "b"), (true, "wallet")] {
             let reader = makeReader()
             let data = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture
             for id in ["a", "b"] {
@@ -1129,13 +1129,13 @@ final class WalletLoadRecoveryTests: XCTestCase {
             let cancelRead = Mutex(false)
             let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
                 let status = reader.copyMatching(query, result)
-                if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.b",
+                if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.\(cancelledID)",
                    cancelRead.withLock({ $0 }) { withUnsafeCurrentTask { $0?.cancel() } }
                 return status
             }))
             await assertWalletReload(manager)
             let token = try manager.repository.validity.token()
-            if corrupt { reader.walletData["b"] = Data("invalid".utf8) }
+            if corrupt { reader.walletData[cancelledID] = Data("invalid".utf8) }
             cancelRead.withLock { $0 = true }
 
             let task = Task { await manager.repository.load() }
@@ -1147,7 +1147,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
             XCTAssertFalse(manager.offersWalletRecovery)
             XCTAssertTrue(manager.repository.validity.snapshot.recoveryWallets.isEmpty)
             cancelRead.withLock { $0 = false }
-            reader.walletData["b"] = data
+            reader.walletData[cancelledID] = data
             await assertWalletReload(manager)
             XCTAssertEqual(token.isCurrent, !corrupt)
         }
@@ -1287,6 +1287,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
 
     private func makeReader() -> KeychainCopyMatchingStub {
         let reader = KeychainCopyMatchingStub()
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
         reader.attributes = [reader.walletAttributes(id: "wallet")]
         reader.walletData = ["wallet": WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture]
         return reader

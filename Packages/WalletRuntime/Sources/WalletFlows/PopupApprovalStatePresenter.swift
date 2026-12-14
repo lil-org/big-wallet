@@ -259,7 +259,7 @@ public final class PopupApprovalStatePresenter {
             allowsEmptySelection: !action.initiallyConnectedProviders.isEmpty,
             emptyMessage: accounts.isEmpty ? action.coinType.map {
                 String(format: messages[.addAccountToConnect], $0.name)
-            } : nil,
+            } ?? messages[.manageWalletsToConnect] : nil,
             primaryTitle: action.initiallyConnectedProviders.isEmpty ? messages[.connect] : nil
         )
     }
@@ -315,7 +315,7 @@ public final class PopupApprovalStatePresenter {
         }
         var review = PopupTransactionReview(
             account: accountModel(walletId: action.walletId, account: action.account),
-            networkName: ApprovalTextSanitizer.inline(chain.name),
+            networkName: ApprovalTextSanitizer.networkLabel(chain),
             destination: transaction.to,
             manualNonce: transaction.manualNonceDecimalString,
             balance: transactionSession.balance,

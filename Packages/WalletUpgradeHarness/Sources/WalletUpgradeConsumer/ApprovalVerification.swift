@@ -191,7 +191,7 @@ final class ConsumerServices {
         case .expired: throw UpgradeFailure.invalid("\(context) admission expired")
         case .rejected: throw UpgradeFailure.invalid("\(context) admission rejected")
         case .submissionUnknown, .submissionRejected: throw UpgradeFailure.invalid("\(context) transaction was previously processed")
-        case .manualSwitchCapacityReached: throw UpgradeFailure.invalid("\(context) admission capacity reached")
+        case .manualSwitchCapacityReached, .originCapacityReached: throw UpgradeFailure.invalid("\(context) admission capacity reached")
         case .unavailable: throw UpgradeFailure.invalid("\(context) admission store unavailable")
         }
         let coordinator = NativeApprovalCoordinator(authority: NativeApprovalAuthority(handle: handle, nativeDeliveryNonce: nonce, store: bridge,

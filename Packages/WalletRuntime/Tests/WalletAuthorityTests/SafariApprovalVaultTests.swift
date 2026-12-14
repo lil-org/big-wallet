@@ -793,6 +793,7 @@ final class SafariApprovalVaultTests: XCTestCase {
         let generation: UUID
         let header: Data
         var catalog: Data
+        var excludedWalletIDs: [String]
         var accounts: [AccountEnvelope]
     }
 
@@ -1025,6 +1026,7 @@ final class SafariApprovalVaultTests: XCTestCase {
         XCTAssertEqual(Set(envelope.keys), [
             "accounts",
             "catalog",
+            "excludedWalletIDs",
             "generation",
             "header",
             "version",
@@ -1426,6 +1428,8 @@ final class SafariApprovalVaultTests: XCTestCase {
         let original = try readEnvelope(at: url)
         let selected = try XCTUnwrap(fixture.source.catalog.accounts.first)
         let mutations: [(String, (inout Envelope) -> Void)] = [
+            ("unknown exclusion", { $0.excludedWalletIDs = ["nonexistent"] }),
+            ("excluded account with key", { $0.excludedWalletIDs = [$0.accounts[0].account.walletID] }),
             ("missing record", { $0.accounts.removeLast() }),
             ("extra record", { $0.accounts.append($0.accounts[0]) }),
             ("reordered records", { $0.accounts.swapAt(0, 1) }),
@@ -4341,7 +4345,7 @@ final class SafariApprovalVaultTests: XCTestCase {
                     if checksCount == 4 { throw CancellationError() }
                 },
                 visit: { _, _ in }
-            )
+            ) == .verified
         }) { XCTAssertTrue($0 is CancellationError) }
         XCTAssertEqual(checks.value, 4)
         XCTAssertEqual(visitedWallets.value, 1)
@@ -6117,17 +6121,35 @@ final class SafariApprovalVaultTests: XCTestCase {
 #endif
 
 #if os(iOS) || os(visionOS)
+    private func temporaryVaultURL() throws -> URL {
+        let root = temporaryURL()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root.appendingPathComponent("vault")
+    }
+
+    private func damagedWallet(_ data: Data, corruptIV: Bool = false) throws -> Data {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var crypto = try XCTUnwrap(json["crypto"] as? [String: Any])
+        if corruptIV { crypto["cipherparams"] = ["iv": String(repeating: "00", count: 16)] }
+        else { crypto["mac"] = String(repeating: "00", count: 32) }
+        json["crypto"] = crypto
+        return try JSONSerialization.data(withJSONObject: json)
+    }
+
     private func startForegroundVault(
         at url: URL,
+        records: [String: Data] = ["wallet": WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture],
+        password: Data = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword,
         keys: MemoryApprovalKeyStore = MemoryApprovalKeyStore(),
         integrityKeys: MemoryApprovalIntegrityKeyStore? = nil,
         waitForRetry: @escaping @Sendable () async throws -> Void = { throw CancellationError() },
         beforeInventoryRead: @escaping @Sendable () -> Void = {}
     ) async -> (WalletsManager, KeychainCopyMatchingStub, SafariApprovalVault, SafariApprovalVaultHost) {
         let reader = KeychainCopyMatchingStub()
-        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
-        reader.attributes = [reader.walletAttributes(id: "wallet")]
-        reader.walletData = ["wallet": WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture]
+        reader.passwordData = password
+        reader.attributes = records.keys.sorted().map { reader.walletAttributes(id: $0) }
+        reader.walletData = records
         let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
             if (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true { beforeInventoryRead() }
             return reader.copyMatching(query, result)
@@ -6146,6 +6168,399 @@ final class SafariApprovalVaultTests: XCTestCase {
         return (manager, reader, vault, host)
     }
 
+    func testColdReloadRetiresUnreadableWalletBeforeReconciliationCanRun() async throws {
+        enum Scenario: CaseIterable { case denied, expired, lockedIntegrityKey, missingEnvelope, malformedWallet, decodeFailure }
+        for scenario in Scenario.allCases {
+            let url = try temporaryVaultURL()
+            let keys = MemoryApprovalKeyStore()
+            let integrity = MemoryApprovalIntegrityKeyStore(key: integrityKey)
+            let vault = SafariApprovalVault(fileURL: url, keyStore: keys,
+                canEvaluateAuthentication: { _, _ in true }, authentication: { _, _, _ in true })
+            let source = try fixture().source
+            try vault.publish(source: source, integrityKey: integrityKey)
+            XCTAssertNotNil(vault.reviewCatalog())
+            let envelope = try Data(contentsOf: url)
+            if scenario == .missingEnvelope { try FileManager.default.removeItem(at: url) }
+            let reader = KeychainCopyMatchingStub()
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            reader.walletData = ["wallet": source.wallets[0].storedKeyJSON]
+            reader.passwordData = Data("different credential".utf8)
+            let corrupt = scenario == .malformedWallet || scenario == .decodeFailure
+            if corrupt {
+                reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+                reader.attributes.append(reader.walletAttributes(id: "healthy"))
+                reader.walletData["healthy"] = source.wallets[0].storedKeyJSON
+                if scenario == .decodeFailure { reader.walletReadStatuses["wallet"] = errSecDecode }
+                else { reader.walletData["wallet"] = Data("broken".utf8) }
+            }
+            let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+            let host = SafariApprovalVaultHost(vault: vault, defaults: MetadataPreferenceStorage(),
+                integrityKeyStore: integrity, notificationCenter: NotificationCenter(),
+                sourceSnapshot: manager.makeSafariApprovalSourceReader())
+            manager.approvalVaultHost = host
+            if scenario == .lockedIntegrityKey {
+                integrity.error = SafariApprovalVault.Error.keychainFailure(errSecInteractionNotAllowed)
+            }
+            await assertWalletReload(manager, succeeds: !corrupt)
+            XCTAssertEqual(manager.offersWalletRecovery, corrupt)
+            XCTAssertNil(vault.reviewCatalog())
+            XCTAssertTrue(keys.keys.isEmpty)
+            let allow = LockedTestValue(false)
+            await host.start(backgroundTask: { expire in
+                if !allow.value {
+                    if scenario == .expired { expire() }
+                    else if scenario != .lockedIntegrityKey { return nil }
+                }
+                return {}
+            }, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+            await host.waitForReconciliation()
+            if scenario == .missingEnvelope { try envelope.write(to: url, options: .atomic) }
+            XCTAssertNil(vault.reviewCatalog())
+            XCTAssertTrue(keys.keys.isEmpty)
+            guard case .unavailable = await vault.unlockResult(reason: "Approve", cancelTitle: "Cancel",
+                scope: walletSigningScopeForTesting(approvedAccount: source.catalog.accounts[0])) else { return XCTFail("Stale signer unlocked") }
+            if corrupt { continue }
+            allow.value = true
+            integrity.error = nil
+            await manager.retryWalletLoad()
+            let catalog = try XCTUnwrap(vault.reviewCatalog())
+            XCTAssertTrue(catalog.orderedAccounts.isEmpty)
+            XCTAssertEqual(catalog.knownAccounts, Set(source.catalog.accounts))
+        }
+    }
+
+    func testUnreadableWalletRetirementWaitsForLeaseWithoutRequiringBackgroundActivity() async throws {
+        let url = try temporaryVaultURL()
+        let keys = MemoryApprovalKeyStore()
+        let vault = SafariApprovalVault(fileURL: url, keyStore: keys)
+        try vault.publish(source: fixture().source, integrityKey: integrityKey)
+        let lease = try vault.acquireCoordinationLease()
+        defer { lease.release() }
+        let retry = TestGate<Void>()
+        defer { retry.resolve(()) }
+        let scheduled = expectation(description: "Retry retirement after current approval")
+        let retired = expectation(description: "Retire keys before any publication work")
+        keys.onRemove = { retired.fulfill() }
+        let host = SafariApprovalVaultHost(vault: vault, defaults: MetadataPreferenceStorage(),
+            waitForReconciliationRetry: {
+                scheduled.fulfill()
+                await retry.wait()
+            }, sourceSnapshot: { XCTFail("Unexpected reconciliation"); return nil })
+        await host.retire(.unreadable(["wallet"]))
+        await fulfillment(of: [scheduled], timeout: 3)
+        XCTAssertNotNil(vault.reviewCatalog())
+        lease.release()
+        retry.resolve(())
+        await fulfillment(of: [retired], timeout: 3)
+        await host.waitForReconciliation()
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertTrue(keys.keys.isEmpty)
+    }
+
+    func testExpiredPartialPublicationRetiresStaleSignerAndPreservesVerifiedRecovery() async throws {
+        let url = try temporaryVaultURL()
+        let source = LockedTestValue(try orderedFixture().source)
+        let account = try XCTUnwrap(source.value.catalog.accounts.first)
+        let keys = MemoryApprovalKeyStore()
+        let defaults = MetadataPreferenceStorage()
+        let expire = LockedTestValue<(@Sendable () -> Void)?>(nil)
+        let interrupt = LockedTestValue(false)
+        let expired = LockedTestValue(false)
+        let vault = SafariApprovalVault(fileURL: url, keyStore: keys,
+            canEvaluateAuthentication: { _, _ in true }, authentication: { _, _, _ in true },
+            randomKey: {
+                if interrupt.value {
+                    expire.value?()
+                    expired.value = true
+                }
+                return try SecureRandom.secret(count: 32)
+            })
+        func makeHost() -> SafariApprovalVaultHost {
+            SafariApprovalVaultHost(vault: vault, defaults: defaults,
+                integrityKeyStore: MemoryApprovalIntegrityKeyStore(key: integrityKey),
+                notificationCenter: NotificationCenter(), sourceSnapshot: { source.value.copyForTesting() })
+        }
+        let host = makeHost()
+        await host.start(backgroundTask: { expiration in
+            expire.value = expiration
+            return {}
+        }, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+        await host.waitForReconciliation()
+        XCTAssertEqual(vault.reviewCatalog()?.availability(of: account), .available)
+        let originalEnvelope = try Data(contentsOf: url)
+        let originalKeys = keys.keys
+        try source.withValue { snapshot in
+            snapshot.wallets[0].storedKeyJSON = try damagedWallet(snapshot.wallets[0].storedKeyJSON)
+        }
+        interrupt.value = true
+        await host.reconcile()
+        await host.waitForReconciliation()
+        XCTAssertTrue(expired.value)
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertTrue(keys.keys.isEmpty)
+        try originalEnvelope.write(to: url, options: .atomic)
+        XCTAssertNil(vault.reviewCatalog())
+        guard case .unavailable = await vault.unlockResult(reason: "Approve", cancelTitle: "Cancel",
+            scope: walletSigningScopeForTesting(approvedAccount: account)) else { return XCTFail("Stale signer unlocked") }
+
+        interrupt.value = false
+        await host.reconcile()
+        await host.waitForReconciliation()
+        let recovered = try XCTUnwrap(vault.reviewCatalog())
+        XCTAssertEqual(recovered.availability(of: account), .unavailable)
+        XCTAssertEqual(recovered.orderedAccounts.count, 1)
+        await host.retire(.unreadable([account.walletID]))
+        XCTAssertEqual(vault.reviewCatalog()?.identity, recovered.identity)
+        let cold = makeHost()
+        await cold.start(backgroundTask: { _ in {} }, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+        await cold.waitForReconciliation()
+        XCTAssertEqual(vault.reviewCatalog()?.identity, recovered.identity)
+
+        try originalEnvelope.write(to: url, options: .atomic)
+        keys.keys = originalKeys
+        interrupt.value = true
+        expired.value = false
+        await host.reconcile()
+        await host.waitForReconciliation()
+        XCTAssertTrue(expired.value)
+        XCTAssertNil(vault.reviewCatalog())
+    }
+
+    func testHostPreservesUndecryptableWalletAndAllowsBackupImportAndSigning() async throws {
+        typealias Vectors = WalletCoreProxyTestVectors
+        let root = temporaryURL()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reader = KeychainCopyMatchingStub()
+        reader.passwordData = Data("new credential".utf8)
+        reader.attributes = [reader.walletAttributes(id: "original")]
+        reader.walletData = ["original": Vectors.ownedMnemonicWalletJSON]
+        let keychain = Keychain(copyMatching: reader.copyMatching, add: { query, _ in
+            let query = query as NSDictionary
+            let prefix = "org.lil.wallet.wallet."
+            guard let name = query[kSecAttrAccount as String] as? String, name.hasPrefix(prefix),
+                  let data = query[kSecValueData as String] as? Data else { return errSecParam }
+            let id = String(name.dropFirst(prefix.count))
+            guard reader.walletData[id] == nil else { return errSecDuplicateItem }
+            reader.walletData[id] = data
+            reader.attributes.append(reader.walletAttributes(id: id))
+            return errSecSuccess
+        }, update: { _, _ in XCTFail("Unexpected update"); return errSecParam },
+           delete: { _ in XCTFail("Unexpected deletion"); return errSecParam })
+        let manager = WalletsManager(keychain: keychain, walletSourceMutator: ExtensionRequestFileStore(
+            rootURL: root, directoryBoundary: root, dependencies: .init(messages: .testingEnglish)))
+        let keys = MemoryApprovalKeyStore()
+        let generated = LockedTestValue(0)
+        let vault = SafariApprovalVault(fileURL: root.appendingPathComponent("vault"), keyStore: keys,
+            canEvaluateAuthentication: { _, _ in true }, authentication: { _, _, _ in true },
+            randomKey: {
+                generated.increment()
+                return try SecureRandom.secret(count: 32)
+            })
+        let host = SafariApprovalVaultHost(vault: vault, defaults: MetadataPreferenceStorage(),
+            integrityKeyStore: MemoryApprovalIntegrityKeyStore(key: integrityKey),
+            notificationCenter: NotificationCenter(), sourceSnapshot: manager.makeSafariApprovalSourceReader())
+        manager.approvalVaultHost = host
+        await assertWalletReload(manager)
+        await host.start(backgroundTask: { _ in {} }, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+        await host.waitForReconciliation()
+        let original = try XCTUnwrap(manager.currentWallet(id: "original"))
+        let originalAccount = try XCTUnwrap(original.accounts.first)
+        XCTAssertTrue(manager.isWalletUnreadable(original))
+        XCTAssertFalse(manager.canUsePublicAccount(originalAccount, wallet: original))
+        XCTAssertFalse(manager.canExport(original))
+        XCTAssertFalse(manager.canEdit(original))
+        XCTAssertTrue(try XCTUnwrap(vault.reviewCatalog()).orderedAccounts.isEmpty)
+        XCTAssertTrue(keys.keys.isEmpty)
+
+        let restored = try await manager.addWallet(input: Vectors.walletCoreJSONMnemonic, inputPassword: nil,
+                                                   access: manager.accessForTesting())
+        await host.waitForReconciliation()
+        XCTAssertNotEqual(original.id, restored.id)
+        XCTAssertTrue(restored.hasAccountMatching(originalAccount))
+        XCTAssertEqual(reader.walletData["original"], Vectors.ownedMnemonicWalletJSON)
+        XCTAssertEqual(reader.walletData.count, 2)
+        XCTAssertTrue(manager.canExport(restored))
+        XCTAssertTrue(manager.isWalletUnreadable(original))
+        let catalog = try XCTUnwrap(vault.reviewCatalog())
+        XCTAssertEqual(Set(catalog.orderedAccounts.map(\.walletId)), [restored.id])
+        XCTAssertEqual(keys.keys.count, restored.accounts.count)
+        let old = WalletAccountDescriptor(walletID: original.id, account: originalAccount)
+        XCTAssertEqual(catalog.availability(of: old), .unavailable)
+        guard case .unavailable = await vault.unlockResult(reason: "Approve", cancelTitle: "Cancel",
+            scope: walletSigningScopeForTesting(approvedAccount: old)) else { return XCTFail("Excluded wallet unlocked") }
+        XCTAssertTrue(keys.loadedIdentities.isEmpty)
+        let selected = try XCTUnwrap(catalog.orderedAccounts.first)
+        let unlocked = await vault.unlockSignerForTesting(reason: "Approve")
+        try await assertSigningAccessForTesting(XCTUnwrap(unlocked), walletID: restored.id, account: selected.account, expectedSuccess: true)
+
+        let before = generated.value
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertEqual(vault.reviewCatalog()?.identity, catalog.identity)
+        XCTAssertEqual(generated.value, before)
+        reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+        keys.storeError = SafariApprovalVault.Error.keychainFailure(errSecAuthFailed)
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertFalse(manager.isWalletUnreadable(original))
+        XCTAssertTrue(manager.isWalletUnreadable(restored))
+        keys.storeError = nil
+        await manager.retryWalletLoad()
+        let repaired = try XCTUnwrap(vault.reviewCatalog())
+        XCTAssertEqual(repaired.orderedAccounts.map(\.walletId), ["original"])
+        let records = reader.walletData
+        do {
+            try await manager.update(wallet: restored, removeAccounts: [originalAccount], access: manager.accessForTesting())
+            XCTFail("An excluded wallet accepted a stale edit")
+        } catch WalletsManager.Error.unreadableBackup {}
+        XCTAssertEqual(reader.walletData, records)
+        XCTAssertEqual(vault.reviewCatalog()?.identity, repaired.identity)
+        XCTAssertEqual(reader.walletData["original"], Vectors.ownedMnemonicWalletJSON)
+    }
+
+    func testUnreadableWalletKeepsSolanaGrant() async throws {
+        let url = try temporaryVaultURL()
+        let (manager, reader, vault, host) = await startForegroundVault(at: url)
+        let key = try XCTUnwrap(WalletStoredKey.importPrivateKey(privateKey: Data(repeating: 2, count: 32),
+            name: "", password: Data("other password".utf8), coin: .solana))
+        let account = try XCTUnwrap(key.account(index: 0))
+        let descriptor = WalletAccountDescriptor(walletID: "sol", account: account)
+        let fixture = try ApprovedExecutionTestFixture()
+        try fixture.establishGrant(descriptor)
+        reader.attributes.append(reader.walletAttributes(id: "sol"))
+        reader.walletData["sol"] = try XCTUnwrap(key.exportJSON())
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+
+        let snapshot = try fixture.enqueue(id: 701, name: "signMessage", provider: .solana,
+            body: ["publicKey": account.address, "object": ["params": ["message": "01", "messageEncoding": "hex"]]])
+        let admission = DappRequestAdmission(store: ExtensionBridge(store: fixture.store),
+            requestProcessor: requestProcessorForTesting(), reviewCatalog: { vault.reviewCatalog() })
+        let result = await admission.materialize(handle: snapshot.handle)
+        XCTAssertEqual(result, .approvalRequired)
+        XCTAssertEqual(vault.reviewCatalog()?.availability(of: descriptor), .unavailable)
+        guard case .snapshot(let after) = fixture.store.configurationSnapshot(
+            configurationKey: snapshot.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Missing site authority") }
+        XCTAssertEqual(after.solanaAccount, descriptor)
+
+        let catalog = try XCTUnwrap(vault.reviewCatalog())
+        let visible = try XCTUnwrap(catalog.orderedAccounts.first)
+        let ethereum = WalletAccountDescriptor(walletID: visible.walletId, account: visible.account)
+        try fixture.establishGrant(ethereum)
+        let change = try fixture.enqueue(id: 702, name: "switchAccount", provider: .unknown, body: [:])
+        let processor = requestProcessorForTesting()
+        guard case .approval(let intent) = await processor.prepare(try XCTUnwrap(change.requestBinding), catalog: catalog),
+              case .switchAccount(let action) = intent.action else { return XCTFail("Missing switch review") }
+        XCTAssertEqual(action.selectedAccounts, [visible])
+        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
+            selection: .init(accounts: [ethereum], ethereumChainID: "0xa"), approvedAt: fixture.now))
+        guard case .approved(let resolved) = await resolveApprovalForTesting(consent, refreshWalletCatalog: { catalog }),
+              case .claimed(let claim) = fixture.store.claim(handle: change.handle), claim.adoptForExecution(),
+              case .authorized(let permit) = fixture.store.authorize(claim: claim, approval: resolved),
+              case .completed(let completion) = await processor.execute(permit: permit, signer: nil)
+        else { return XCTFail("Expected network switch") }
+        XCTAssertEqual(fixture.store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
+        guard case .snapshot(let changed) = fixture.store.configurationSnapshot(
+            configurationKey: change.configurationKey, profileIdentifier: nil
+        ) else { return XCTFail("Missing updated site authority") }
+        XCTAssertEqual(changed.ethereumChainId, "0xa")
+        XCTAssertEqual(changed.solanaAccount, descriptor)
+    }
+
+    func testBackupAvailabilityDoesNotDependOnVaultIntegrityKey() async throws {
+        let url = try temporaryVaultURL()
+        let keys = MemoryApprovalIntegrityKeyStore(key: integrityKey)
+        let (manager, reader, vault, host) = await startForegroundVault(at: url, integrityKeys: keys)
+        reader.passwordData = Data("different".utf8)
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertTrue(try XCTUnwrap(vault.reviewCatalog()).orderedAccounts.isEmpty)
+        keys.error = SafariApprovalVault.Error.keychainFailure(errSecDecode)
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        await manager.retryWalletLoad()
+        let wallet = try XCTUnwrap(manager.currentWallet(id: "wallet"))
+        XCTAssertTrue(manager.canExport(wallet))
+        let backup = try await exportPrivateKeyForTesting(manager: manager, wallet: wallet, account: wallet.accounts.first)
+        XCTAssertFalse(backup.isEmpty)
+    }
+
+    func testRecoveryAllowsAuthenticatedBackupAfterCredentialIsRestored() async throws {
+        let url = try temporaryVaultURL()
+        let (manager, reader, vault, host) = await startForegroundVault(at: url)
+        reader.passwordData = Data("different".utf8)
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertTrue(try XCTUnwrap(vault.reviewCatalog()).orderedAccounts.isEmpty)
+
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        reader.attributes.append(reader.walletAttributes(id: "broken"))
+        reader.walletData["broken"] = Data("broken".utf8)
+        await manager.retryWalletLoad()
+        await manager.reloadForForeground()
+        await host.waitForReconciliation()
+        XCTAssertTrue(manager.offersWalletRecovery)
+        let wallet = try XCTUnwrap(manager.walletsForDisplay.first { $0.id == "wallet" })
+        XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet))
+        XCTAssertTrue(manager.canExport(wallet))
+        let backup = try await exportPrivateKeyForTesting(manager: manager, wallet: wallet, account: wallet.accounts.first)
+        XCTAssertFalse(backup.isEmpty)
+    }
+
+    func testHostDoesNotIsolateAnAccountOwnershipMismatch() async throws {
+        typealias Vectors = WalletCoreProxyTestVectors
+        let url = try temporaryVaultURL()
+        let (manager, reader, vault, host) = await startForegroundVault(at: url)
+        for (password, record) in [
+            (Vectors.walletCoreJSONPrivateKeyPassword, try damagedWallet(Vectors.walletCoreJSONPrivateKeyFixture, corruptIV: true)),
+            (Vectors.walletCoreJSONMnemonicPassword, Vectors.walletCoreJSONMnemonicFixture)
+        ] {
+            reader.passwordData = password
+            reader.walletData["wallet"] = record
+            await manager.reloadForForeground()
+            await host.waitForReconciliation()
+            XCTAssertNil(vault.reviewCatalog())
+            let wallet = try XCTUnwrap(manager.currentWallet(id: "wallet"))
+            XCTAssertFalse(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet))
+        }
+    }
+
+    func testVaultReconciliationAloneDisablesNewlyUnreadableAddress() async throws {
+        let url = try temporaryVaultURL()
+        let (manager, reader, vault, host) = await startForegroundVault(at: url)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: "wallet"))
+        let account = try XCTUnwrap(wallet.accounts.first)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+        reader.walletData[wallet.id] = try damagedWallet(XCTUnwrap(reader.walletData[wallet.id]))
+        await host.reconcile()
+        await host.waitForReconciliation()
+        XCTAssertTrue(try XCTUnwrap(vault.reviewCatalog()).orderedAccounts.isEmpty)
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertFalse(manager.canEdit(wallet))
+    }
+
+    func testEditDiscoveringUnreadableWalletRetiresItsPublishedSigner() async throws {
+        let url = try temporaryVaultURL()
+        let records = try orderedFixture().source.wallets
+        let (manager, reader, vault, host) = await startForegroundVault(at: url,
+            records: Dictionary(uniqueKeysWithValues: records.map { ($0.walletID, $0.storedKeyJSON) }),
+            password: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: "z-wallet"))
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let descriptor = WalletAccountDescriptor(walletID: wallet.id, account: account)
+        XCTAssertEqual(vault.reviewCatalog()?.availability(of: descriptor), .available)
+        reader.walletData[wallet.id] = try damagedWallet(XCTUnwrap(reader.walletData[wallet.id]))
+        do {
+            try await manager.update(wallet: wallet, removeAccounts: [account], access: manager.accessForTesting())
+            XCTFail("Updated unreadable wallet")
+        } catch WalletsManager.Error.unreadableBackup {}
+        await host.waitForReconciliation()
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertNotEqual(vault.reviewCatalog()?.availability(of: descriptor), .available)
+    }
+
     func testForegroundReloadReconcilesVaultOnceOnSuccessFailureAndRecovery() async throws {
         let url = temporaryURL()
         defer {
@@ -6158,20 +6573,20 @@ final class SafariApprovalVaultTests: XCTestCase {
 
         await manager.reloadForForeground()
         await host.waitForReconciliation()
-        XCTAssertEqual(reader.passwordReadCount, initialReads + 1)
+        XCTAssertEqual(reader.passwordReadCount, initialReads + 2)
         XCTAssertEqual(vault.reviewCatalog()?.identity, original.identity)
 
         reader.walletReadStatuses["wallet"] = errSecIO
         await manager.reloadForForeground()
         await host.waitForReconciliation()
-        XCTAssertEqual(reader.passwordReadCount, initialReads + 2)
+        XCTAssertEqual(reader.passwordReadCount, initialReads + 3)
         XCTAssertEqual(manager.loadState, .failed(.unavailable))
         XCTAssertNil(vault.reviewCatalog())
 
         reader.walletReadStatuses = [:]
         await manager.reloadForForeground()
         await host.waitForReconciliation()
-        XCTAssertEqual(reader.passwordReadCount, initialReads + 3)
+        XCTAssertEqual(reader.passwordReadCount, initialReads + 5)
         XCTAssertTrue(manager.isStoreReady)
         let recovered = try XCTUnwrap(vault.reviewCatalog())
         XCTAssertEqual(recovered.orderedAccounts, original.orderedAccounts)
@@ -6382,7 +6797,7 @@ final class SafariApprovalVaultTests: XCTestCase {
             keys.error = nil
             await assertWalletReload(manager)
             await host.waitForReconciliation()
-            XCTAssertEqual(reader.passwordReadCount, reads + 2)
+            XCTAssertEqual(reader.passwordReadCount, reads + 3)
         }
         let recovered = try XCTUnwrap(vault.reviewCatalog())
         XCTAssertEqual(recovered.orderedAccounts, original.orderedAccounts)
@@ -6390,7 +6805,7 @@ final class SafariApprovalVaultTests: XCTestCase {
         let recoveredReads = reader.passwordReadCount
         await assertWalletReload(manager)
         await host.waitForReconciliation()
-        XCTAssertEqual(reader.passwordReadCount, recoveredReads)
+        XCTAssertEqual(reader.passwordReadCount, recoveredReads + 1)
     }
 
     private func assertSharedForegroundReload(cancelForeground: Bool, walletStatus: OSStatus = errSecSuccess) async {
@@ -6433,7 +6848,8 @@ final class SafariApprovalVaultTests: XCTestCase {
         await host.waitForReconciliation()
         XCTAssertEqual(loaded, walletStatus == errSecSuccess)
         let expectedSourceReads = cancelForeground ? 0 : 1
-        XCTAssertEqual(reader.passwordReadCount, initialSourceReads + expectedSourceReads)
+        let inventoryChecks = walletStatus == errSecSuccess ? 1 : 0
+        XCTAssertEqual(reader.passwordReadCount, initialSourceReads + expectedSourceReads + inventoryChecks)
         XCTAssertEqual(reader.walletReadCount, initialWalletReads + 1 + expectedSourceReads)
     }
 

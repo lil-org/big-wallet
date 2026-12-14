@@ -763,7 +763,7 @@ extension Agent.ActiveApproval {
             }
             let alert = NSAlert()
             alert.messageText = Strings.addNetwork
-            alert.informativeText = Self.chainApprovalDescription(action.chainToAdd)
+            alert.informativeText = Self.chainApprovalDescription(action.chainToAdd, origin: review.request.configurationKey)
             alert.alertStyle = .informational
             alert.addButton(withTitle: Strings.ok).setAccessibilityIdentifier("safari.approval.approve")
             alert.addButton(withTitle: Strings.cancel).setAccessibilityIdentifier("safari.approval.reject")
@@ -779,8 +779,8 @@ extension Agent.ActiveApproval {
         })
     }
 
-    static func chainApprovalDescription(_ network: EthereumNetworkFromDapp) -> String {
-        [ApprovalTextSanitizer.inline(network.chainName),
+    static func chainApprovalDescription(_ network: EthereumNetworkFromDapp, origin: String) -> String {
+        [origin, ApprovalTextSanitizer.inline(network.chainName),
          "\(Strings.chainID): \(network.chainId)",
          "\(Strings.currencySymbol): \(ApprovalTextSanitizer.currencySymbol(network.nativeCurrency.symbol))",
          "\(Strings.currencyDecimals): \(network.nativeCurrency.decimals)",

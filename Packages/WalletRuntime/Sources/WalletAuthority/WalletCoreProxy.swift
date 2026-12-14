@@ -276,11 +276,13 @@ struct WalletStoredKey {
     static func importUserJSON(json: Data) throws -> WalletStoredKey {
         guard json.count <= WalletImportLimits.maximumInputBytes else { throw WalletImportError.limitExceeded }
         guard let key = importJSON(json: json) else { throw WalletKeyStoreError.invalidKey }
-        if case let .pbkdf2(iterations, derivedKeyBytes, _) = key.storage.encryptedPayload.kdf,
-           !WalletImportLimits.allowsPBKDF2(iterations: iterations, derivedKeyBytes: derivedKeyBytes) {
-            throw WalletImportError.limitExceeded
-        }
+        guard key.isWithinDerivationBudget else { throw WalletImportError.limitExceeded }
         return key
+    }
+
+    var isWithinDerivationBudget: Bool {
+        guard case let .pbkdf2(iterations, derivedKeyBytes, _) = storage.encryptedPayload.kdf else { return true }
+        return WalletImportLimits.allowsPBKDF2(iterations: iterations, derivedKeyBytes: derivedKeyBytes)
     }
 
     static func importPrivateKey(privateKey: WalletPrivateKey, name: String, password: SecretBytes, coin: WalletCoin) -> WalletStoredKey? {

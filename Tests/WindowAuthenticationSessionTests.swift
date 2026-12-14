@@ -600,6 +600,29 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         }
     }
 
+    func testOnlyTheHelperEmbeddedInTheTerminatedAppLocks() throws {
+        let app = NSRunningApplication.current
+        let appURL = try XCTUnwrap(app.bundleURL)
+        let otherURL = appURL.deletingLastPathComponent().appendingPathComponent("Other Wallet.app", isDirectory: true)
+        let workspace = NotificationCenter()
+        for containingAppURL in [nil, otherURL, appURL] {
+            let fixture = WalletAccessTestFixture()
+            let lifecycle = MacWalletAccessLifecycle(access: fixture.access, containingAppURL: containingAppURL,
+                applicationNotifications: NotificationCenter(), workspaceNotifications: workspace,
+                protectedDataAvailable: { true }, monitorsInput: false)
+            defer { _ = lifecycle }
+            let session = try fixture.unlock()
+            workspace.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+            XCTAssertTrue(fixture.access.validateCurrentAccess())
+            workspace.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil,
+                           userInfo: [NSWorkspace.applicationUserInfoKey: app])
+            let shouldLock = containingAppURL == appURL
+            XCTAssertEqual(fixture.access.isLocked, shouldLock)
+            XCTAssertEqual(fixture.access.lockReason, shouldLock ? .containingAppTerminated : nil)
+            XCTAssertEqual(fixture.credentials.validateAccess(session), !shouldLock)
+        }
+    }
+
     func testMacActivationChecksProtectedAvailabilityAndExpiryWithoutRenewing() throws {
         let fixture = WalletAccessTestFixture()
         let applicationNotifications = NotificationCenter()

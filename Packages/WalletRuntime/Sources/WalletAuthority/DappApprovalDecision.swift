@@ -413,7 +413,11 @@ enum DappApprovalResolver {
             let resolution = await networkResolver(chainID)
             guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
             switch resolution {
-            case .resolved(let resolved): network = .resolved(resolved)
+            case .resolved(let resolved):
+                guard action.matches(resolved) else {
+                    return .immediate(.failure(.init(messageKey: .somethingWentWrong)))
+                }
+                network = .resolved(resolved)
             case .missing: network = .unknown
             case .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
             case .repairRequired:
@@ -421,23 +425,22 @@ enum DappApprovalResolver {
             case .unavailable: return .reviewRequired
             }
             let definition: CustomNetworkInsertionResult
-            if case .resolved(let resolved) = network, resolved.source == .custom,
-               !CustomNetworkDefinition.requestedRPCURLs(for: action.chainToAdd).isEmpty {
+            if case .resolved(let resolved) = network, resolved.source == .custom {
                 definition = await customDefinitionResult(action.chainToAdd)
                 guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
             } else {
                 definition = .unavailable
             }
             switch EthereumDappRequestProcessor.chainAdditionResolution(
-                action.chainToAdd, networkResolver: { _ in network },
+                action, networkResolver: { _ in network },
                 customDefinitionResult: { _ in definition }
             ) {
+            case .immediate(.ethereumChain), .approvalRequired:
+                return resolve(consent, context: .init(accounts: []))
             case .immediate(let immediate):
                 return .immediate(immediate)
             case .unavailable:
                 return .reviewRequired
-            case .approvalRequired:
-                return resolve(consent, context: .init(accounts: []))
             }
         }
 

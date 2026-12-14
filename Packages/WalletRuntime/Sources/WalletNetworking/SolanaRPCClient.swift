@@ -59,7 +59,7 @@ public final class SolanaRPCClient: Sendable {
         private let error: RPCResponseError?
 
         var status: SignatureStatus? {
-            guard let values = result?.value, !values.isEmpty else { return nil }
+            guard let values = result?.value, values.count == 1 else { return nil }
             return values[0]
         }
 
@@ -85,7 +85,14 @@ public final class SolanaRPCClient: Sendable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            err = try? container.decodeIfPresent(RPCErrorValue.self, forKey: .err)
+            guard try container.decodeNil(forKey: .err) else {
+                err = try container.decode(RPCErrorValue.self, forKey: .err)
+                confirmationStatus = nil
+                confirmations = nil
+                didReturnConfirmations = false
+                return
+            }
+            err = nil
             if container.contains(.confirmations) {
                 if (try? container.decodeNil(forKey: .confirmations)) == true {
                     didReturnConfirmations = true
@@ -102,7 +109,7 @@ public final class SolanaRPCClient: Sendable {
                 didReturnConfirmations = false
                 confirmations = nil
             }
-            confirmationStatus = try? container.decodeIfPresent(Solana.Commitment.self, forKey: .confirmationStatus)
+            confirmationStatus = try container.decodeIfPresent(Solana.Commitment.self, forKey: .confirmationStatus)
         }
 
         func failure(fallbackMessage: String) -> Solana.SendTransactionError? {
@@ -118,7 +125,7 @@ public final class SolanaRPCClient: Sendable {
 
             switch commitment {
             case .processed:
-                return err == nil
+                return didReturnConfirmations
             case .confirmed:
                 guard didReturnConfirmations else { return false }
                 return confirmations == nil || (confirmations ?? 0) > 0

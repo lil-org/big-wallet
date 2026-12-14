@@ -2381,6 +2381,30 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(pinnedClaim.executionDeadline, clock.date.addingTimeInterval(150))
     }
 
+    func testFullProfileRefusesNewOriginsWithoutEvictingConnectionsOrBlockingExistingSites() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 62_010)
+        var profile = try storedProfile()
+        var origins = try XCTUnwrap(profile["origins"] as? [String: Any])
+        let connected = try XCTUnwrap(origins["https://wallet.example"])
+        for index in 0..<(ExtensionRequestProfile.maximumOrigins - origins.count) {
+            origins["https://connected-\(index).example"] = connected
+        }
+        profile["origins"] = origins
+        try PropertyListSerialization.data(fromPropertyList: profile, format: .binary, options: 0)
+            .write(to: defaultProfileURL, options: .atomic)
+        let original = try Data(contentsOf: defaultProfileURL)
+        for (index, provider) in [InpageProvider.ethereum, .solana].enumerated() {
+            let incoming = try makeConnectionFixture(id: 62_011 + index, provider: provider, host: "new.example")
+            guard case .originCapacityReached = await bridge.enqueue(ingress: incoming.ingress, profileIdentifier: nil) else {
+                return XCTFail("Profile capacity must be a definite refusal")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), original)
+        let existing = try makeConnectionFixture(id: 62_013, provider: .ethereum, host: "connected-0.example")
+        _ = try accepted(await bridge.enqueue(ingress: existing.ingress, profileIdentifier: nil))
+    }
+
     func testOriginCapacityEvictsUnusedChainPreferencesWithoutRevokingProtectedOrigins() async throws {
         let account = authorityTestAccount()
         _ = try await grantAuthority(account, id: 62_000)
@@ -8254,7 +8278,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     @MainActor
     func testChainAdditionCompletionValidatesCustomStorageWithoutLoadingNetworkCache() async throws {
         let scenarios: [(String?, CustomNetworkInsertionResult)] = [
-            (nil, .inserted), ("https://rpc.example", .matching), ("https://conflicting.example", .conflict),
+            (nil, .inserted), ("https://RPC.example:443/", .matching), ("https://conflicting.example", .conflict),
         ]
         for (index, scenario) in scenarios.enumerated() {
             let suiteName = "org.lil.wallet.tests.chain-addition.\(UUID().uuidString)"
@@ -8297,7 +8321,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             ), dependencies: dependencies)
             let store = composition.store
             bridge = composition.requests
-            let permit = try authorizeChainAddition(in: store)
+            let permit = try authorizeChainAddition(in: store, rpcURLs: ["https://rpc.example", "https://conflicting.example"])
             guard case .addEthereumChain(let action) = permit.approval.kind,
                   case .completed(let completion) = await requestProcessorForTesting().execute(permit: permit, signer: nil) else {
                 return XCTFail("Expected an approved chain addition")
@@ -8565,7 +8589,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     @MainActor
     private func authorizeChainAddition(
-        in store: ExtensionRequestFileStore
+        in store: ExtensionRequestFileStore,
+        rpcURLs: [String] = ["https://rpc.example"]
     ) throws -> ExtensionBridge.ApprovedExecutionPermit {
         let template = try makeFixture(id: 76_040, name: "addEthereumChain")
         var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
@@ -8575,7 +8600,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         raw["authority"] = authority.version.json
         raw["body"] = ["address": "", "chainId": "0x1", "object": [
             "chainId": "0x7ffffffffffffffe", "chainName": "Test Network",
-            "rpcUrls": ["https://rpc.example"], "blockExplorerUrls": [],
+            "rpcUrls": rpcURLs, "blockExplorerUrls": [],
             "nativeCurrency": ["decimals": 18, "name": "Test Ether", "symbol": "TETH"],
         ]]
         let fixture = try authorityFixture(raw)

@@ -612,12 +612,20 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let fixture = try makeRemovalFixture()
         let deleting = expectation(description: "Deletion holds the repository")
         let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
-        let manager = fixture.manager { removal in
+        let committed = DispatchSemaphore(value: 0)
+        let finishEdit = DispatchSemaphore(value: 0)
+        defer { release.signal(); finishEdit.signal() }
+        let manager = fixture.transactionManager(ObservedWalletSourceMutator(base: WalletSourceMutationStub { removal in
             guard case .wallet = removal else { return }
             deleting.fulfill()
             XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
-        }
+        }, afterTransaction: {
+#if os(macOS)
+            guard fixture.keychain.events.last == "update" else { return }
+            committed.signal()
+            XCTAssertEqual(finishEdit.wait(timeout: .now() + 5), .success)
+#endif
+        }))
         await assertWalletReload(manager)
         let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
         let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
@@ -625,9 +633,10 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let deletion = Task { try await manager.delete(wallet: wallet, access: manager.accessForTesting()) }
         await fulfillment(of: [deleting], timeout: 5)
 
-        let committed = DispatchSemaphore(value: 0)
         let edit = Task.detached { [repository = manager.repository] in
+#if !os(macOS)
             defer { committed.signal() }
+#endif
             return try await repository.update(wallet: sibling, removeAccounts: [removed], willMutateSource: {})
         }
         release.signal()
@@ -636,8 +645,11 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         XCTAssertFalse(manager.canUsePublicAccount(removed, wallet: sibling))
         XCTAssertNil(manager.reviewCatalog())
 
-        let edited = try await edit.value
         try await deletion.value
+        XCTAssertNil(manager.currentWallet(id: wallet.id))
+        XCTAssertEqual(manager.currentWallet(id: sibling.id)?.accounts, [sibling.accounts[0]])
+        finishEdit.signal()
+        let edited = try await edit.value
         XCTAssertEqual(manager.walletsForDisplay, [edited])
         XCTAssertFalse(manager.canUsePublicAccount(removed, wallet: sibling))
         XCTAssertTrue(manager.canUsePublicAccount(edited.accounts[0], wallet: edited))
@@ -718,7 +730,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         await assertWalletReload(manager)
         let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
         let target = wallet.accounts[0]
-        let added = fixture.additionalAccount(index: 2)
+        let added = fixture.ownedAccounts[2]
         let access = manager.accessForTesting()
         defer { access.invalidate() }
 
@@ -936,7 +948,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let manager = fixture.manager { _ in }
         await assertWalletReload(manager)
         let wallet = try fixture.persistedWallet()
-        let disabled = fixture.additionalAccount(index: 5)
+        let disabled = fixture.ownedAccounts[5]
         let storage = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: fixture.metadataSuite))
         let original = [wallet.id: "Wallet", "\(wallet.id)-\(disabled.coin.rawValue)-\(disabled.derivationPath)": "Previously enabled"]
         storage.set(original, forKey: "walletsAndAccountsNames")
@@ -967,7 +979,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             let sibling = try XCTUnwrap(manager.wallets.first { $0.id == fixture.siblingID })
             let retained = wallet.accounts[0]
             let removed = wallet.accounts[1]
-            let concurrent = fixture.additionalAccount(index: 2)
+            let concurrent = fixture.ownedAccounts[2]
             fixture.keychain.walletData[fixture.walletID] = try fixture.walletData(adding: concurrent)
             let renamed = try fixture.persistedWallet()
             try await fixture.metadata.rename(renamed, to: "Kept wallet") {}
@@ -999,6 +1011,82 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         }
     }
 
+#if os(iOS) || os(visionOS)
+    func testAccountEditsRequireReadableSourceBeforeVaultReconciliation() async throws {
+        let fixture = try makeRemovalFixture()
+        fixture.keychain.passwordData = Data("different".utf8)
+        let manager = fixture.manager { _ in XCTFail("An unreadable wallet must not revoke accounts") }
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        XCTAssertFalse(manager.canEdit(wallet))
+        let original = fixture.keychain.walletData
+        for useEnabledAccounts in [false, true] {
+            do {
+                if useEnabledAccounts {
+                    try await manager.update(wallet: wallet, enabledAccounts: [wallet.accounts[0]], access: manager.accessForTesting())
+                } else {
+                    try await manager.update(wallet: wallet, removeAccounts: [wallet.accounts[1]], access: manager.accessForTesting())
+                }
+                XCTFail("An unreadable wallet was modified")
+            } catch WalletsManager.Error.unreadableBackup {}
+        }
+        XCTAssertEqual(fixture.keychain.walletData, original)
+        XCTAssertTrue(fixture.keychain.events.isEmpty)
+    }
+
+    func testAccountEditRechecksEncryptedMaterialAndCredentialBeforeRevocation() async throws {
+        enum Change { case material, passwordBeforeDecryption, passwordBeforeCommit }
+        for change in [Change.material, .passwordBeforeDecryption, .passwordBeforeCommit] {
+            let fixture = try makeRemovalFixture()
+            let originalPassword = try XCTUnwrap(fixture.keychain.passwordData)
+            let manager = fixture.transactionManager(ObservedWalletSourceMutator(
+                base: WalletSourceMutationStub { _ in XCTFail("Stale edit revoked authority") },
+                beforeTransaction: {
+                    if change == .passwordBeforeCommit { fixture.keychain.passwordData = Data("different".utf8) }
+                    if change == .material { fixture.keychain.walletData[fixture.walletID] = Vectors.walletCoreJSONPrivateKeyFixture }
+                }
+            ))
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+            let credentials = WalletCredentials(keychain: Keychain(copyMatching: fixture.keychain.copyMatching),
+                messages: .testingEnglish, authorityID: manager.authorityID, vaultHost: manager.approvalVaultHost)
+            let grant = try XCTUnwrap(credentials.verify(password: String(decoding: originalPassword, as: UTF8.self),
+                challenge: credentials.makeWalletAccessChallenge()))
+            let session = try XCTUnwrap(credentials.accessSession(authorization: grant))
+            if change == .passwordBeforeDecryption {
+                fixture.keychain.beforeWalletRead = { [weak fixture] _ in
+                    fixture?.keychain.passwordData = Data("different".utf8)
+                }
+            }
+            do {
+                try await manager.update(wallet: wallet, removeAccounts: [wallet.accounts[1]], access: session)
+                XCTFail("Stale edit committed")
+            } catch WalletsManager.Error.unreadableBackup {}
+            XCTAssertTrue(fixture.keychain.events.isEmpty)
+            XCTAssertEqual(fixture.mutationCount, 0)
+            XCTAssertEqual(credentials.permitsAuthenticatedPresentation(session), change == .material)
+            fixture.keychain.passwordData = originalPassword
+            XCTAssertEqual(credentials.validateAccess(session), change == .material)
+        }
+    }
+#endif
+
+    private func editReadCheck(walletID: String, insideTransaction: @escaping @Sendable () -> Bool) -> @Sendable (String) -> Void {
+#if os(iOS) || os(visionOS)
+        let verifyingSource = Mutex(true)
+#endif
+        return { id in
+#if os(iOS) || os(visionOS)
+            if verifyingSource.withLock({ first in defer { first = false }; return first }) {
+                XCTAssertEqual(id, walletID)
+                XCTAssertFalse(insideTransaction())
+                return
+            }
+#endif
+            XCTAssertTrue(insideTransaction(), "Read current accounts under the transaction lock")
+        }
+    }
+
     func testAccountAddedAndGrantedAtTransactionEntrySurvivesBothRemovalPaths() async throws {
         for useEnabledAccounts in [false, true] {
             let fixture = try makeRemovalFixture()
@@ -1012,7 +1100,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             let staleWallet = try fixture.persistedWallet()
             let retained = staleWallet.accounts[0]
             let removed = staleWallet.accounts[1]
-            let concurrent = fixture.additionalAccount(index: 2)
+            let concurrent = fixture.ownedAccounts[2]
             let removedDescriptor = WalletAccountDescriptor(walletID: staleWallet.id, account: removed)
             let concurrentDescriptor = WalletAccountDescriptor(walletID: staleWallet.id, account: concurrent)
             let removedOrigin = "https://removed-account.example"
@@ -1037,9 +1125,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
                 afterTransaction: { insideTransaction.withLock { $0 = false } }
             ))
             await assertWalletReload(manager)
-            fixture.keychain.beforeWalletRead = { _ in
-                XCTAssertTrue(insideTransaction.withLock { $0 }, "Source accounts must be read after acquiring the transaction")
-            }
+            fixture.keychain.beforeWalletRead = editReadCheck(walletID: staleWallet.id) { insideTransaction.withLock { $0 } }
             fixture.keychain.beforeWalletWrite = {
                 XCTAssertTrue(insideTransaction.withLock { $0 }, "Source accounts must be written before releasing the transaction")
             }
@@ -1084,8 +1170,8 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         ))
         await assertWalletReload(manager)
         let wallet = try XCTUnwrap(manager.wallets.first { $0.id == fixture.walletID })
-        let added = fixture.additionalAccount(index: 2)
-        fixture.keychain.beforeWalletRead = { _ in XCTAssertTrue(insideTransaction.withLock { $0 }) }
+        let added = fixture.ownedAccounts[2]
+        fixture.keychain.beforeWalletRead = editReadCheck(walletID: wallet.id) { insideTransaction.withLock { $0 } }
         fixture.keychain.beforeWalletWrite = { XCTAssertTrue(insideTransaction.withLock { $0 }) }
 
         try await manager.update(wallet: wallet, enabledAccounts: wallet.accounts + [added], access: manager.accessForTesting())
@@ -1116,7 +1202,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let current = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
         let originalData = fixture.keychain.walletData
         let originalWallets = manager.wallets
-        let replacement = Array(current.accounts.dropFirst()) + [fixture.additionalAccount(index: 3), fixture.additionalAccount(index: 4)]
+        let replacement = Array(current.accounts.dropFirst()) + [fixture.ownedAccounts[3], fixture.ownedAccounts[4]]
 
         do {
             try await manager.update(wallet: current, enabledAccounts: replacement, access: manager.accessForTesting())
@@ -1142,7 +1228,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
         let removed = try XCTUnwrap(wallet.accounts.first)
         try await fixture.metadata.rename(wallet, account: removed, to: "Keep this name") {}
-        let replacement = Array(wallet.accounts.dropFirst()) + (2...5_000).map(fixture.additionalAccount)
+        let replacement = Array(wallet.accounts.dropFirst()) + (2...5_000).map(fixture.syntheticAccount)
         var proposedData = fixture.keychain.walletData
         proposedData[fixture.walletID] = try fixture.walletData(accounts: replacement)
         var proposed = try fixture.publicationSource(records: proposedData)
@@ -1155,6 +1241,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(size.envelopeBytes, SafariApprovalVault.maximumEnvelopeBytes)
         let originalData = fixture.keychain.walletData
         let originalWallets = manager.wallets
+        let invalidationsBeforeEdit = fixture.vaultInvalidationCount
 
         do {
             try await manager.update(wallet: wallet, enabledAccounts: replacement, access: manager.accessForTesting())
@@ -1166,7 +1253,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         XCTAssertTrue(fixture.keychain.events.isEmpty)
         XCTAssertEqual(manager.wallets, originalWallets)
         XCTAssertEqual(fixture.mutationCount, 0)
-        XCTAssertEqual(fixture.vaultInvalidationCount, 0)
+        XCTAssertEqual(fixture.vaultInvalidationCount, invalidationsBeforeEdit)
         XCTAssertEqual(fixture.metadata.getAccountName(walletId: wallet.id, account: removed), "Keep this name")
     }
 
@@ -1222,7 +1309,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             let originalData = fixture.keychain.walletData
 
             do {
-                try await manager.update(wallet: wallet, enabledAccounts: wallet.accounts + [fixture.additionalAccount(index: 2)],
+                try await manager.update(wallet: wallet, enabledAccounts: wallet.accounts + [fixture.ownedAccounts[2]],
                                          access: manager.accessForTesting())
                 XCTFail("Oversized publications must not accept additions")
             } catch SafariApprovalVault.Error.payloadTooLarge {
@@ -1253,12 +1340,8 @@ final class WalletRemovalIntegrationTests: XCTestCase {
 #endif
 
     func testOversizedStoredCatalogAllowsExportAndRemovalButNotAdditions() async throws {
-        let hdWallet = try XCTUnwrap(WalletHDWallet(mnemonic: Vectors.walletCoreJSONMnemonic, passphrase: ""))
-        defer { hdWallet.invalidate() }
-        let accounts = try WalletAccountDerivation.previewAccounts(hdWallet: hdWallet, page: 0, coin: .ethereum)
         for useEnabledAccounts in [false, true] {
             let fixture = try makeRemovalFixture()
-            fixture.keychain.walletData[fixture.walletID] = try fixture.walletData(accounts: Array(accounts.prefix(2)))
             let siblingData = try fixture.walletData(accountCount: 16_384)
             fixture.keychain.walletData[fixture.siblingID] = siblingData
             let manager = fixture.manager { _ in }
@@ -1280,7 +1363,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             let originalData = fixture.keychain.walletData
 
             do {
-                try await manager.update(wallet: wallet, enabledAccounts: wallet.accounts + [fixture.additionalAccount(index: 2)],
+                try await manager.update(wallet: wallet, enabledAccounts: wallet.accounts + [fixture.ownedAccounts[2]],
                                          access: manager.accessForTesting())
                 XCTFail("Oversized stores must not accept account additions")
             } catch WalletsManager.Error.invalidInput {
@@ -1354,7 +1437,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             XCTAssertEqual(manager.reviewCatalog()?.suggestedAccounts(coin: .ethereum).first?.walletId, added.id)
         }
         checkOrder()
-        try await manager.update(wallet: original, enabledAccounts: original.accounts + [fixture.additionalAccount(index: 2)],
+        try await manager.update(wallet: original, enabledAccounts: original.accounts + [fixture.ownedAccounts[2]],
                                  access: manager.accessForTesting())
         checkOrder()
         await assertWalletReload(manager)
@@ -1394,7 +1477,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
     func testAccountEditsAndDeletionPublishInventoryReadAtTransactionEntry() async throws {
         for operation in RemovalOperation.allCases {
             let fixture = try makeRemovalFixture()
-            let newAccount = fixture.additionalAccount(index: 2)
+            let newAccount = fixture.ownedAccounts[2]
             let changed = try fixture.walletData(adding: newAccount)
             let manager = fixture.transactionManager(ObservedWalletSourceMutator(
                 base: WalletSourceMutationStub(onRevoke: { _ in }),
@@ -1414,6 +1497,60 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             XCTAssertEqual(manager.reviewCatalog()?.orderedAccounts, published)
         }
     }
+
+#if os(iOS) || os(visionOS)
+    func testImportChecksReadabilityOfReplacedAndNewlyDiscoveredWallets() async throws {
+        try await assertMutationRefreshesReadability { manager, _ in
+            _ = try await manager.addWallet(input: WalletCrypto.hexString(data: Vectors.onePrivateKey),
+                                            inputPassword: nil, access: manager.accessForTesting())
+        }
+    }
+
+    func testAccountEditsAndDeletionCheckReadabilityOfReplacedAndNewlyDiscoveredWallets() async throws {
+        for operation in RemovalOperation.allCases {
+            try await assertMutationRefreshesReadability { manager, wallet in
+                try await operation.apply(manager: manager, wallet: wallet)
+            }
+        }
+    }
+
+    private func assertMutationRefreshesReadability(
+        _ mutate: @MainActor (WalletsManager, WalletSnapshot) async throws -> Void
+    ) async throws {
+        let fixture = try makeRemovalFixture()
+        let source = Vectors.ownedMnemonicWalletJSON
+        fixture.keychain.walletData[fixture.siblingID] = source
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: source) as? [String: Any])
+        var crypto = try XCTUnwrap(record["crypto"] as? [String: Any])
+        crypto["mac"] = String(repeating: "00", count: 32)
+        record["crypto"] = crypto
+        let damaged = try JSONSerialization.data(withJSONObject: record)
+        let manager = fixture.transactionManager(ObservedWalletSourceMutator(
+            base: WalletSourceMutationStub { _ in },
+            beforePreparation: {
+                fixture.keychain.walletData[fixture.siblingID] = damaged
+                fixture.keychain.walletData["discovered"] = source
+            }
+        ))
+        await assertWalletReload(manager)
+        let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
+        let account = try XCTUnwrap(sibling.accounts.first)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: sibling))
+        XCTAssertNil(manager.currentWallet(id: "discovered"))
+
+        try await mutate(manager, XCTUnwrap(manager.currentWallet(id: fixture.walletID)))
+
+        XCTAssertEqual(manager.currentWallet(id: fixture.siblingID), sibling)
+        XCTAssertTrue(manager.isWalletUnreadable(sibling))
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: sibling))
+        XCTAssertFalse(manager.canExport(sibling))
+        XCTAssertFalse(manager.canEdit(sibling))
+        let discovered = try XCTUnwrap(manager.currentWallet(id: "discovered"))
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: discovered))
+        XCTAssertTrue(manager.canExport(discovered))
+        XCTAssertTrue(manager.canEdit(discovered))
+    }
+#endif
 
     func testWalletCreationAndImportCountPersistedAccountsAtTransactionEntry() async throws {
         for createWallet in [true, false] {
@@ -1786,7 +1923,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
     func testLastAccountDeletionRechecksTheConfirmedAccountBeforeRevokingOrDeleting() async throws {
         for change in ["added", "replaced", "unchanged"] {
             let fixture = try makeRemovalFixture()
-            fixture.keychain.walletData[fixture.walletID] = Vectors.walletCoreJSONMnemonicFixture
+            fixture.keychain.walletData[fixture.walletID] = Vectors.ownedMnemonicWalletJSON
             let manager = fixture.manager { _ in XCTAssertEqual(change, "unchanged") }
             await assertWalletReload(manager)
             let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
@@ -1798,7 +1935,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
                 continue
             }
 
-            let added = fixture.additionalAccount(index: 1)
+            let added = fixture.ownedAccounts[1]
             let accounts = change == "added" ? [confirmed, added] : [added]
             let updated = try fixture.walletData(accounts: accounts)
             fixture.keychain.walletData[wallet.id] = updated
@@ -1825,7 +1962,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         await assertWalletReload(manager)
         let empty = try XCTUnwrap(manager.currentWallet(id: stale.id))
         XCTAssertTrue(empty.accounts.isEmpty)
-        let unowned = fixture.additionalAccount(index: 2)
+        let unowned = fixture.syntheticAccount(index: 2)
         for (wallet, accounts) in [(empty, [owned, unowned]), (stale, stale.accounts + [unowned])] {
             do {
                 try await manager.update(wallet: wallet, enabledAccounts: accounts, access: manager.accessForTesting())
@@ -2117,6 +2254,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
     private final class RemovalFixture: Sendable {
         let walletID: String
         let siblingID: String
+        let ownedAccounts: [WalletAccount]
         let keychain = WalletRemovalKeychainStub()
         private let mutations = Mutex(0)
         var mutationCount: Int { mutations.withLock { $0 } }
@@ -2133,6 +2271,9 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         init(walletID: String = "removal-test-\(UUID().uuidString)", siblingID: String = "removal-sibling-\(UUID().uuidString)") throws {
             self.walletID = walletID
             self.siblingID = siblingID
+            let hdWallet = try XCTUnwrap(WalletHDWallet(mnemonic: Vectors.walletCoreJSONMnemonic, passphrase: ""))
+            defer { hdWallet.invalidate() }
+            ownedAccounts = try XCTUnwrap(hdWallet.ethereumPreviewAccounts(accountRange: 0..<6))
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 #if os(iOS) || os(visionOS)
             try FileManager.default.createDirectory(at: vaultDirectory, withIntermediateDirectories: true)
@@ -2184,21 +2325,13 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         }
 
         func walletData(adding account: WalletAccount? = nil) throws -> Data {
-            let key = try XCTUnwrap(WalletStoredKey.importJSON(json: Vectors.walletCoreJSONMnemonicFixture))
-            for account in [additionalAccount(index: 1)] + (account.map { [$0] } ?? []) {
-                key.addAccountDerivation(
-                    address: account.address, coin: account.coin, derivation: account.derivation,
-                    derivationPath: account.derivationPath, publicKey: account.publicKey,
-                    extendedPublicKey: account.extendedPublicKey
-                )
-            }
-            return try XCTUnwrap(key.exportJSON())
+            try walletData(accounts: Array(ownedAccounts.prefix(2)) + (account.map { [$0] } ?? []))
         }
 
         func walletData(accountCount: Int) throws -> Data {
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Vectors.walletCoreJSONMnemonicFixture) as? [String: Any])
             object["activeAccounts"] = (0..<accountCount).map { index in
-                let account = additionalAccount(index: index)
+                let account = syntheticAccount(index: index)
                 return ["address": account.address, "coin": account.coin.rawValue,
                         "derivationPath": account.derivationPath] as [String: Any]
             }
@@ -2206,7 +2339,8 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         }
 
         func walletData(accounts: [WalletAccount]) throws -> Data {
-            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: walletData()) as? [String: Any])
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Vectors.ownedMnemonicWalletJSON) as? [String: Any])
+            object["address"] = accounts.first?.address
             object["activeAccounts"] = accounts.map { account in
                 ["address": account.address, "coin": account.coin.rawValue, "derivation": account.derivation.rawValue,
                  "derivationPath": account.derivationPath, "publicKey": account.publicKey,
@@ -2226,7 +2360,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             )
         }
 
-        func additionalAccount(index: Int) -> WalletAccount {
+        func syntheticAccount(index: Int) -> WalletAccount {
             WalletAccount(
                 address: index == 1 ? Vectors.oneEthereumAddress : Vectors.sequentialEthereumAddress,
                 coin: .ethereum, derivation: .custom, derivationPath: "m/44'/60'/0'/0/\(index)",
@@ -2902,18 +3036,19 @@ final class WalletSigningScopeTests: XCTestCase {
             approvedAccount: WalletAccountDescriptor(walletID: walletID, account: account)
         )
         let initialWalletReads = reader.walletReadCount
+        let initialPasswordReads = reader.passwordReadCount
         let signerPreparation = WalletSigningPreparation.fromSource(
             scope: try XCTUnwrap(WalletSigningScope(permit: permit)), walletsManager: manager
         )
         XCTAssertTrue(signerPreparation.validateCurrent())
         XCTAssertEqual(reader.walletReadCount, initialWalletReads)
-        XCTAssertEqual(reader.passwordReadCount, 0)
+        XCTAssertEqual(reader.passwordReadCount, initialPasswordReads)
         let signer = try await boundWalletSigningSessionForTesting(signerPreparation, permit: permit)
         XCTAssertEqual(reader.walletReadCount, initialWalletReads)
-        XCTAssertEqual(reader.passwordReadCount, 0)
+        XCTAssertEqual(reader.passwordReadCount, initialPasswordReads)
         try assertWalletSigningSuccessForTesting(await signer.sign(), permit: permit, account: account)
         XCTAssertGreaterThan(reader.walletReadCount, initialWalletReads)
-        XCTAssertGreaterThan(reader.passwordReadCount, 0)
+        XCTAssertGreaterThan(reader.passwordReadCount, initialPasswordReads)
         let completedReads = reader.walletReadCount
         let completedPasswordReads = reader.passwordReadCount
         assertUnavailable(await signer.sign())
@@ -2949,6 +3084,7 @@ final class WalletSigningScopeTests: XCTestCase {
                 approvedAccount: WalletAccountDescriptor(walletID: walletID, account: account)
             )
             let initialWalletReads = reader.walletReadCount
+            let initialPasswordReads = reader.passwordReadCount
             let signerPreparation = WalletSigningPreparation.fromSource(
                 scope: try XCTUnwrap(WalletSigningScope(permit: permit)), walletsManager: manager
             )
@@ -2961,7 +3097,7 @@ final class WalletSigningScopeTests: XCTestCase {
 
             assertUnavailable(await signing.value)
             XCTAssertGreaterThan(reader.walletReadCount, initialWalletReads)
-            XCTAssertEqual(reader.passwordReadCount > 0, walletRead == 3)
+            XCTAssertEqual(reader.passwordReadCount > initialPasswordReads, walletRead == 3)
             XCTAssertEqual(derivations.withLock { $0 }, walletRead == 1 ? 0 : 1)
             let completedReads = reader.walletReadCount
             let completedPasswordReads = reader.passwordReadCount

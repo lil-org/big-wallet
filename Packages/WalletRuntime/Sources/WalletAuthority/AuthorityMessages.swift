@@ -3,6 +3,7 @@ import Foundation
 public struct AuthorityMessages: Sendable {
     public enum Key: String, CaseIterable, Sendable {
         case manualSwitchCapacityReached
+        case originCapacityReached
         case nonceConflict
         case preflightExpired
         case addAccountToConnect
@@ -21,6 +22,7 @@ public struct AuthorityMessages: Sendable {
         case failedToVerify
         case feesUpdated
         case feesUpdatedReview
+        case manageWalletsToConnect
         case privateBrowsingUnsupported
         case providerNotReady
         case rawSolanaTransactionWarning
@@ -51,6 +53,7 @@ public struct AuthorityMessages: Sendable {
 
     static let testingEnglish = AuthorityMessages(values: [
         .manualSwitchCapacityReached: "Too many account switches are pending. Finish one, then try again.",
+        .originCapacityReached: "This Safari profile has reached its website limit. Disconnect unused websites or try again later.",
         .nonceConflict: "Another transaction is using this nonce. Try again to refresh.",
         .preflightExpired: "The transaction was not sent because the review expired. Check the updated fees before approving again.",
         .addAccountToConnect: "Add %@ account to connect",
@@ -69,6 +72,7 @@ public struct AuthorityMessages: Sendable {
         .failedToVerify: "Failed to verify",
         .feesUpdated: "Network fees updated",
         .feesUpdatedReview: "Network conditions changed. Review the updated fees, then approve again.",
+        .manageWalletsToConnect: "Manage wallets in Big Wallet, then return here to connect.",
         .privateBrowsingUnsupported: "Big Wallet requests are unavailable in Private Browsing.",
         .providerNotReady: "provider is not ready",
         .rawSolanaTransactionWarning: "Raw Solana transaction. Big Wallet cannot display decoded instructions for this request. Only approve if you trust this website and expected this transaction.",

@@ -334,6 +334,16 @@ function requireParameter(params, index) {
     return params[index];
 }
 
+function requireMessageSigner(state, address) {
+    if (typeof address !== "string" || !/^(?:0x)?[0-9a-fA-F]{40}$/.test(address)) {
+        throw invalidParameters();
+    }
+    const canonical = value => normalizedAddress(value.length === 40 ? "0x" + value : value);
+    if (canonical(address) !== canonical(state.address)) {
+        throw new ProviderRpcError(4100, "The requested signing account is not authorized");
+    }
+}
+
 function localAccounts(state) {
     return state.address ? [state.address] : [];
 }
@@ -537,6 +547,7 @@ function dispatchOperation(provider, record) {
             return postWalletRequest(provider, state, record, "requestAccounts", {});
         case "personal_sign": {
             const message = requireParameter(params, 0);
+            if (params.length > 1) { requireMessageSigner(state, params[1]); }
             const buffer = Utils.messageToBuffer(message);
             return postWalletRequest(
                 provider,
@@ -554,6 +565,7 @@ function dispatchOperation(provider, record) {
         case "eth_signTypedData_v3":
         case "eth_signTypedData":
         case "eth_signTypedData_v4":
+            requireMessageSigner(state, requireParameter(params, 0));
             return postWalletRequest(
                 provider,
                 state,

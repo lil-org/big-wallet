@@ -3,6 +3,11 @@ import Foundation
 public enum ApprovalTextSanitizer {
     private static let unsafeFormatScalars = CharacterSet(charactersIn: "\u{061c}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}")
 
+    public static func networkLabel(_ network: EthereumNetwork) -> String {
+        let name = inline(network.name)
+        return name.isEmpty ? network.chainIdHexString : "\(network.chainIdHexString) · \(name)"
+    }
+
     public static func currencySymbol(_ text: String) -> String {
         let scalars = text.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)

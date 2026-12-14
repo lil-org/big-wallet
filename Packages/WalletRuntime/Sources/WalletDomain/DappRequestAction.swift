@@ -154,7 +154,17 @@ public struct AddEthereumChainAction: Sendable {
     public let chainToAdd: EthereumNetworkFromDapp
 
     public init(chainToAdd: EthereumNetworkFromDapp) {
-        self.chainToAdd = chainToAdd
+        var reviewed = chainToAdd
+        reviewed.rpcUrls = chainToAdd.defaultRpcURL.map { [$0.absoluteString] } ?? []
+        self.chainToAdd = reviewed
+    }
+
+    package func matches(_ network: ResolvedEthereumNetwork) -> Bool {
+        guard let endpoint = chainToAdd.defaultRpcURL else { return false }
+        return Int(hexString: chainToAdd.chainId) == network.network.chainId &&
+            CustomNetworkDefinition.normalizedRPCURL(endpoint) == CustomNetworkDefinition.normalizedRPCURL(network.rpcURL) &&
+            chainToAdd.nativeCurrency.symbol == network.network.symbol &&
+            chainToAdd.nativeCurrency.decimals == network.network.nativeCurrencyDecimals
     }
 }
 

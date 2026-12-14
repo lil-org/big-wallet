@@ -469,8 +469,9 @@ final class DappRequestProcessorTests: XCTestCase {
             switch (definitionState, result) {
             case (.unavailable, .reviewRequired), (.busy, .reviewRequired):
                 XCTAssertTrue(consent.authorizationIsAvailable)
-            case (.matching, .immediate(.ethereumChain(let chainID))):
-                XCTAssertEqual(chainID, network.chainId)
+            case (.matching, .approved(let resolved)):
+                guard case .addEthereumChain(let action) = resolved.kind else { return XCTFail("Expected reviewed chain") }
+                XCTAssertEqual(action.chainToAdd.chainId, network.chainId)
             case (.conflict, .immediate(.failure(let error))):
                 XCTAssertEqual(error.message, .localized(.somethingWentWrong))
             case (.repairRequired, .immediate(.failure(let error))):
@@ -485,10 +486,44 @@ final class DappRequestProcessorTests: XCTestCase {
                 XCTFail("Bundled chains must not read custom definitions")
                 return .unavailable
             })
-        guard case .immediate(.ethereumChain(let chainID)) = bundled else {
+        guard case .approved(let approved) = bundled, case .addEthereumChain(let action) = approved.kind else {
             return XCTFail("Expected the existing bundled chain")
         }
-        XCTAssertEqual(chainID, network.chainId)
+        XCTAssertEqual(action.chainToAdd.chainId, network.chainId)
+    }
+
+    func testReviewedChainAdditionCannotSwitchToAnUnreviewedFallback() async throws {
+        let fixture = try ApprovedExecutionTestFixture()
+        var network = approvedEthereumNetwork()
+        network.rpcUrls = ["http://fallback.example", "https://reviewed.example", "https://custom.example"]
+        let definition = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(network)) as? [String: Any])
+        let snapshot = try fixture.enqueue(id: 48, name: "addEthereumChain", provider: .ethereum,
+            body: ["address": "", "chainId": "0x1", "object": definition])
+        guard case .approval(let intent) = await requestProcessorForTesting(ethereumNetworkResolver: { _ in .missing }).prepare(
+            try XCTUnwrap(snapshot.requestBinding), catalog: nil
+        ), case .addEthereumChain(let action) = intent.action else { return XCTFail("Expected a review") }
+        XCTAssertEqual(action.chainToAdd.rpcUrls, ["https://reviewed.example"])
+        guard case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle),
+              claim.adoptForExecution() else { return XCTFail("Expected a claim") }
+        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAddEthereumChain(approvedAt: fixture.now))
+        let fallback = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
+        let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: { nil },
+            networkResolver: { _ in .resolved(fallback) }, customDefinitionResult: { _ in .matching })
+        guard case .immediate(.failure) = result else { return XCTFail("The reviewed endpoint changed") }
+
+        let interrupted = await resolveApprovalForTesting(consent, refreshWalletCatalog: { nil }, networkResolver: { _ in .unavailable })
+        guard case .reviewRequired = interrupted else { return XCTFail("Expected another review") }
+        XCTAssertEqual(fixture.store.returnToReview(claim: claim, consent: consent), .persisted)
+        guard case .found(let pending) = fixture.store.load(handle: snapshot.handle) else { return XCTFail("Not pending") }
+        let binding = try XCTUnwrap(pending.requestBinding)
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(fallback) },
+            customDefinitionResult: { _ in .matching })
+        guard case .immediate(.failure) = await processor.prepare(binding, catalog: nil) else {
+            return XCTFail("Retry must reject the secondary endpoint")
+        }
+        XCTAssertNil(ImmediateResolution.ethereumChain(network.chainId).response(
+            for: binding.request, networkResolver: { _ in .resolved(fallback) }, customDefinitionResult: { _ in .matching }
+        ))
     }
 
     func testTransactionConsentUsesAcceptedExecutionFields() throws {
@@ -3093,7 +3128,8 @@ final class DappRequestProcessorTests: XCTestCase {
 
     func testExistingCustomChainAdditionPreparationRetriesUnavailableDefinitions() async throws {
         let network = approvedEthereumNetwork()
-        let request = try addEthereumChainRequest(chainId: network.chainId).request
+        let parameters = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(network)) as? [String: Any])
+        let request = try ethereumRequest(method: "addEthereumChain", address: "", parameters: parameters)
         let binding = try requestBindingForTesting(request)
         let resolvedNetwork = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
         let definitionState = Mutex(CustomNetworkInsertionResult.unavailable)
@@ -3987,6 +4023,41 @@ final class DappRequestProcessorTests: XCTestCase {
         }
     }
 
+    func testSwitchAccountKeepsHiddenGrantUnlessReplacedOrExplicitlyDisconnected() async throws {
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        let eth = WalletAccountDescriptor(walletID: "eth", account: processorAccount(privateKey: key, coin: .ethereum))
+        let sol = WalletAccountDescriptor(walletID: "sol", account: processorAccount(privateKey: key, coin: .solana))
+        let network = try XCTUnwrap(AuthorityTestNetworks.withChainIdHex("0xa"))
+        let binding = try await switchAccountBinding(accounts: [eth, sol])
+        for (visible, hidden) in [(eth, sol), (sol, eth)] {
+            let replacement = SpecificWalletAccount(walletId: "replacement", account: hidden.account)
+            let catalog = WalletReviewCatalog(
+                identity: .init(generation: nil, catalogData: Data()),
+                orderedAccounts: [visible.specificAccount, replacement],
+                knownAccounts: [eth, sol, WalletAccountDescriptor(walletID: replacement.walletId, account: replacement.account)]
+            )
+            guard case .approval(let intent) = await requestProcessorForTesting().prepare(binding, catalog: catalog),
+                  case .switchAccount(let action) = intent.action else { return XCTFail("Expected account selection") }
+            XCTAssertEqual(action.selectedAccounts, [visible.specificAccount])
+            func response(_ accounts: [SpecificWalletAccount]) -> ResponseToExtension {
+                DappRequestProcessor.accountSelectionResponse(request: binding.request, action: action,
+                    selection: .init(accounts: accounts, network: accounts.contains { $0.account.coin == .ethereum } ? network : nil))
+            }
+            let selected = response([visible.specificAccount])
+            XCTAssertEqual(selected.mutation, .accounts([visible.coin == .ethereum
+                ? .ethereum(address: eth.normalizedAddress, chainId: "0xa") : .solana(publicKey: sol.normalizedAddress)]))
+            let replaced = response([replacement])
+            XCTAssertEqual(replaced.approvedAccounts.map(\.walletID), [replacement.walletId])
+            guard case .accounts(let changes) = replaced.mutation else { return XCTFail("Expected replacement") }
+            XCTAssertEqual(changes.count, 2)
+            XCTAssertTrue(changes.contains(visible.coin == .ethereum ? .disconnectEthereum : .disconnectSolana))
+            guard case .accounts(let updates) = response([]).mutation else { return XCTFail("Expected disconnect") }
+            XCTAssertEqual(updates.count, 2)
+            XCTAssertTrue(updates.contains(.disconnectEthereum))
+            XCTAssertTrue(updates.contains(.disconnectSolana))
+        }
+    }
+
     func testDisconnectedSwitchAccountStillSuggestsDefaultAccount() async throws {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
@@ -4062,34 +4133,18 @@ final class DappRequestProcessorTests: XCTestCase {
         ))
     }
 
-    func testExistingCustomChainAdditionAllowsLocalDefinitionMatch() throws {
+    func testExistingCustomChainAdditionMatchesOnlyThePreferredEndpoint() throws {
         var approvedNetwork = approvedEthereumNetwork()
-        approvedNetwork.rpcUrls = [
-            "http://localhost:8545",
-            "https://safe.example",
-        ]
+        approvedNetwork.rpcUrls = ["http://localhost:8545", "https://custom.example"]
         let resolvedNetwork = try XCTUnwrap(
             resolvedEthereumNetworkResolution().resolvedNetwork
-        )
-        XCTAssertEqual(
-            approvedNetwork.defaultRpcURL?.absoluteString,
-            "https://safe.example"
-        )
-        XCTAssertEqual(
-            CustomNetworkDefinition.requestedRPCURLs(for: approvedNetwork)
-                .map(\.absoluteString),
-            ["https://safe.example", "http://localhost:8545"]
         )
 
         XCTAssertTrue(EthereumDappRequestProcessor.existingChainAdditionMatches(
             approvedNetwork: approvedNetwork,
             resolvedNetwork: resolvedNetwork,
             customDefinitionResult: { network in
-                XCTAssertEqual(
-                    CustomNetworkDefinition.requestedRPCURLs(for: network)
-                        .map(\.absoluteString),
-                    ["https://safe.example", "http://localhost:8545"]
-                )
+                XCTAssertEqual(network.rpcUrls, ["https://custom.example"])
                 return .matching
             }
         ))

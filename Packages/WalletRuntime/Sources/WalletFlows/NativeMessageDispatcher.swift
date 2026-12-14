@@ -281,6 +281,11 @@ public struct NativeMessageDispatcher: Sendable {
                 message: messages[.manualSwitchCapacityReached],
                 code: ProviderResponseError.internalErrorCode
             )), for: request)
+        case .originCapacityReached:
+            return try response(.init(for: request, error: .init(
+                message: messages[.originCapacityReached], code: -32_005,
+                context: .dataJSON(#"{"reason":"origin_capacity","dispatched":false}"#)
+            )), for: request)
         case .rejected:
             return try response(.init(for: request, error: internalError), for: request)
         case .unavailable:

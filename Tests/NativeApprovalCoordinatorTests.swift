@@ -478,7 +478,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 return .persisted
             }
 
-            access.lock(reason: .idle)
+            access.lock(reason: outcome == .responseReady ? .containingAppTerminated : .idle)
 
             XCTAssertNil(approval.windowController)
             let locked = try XCTUnwrap(window.contentViewController as? WalletLockedViewController)
@@ -991,7 +991,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             price: nil
         )
 
-        XCTAssertTrue(description.hasPrefix("🌐 \(chain.name)\n\n\(Strings.to): \(destination)\n\n1 ETH"))
+        XCTAssertTrue(description.hasPrefix("🌐 0x1 · \(chain.name)\n\n\(Strings.to): \(destination)\n\n1 ETH"))
         XCTAssertTrue(description.contains("\(Strings.fee):"))
         XCTAssertTrue(description.contains("\(Strings.gasPrice):"))
     }
@@ -1019,7 +1019,9 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     func testAddNetworkApprovalDisclosesCurrencyScaleAndChainIdentity() {
         let network = EthereumNetworkFromDapp(chainId: "0x1234", rpcUrls: ["https://rpc.example"], blockExplorerUrls: [],
             nativeCurrency: .init(decimals: 24, name: "Ether", symbol: "ETH"), chainName: "Custom")
-        let description = Agent.ActiveApproval.chainApprovalDescription(network)
+        let origin = "https://wallet.example:8443"
+        let description = Agent.ActiveApproval.chainApprovalDescription(network, origin: origin)
+        XCTAssertTrue(description.hasPrefix(origin + "\n\nCustom\n\n"))
         XCTAssertTrue(description.contains("\(Strings.chainID): 0x1234"))
         XCTAssertTrue(description.contains("\(Strings.currencySymbol): ETH"))
         XCTAssertTrue(description.contains("\(Strings.currencyDecimals): 24"))
@@ -1031,9 +1033,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             nativeCurrency: .init(decimals: 24, name: "Ether", symbol: "ETH\r\n\(Strings.rpc): https://fake.example\u{202e}"),
             chainName: "Custom\u{2028}\(Strings.chainID): 0x1\u{2066}")
 
-        let fields = Agent.ActiveApproval.chainApprovalDescription(network).components(separatedBy: "\n\n")
+        let fields = Agent.ActiveApproval.chainApprovalDescription(network, origin: "https://wallet.example")
+            .components(separatedBy: "\n\n")
 
         XCTAssertEqual(fields, [
+            "https://wallet.example",
             "Custom\\n\(Strings.chainID): 0x1",
             "\(Strings.chainID): 0x1234",
             "\(Strings.currencySymbol): ETH\(Strings.rpc): https://fake.example",
@@ -1117,7 +1121,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 withIdentifier: "initial"
             ) as? WalletWindowController
         )
-        windowController.approvalPeer = PeerMeta(title: "wallet.example")
+        let origin = "https://long-subdomain-with-a-shared-prefix.wallet.example:8443"
+        windowController.approvalPeer = PeerMeta(title: origin)
         let window = try XCTUnwrap(windowController.window)
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
         windowController.showWindow(nil)
@@ -1146,7 +1151,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         )
         windowController.contentViewController = controller
         let requesterAppeared = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "stringValue == %@", "wallet.example"),
+            predicate: NSPredicate(format: "stringValue == %@", origin),
             object: controller.peerNameLabel
         )
         await fulfillment(of: [requesterAppeared], timeout: 2)
@@ -1154,7 +1159,10 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(controller.view.window === window)
         XCTAssertEqual(controller.view.frame.size, NSSize(width: 250, height: 372))
-        XCTAssertEqual(controller.peerNameLabel.stringValue, "wallet.example")
+        XCTAssertEqual(controller.peerNameLabel.stringValue, origin)
+        XCTAssertEqual(controller.peerNameLabel.toolTip, origin)
+        XCTAssertEqual(controller.peerNameLabel.lineBreakMode, .byTruncatingMiddle)
+        XCTAssertTrue(controller.peerNameLabel.isSelectable)
         let requesterRow = try XCTUnwrap(controller.peerNameLabel.superview as? NSStackView)
         XCTAssertFalse(requesterRow.isHidden)
         XCTAssertEqual(requesterRow.arrangedSubviews.count, 1)

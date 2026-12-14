@@ -244,7 +244,7 @@ public actor ExtensionBridge {
             nativeDeliveryNonce: NativeDeliveryNonce
         )
         case unauthorized(RequestAuthoritySnapshot, staleNonceEpoch: Bool = false)
-        case expired, rejected, submissionUnknown, submissionRejected, manualSwitchCapacityReached, unavailable
+        case expired, rejected, submissionUnknown, submissionRejected, manualSwitchCapacityReached, originCapacityReached, unavailable
     }
 
     public enum AdmissionDeadlineDisposition: Equatable, Sendable {

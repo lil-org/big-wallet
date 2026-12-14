@@ -112,6 +112,36 @@ final class PublicFlowBoundaryTests: XCTestCase {
         XCTAssertEqual(gate.statistics.ordinary, 0)
     }
 
+    func testFullProfileReturnsCorrelatedCapacityErrorWithoutOpeningApproval() async throws {
+        let gate = NativeIngressGate()
+        var raw = transport(subject: "", source: "site")
+        raw.removeValue(forKey: "subject")
+        raw.merge([
+            "provider": "ethereum", "name": "requestAccounts", "host": "wallet.example", "configurationKey": "https://wallet.example",
+            "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
+            "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 0, "solana": 0]],
+            "body": ["address": "", "chainId": "0x1"],
+        ]) { _, value in value }
+        let admission = try gate.admit(raw, profileIdentifier: nil)
+        defer { admission.finish() }
+        let calls = Calls()
+        let dispatcher = makeDispatcher(policy: .native, calls: calls, bridge: UnavailableBridge(enqueueResult: .originCapacityReached))
+        let reply = try await dispatcher.dispatch(admission)
+        XCTAssertEqual(reply.payload.contract, .nativeResponse)
+        XCTAssertEqual(reply.json["id"] as? Int, 1)
+        XCTAssertEqual(reply.json["name"] as? String, "requestAccounts")
+        XCTAssertEqual(reply.json["provider"] as? String, "ethereum")
+        XCTAssertNil(reply.json["requestToken"])
+        let error = try XCTUnwrap(reply.json["error"] as? [String: Any])
+        XCTAssertEqual(error["message"] as? String, AuthorityMessages.Key.originCapacityReached.rawValue)
+        XCTAssertEqual(error["code"] as? Int, -32_005)
+        let data = try XCTUnwrap(error["data"] as? [String: Any])
+        XCTAssertEqual(data["reason"] as? String, "origin_capacity")
+        XCTAssertEqual(data["dispatched"] as? Bool, false)
+        let recorded = await calls.values
+        XCTAssertTrue(recorded.isEmpty)
+    }
+
     func testTransactionReplayReportsStatusWithoutAHandleOrRPCDetails() async throws {
         let gate = NativeIngressGate()
         var raw = transport(subject: "", source: "site")

@@ -25,6 +25,7 @@ enum RuntimeResources {
     static var messages: AuthorityMessages {
         AuthorityMessages(values: [
             .manualSwitchCapacityReached: Strings.manualSwitchCapacityReached,
+            .originCapacityReached: Strings.originCapacityReached,
             .addAccountToConnect: Strings.addAccountToConnect,
             .addNetwork: Strings.addNetwork,
             .approvalInterrupted: Strings.approvalInterrupted,
@@ -43,6 +44,7 @@ enum RuntimeResources {
             .failedToVerify: Strings.failedToVerify,
             .feesUpdated: Strings.feesUpdated,
             .feesUpdatedReview: Strings.feesUpdatedReview,
+            .manageWalletsToConnect: Strings.manageWalletsToConnect,
             .privateBrowsingUnsupported: Strings.privateBrowsingUnsupported,
             .providerNotReady: Strings.providerNotReady,
             .rawSolanaTransactionWarning: Strings.rawSolanaTransactionWarning,

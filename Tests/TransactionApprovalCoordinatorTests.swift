@@ -103,6 +103,34 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         XCTAssertFalse(controller.okButton.isEnabled)
     }
 
+    func testFullTransactionOriginIsInspectableUntilTheWalletLocks() throws {
+        let transaction = Self.makeReadyTransaction()
+        let account = WalletAccount(address: transaction.from, coin: .ethereum, derivation: .default,
+            derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
+        let access = NativeWalletAccess(try unlockedWalletAccessForTesting())
+        let review = try nativeReviewForTesting()
+        let controller = ApproveTransactionViewController.with(transaction: transaction,
+            network: .init(network: Self.makeNetwork(), source: .fallback), account: account,
+            walletId: "transaction-origin", review: review, access: access,
+            operations: ApprovalOperationsStub().operations) { _ in XCTFail("Unexpected approval") }
+        let window = accountSelectionWindow(controller: controller)
+        defer { review.invalidate(); window.close() }
+        let origin = "https://long-subdomain-with-a-shared-prefix.wallet.example:8443"
+        let owner = try XCTUnwrap(window.windowController as? WalletWindowController)
+        owner.approvalPeer = PeerMeta(title: origin)
+        controller.viewDidAppear()
+        let label = try XCTUnwrap(controller.peerNameLabel)
+        XCTAssertEqual(label.stringValue, origin)
+        XCTAssertEqual(label.toolTip, origin)
+        XCTAssertEqual(label.lineBreakMode, .byTruncatingMiddle)
+        XCTAssertTrue(label.isSelectable)
+
+        access.controller.lock(reason: .containingAppTerminated)
+        XCTAssertTrue(label.stringValue.isEmpty)
+        XCTAssertNil(label.toolTip)
+        XCTAssertNil(owner.approvalPeer)
+    }
+
     func testOpenSigningReviewsRefreshRecoveredAccountNames() async throws {
         let suite = "SigningReviewLabels.\(UUID().uuidString)"
         let preferences = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suite))

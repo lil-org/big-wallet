@@ -2,6 +2,18 @@ import XCTest
 @testable import WalletDomain
 
 final class ApprovalTextSanitizerTests: XCTestCase {
+    func testNetworkLabelsKeepTheChainIDVisibleForDuplicateAndInvisibleNames() throws {
+        let endpoint = EthereumRPCEndpoint.unauthenticated(try XCTUnwrap(URL(string: "https://rpc.example")))
+        func label(_ id: Int, _ name: String) -> String {
+            ApprovalTextSanitizer.networkLabel(EthereumNetwork(chainId: id, name: name, symbol: "ETH",
+                nativeCurrencyDecimals: 18, rpcEndpoint: endpoint, isTestnet: false, mightShowPrice: false, explorer: nil))
+        }
+
+        XCTAssertEqual(label(1, "Ethereum"), "0x1 · Ethereum")
+        XCTAssertEqual(label(42, "\u{202e}Ethereum\u{2069}"), "0x2a · Ethereum")
+        XCTAssertEqual(label(42, "\u{200b}"), "0x2a")
+    }
+
     func testCombiningCharactersCannotExceedTheDisplayBudget() {
         let text = "a" + String(repeating: "\u{301}", count: 180_000)
 

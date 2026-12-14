@@ -6,6 +6,16 @@ import WalletNetworking
 import Cocoa
 import SwiftUI
 
+extension NSTextField {
+    func setApprovalOrigin(_ origin: String?) {
+        isSelectable = true
+        usesSingleLineMode = true
+        lineBreakMode = .byTruncatingMiddle
+        stringValue = origin ?? ""
+        toolTip = origin
+    }
+}
+
 extension NSViewController {
 
     var nativeApprovalPeer: PeerMeta? {
