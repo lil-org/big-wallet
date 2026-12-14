@@ -588,7 +588,7 @@ private final class AccountEditorFixture {
         self.reader = reader
         self.sourceMutator = sourceMutator
         reader.attributes = [reader.walletAttributes(id: Self.walletID)]
-        reader.walletData = [Self.walletID: WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        reader.walletData = [Self.walletID: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
 #if os(iOS) || os(visionOS)
         let defaultsSuite = "AccountEditorTests.\(UUID().uuidString)"
@@ -656,7 +656,7 @@ private final class AccountEditorFixture {
     }
 
     func replaceAccounts(_ accounts: [WalletAccount]) async throws {
-        let key = try XCTUnwrap(WalletStoredKey.importJSON(json: WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture))
+        let key = try XCTUnwrap(WalletStoredKey.importJSON(json: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON))
         let existing = WalletSnapshot(WalletContainer(id: Self.walletID, key: key))
         for account in existing.accounts {
             key.removeAccountForCoinDerivationPath(coin: account.coin, derivationPath: account.derivationPath)
