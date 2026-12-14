@@ -1654,8 +1654,8 @@ final class SafariLifecycleTests: XCTestCase {
         if safari.state != .runningForeground { safari.activate() }
 #endif
 #if os(iOS)
-        let switchAccount = popup.buttons["Switch Account"]
-        if popupDone.exists && switchAccount.exists && switchAccount.isEnabled {
+        let switchAccount = popup.buttons.matching(NSPredicate(format: "label == %@ AND enabled == true", "Switch Account")).firstMatch
+        if popupDone.exists && switchAccount.waitForExistence(timeout: 5) {
             try closeApproval()
         }
         if !popup.exists && !popupDone.exists { try dismissSafariMoreMenu() }
@@ -2982,7 +2982,7 @@ final class SafariLifecycleTests: XCTestCase {
     private func openWalletExtensionAction() throws {
         let menu = safari.buttons["MoreMenuButton"]
         let pageMenu = safari.otherElements["TabBarMoreMenu"]
-        let deadline = Date().addingTimeInterval(15)
+        var deadline = Date().addingTimeInterval(15)
         var openedMenu = false
         var expandedAddress = false
         @MainActor func popupIsPresented(contentExists: Bool) throws -> Bool {
@@ -3004,6 +3004,7 @@ final class SafariLifecycleTests: XCTestCase {
                 _ = try waitForStableTarget(collapsedAddress, "collapsed Safari address control", until: deadline)
                 collapsedAddress.tap()
                 expandedAddress = true
+                deadline = Date().addingTimeInterval(15)
             }
             if try popupIsPresented(contentExists: popup.exists) { return }
             if pageMenu.exists {
