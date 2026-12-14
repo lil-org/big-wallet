@@ -1077,7 +1077,7 @@ final class SafariLifecycleTests: XCTestCase {
         let keyboard = safari.keyboards.firstMatch
         var previousKeyboardFrame: CGRect?
         let editableFrame: @MainActor () -> CGRect? = {
-            guard keyboard.exists && field.exists && field.isEnabled && field.isHittable else {
+            guard keyboard.exists && field.exists && field.isEnabled else {
                 previousKeyboardFrame = nil
                 return nil
             }
@@ -1085,7 +1085,8 @@ final class SafariLifecycleTests: XCTestCase {
             let frame = field.frame
             defer { previousKeyboardFrame = keyboardFrame }
             guard !keyboardFrame.isEmpty && !keyboardFrame.isNull && !keyboardFrame.isInfinite,
-                  keyboardFrame == previousKeyboardFrame && frame.intersection(keyboardFrame).isEmpty else { return nil }
+                  keyboardFrame == previousKeyboardFrame && frame.intersection(keyboardFrame).isEmpty,
+                  !frame.isEmpty && field.isHittable else { return nil }
             return frame
         }
         _ = try waitForStableFrame("focused transaction nonce", until: deadline, frame: editableFrame)
@@ -1514,14 +1515,15 @@ final class SafariLifecycleTests: XCTestCase {
         let cluster = popup.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Devnet")).firstMatch
         if !approvalButton.isEnabled, cluster.exists { try click(cluster, "finish the approval input") }
 #endif
+        let decision = approvalButton
         let deadline = Date().addingTimeInterval(10)
-        while !approvalButton.isEnabled && Date() < deadline {
+        while !decision.isEnabled && Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
         }
-        try require(approvalButton.isEnabled,
+        try require(decision.isEnabled,
                     "The approval button remains disabled after account or network selection")
 #if os(macOS)
-        if doubleClick { approvalButton.doubleClick() } else { approvalButton.click() }
+        if doubleClick { decision.doubleClick() } else { decision.click() }
 #else
         let button = popup.buttons.matching(NSPredicate(format: "label IN[c] %@", ["Connect", "OK"] as NSArray)).firstMatch
         try revealPopupElement(button, "popup approval")
@@ -2045,7 +2047,7 @@ final class SafariLifecycleTests: XCTestCase {
             guard address.exists && address.isEnabled && address.isHittable && keyboard.exists else { return nil }
             return address.frame
         }
-        _ = try waitForStableFrame("focused Safari address field", until: deadline, frame: focusedAddressFrame)
+        _ = try waitForStableFrame("focused Safari address field", until: Date().addingTimeInterval(12), frame: focusedAddressFrame)
         let clear = safari.buttons["ClearTextButton"]
         if clear.exists && clear.isEnabled {
             let clearDeadline = Date().addingTimeInterval(12)
@@ -2716,7 +2718,9 @@ final class SafariLifecycleTests: XCTestCase {
         let collapsed = safari.otherElements["TabBarItemTitle"]
         if !tabs.exists, collapsed.exists { try click(collapsed, "expand Safari's tab controls") }
         try click(tabs, "Safari tabs")
-        try require(overview.waitForExistence(timeout: 10), "Safari did not present its tab overview")
+        if overview.waitForExistence(timeout: 5) { return }
+        if tabs.exists { try click(tabs, "Safari tabs") }
+        try require(overview.waitForExistence(timeout: 5), "Safari did not present its tab overview")
     }
 
     @MainActor
@@ -2931,7 +2935,7 @@ final class SafariLifecycleTests: XCTestCase {
             if reject.exists && reject.isEnabled {
                 try revealPopupElement(reject, "rejection of the retired document's request")
                 try click(reject, "reject the request from the retired document")
-                try await Task.sleep(for: .milliseconds(250))
+                _ = reject.waitForNonExistence(timeout: 2)
                 continue
             }
             if popup.buttons["Switch Account"].exists {

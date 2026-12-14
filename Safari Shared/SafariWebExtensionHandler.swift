@@ -126,6 +126,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 #if BW_SAFARI_VM_TESTING
         let fixtures = SafariVMFixtures.shared
         let operation = fixtures.capture(requestID: ingress.id)
+        let isRPC = (message as? NSDictionary)?["subject"] as? String == "rpc"
         var metadata: [String: Any] = ["profileIdentifier": ingress.context.profileIdentifier.map { $0.uuidString.lowercased() as Any } ?? NSNull(),
                                        "privateBrowsing": ingress.context.privateBrowsing,
                                        "receivedAt": receivedAt]
@@ -145,7 +146,9 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         Task {
             defer { ingress.finish() }
 #if BW_SAFARI_VM_TESTING
-            let lockProbe = Task { await SafariVMLockProbe.shared.holdIfRequested() }
+            let lockProbe = Task {
+                if isRPC { await SafariVMLockProbe.shared.holdIfRequested() }
+            }
 #endif
             do {
 #if BW_SAFARI_VM_TESTING
