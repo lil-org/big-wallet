@@ -86,11 +86,107 @@ final class WalletsManagerPreviewTests: XCTestCase {
         }))
         let authorityID = UUID()
         let access = walletAccessForTesting(authorityID: authorityID)
-        let session = try await repository.previewSession(wallet: WalletSnapshot(id: "wallet", isMnemonic: true, accounts: []),
-            access: access, authorityID: authorityID)
+        let wallet = WalletSnapshot(try XCTUnwrap(WalletContainer(validating: "wallet", data: Vectors.walletCoreJSONMnemonicFixture)))
+        let session = try await repository.previewSession(wallet: wallet, access: access, authorityID: authorityID)
         defer { session.invalidate() }
         let accounts = try await session.previewAccounts(page: 0)
         XCTAssertFalse(accounts.isEmpty)
+    }
+
+    func testRemovedWalletBeforePreviewRefreshesTheStaleCatalogOnce() async throws {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = [reader.walletAttributes(id: "wallet"), reader.walletAttributes(id: "sibling")]
+        reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON, "sibling": Vectors.ownedMnemonicWalletJSON]
+        reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+        var publications = 0
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), publishLocalChange: { publications += 1 })
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: "wallet"))
+        let access = manager.accessForTesting()
+        reader.attributes = [reader.walletAttributes(id: "sibling")]
+        reader.walletData[wallet.id] = nil
+
+        for _ in 0..<2 {
+            do {
+                _ = try await manager.previewSession(wallet: wallet, access: access)
+                XCTFail("A removed wallet returned a preview")
+            } catch WalletsManager.Error.accountSourceChanged {}
+            XCTAssertTrue(manager.isStoreReady)
+            XCTAssertEqual(manager.wallets.map(\.id), ["sibling"])
+            XCTAssertEqual(publications, 2)
+        }
+    }
+
+    func testTemporaryPreviewReadFailuresDoNotRetireTheDisplayedWallet() async throws {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = [reader.walletAttributes(id: "wallet")]
+        reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
+        reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+        var publications = 0
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), publishLocalChange: { publications += 1 })
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: "wallet"))
+        let access = manager.accessForTesting()
+
+        for status in [errSecInteractionNotAllowed, errSecIO] {
+            reader.walletReadStatuses[wallet.id] = status
+            do {
+                _ = try await manager.previewSession(wallet: wallet, access: access)
+                XCTFail("An unavailable wallet returned a preview")
+            } catch WalletCredentialError.failedToRead(let error) {
+                XCTAssertEqual(error, status)
+            }
+            XCTAssertTrue(manager.isStoreReady)
+            XCTAssertNotNil(manager.currentWallet(id: wallet.id))
+            XCTAssertEqual(publications, 1)
+        }
+        reader.walletReadStatuses = [:]
+        let session = try await manager.previewSession(wallet: wallet, access: access)
+        defer { session.invalidate() }
+        let page = try await session.previewAccounts(page: 0)
+        XCTAssertTrue(wallet.hasAccountMatching(try XCTUnwrap(page.first)))
+    }
+
+    func testPreviewCreationRejectsReplacementBeforeAndDuringPreparation() async throws {
+        let alternate = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.abandonMnemonic,
+            name: "", password: Vectors.walletCoreJSONMnemonicPassword, coin: .ethereum)?.exportJSON())
+        for duringPreparation in [false, true] {
+            let reader = KeychainCopyMatchingStub()
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
+            reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+            let intercept = Mutex(false)
+            let publications = Mutex(0)
+            let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+                let status = reader.copyMatching(query, result)
+                if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet",
+                   intercept.withLock({ value in defer { value = false }; return value }) {
+                    reader.walletData["wallet"] = alternate
+                }
+                return status
+            }), publishLocalChange: { publications.withLock { $0 += 1 } })
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: "wallet"))
+            if duringPreparation { intercept.withLock { $0 = true } }
+            else { reader.walletData["wallet"] = alternate }
+            let access = manager.accessForTesting()
+            do {
+                _ = try await manager.previewSession(wallet: wallet, access: access)
+                XCTFail("The first page was prepared from a replacement wallet")
+            } catch WalletsManager.Error.accountSourceChanged {}
+            let refreshed = try XCTUnwrap(manager.currentWallet(id: wallet.id))
+            XCTAssertFalse(wallet.hasSameAccountSource(as: refreshed))
+            XCTAssertEqual(publications.withLock { $0 }, 2)
+            do {
+                _ = try await manager.previewSession(wallet: wallet, access: access)
+                XCTFail("A late retry adopted a new wallet's material")
+            } catch WalletsManager.Error.accountSourceChanged {}
+            XCTAssertEqual(publications.withLock { $0 }, 2)
+            let session = try await manager.previewSession(wallet: refreshed, access: access)
+            defer { session.invalidate() }
+            let accounts = try await session.previewAccounts(page: 0)
+            XCTAssertEqual(accounts.first?.address, refreshed.accounts.first?.address)
+        }
     }
 
     func testPreviewRetainsPublicMetadataChangesButRejectsReplacedSecretMaterial() async throws {
@@ -118,6 +214,46 @@ final class WalletsManagerPreviewTests: XCTestCase {
             _ = try await session.previewAccounts(page: 1)
             XCTFail("A preview retained a replaced secret source")
         } catch is CancellationError {}
+        let refreshed = try XCTUnwrap(manager.currentWallet(id: wallet.id))
+        XCTAssertFalse(refreshed.hasSameAccountSource(as: wallet))
+    }
+
+    func testPagingRefreshesOnlyConfirmedWalletRemoval() async throws {
+        enum Event: CaseIterable { case removed, removalWithFailedReload, unavailable, locked, cancelled }
+        for event in Event.allCases {
+            let reader = KeychainCopyMatchingStub()
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
+            reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+            var publications = 0
+            let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), publishLocalChange: { publications += 1 })
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.wallets.first)
+            let access = manager.accessForTesting()
+            let session = try await manager.previewSession(wallet: wallet, access: access)
+            defer { session.invalidate() }
+            _ = try await session.previewAccounts(page: 0)
+            reader.attributes = []
+            reader.walletData = [:]
+            if event == .removalWithFailedReload { reader.attributesStatus = errSecIO }
+            if event == .unavailable { reader.walletReadStatuses[wallet.id] = errSecIO }
+            if event == .locked { access.invalidate() }
+            let page = Task {
+                if event == .cancelled { withUnsafeCurrentTask { $0?.cancel() } }
+                return try await session.previewAccounts(page: 1)
+            }
+            do {
+                _ = try await page.value
+                XCTFail("Returned an unavailable page")
+            } catch is CancellationError {}
+            XCTAssertEqual(manager.wallets.isEmpty, event == .removed)
+            XCTAssertEqual(publications, event == .removed ? 2 : 1)
+            if event == .removalWithFailedReload {
+                XCTAssertEqual(manager.loadState, .failed(.unavailable))
+                XCTAssertFalse(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet))
+            }
+            if event == .unavailable { XCTAssertEqual(session.status, .unavailable) }
+        }
     }
 
     func testAccessInvalidationRetiresPreviewSeedBeforeAnotherPage() async throws {
@@ -154,6 +290,167 @@ final class WalletsManagerPreviewTests: XCTestCase {
             await manager.handleExternalWalletStoreChange().value
 
             XCTAssertFalse(session.isActive)
+        }
+    }
+
+    func testTransientPreviewRecheckFailureRetiresTheSeedButAllowsFreshPreview() async throws {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = [reader.walletAttributes(id: "wallet")]
+        reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
+        reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+        let untilFailure = Mutex(0)
+        let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+            if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet",
+               untilFailure.withLock({ count in
+                   guard count > 0 else { return false }
+                   count -= 1
+                   return count == 0
+               }) { return errSecIO }
+            return reader.copyMatching(query, result)
+        }))
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let access = manager.accessForTesting()
+        let session = try await manager.previewSession(wallet: wallet, access: access)
+        let original = try await session.previewAccounts(page: 0)
+        untilFailure.withLock { $0 = 2 }
+        await assertWalletReload(manager)
+        XCTAssertEqual(session.status, .unavailable)
+        do {
+            _ = try await session.previewAccounts(page: 0)
+            XCTFail("The failed source check left the old preview active")
+        } catch is CancellationError {}
+        let fresh = try await manager.previewSession(wallet: wallet, access: access)
+        defer { fresh.invalidate() }
+        let recovered = try await fresh.previewAccounts(page: 0)
+        XCTAssertEqual(recovered, original)
+    }
+
+    func testReloadRetriesOnlyWhenPreviewContradictsTheInventory() async throws {
+        enum Change: CaseIterable, Sendable { case alreadyReplaced, replaced, removed, removedWithFailedRetry }
+        let replacement = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.abandonMnemonic,
+            name: "", password: Vectors.walletCoreJSONMnemonicPassword, coin: .ethereum)?.exportJSON())
+        for change in Change.allCases {
+            let reader = KeychainCopyMatchingStub()
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
+            reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+            let inventoryReads = Mutex(0)
+            let changeAfterRead = Mutex(false)
+            let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+                let status = reader.copyMatching(query, result)
+                let query = query as NSDictionary
+                if query[kSecReturnAttributes as String] as? Bool == true {
+                    inventoryReads.withLock { $0 += 1 }
+                }
+                if query[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet",
+                   changeAfterRead.withLock({ value in defer { value = false }; return value }) {
+                    if change == .replaced {
+                        reader.walletData["wallet"] = replacement
+                    } else {
+                        reader.walletData = [:]
+                        reader.attributes = []
+                        if change == .removedWithFailedRetry { reader.attributesStatus = errSecIO }
+                    }
+                }
+                return status
+            }))
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.wallets.first)
+            let account = try XCTUnwrap(wallet.accounts.first)
+            let session = try await manager.previewSession(wallet: wallet, access: manager.accessForTesting())
+            inventoryReads.withLock { $0 = 0 }
+            if change == .alreadyReplaced { reader.walletData[wallet.id] = replacement }
+            else { changeAfterRead.withLock { $0 = true } }
+
+            await assertWalletReload(manager, succeeds: change != .removedWithFailedRetry)
+
+            XCTAssertEqual(session.status, .invalidated)
+            XCTAssertEqual(inventoryReads.withLock { $0 }, change == .alreadyReplaced ? 1 : 2)
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            switch change {
+            case .alreadyReplaced, .replaced:
+                let current = try XCTUnwrap(manager.currentWallet(id: wallet.id))
+                XCTAssertFalse(current.hasSameAccountSource(as: wallet))
+            case .removed: XCTAssertTrue(manager.wallets.isEmpty)
+            case .removedWithFailedRetry: XCTAssertEqual(manager.loadState, .failed(.unavailable))
+            }
+        }
+    }
+
+    func testRecoveryReloadRetriesOnlyWhenPreviewContradictsRecoverableWallets() async throws {
+        enum Change: CaseIterable, Sendable { case alreadyReplaced, replaced, removed, unavailable }
+        let replacement = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.abandonMnemonic,
+            name: "", password: Vectors.walletCoreJSONMnemonicPassword, coin: .ethereum)?.exportJSON())
+        for change in Change.allCases {
+            let reader = KeychainCopyMatchingStub()
+            reader.attributes = [reader.walletAttributes(id: "wallet"), reader.walletAttributes(id: "sibling")]
+            reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON, "sibling": Vectors.ownedMnemonicWalletJSON]
+            reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+            let changeAfterRead = Mutex(false)
+            let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+                let status = reader.copyMatching(query, result)
+                if (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet",
+                   changeAfterRead.withLock({ value in defer { value = false }; return value }) {
+                    switch change {
+                    case .removed:
+                        reader.walletData["wallet"] = nil
+                        reader.attributes = [reader.walletAttributes(id: "corrupt"), reader.walletAttributes(id: "sibling")]
+                    case .unavailable: reader.walletReadStatuses["wallet"] = errSecIO
+                    case .alreadyReplaced, .replaced: reader.walletData["wallet"] = replacement
+                    }
+                }
+                return status
+            }))
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: "wallet"))
+            let sibling = try XCTUnwrap(manager.currentWallet(id: "sibling"))
+            let session = try await manager.previewSession(wallet: wallet, access: manager.accessForTesting())
+            let revision = manager.repository.validity.snapshot.revision
+            reader.attributes.append(reader.walletAttributes(id: "corrupt"))
+            reader.walletData["corrupt"] = Data("invalid".utf8)
+            if change == .alreadyReplaced { reader.walletData[wallet.id] = replacement }
+            else { changeAfterRead.withLock { $0 = true } }
+
+            await assertWalletReload(manager, succeeds: false)
+
+            let contradicted = change == .removed || change == .replaced
+            XCTAssertEqual(manager.repository.validity.snapshot.revision, revision + (contradicted ? 2 : 1))
+            XCTAssertEqual(manager.loadState, .failed(.corrupt))
+            XCTAssertEqual(session.status, change == .unavailable ? .unavailable : .invalidated)
+            XCTAssertEqual(manager.walletsForDisplay.map(\.id), change == .removed ? ["sibling"] : ["sibling", "wallet"])
+            XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(sibling.accounts.first), wallet: sibling))
+            XCTAssertEqual(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet), change == .unavailable)
+        }
+    }
+
+    func testFailedInventoryReadBlocksCachedActionsOnlyWhenPreviewConfirmsRemoval() async throws {
+        for removed in [false, true] {
+            let reader = KeychainCopyMatchingStub()
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            reader.walletData = ["wallet": Vectors.ownedMnemonicWalletJSON]
+            reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+            let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.wallets.first)
+            let account = try XCTUnwrap(wallet.accounts.first)
+            let session = try await manager.previewSession(wallet: wallet, access: manager.accessForTesting())
+            defer { session.invalidate() }
+            XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+
+            reader.attributesStatus = errSecIO
+            if removed { reader.walletData[wallet.id] = nil }
+            else { reader.walletReadStatuses[wallet.id] = errSecIO }
+            await assertWalletReload(manager, succeeds: false)
+
+            XCTAssertEqual(manager.loadState, .failed(.unavailable))
+            XCTAssertEqual(session.status, removed ? .invalidated : .unavailable)
+            XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), !removed)
+            reader.attributesStatus = errSecSuccess
+            reader.walletReadStatuses = [:]
+            reader.walletData[wallet.id] = Vectors.ownedMnemonicWalletJSON
+            await assertWalletReload(manager)
+            XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
         }
     }
 

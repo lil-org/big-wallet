@@ -1,4 +1,5 @@
 import WalletDomain
+import WalletAuthority
 import Foundation
 import Synchronization
 import XCTest
@@ -131,6 +132,75 @@ final class AccountPreviewStateTests: XCTestCase {
         XCTAssertFalse(changes.values.contains(.close))
         XCTAssertTrue(state.save { _, accounts in XCTAssertEqual(accounts, selected) })
         await expectEventually { changes.values.contains(.close) }
+    }
+
+    func testSaveFailureWithRetiredPreviewOffersRetryAndRestoresOnlyTheSameAddresses() async {
+        for sameSource in [false, true] {
+            let initial = PreviewRequest()
+            let recovery = PreviewRequest()
+            let sessions = PreviewSessions(initial: [initial, recovery])
+            defer { sessions.finishPendingRequests() }
+            let changes = PreviewChanges()
+            let state = makeState(wallet: wallet(accounts: [account(0)]), sessions: sessions, changes: changes)
+            state.reset()
+            await finish(initial, with: [account(0), account(1)])
+            await expectEventually { state.canEdit }
+            state.toggle(at: 1)
+            XCTAssertTrue(state.save { _, _ in
+                sessions.created[0].invalidate()
+                throw PreviewSessions.Failure.unavailable
+            })
+            await expectEventually { changes.values.contains(.saveFailed) }
+            XCTAssertFalse(state.canSave)
+            XCTAssertTrue(state.canRetry)
+            XCTAssertTrue(state.retry(reloadingStore: { XCTFail("Only the preview needs reloading") }))
+            let second = WalletAccount(address: account(sameSource ? 1 : 2).address, coin: .ethereum,
+                derivation: .custom, derivationPath: account(1).derivationPath, publicKey: "updated", extendedPublicKey: "")
+            await finish(recovery, with: [account(0), second])
+            if sameSource {
+                await expectEventually { state.canSave }
+                XCTAssertEqual(state.enabledAccounts, [account(0), second])
+            } else {
+                await expectEventually { changes.values.last == .close }
+                XCTAssertFalse(state.canSave)
+                XCTAssertTrue(sessions.created[1].isInvalidated)
+            }
+        }
+    }
+
+    func testRecoveryRetainsPartialCoinDraftUntilAllCachedAccountsReturnInterleaved() async {
+        let initial = PreviewRequest()
+        let incomplete = PreviewRequest()
+        let complete = PreviewRequest()
+        let sessions = PreviewSessions(initial: [initial, incomplete, complete])
+        defer { sessions.finishPendingRequests() }
+        let changes = PreviewChanges()
+        let solana = WalletAccount(address: String(repeating: "1", count: 32), coin: .solana,
+            derivation: .custom, derivationPath: "m/44'/501'/0'/0'", publicKey: "", extendedPublicKey: "")
+        let state = makeState(wallet: wallet(accounts: [account(0), solana]), sessions: sessions, changes: changes)
+        state.reset()
+        await finish(initial, with: [account(0), account(1)])
+        await expectEventually { state.canEdit }
+        state.toggle(at: 0)
+        state.toggle(at: 1)
+        state.suspendForStore()
+
+        XCTAssertTrue(state.retry { XCTFail("Only the preview needs reloading") })
+        await finish(incomplete, with: [solana])
+        await expectEventually { state.canRetry }
+        XCTAssertFalse(state.canSave)
+        XCTAssertTrue(sessions.created[1].isInvalidated)
+        XCTAssertEqual(state.accounts, [account(0), account(1)])
+        XCTAssertEqual(state.enabledAccounts, [account(1), solana])
+
+        XCTAssertTrue(state.retry { XCTFail("Only the preview needs reloading") })
+        let recovered = [account(0), solana, account(1)]
+        await finish(complete, with: recovered)
+        await expectEventually { state.canSave }
+        XCTAssertEqual(state.accounts, recovered)
+        XCTAssertEqual(state.enabledAccounts, [solana, account(1)])
+        XCTAssertTrue(state.hasChanges)
+        XCTAssertFalse(changes.values.contains(.close))
     }
 
     func testUnchangedSaveClosesWithoutMutatingAndEmptySelectionCannotSave() async {
@@ -790,13 +860,14 @@ final class AccountPreviewStateTests: XCTestCase {
         let sessions = PreviewSessions(initial: [initial])
         defer { sessions.finishPendingRequests() }
         let changes = PreviewChanges()
-        let original = wallet(accounts: [account(0)])
+        let first = account(0, address: "0x" + String(repeating: "a", count: 40))
+        let original = wallet(accounts: [first])
         let state = makeState(wallet: original, sessions: sessions, changes: changes)
         state.reset()
-        await finish(initial, with: [account(0), account(1)])
+        await finish(initial, with: [first, account(1)])
         await expectEventually { changes.initialPages == 1 }
         state.toggle(at: 1)
-        let refreshedAccount = account(0, publicKey: "refreshed")
+        let refreshedAccount = account(0, address: first.address.cleanHex.uppercased(), publicKey: "refreshed")
         let refreshed = wallet(accounts: [refreshedAccount])
 
         state.reconcileStore(loadState: .ready, isReady: true, wallet: refreshed)
@@ -807,12 +878,59 @@ final class AccountPreviewStateTests: XCTestCase {
         XCTAssertEqual(sessions.initialCalls, 1)
         state.toggle(at: 1)
         XCTAssertFalse(state.hasChanges)
-        state.reconcileStore(loadState: .ready, isReady: true, wallet: wallet(accounts: [account(0), account(2)]))
+        state.reconcileStore(loadState: .ready, isReady: true, wallet: wallet(accounts: [first, account(2)]))
         XCTAssertFalse(changes.values.contains(.close))
-        XCTAssertEqual(state.accounts, [account(0), account(1)])
+        XCTAssertEqual(state.accounts, [first, account(1)])
         XCTAssertFalse(state.hasChanges)
-        XCTAssertEqual(state.enabledAccounts, [account(0), account(2)])
+        XCTAssertEqual(state.enabledAccounts, [first, account(2)])
         XCTAssertEqual(sessions.initialCalls, 1)
+    }
+
+    func testRefreshCannotApplyDraftToAReplacementAddressAtTheSamePath() async {
+        for removing in [true, false] {
+            let initial = PreviewRequest()
+            let sessions = PreviewSessions(initial: [initial])
+            defer { sessions.finishPendingRequests() }
+            let changes = PreviewChanges()
+            let original = wallet(accounts: removing ? [account(0), account(1)] : [account(0)])
+            let state = makeState(wallet: original, sessions: sessions, changes: changes)
+            state.reset()
+            await finish(initial, with: [account(0), account(1)])
+            await expectEventually { state.canEdit }
+            state.toggle(at: 1)
+            XCTAssertTrue(state.hasChanges)
+            XCTAssertTrue(state.canSave)
+
+            let replacement = wallet(accounts: [account(0), account(1, address: account(2).address)])
+            state.reconcileStore(loadState: .ready, isReady: true, wallet: replacement)
+
+            XCTAssertFalse(state.save { _, _ in XCTFail("A stale draft reached storage") })
+            XCTAssertEqual(changes.values.last, .close)
+            XCTAssertTrue(sessions.created[0].isInvalidated)
+            XCTAssertEqual(state.wallet.accounts, original.accounts)
+        }
+    }
+
+    func testPreviewClosesWhenAStoredAddressConflictsWithTheDerivedRow() async {
+        for firstPage in [true, false] {
+            let initial = PreviewRequest()
+            let next = PreviewRequest()
+            let sessions = PreviewSessions(initial: [initial], additional: [next])
+            defer { sessions.finishPendingRequests() }
+            let changes = PreviewChanges()
+            let stored = wallet(accounts: [account(0), account(1, address: account(2).address)])
+            let state = makeState(wallet: stored, sessions: sessions, changes: changes)
+            state.reset()
+            await finish(initial, with: firstPage ? [account(0), account(1)] : [account(0)])
+            if !firstPage {
+                await expectEventually { state.canEdit }
+                state.requestPaging { true }
+                await finish(next, with: [account(1)])
+            }
+            await expectEventually { changes.values.last == .close }
+            XCTAssertFalse(state.canSave)
+            XCTAssertFalse(state.accounts.contains(account(1)))
+        }
     }
 
     func testRefreshRebasesDraftAndOffPageSelectionsWithoutRestartingPendingPagination() async throws {
@@ -959,8 +1077,107 @@ final class AccountPreviewStateTests: XCTestCase {
         XCTAssertEqual(sessions.initialCalls, 2)
     }
 
+    func testSourceInvalidatedDuringFirstPageClosesWithoutPublishingAccounts() async {
+        let initial = PreviewRequest()
+        let sessions = PreviewSessions(initial: [initial])
+        defer { sessions.finishPendingRequests() }
+        let changes = PreviewChanges()
+        let state = makeState(wallet: wallet(accounts: [account(0)]), sessions: sessions, changes: changes)
+        state.reset()
+        await fulfillment(of: [initial.entered], timeout: 2)
+        sessions.created[0].invalidate()
+        initial.resolve([account(0), account(1)])
+        await expectEventually { changes.values.last == .close }
+        XCTAssertTrue(state.accounts.isEmpty)
+        XCTAssertFalse(state.canRetry)
+        XCTAssertFalse(state.canSave)
+        XCTAssertEqual(changes.initialPages, 0)
+    }
+
+    func testLateSourceChangeFromSuspendedCreationCannotCloseANewerPreview() async {
+        let original = wallet(accounts: [account(0)])
+        let entered = expectation(description: "First session is being created")
+        let returned = expectation(description: "First session reported a source change")
+        let release = TestGate<Void>()
+        let first = Mutex(true)
+        let retry = PreviewRequest()
+        let sessions = PreviewSessions(initial: [retry])
+        defer { release.resolve(()); sessions.finishPendingRequests() }
+        let changes = PreviewChanges()
+        let state = AccountPreviewState(wallet: original, makeSession: { _ in
+            if first.withLock({ value in defer { value = false }; return value }) {
+                entered.fulfill()
+                await release.wait()
+                returned.fulfill()
+                throw WalletsManager.Error.accountSourceChanged
+            }
+            return await sessions.makeSession()
+        }, didChange: changes.receive)
+        state.reset()
+        await fulfillment(of: [entered], timeout: 2)
+        state.reconcileStore(loadState: .failed(.unavailable), isReady: false, wallet: nil)
+        XCTAssertTrue(state.canRetry)
+        state.reconcileStore(loadState: .ready, isReady: true, wallet: original)
+        await fulfillment(of: [retry.entered], timeout: 2)
+        release.resolve(())
+        await fulfillment(of: [returned], timeout: 2)
+        retry.resolve(original.accounts)
+        await expectEventually { state.canEdit }
+        XCTAssertFalse(changes.values.contains(.close))
+        XCTAssertEqual(state.enabledAccounts, original.accounts)
+    }
+
+    func testTransientSourceFailureDuringHealthyReloadPreservesDraftUntilVerifiedRetry() async {
+        let initial = PreviewRequest()
+        let recovery = PreviewRequest()
+        let sessions = PreviewSessions(initial: [initial, recovery])
+        defer { sessions.finishPendingRequests() }
+        let changes = PreviewChanges()
+        let state = makeState(wallet: wallet(accounts: [account(0)]), sessions: sessions, changes: changes)
+        state.reset()
+        await finish(initial, with: [account(0), account(1)])
+        await expectEventually { state.canEdit }
+        state.toggle(at: 1)
+        sessions.created[0].failSourceRead()
+        state.reconcileStore(loadState: .ready, isReady: true, wallet: wallet(accounts: [account(8)]))
+
+        XCTAssertEqual(changes.values.last, .reload)
+        XCTAssertFalse(changes.values.contains(.close))
+        XCTAssertFalse(state.canSave)
+        XCTAssertTrue(state.canRetry)
+        XCTAssertFalse(state.isEnabled(account(0)))
+        XCTAssertEqual(state.enabledAccounts, [account(1), account(8)])
+        XCTAssertTrue(state.retry { XCTFail("The catalog is still healthy") })
+        XCTAssertFalse(state.canSave)
+        await finish(recovery, with: [account(0), account(1)])
+        await expectEventually { state.canSave }
+        XCTAssertEqual(state.enabledAccounts, [account(1), account(8)])
+        XCTAssertTrue(state.hasChanges)
+        XCTAssertFalse(changes.values.contains(.close))
+    }
+
+    func testRetiringThePreviewSourceDisablesSavingAndClosesTheSameIDEditor() async throws {
+        let initial = PreviewRequest()
+        let sessions = PreviewSessions(initial: [initial])
+        defer { sessions.finishPendingRequests() }
+        let changes = PreviewChanges()
+        let state = makeState(wallet: wallet(accounts: [account(0)]), sessions: sessions, changes: changes)
+        state.reset()
+        await finish(initial, with: [account(0), account(1)])
+        await expectEventually { state.canEdit }
+        state.toggle(at: 1)
+        XCTAssertTrue(state.canSave)
+        sessions.created[0].invalidate()
+        XCTAssertFalse(state.canSave)
+        XCTAssertFalse(state.save { _, _ in XCTFail("A retired source saved its draft") })
+        state.reconcileStore(loadState: .ready, isReady: true, wallet: wallet(accounts: [account(2)]))
+        XCTAssertEqual(changes.values.last, .close)
+        XCTAssertFalse(state.canEdit)
+    }
+
     func testRefreshClosesOnlyRemovedOrDifferentWallets() async throws {
-        for replacement in [nil, WalletSnapshot(id: "other", isMnemonic: true, accounts: [account(2)])] {
+        for replacement in [nil, WalletSnapshot(id: "other", isMnemonic: true, accounts: [account(2)]),
+                            WalletSnapshot(id: "wallet", isMnemonic: false, accounts: [account(0)])] {
             let initial = PreviewRequest()
             let sessions = PreviewSessions(initial: [initial])
             defer { sessions.finishPendingRequests() }
@@ -1248,9 +1465,9 @@ final class AccountPreviewStateTests: XCTestCase {
         WalletSnapshot(id: "wallet", isMnemonic: true, accounts: accounts)
     }
 
-    private func account(_ index: Int, publicKey: String = "") -> WalletAccount {
+    private func account(_ index: Int, address: String? = nil, publicKey: String = "") -> WalletAccount {
         WalletAccount(
-            address: "0x" + String(repeating: "0", count: 39) + String(index), coin: .ethereum,
+            address: address ?? ("0x" + String(repeating: "0", count: 39) + String(index)), coin: .ethereum,
             derivation: .custom, derivationPath: "m/44'/60'/0'/0/\(index)",
             publicKey: publicKey, extendedPublicKey: ""
         )
@@ -1316,11 +1533,13 @@ private final class PreviewSessions {
 private final class PreviewSession: AccountPreviewSession {
     weak var source: PreviewSessions?
     let initial: PreviewRequest?
-    private nonisolated let invalidated = Mutex(false)
+    private nonisolated let state = Mutex(WalletPreviewSession.Status.active)
 
-    nonisolated var isInvalidated: Bool { invalidated.withLock { $0 } }
+    nonisolated var status: WalletPreviewSession.Status { state.withLock { $0 } }
+    nonisolated var isInvalidated: Bool { status != .active }
 
-    nonisolated func invalidate() { invalidated.withLock { $0 = true } }
+    nonisolated func invalidate() { state.withLock { $0 = .invalidated } }
+    nonisolated func failSourceRead() { state.withLock { $0 = .unavailable } }
 
     init(source: PreviewSessions, initial: PreviewRequest?) {
         self.source = source

@@ -71,6 +71,28 @@ earlier invocation may already be committed. A first definite rejection becomes
 a provider resource-limit error. Popup decisions require observation and another
 explicit action; overload never means missing, completed, acknowledged, or empty.
 
+The document tracks both wall time and elapsed time from the initial request.
+Every site request carries an `approvalWindow` with the projected Unix
+deadline and the remaining elapsed time, both in milliseconds. The worker
+forwards both limits. Native admission uses the earliest of these limits and
+the original `admissionDeadline`, accounting for time spent in transit and
+preparation. A retry can shorten the stored wall and elapsed deadlines
+until the request completes or a broadcast is committed. The changing
+window is excluded from the canonical payload and request fingerprint.
+Toolbar account switches start in the worker and keep their own deadline.
+
+When either clock reaches the deadline, an unsent request expires. An
+unacknowledged request can still look up its original attempt using
+`replayOnly: true`. The worker includes the boolean on the first native
+message as well, so recovery fits the same payload limit. A lookup cannot
+create an approval. Native storage records expiry for a matching pending
+request before acknowledging it, waits for active claims to resolve and
+returns committed results without reopening the approval. Both clocks bound
+the recovery window. If a clock rollback hides a delay in transit, the
+document sends the same lookup when a late acknowledgement or a pending
+poll shows approval is still required past the deadline. Polling continues
+with the original token so committed results remain recoverable.
+
 If a Safari profile cannot retain another origin without evicting a protected site, the request ends immediately with error `-32005`, `data.reason` set to `origin_capacity`, and `data.dispatched` set to `false`. This terminal reply releases the document's request slot.
 
 For transaction broadcasts, native admission labels an expired deadline, an authority refusal, or a stale Ethereum nonce epoch in a private reply. The first attempt returns the native error. If an earlier attempt lost its acknowledgement, a refusal applies only to the retry and the page receives an unknown submission status. A stale epoch triggers a fresh configuration read. Stored transaction results retain their original outcome.
@@ -84,6 +106,15 @@ External RPC data, transaction parameters, and typed-data contents retain their 
 ## Provider objects
 
 Inpage providers support ordinary SDK objects, inherited getters and serializers, listener reentry, and request snapshots that remain stable after caller mutation. Admission snapshots preserve native JSON semantics and call caller serializers only during normalization. Detached snapshots shadow inherited `toJSON` methods so later changes to prototype `toJSON` methods cannot rewrite already-normalized payloads.
+
+Solana connect preserves a boolean `onlyIfTrusted` supplied by a class getter,
+a non-enumerable option or a custom prototype with a null parent. It ignores
+defaults on `Object.prototype` and identifies data properties using only
+the descriptor's own fields. The provider reads and validates the raw
+option before serialization and reuses that value when JSON enumerates the
+getter. Only booleans and `undefined` are accepted. Invalid or conflicting
+options are rejected before dispatch so a silent reconnect cannot turn into
+an interactive approval.
 
 Solana object APIs support ordinary web3.js-compatible legacy and versioned transactions, including versioned transactions containing legacy messages and the SDK's built-in getters. Signing captures the message bytes and resulting signature array before waiting for approval, compares each current message once when a response arrives, and validates the complete batch before applying any returned wallet signature. A changed message, replaced signature array, invalid signature, unavailable signer, read-only signature slot, or overlapping batch output rejects the operation. Successful calls return the original transaction objects and preserve their captured signature arrays and unrelated cosignatures. For `signAndSendTransaction`, `transaction` accepts a legacy or versioned SDK transaction object, serialized transaction bytes, or their Base58 encoding. SDK transactions are serialized once; a serializer error or invalid result rejects the request without retrying or falling back to message-only broadcasting. Supply `message` as serialized message bytes (such as `tx.message.serialize()` for a versioned transaction) or their Base58 encoding. If both are supplied, the message bytes must match the transaction's message. Message-only broadcasts require the wallet to be the sole signer. For transactions requiring multiple signatures, supply a serialized transaction with the other signers' signatures. Signing and broadcasting enforce the 1,232-byte wire limit including all required signatures. The provider rejects encoded inputs longer than 1,683 characters before decoding. Custom Proxies, reentrant serializers, and signature getters or setters are outside this contract; descriptor reconstruction and recovery from side effects during signature writes are not guaranteed. Native authorization and committed-result handling remain authoritative.
 

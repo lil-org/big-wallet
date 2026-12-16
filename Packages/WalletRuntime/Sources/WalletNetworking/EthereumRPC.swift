@@ -483,7 +483,7 @@ public final class EthereumRPC: EthereumRPCClient {
         }
         return dict
     }
-    
+
     private static func serverError(
         code: Int,
         message: String,

@@ -572,6 +572,59 @@ final class WalletLoadRecoveryTests: XCTestCase {
         } catch WalletsManager.Error.unreadableBackup {}
     }
 
+    func testAccountlessRecoveryCannotBindAnOldSelectionToAReplacementMnemonic() async throws {
+        typealias Vectors = WalletCoreProxyTestVectors
+        let reader = makeReader()
+        reader.attributes.append(reader.walletAttributes(id: "broken"))
+        reader.walletData["broken"] = Data()
+        reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+        let password = SecretBytes(copying: Vectors.walletCoreJSONMnemonicPassword)
+        defer { password.invalidate() }
+        func accountless(_ phrase: String) throws -> StoredKeyStorage {
+            let bytes = SecretBytes(utf8: phrase)
+            defer { bytes.invalidate() }
+            return try XCTUnwrap(StoredKeyStorage(type: .mnemonic, name: "", payload: bytes, password: password))
+        }
+        let original = try accountless(Vectors.walletCoreJSONMnemonic)
+        let replacement = try accountless(Vectors.abandonMnemonic)
+        reader.walletData["wallet"] = try XCTUnwrap(original.exportJSON())
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager, succeeds: false)
+        let old = try XCTUnwrap(manager.walletsForDisplay.first)
+        XCTAssertTrue(old.accounts.isEmpty)
+        XCTAssertTrue(manager.canExport(old))
+
+        reader.walletData[old.id] = try XCTUnwrap(replacement.exportJSON())
+        do {
+            _ = try await manager.makeExportChallenge(wallet: old, kind: .mnemonic)
+            XCTFail("A changed recovery source must require a new selection")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+        let current = try XCTUnwrap(manager.walletsForDisplay.first)
+        XCTAssertEqual(current.id, old.id)
+        XCTAssertEqual(current.accounts, old.accounts)
+        XCTAssertFalse(manager.canExport(old))
+        XCTAssertTrue(manager.canExport(current))
+        XCTAssertThrowsError(try manager.repository.validity.token(forExporting: old))
+        do {
+            _ = try await manager.makeExportChallenge(wallet: old, kind: .mnemonic)
+            XCTFail("A stale warning could authorize the replacement wallet")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+        let challenge = try await manager.makeExportChallenge(wallet: current, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: manager.authorityID, credentialIdentity: .init(status: { .current })))
+        defer { grant.invalidate() }
+        do {
+            _ = try await manager.exportMnemonic(wallet: old, authorization: grant)
+            XCTFail("A replacement grant exported the old selection")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+
+        replacement.name = "Renamed"
+        reader.walletData[current.id] = try XCTUnwrap(replacement.exportJSON())
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertTrue(manager.canExport(current))
+        let exported = try await exportMnemonicForTesting(manager: manager, wallet: current)
+        XCTAssertEqual(exported, Vectors.abandonMnemonic)
+    }
+
     func testAccountlessRecoveryRejectsAnInvalidEncryptedMnemonic() async throws {
         let password = SecretBytes(utf8: "password")
         let invalidPhrase = SecretBytes(utf8: Array(repeating: "abandon", count: 12).joined(separator: " "))
@@ -746,6 +799,32 @@ final class WalletLoadRecoveryTests: XCTestCase {
         XCTAssertFalse(removedValidation)
     }
 
+    func testBackupReadErrorPreservesPublicActionsUntilRemovalIsConfirmed() async throws {
+        let reader = makeReader()
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        reader.attributesStatus = errSecIO
+        reader.walletReadStatuses[wallet.id] = errSecInteractionNotAllowed
+        do {
+            _ = try await manager.makeExportChallenge(wallet: wallet, kind: .privateKey)
+            XCTFail("An unavailable wallet received a challenge")
+        } catch WalletCredentialError.failedToRead(let status) {
+            XCTAssertEqual(status, errSecInteractionNotAllowed)
+        }
+        XCTAssertTrue(manager.isStoreReady)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+        reader.walletReadStatuses = [:]
+        reader.walletData[wallet.id] = nil
+        do {
+            _ = try await manager.makeExportChallenge(wallet: wallet, kind: .privateKey)
+            XCTFail("A removed wallet received a challenge")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+        XCTAssertEqual(manager.loadState, .failed(.unavailable))
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+    }
+
     func testHealthyWalletBackupRejectsAValidReplacementBeforeAuthentication() async throws {
         typealias Vectors = WalletCoreProxyTestVectors
         let reader = makeReader()
@@ -767,11 +846,72 @@ final class WalletLoadRecoveryTests: XCTestCase {
             XCTFail("A backup challenge bound the replacement wallet")
         } catch WalletsManager.Error.keychainAccessFailure {}
 
-        await assertWalletReload(manager)
         let current = try XCTUnwrap(manager.wallets.first)
         XCTAssertNotEqual(current.accounts, displayed.accounts)
         let challenge = try await manager.makeExportChallenge(wallet: current, kind: .mnemonic)
         challenge.invalidate()
+    }
+
+    func testBackupChallengeAndGrantRejectReencryptedMaterialWithIdenticalAccounts() async throws {
+        typealias Vectors = WalletCoreProxyTestVectors
+        let reader = makeReader()
+        let original = Vectors.ownedMnemonicWalletJSON
+        reader.walletData["wallet"] = original
+        reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager)
+        let old = try XCTUnwrap(manager.wallets.first)
+        let account = try XCTUnwrap(old.accounts.first)
+        let key = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.walletCoreJSONMnemonic,
+            name: "", password: Vectors.walletCoreJSONMnemonicPassword, coin: .ethereum))
+        let updated = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(key.exportJSON())) as? [String: Any])
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        record["crypto"] = try XCTUnwrap(updated["crypto"])
+        let replacement = try JSONSerialization.data(withJSONObject: record)
+        reader.walletData[old.id] = replacement
+        for kind in [WalletSecretExport.mnemonic, .privateKey] {
+            do {
+                _ = try await manager.makeExportChallenge(wallet: old, account: kind == .privateKey ? account : nil, kind: kind)
+                XCTFail("A changed record issued a challenge for the old selection")
+            } catch WalletsManager.Error.keychainAccessFailure {}
+        }
+
+        let current = try XCTUnwrap(manager.wallets.first)
+        XCTAssertEqual(current.accounts, old.accounts)
+        XCTAssertFalse(current.hasSameAccountSource(as: old))
+        XCTAssertFalse(manager.canExport(old))
+        XCTAssertTrue(manager.canExport(current))
+        let unbound = WalletSnapshot(id: current.id, isMnemonic: true, accounts: current.accounts)
+        XCTAssertFalse(manager.canExport(unbound))
+        do {
+            _ = try await manager.makeExportChallenge(wallet: unbound, kind: .mnemonic)
+            XCTFail("A wallet without a source received a backup challenge")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+        func grant(_ kind: WalletSecretExport) async throws -> WalletAuthenticationGrant {
+            let challenge = try await manager.makeExportChallenge(wallet: current, account: kind == .privateKey ? account : nil, kind: kind)
+            return try XCTUnwrap(challenge.issueGrant(for: manager.authorityID, credentialIdentity: .init(status: { .current })))
+        }
+        let mnemonic = try await grant(.mnemonic)
+        let privateKey = try await grant(.privateKey)
+        defer { mnemonic.invalidate(); privateKey.invalidate() }
+        reader.walletData[old.id] = original
+        await assertWalletReload(manager)
+        reader.walletData[old.id] = replacement
+        do {
+            _ = try await manager.exportMnemonic(wallet: old, authorization: mnemonic)
+            XCTFail("Matching grant and storage bypassed the caller's material binding")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+        do {
+            _ = try await manager.exportPrivateKey(wallet: old, account: account, authorization: privateKey)
+            XCTFail("Matching grant and storage bypassed the selected account's wallet binding")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+
+        record["name"] = "Renamed"
+        reader.walletData[current.id] = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted])
+        await assertWalletReload(manager)
+        XCTAssertTrue(manager.canExport(current))
+        let backup = try await exportMnemonicForTesting(manager: manager, wallet: current)
+        XCTAssertEqual(backup, Vectors.walletCoreJSONMnemonic)
     }
 
     func testAvailableWalletCanStartBackupWhileNamesAreLoading() async throws {

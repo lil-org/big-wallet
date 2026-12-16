@@ -120,6 +120,8 @@ async function handleDappRequest(request, nativeContext) {
     const response = await sendNativeAdmission({
         ...message, ...identity, authority: request.authority,
         admissionDeadline: request.admissionDeadline, enqueueAttempt: request.enqueueAttempt,
+        approvalWindow: request.approvalWindow,
+        replayOnly: request.replayOnly === true,
         workflowVersion: WORKFLOW_VERSION,
     }, nativeContext);
     const rejection = WIRE.decodeNativeAdmissionRejection(response, message.id);

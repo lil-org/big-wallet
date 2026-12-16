@@ -118,7 +118,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        guard !isRetired else { return }
+        guard hasCurrentPresentation else { return }
         reloadHeader()
         updateLoadStatus()
         startLoadingIfNeeded()
@@ -166,12 +166,19 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         networkButton.isEnabled = hasReadySelection
     }
 
-    private func setAccountSelectionControlsEnabled(_ enabled: Bool) {
-        content.addButton.isEnabled = enabled
-        networkButton.isEnabled = enabled
-        primaryButton.isEnabled = enabled
-        secondaryButton.isEnabled = enabled
-        tableView.isEnabled = enabled
+    private func disableAccountSelectionControls() {
+        guard isViewLoaded else { return }
+        content.addButton.isEnabled = false
+        content.loadRetryButton?.isEnabled = false
+        networkButton.isEnabled = false
+        primaryButton.isEnabled = false
+        secondaryButton.isEnabled = false
+        tableView.isEnabled = false
+        tableView.keyboardActivation = nil
+        tableView.enumerateAvailableRowViews { row, _ in
+            (row as? AccountCellView)?.selectionButton?.isEnabled = false
+            (row as? AddAccountOptionCellView)?.setup(title: Strings.manageWallets, isEnabled: false)
+        }
     }
 
     private func cancelMenuTracking() {
@@ -230,7 +237,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
     private func callCompletion(specificWalletAccounts: [SpecificWalletAccount]?) {
         guard validateUserActions(), specificWalletAccounts == nil || walletsManager.isStoreReady else { return }
         accountSelection.complete(accounts: specificWalletAccounts) {
-            setAccountSelectionControlsEnabled(false)
+            disableAccountSelectionControls()
             cancelMenuTracking()
             endAllSheets()
         }
@@ -246,7 +253,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         let networksList = NetworksListView(selectedNetwork: accountSelection.network) { [weak self] selectedNetwork in
             self?.completeNetworkSelection(selectedNetwork)
         }
-        
+
         let popupWindow = makeHostingWindow(content: networksList, title: Strings.selectNetwork)
         view.window?.beginSheet(popupWindow)
     }
@@ -357,6 +364,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
     }
 
     private func updateLoadStatus() {
+        guard hasCurrentPresentation else { return }
         content.updateLoadState(walletsManager, isLoading: loadTask != nil) { [weak self] in self?.retryWalletLoad() }
     }
 
@@ -391,17 +399,17 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 
     private func didClickAccountInSelectionMode(specificWalletAccount: SpecificWalletAccount) {
         let wasSelected = accountSelection.selectedAccounts.contains(specificWalletAccount) == true
-        
+
         if !wasSelected, let toDeselect = accountSelection.selectedAccounts.first(where: { $0.account.coin == specificWalletAccount.account.coin }) {
             accountSelection.selectedAccounts.remove(toDeselect)
         }
-        
+
         if wasSelected {
             accountSelection.selectedAccounts.remove(specificWalletAccount)
         } else {
             accountSelection.selectedAccounts.insert(specificWalletAccount)
         }
-        
+
         updatePrimaryButton()
         updateNetworkButtonVisibility()
     }
@@ -426,6 +434,10 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 }
 
 extension NativeAccountSelectionViewController: NSTableViewDelegate {
+    func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        (rowView as? AccountCellView)?.selectionButton?.isEnabled = false
+    }
+
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
         guard hasReadySelection, cellModels.indices.contains(row) else { return false }
         if case .manageWallets = cellModels[row] {
@@ -444,7 +456,10 @@ extension NativeAccountSelectionViewController: NSTableViewDataSource {
             let rowView = tableView.makeViewOfType(AccountCellView.self)
             let selected = accountSelection.selectedAccounts.contains(SpecificWalletAccount(walletId: wallet.id, account: account))
             rowView.setup(account: account, walletId: wallet.id, isSelected: selected,
-                isDisabled: !walletsManager.isStoreReady || !accountCanBeSelected(account), showsAccountSelection: true)
+                isDisabled: !hasReadySelection || !accountCanBeSelected(account)) { [weak self] rowView in
+                guard let self else { return }
+                toggleAccount(at: self.tableView.row(for: rowView))
+            }
             return rowView
         case .wallet(.mnemonicWalletHeader(let wallet)):
             let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
@@ -456,7 +471,7 @@ extension NativeAccountSelectionViewController: NSTableViewDataSource {
             return rowView
         case .manageWallets:
             let rowView = tableView.makeViewOfType(AddAccountOptionCellView.self)
-            rowView.setup(title: Strings.manageWallets)
+            rowView.setup(title: Strings.manageWallets, isEnabled: hasReadySelection && !isOpeningWalletManagement)
             rowView.titleLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
             rowView.titleLabel.maximumNumberOfLines = 2
             rowView.titleLabel.lineBreakMode = .byWordWrapping
@@ -504,6 +519,8 @@ extension NativeAccountSelectionViewController: NativeApprovalReviewTeardown {
         loadTask = nil
         managementTask?.cancel()
         managementTask = nil
+        guard isViewLoaded else { return }
+        disableAccountSelectionControls()
         cancelMenuTracking()
         endAllSheets()
     }

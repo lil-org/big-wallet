@@ -268,7 +268,7 @@ public struct NativeMessageDispatcher: Sendable {
                 "state": authority.json,
             ], as: .nativeDelivery)
             return Reply(reply, refusal: broadcast ? (staleNonceEpoch ? .staleNonceEpoch : .unauthorized) : nil)
-        case .expired:
+        case .rejected where ingress.replayOnly, .expired:
             return try response(.init(for: request, error: userRejected), for: request, refusal: broadcast ? .expired : nil)
         case .submissionUnknown:
             return try response(.init(for: request, error: .init(message: messages[.transactionSubmissionUnknownWithoutID],

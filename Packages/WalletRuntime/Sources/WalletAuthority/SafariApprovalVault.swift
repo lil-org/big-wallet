@@ -104,6 +104,7 @@ struct SafariApprovalSourceSnapshot: Sendable {
     let catalog: WalletAccountCatalog
     var password: SecretBytes
     var wallets: [SafariApprovalWalletRecord]
+    var unavailableWalletIDs = Set<String>()
 
     mutating func resetSecrets() {
         password.invalidate()
@@ -826,6 +827,7 @@ final class SafariApprovalVault: Sendable {
         var nonces = Set<Data>()
         var excludedWalletIDs = Set<String>()
         for wallet in wallets {
+            let firstKey = keys.count
             let result = try WalletSnapshotValidation.visitOwnedAccountKeys(
                 wallet,
                 password: source.password,
@@ -865,10 +867,12 @@ final class SafariApprovalVault: Sendable {
             )
             switch result {
             case .verified: break
-            case .unreadable, .overBudget:
+            case .unreadable, .overBudget, .ownershipMismatch:
                 guard activity != nil else { throw Error.invalidCatalog }
+                for index in firstKey..<keys.count { keys[index].resetSecret() }
+                keys.removeSubrange(firstKey...)
+                accounts.removeSubrange(firstKey...)
                 excludedWalletIDs.insert(wallet.id)
-            case .ownershipMismatch: throw Error.invalidCatalog
             }
         }
         try activity?.checkCancellation()
@@ -1757,12 +1761,14 @@ actor SafariApprovalVaultHost {
             break
         case .retryableFailure:
             retryOnReload.withLock { $0 = true }
-            guard canRetryFailure, !reconciliationRequested else { return }
-            try? activity.withActive {
-                canRetryFailure = false
-                scheduleRetry()
-            }
+            try? activity.withActive { scheduleFailureRetry() }
         }
+    }
+
+    private func scheduleFailureRetry() {
+        guard canRetryFailure, !reconciliationRequested else { return }
+        canRetryFailure = false
+        scheduleRetry()
     }
 
     private func scheduleRetry() {
@@ -1881,8 +1887,18 @@ actor SafariApprovalVaultHost {
 
         let integrityKey: SecretBytes
         do {
+            if !source.unavailableWalletIDs.isEmpty {
+                let retired = try activity.withActive {
+                    try vault.retire(.unreadable(source.unavailableWalletIDs), coordinationLease: coordinationLease)
+                }
+                if retired { retryOnReload.withLock { $0 = true } }
+            }
             integrityKey = try activity.withActive { try integrityKeyStore.loadOrCreate() }
         } catch is CancellationError {
+            if !source.unavailableWalletIDs.isEmpty {
+                retryOnReload.withLock { $0 = true }
+                scheduleFailureRetry()
+            }
             return .deferred
         } catch SafariApprovalVault.Error.keychainFailure(let status)
             where status == errSecInteractionNotAllowed {
@@ -1988,4 +2004,3 @@ actor SafariApprovalVaultHost {
         "SafariApprovalVault.hostPublicationMetadata.v1"
 }
 #endif
-

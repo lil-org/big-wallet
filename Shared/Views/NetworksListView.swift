@@ -43,7 +43,9 @@ struct NetworksListView: View {
     }
     
     init(selectedNetwork: EthereumNetwork?, completion: @escaping ((EthereumNetwork?) -> Void)) {
-        self._selectedNetwork = State(initialValue: selectedNetwork)
+        let offered = pinned + mainnets + custom + testnets
+        let selection = selectedNetwork.flatMap { previous in offered.first { $0.hasSameRoute(as: previous) } }
+        self._selectedNetwork = State(initialValue: selection)
         self.completion = completion
     }
     

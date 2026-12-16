@@ -140,4 +140,3 @@ enum EthereumTransactionSigner {
         return normalized.count <= 32 ? normalized : nil
     }
 }
-

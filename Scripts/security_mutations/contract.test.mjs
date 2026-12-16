@@ -89,4 +89,3 @@ test("execution CLI requires the guest-owned destination and output contract", (
     assert.throws(() => parseOptions(args.map(value => value === "core" ? "extended" : value)), /destinations/);
     assert.throws(() => parseOptions(args.map(value => value === "/artifacts" ? "/scratch" : value)), /distinct/);
 });
-

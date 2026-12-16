@@ -41,10 +41,14 @@ final class NativeMessageDispatcherTests: XCTestCase {
     func testTypedDappAdmissionPreservesCanonicalReplayIdentity() async throws {
         try await withFixture { fixture in
             let message = try await fixture.connectionMessage()
-            let expectedCanonical = try canonical(message)
+            let deadline = try XCTUnwrap(message["admissionDeadline"] as? Int)
+            let expectedCanonical = try canonical(message.filter { $0.key != "approvalWindow" })
+            let attempts: [(Bool?, Int)] = [(nil, 60_000), (false, 1_000), (true, 0)]
             var fingerprint: Data?
-            for replayOnly: Bool? in [nil, false, true] {
+            for (replayOnly, remaining) in attempts {
                 var transport = message
+                let cutoff = deadline - 60_000 + remaining
+                transport["approvalWindow"] = ["deadline": cutoff, "remaining": remaining]
                 transport["replayOnly"] = replayOnly
                 transport[WireProtocol.nativeContextKey] = [
                     "source": "site", "privateBrowsing": false,
@@ -55,6 +59,8 @@ final class NativeMessageDispatcherTests: XCTestCase {
                 defer { admission.finish() }
                 guard case .dapp(let ingress) = admission.request else { return XCTFail("Expected a dapp admission") }
                 XCTAssertEqual(ingress.canonicalData, expectedCanonical)
+                XCTAssertEqual(ingress.request.admissionDeadlineMilliseconds, deadline)
+                XCTAssertEqual(ingress.approvalWindow?.deadline, Date(timeIntervalSince1970: TimeInterval(cutoff) / 1_000))
                 XCTAssertEqual(ingress.replayOnly, replayOnly ?? false)
                 if let fingerprint { XCTAssertEqual(ingress.fingerprint, fingerprint) }
                 else { fingerprint = ingress.fingerprint }
@@ -116,7 +122,10 @@ final class NativeMessageDispatcherTests: XCTestCase {
         try await withFixture { fixture in
             let message = try await fixture.connectionMessage()
             let first = try await fixture.dispatch(message)
-            let replay = try await fixture.dispatch(message)
+            var retry = message
+            let deadline = try XCTUnwrap(message["admissionDeadline"] as? Int)
+            retry["approvalWindow"] = ["deadline": deadline - 30_000, "remaining": 30_000]
+            let replay = try await fixture.dispatch(retry)
             XCTAssertEqual(first["admissionKind"] as? String, "new")
             XCTAssertEqual(replay["admissionKind"] as? String, "replay")
             XCTAssertEqual(first["requestToken"] as? String, replay["requestToken"] as? String)
@@ -374,6 +383,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
                 documentID: nil, documentSession: String(repeating: "b", count: 32))
             func manualMessage() async throws -> [String: Any] {
                 var message = try await fixture.connectionMessage()
+                message.removeValue(forKey: "approvalWindow")
                 message["provider"] = "unknown"
                 message["name"] = "switchAccount"
                 message["body"] = [String: Any]()
@@ -812,6 +822,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
     func testWorkerToolbarManualSwitchStillAdmitsAndFocuses() async throws {
         try await withFixture { fixture in
             var message = try await fixture.connectionMessage()
+            message.removeValue(forKey: "approvalWindow")
             message["provider"] = "unknown"
             message["name"] = "switchAccount"
             message["body"] = [String: Any]()
@@ -928,10 +939,11 @@ final class NativeMessageDispatcherTests: XCTestCase {
             guard case .snapshot(let authority) = await bridge.configurationSnapshot(configurationKey: origin, profileIdentifier: profile) else {
                 throw CocoaError(.fileReadUnknown)
             }
+            let deadline = Int(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000)
             return ["id": 1, "name": "requestAccounts", "provider": "ethereum", "host": try XCTUnwrap(URL(string: origin)?.host),
                 "configurationKey": origin, "authority": authority.version.json,
                 "enqueueAttempt": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
-                "admissionDeadline": Int(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000),
+                "admissionDeadline": deadline, "approvalWindow": ["deadline": deadline, "remaining": 60_000],
                 "workflowVersion": ExtensionBridge.workflowVersion, "body": ["address": "", "chainId": "0x1"]]
         }
 

@@ -100,7 +100,8 @@ func resolveApprovalForTesting(
 func storeDependenciesForTesting(
     messages: AuthorityMessages = .testingEnglish,
     clock: @escaping @Sendable () -> Date = Date.init,
-    systemUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    systemUptime: (@Sendable () -> TimeInterval)? = nil,
+    continuousTime: (@Sendable () -> TimeInterval)? = nil,
     token: @escaping @Sendable () -> UUID = UUID.init,
     revocationEpoch: @escaping @Sendable () -> UUID = UUID.init,
     crossProcessLock: AuthorityFileLock? = nil,
@@ -108,17 +109,21 @@ func storeDependenciesForTesting(
     crossProcessLockPollNanoseconds: UInt64 = 10_000_000,
     fileIO: ExtensionRequestStoreFiles.IO? = nil,
     accountAvailability: @escaping WalletAccountAvailability.Acquire = { _ in .init(validate: { true }) },
+    networkAvailability: @escaping WalletAccountAvailability.AcquireNetwork = { _ in .init(validate: { true }) },
     ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution,
     completeChainAddition: @escaping ExtensionRequestFileStore.CompleteChainAddition = { _ in .failed(.init(messageKey: .somethingWentWrong)) },
     resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate = {
         $0.response(for: $1, networkResolver: AuthorityTestNetworks.resolver.resolution)
     }
 ) -> ExtensionRequestFileStore.Dependencies {
-    .init(messages: messages, clock: clock, systemUptime: systemUptime, token: token, revocationEpoch: revocationEpoch,
+    .init(messages: messages, clock: clock, systemUptime: systemUptime ?? { ProcessInfo.processInfo.systemUptime },
+        continuousTime: continuousTime ?? systemUptime ?? ExtensionRequestFileStore.Dependencies.continuousTimeSinceBoot,
+        token: token, revocationEpoch: revocationEpoch,
         crossProcessLock: crossProcessLock,
         crossProcessLockTimeoutNanoseconds: crossProcessLockTimeoutNanoseconds,
         crossProcessLockPollNanoseconds: crossProcessLockPollNanoseconds, fileIO: fileIO,
         accountAvailability: accountAvailability,
+        networkAvailability: networkAvailability,
         ethereumNetworkResolver: ethereumNetworkResolver,
         completeChainAddition: completeChainAddition, resolveImmediate: resolveImmediate)
 }

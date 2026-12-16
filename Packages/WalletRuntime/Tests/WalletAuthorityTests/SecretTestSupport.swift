@@ -188,7 +188,8 @@ extension SafariApprovalSourceSnapshot {
     }
 
     func copyForTesting() -> SafariApprovalSourceSnapshot {
-        .init(catalog: catalog, password: password.testData, wallets: wallets)
+        .init(catalog: catalog, password: SecretBytes(copying: password.testData), wallets: wallets,
+              unavailableWalletIDs: unavailableWalletIDs)
     }
 }
 

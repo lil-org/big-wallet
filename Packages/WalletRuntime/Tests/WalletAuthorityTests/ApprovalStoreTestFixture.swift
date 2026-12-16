@@ -262,7 +262,7 @@ func approvalResolutionContextForTesting(
     switch (action, decision) {
     case (.selectAccount(let action), .accountSelection(let selection)),
          (.switchAccount(let action), .accountSelection(let selection)):
-        selectionNetwork = (selection.ethereumChainID ?? action.network?.chainIdHexString)
+        selectionNetwork = ((selection.ethereumNetwork ?? action.network)?.chainIdHexString)
             .flatMap(networkResolver)
     default:
         selectionNetwork = nil
@@ -322,7 +322,7 @@ func reviewActionForTesting(
             coinType: WalletCoin.correspondingToInpageProvider(request.provider),
             selectedAccounts: [],
             initiallyConnectedProviders: request.provider == .unknown ? initiallyConnected : [],
-            network: selection.ethereumChainID.flatMap(AuthorityTestNetworks.withChainIdHex)
+            network: selection.ethereumNetwork
         )
         return request.provider == .unknown ? .switchAccount(action) : .selectAccount(action)
     case .message(let approval):
@@ -413,7 +413,8 @@ final class ApprovedExecutionTestFixture {
     private let identifiers: Identifiers
 
     init(now: Date = Date(),
-         accountAvailability: @escaping WalletAccountAvailability.Acquire = { _ in .init(validate: { true }) }) throws {
+         accountAvailability: @escaping WalletAccountAvailability.Acquire = { _ in .init(validate: { true }) },
+         networkAvailability: @escaping WalletAccountAvailability.AcquireNetwork = { _ in .init(validate: { true }) }) throws {
         let rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "approved-execution-\(UUID().uuidString)", isDirectory: true
         )
@@ -426,8 +427,8 @@ final class ApprovedExecutionTestFixture {
             rootURL: rootURL,
             directoryBoundary: rootURL,
             dependencies: storeDependenciesForTesting(
-                clock: { now }, token: identifiers.take,
-                accountAvailability: accountAvailability
+                clock: { now }, systemUptime: { 0 }, token: identifiers.take,
+                accountAvailability: accountAvailability, networkAvailability: networkAvailability
             )
         )
     }
@@ -511,7 +512,7 @@ final class ApprovedExecutionTestFixture {
                 coinType: account.coin, selectedAccounts: [],
                 initiallyConnectedProviders: [], network: network
             )),
-            decision: .accountSelection(.init(accounts: [account], ethereumChainID: network.chainIdHexString)),
+            decision: .accountSelection(.init(accounts: [account], ethereumNetwork: network)),
             accounts: [.init(walletId: account.walletID, account: account.account)],
             networkResolver: { $0 == network.chainIdHexString ? network : nil }
         )
@@ -539,7 +540,7 @@ extension XCTestCase {
             rootURL: directory,
             directoryBoundary: directory,
             dependencies: storeDependenciesForTesting(
-                clock: { now },
+                clock: { now }, systemUptime: { 0 },
                 token: { identifiers.withValue { $0.removeFirst() } }
             )
         )
@@ -1218,7 +1219,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
                 coinType: account.coin, selectedAccounts: [],
                 initiallyConnectedProviders: [], network: AuthorityTestNetworks.withChainIdHex(chainID)
             )),
-            decision: .accountSelection(.init(accounts: [account], ethereumChainID: chainID)),
+            decision: .accountSelection(.init(accounts: [account], ethereumNetwork: AuthorityTestNetworks.withChainIdHex(chainID))),
             accounts: [selectedAccount], approvedAt: clock()
         )
         guard case .claimed(let claim) = await bridge.claim(handle: handle),
@@ -1538,6 +1539,7 @@ func nativeApprovalEnvironmentForTesting(
     hooks: AuthorityExecutionHooks = .none,
     uptime: (@MainActor @Sendable () -> TimeInterval)? = nil,
     wait: @escaping @MainActor @Sendable (UInt64) async -> Void,
+    waitForPendingObservation: @escaping @MainActor @Sendable (UInt64) async -> Void = { _ in try? await TestDeferred<Void>().value() },
     waitForAuthenticationExpiry: (@MainActor @Sendable (TimeInterval) async throws -> Void)? = nil,
     prepare: @escaping @MainActor @Sendable (ExtensionBridge.RequestBinding, WalletReviewCatalog?) async -> DappRequestPreparation = { _, _ in .unavailable },
     reloadWallets: @escaping @MainActor @Sendable () async -> Bool = { false },
@@ -1545,7 +1547,8 @@ func nativeApprovalEnvironmentForTesting(
     attemptNativeDecision: @escaping @MainActor @Sendable (ReviewConsent) async -> NativeApprovalOperation.Result = { _ in .pending }
 ) -> NativeApprovalAuthority.Environment {
     .init(timing: .init(now: now, monotonicClock: monotonicClock, uptime: uptime,
-                       wait: wait, waitForAuthenticationExpiry: waitForAuthenticationExpiry),
+                       wait: wait, waitForPendingObservation: waitForPendingObservation,
+                       waitForAuthenticationExpiry: waitForAuthenticationExpiry),
           messages: messages, authorityID: authorityID, hooks: hooks,
           prepare: prepare, reloadWallets: reloadWallets, currentReviewCatalog: currentReviewCatalog,
           attemptNativeDecision: attemptNativeDecision)

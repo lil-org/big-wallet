@@ -14,18 +14,18 @@ enum EthereumSigner {
         guard let digest = prefixedDataHash(data: data) else { throw SigningFailure.failedToSign }
         return try sign(digest: digest, privateKey: privateKey)
     }
-    
+
     static func recover(signature: Data, message: Data) -> String? {
         guard let hash = Self.prefixedDataHash(data: message) else { return nil }
         return WalletCrypto.recoverEthereumAddress(signature: signature, messageHash: hash)
     }
-    
+
     private static func prefixedDataHash(data: Data) -> Data? {
         let prefixString = "\u{19}Ethereum Signed Message:\n" + String(data.count)
         guard let prefixData = prefixString.data(using: .utf8) else { return nil }
         return WalletCrypto.keccak256(parts: [prefixData, data])
     }
-    
+
     private static func sign(digest: Data, privateKey: WalletPrivateKey) throws -> String {
         guard var signed = privateKey.sign(digest: digest, coin: .ethereum),
               signed.count == 65,
@@ -33,11 +33,11 @@ enum EthereumSigner {
         signed[64] += 27
         return WalletCrypto.hexString(data: signed).withHexPrefix
     }
-    
+
     static func sign(typedData: PreparedEthereumTypedData, privateKey: WalletPrivateKey) throws -> String {
         return try sign(digest: typedData.digest, privateKey: privateKey)
     }
-    
+
     static func signedTransaction(
         transaction: Transaction,
         privateKey: WalletPrivateKey,
@@ -116,4 +116,3 @@ enum EthereumSigner {
     }
 
 }
-

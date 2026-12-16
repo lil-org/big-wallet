@@ -39,6 +39,28 @@ final class SecretAlertPresentationTests: XCTestCase {
         }
     }
 
+    func testOccupiedPresenterRetiresValidatedSecretWithoutReplacingTheActiveAlert() async throws {
+        try await withVisibleAccounts { controller, _ in
+            let other = UIAlertController(title: "Other action", message: nil, preferredStyle: .alert)
+            other.addAction(UIAlertAction(title: Strings.ok, style: .default))
+            controller.present(other, animated: false)
+            await expectEventually { controller.presentedViewController === other && !other.isBeingPresented }
+            let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true })
+            var retirements = 0
+            let token = try XCTUnwrap(presentation.begin { retirements += 1 })
+            let secret = WalletExportedSecret(text: "test secret")
+
+            presentation.show(secret, title: "Secret", token: token, from: controller)
+
+            await expectEventually { retirements == 1 }
+            XCTAssertNil(presentation.alert)
+            XCTAssertFalse(secret.withText { _ in XCTFail("An undisplayed secret was retained") })
+            XCTAssertTrue(controller.presentedViewController === other)
+            other.dismiss(animated: false)
+            await expectEventually { controller.presentedViewController == nil }
+        }
+    }
+
     func testNavigationRevokesExportBeforeControllerFinishesDisappearing() async throws {
         try await withVisibleAccounts { controller, _ in
             let token = try XCTUnwrap(controller.beginSecretPresentation())
@@ -130,7 +152,7 @@ final class SecretAlertPresentationTests: XCTestCase {
             })
             let secret = WalletExportedSecret(text: "seed words")
             let token = try XCTUnwrap(presentation.begin())
-            presentation.show(secret, title: "Secret", token: token, onReadFailure: { failures.append($0) }, from: presenter)
+            presentation.show(secret, title: "Secret", token: token, onFailure: { failures.append($0) }, from: presenter)
             await expectEventually { presentation.alert != nil }
             let alert = try XCTUnwrap(presentation.alert)
             active = remainsActive
@@ -147,7 +169,7 @@ final class SecretAlertPresentationTests: XCTestCase {
 
     func testDeactivationClearsVisibleSecretAndDisablesRetainedCopyCallback() async throws {
         var copies = [String]()
-        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true }, copy: { copies.append($0) })
+        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true }, copy: { copies.append($0); return true })
         let token = try XCTUnwrap(presentation.begin())
         let presenter = Presenter()
         let alert = try await presenter.show("disposable secret", with: presentation, token: token)
@@ -181,7 +203,7 @@ final class SecretAlertPresentationTests: XCTestCase {
 
     func testOldCallbackCannotCopyOrDismissANewerReveal() async throws {
         var copies = [String]()
-        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true }, copy: { copies.append($0) })
+        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true }, copy: { copies.append($0); return true })
         let presenter = Presenter()
         let old = try XCTUnwrap(presentation.begin())
         let retainedOldAlert = try await presenter.show("old secret", with: presentation, token: old)
@@ -209,7 +231,7 @@ final class SecretAlertPresentationTests: XCTestCase {
             let result = await withCheckedContinuation { pending = $0 }
             checkedOldCopy = true
             return result
-        }, copy: { copies.append($0) })
+        }, copy: { copies.append($0); return true })
         let presenter = Presenter()
         let old = try XCTUnwrap(presentation.begin())
         let oldAlert = try await presenter.show("old secret", with: presentation, token: old)
@@ -246,7 +268,7 @@ final class SecretAlertPresentationTests: XCTestCase {
     func testCopyChecksActivityEvenBeforeLifecycleNotificationArrives() async throws {
         var active = true
         var copies = [String]()
-        let presentation = SecretAlertPresentation(validateSource: { active }, validateExport: { _, _ in true }, copy: { copies.append($0) })
+        let presentation = SecretAlertPresentation(validateSource: { active }, validateExport: { _, _ in true }, copy: { copies.append($0); return true })
         let token = try XCTUnwrap(presentation.begin())
         let presenter = Presenter()
         try await presenter.show("secret", with: presentation, token: token)
@@ -262,7 +284,7 @@ final class SecretAlertPresentationTests: XCTestCase {
     func testCopyRevalidatesTheExportBeforeCatalogNotification() async throws {
         var isCurrent = true
         let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in isCurrent },
-            copy: { _ in XCTFail("A replaced source must not be copied") })
+            copy: { _ in XCTFail("A replaced source must not be copied"); return false })
         let token = try XCTUnwrap(presentation.begin())
         let presenter = Presenter()
         let alert = try await presenter.show("secret", with: presentation, token: token)
@@ -283,10 +305,14 @@ final class SecretAlertPresentationTests: XCTestCase {
         let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in
             guard holdCopy else { return true }
             return await withCheckedContinuation { pending = $0 }
-        }, pasteboardChangeCount: { pasteboard.changeCount }, copy: { pasteboard.string = $0 })
+        }, pasteboardChangeCount: { pasteboard.changeCount }, copy: { pasteboard.string = $0; return true })
         let presenter = Presenter()
         let token = try XCTUnwrap(presentation.begin())
-        let alert = try await presenter.show("secret", with: presentation, token: token)
+        var failures = [Bool]()
+        let secret = WalletExportedSecret(text: "secret")
+        presentation.show(secret, title: "Secret", token: token, onFailure: { failures.append($0) }, from: presenter)
+        await expectEventually { presentation.alert != nil }
+        let alert = try XCTUnwrap(presentation.alert)
 
         holdCopy = true
         presentation.finish(token, copying: true)
@@ -297,11 +323,36 @@ final class SecretAlertPresentationTests: XCTestCase {
 
         XCTAssertEqual(pasteboard.string, "public address")
         XCTAssertNil(alert.message)
+        XCTAssertEqual(failures, [true])
+        XCTAssertFalse(secret.withText { _ in XCTFail("Copy failure retained the secret") })
+    }
+
+    func testRejectedCopyReportsFailureOnceAndClearsTheSecret() async throws {
+        let presenter = Presenter()
+        var attempts = 0
+        var failures = [Bool]()
+        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true },
+            copy: { _ in attempts += 1; return false })
+        let token = try XCTUnwrap(presentation.begin())
+        let secret = WalletExportedSecret(text: "test secret")
+        presentation.show(secret, title: "Secret", token: token, onFailure: { failures.append($0) }, from: presenter)
+        await expectEventually { presentation.alert != nil }
+        let alert = try XCTUnwrap(presentation.alert)
+
+        presentation.finish(token, copying: true)
+        await expectEventually { !failures.isEmpty }
+        presentation.finish(token, copying: true)
+
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(failures, [true])
+        XCTAssertNil(alert.message)
+        XCTAssertFalse(presentation.validate(token))
+        XCTAssertFalse(secret.withText { _ in XCTFail("Copy failure retained the secret") })
     }
 
     func testDoneClearsSecretWithoutCopying() async throws {
         var copies = [String]()
-        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true }, copy: { copies.append($0) })
+        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _, _ in true }, copy: { copies.append($0); return true })
         let token = try XCTUnwrap(presentation.begin())
         let presenter = Presenter()
         try await presenter.show("secret", with: presentation, token: token)

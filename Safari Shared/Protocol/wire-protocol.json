@@ -899,6 +899,20 @@
         }
       ]
     },
+    "ApprovalWindow": {
+      "type": "object",
+      "required": {
+        "deadline": {
+          "ref": "PositiveInteger"
+        },
+        "remaining": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 900000
+        }
+      },
+      "optional": {}
+    },
     "DappRequest": {
       "oneOf": [
         {
@@ -946,6 +960,9 @@
             }
           },
           "optional": {
+            "approvalWindow": {
+              "ref": "ApprovalWindow"
+            },
             "replayOnly": {
               "type": "boolean"
             }
@@ -994,6 +1011,9 @@
             }
           },
           "optional": {
+            "approvalWindow": {
+              "ref": "ApprovalWindow"
+            },
             "replayOnly": {
               "type": "boolean"
             }
@@ -2684,6 +2704,9 @@
         "admissionDeadline": {
           "ref": "PositiveInteger"
         },
+        "approvalWindow": {
+          "ref": "ApprovalWindow"
+        },
         "authority": {
           "ref": "AuthorityVersion"
         },
@@ -2691,7 +2714,11 @@
           "ref": "PrivateToken"
         }
       },
-      "optional": {}
+      "optional": {
+        "replayOnly": {
+          "const": true
+        }
+      }
     },
     "RuntimeDisconnect": {
       "type": "object",

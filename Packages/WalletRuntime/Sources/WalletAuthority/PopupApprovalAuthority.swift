@@ -22,6 +22,7 @@ final class PopupRequestSession {
     }
 
     let reviewCatalog: WalletReviewCatalog?
+    private(set) var reviewedNetworks: PopupNetworkCatalog?
     private var draft: Draft
     private var approvalReview: ApprovalReview
     private var lifecycle: Lifecycle
@@ -169,6 +170,11 @@ final class PopupRequestSession {
         guard case .selection = draft else { return false }
         draft = .selection(.init(selectedAccounts: accounts, network: network))
         return true
+    }
+
+    func recordNetworks(_ networks: PopupNetworkCatalog) {
+        if let reviewedNetworks, reviewedNetworks != networks { rotateReviewToken() }
+        reviewedNetworks = networks
     }
 
     var canBeginApproval: Bool {
@@ -792,6 +798,7 @@ public final class PopupApprovalAuthority {
                   session.reviewToken == review.reviewToken, session.presentationRevision == revision,
                   session.canBeginApproval else { return .superseded }
             guard authorityIsCurrent else { return .unavailable }
+            session.recordNetworks(networks)
             guard case .review(let currentReview) = session.publicPresentation else { return .superseded }
             presentation = .review(.init(reviewToken: currentReview.reviewToken, content: currentReview.content,
                 reviewCatalog: currentReview.reviewCatalog, feedback: currentReview.feedback, networkCatalog: networks))
@@ -891,10 +898,18 @@ public final class PopupApprovalAuthority {
                 derivationPath: selected.derivationPath
             ))
         }
-        let selection = DappApprovalDecision.AccountSelection(
-            accounts: accounts,
-            ethereumChainID: chainId
-        )
+        let reviewedNetwork: EthereumNetwork?
+        if accounts.contains(where: { $0.coin == .ethereum }) {
+            guard let chainID = chainId ?? draft.network?.chainIdHexString,
+                  let network = session.reviewedNetworks?.networks.first(where: { $0.chainIdHexString == chainID }) else {
+                session.setFeedback(.somethingWentWrong)
+                return true
+            }
+            reviewedNetwork = network
+        } else {
+            reviewedNetwork = nil
+        }
+        let selection = DappApprovalDecision.AccountSelection(accounts: accounts, ethereumNetwork: reviewedNetwork)
         guard let resolvedAccounts = DappApprovalValidator.resolveSelectionAccounts(
             action: action,
             selection: selection,
@@ -903,16 +918,10 @@ public final class PopupApprovalAuthority {
             session.setFeedback(.somethingWentWrong)
             return true
         }
-        let network: EthereumNetwork?
-        if selection.requiresEthereumNetwork {
-            guard let chainID = selection.ethereumChainID ?? draft.network?.chainIdHexString,
-                  let value = Int(hexString: chainID), value > 0 else {
-                session.setFeedback(.somethingWentWrong)
-                return true
-            }
+        if let reviewedNetwork {
             let token = session.reviewToken
             let revision = session.presentationRevision
-            let resolution = await approvalNetworkResolver(value)
+            let resolution = await approvalNetworkResolver(reviewedNetwork.chainId)
             guard !Task.isCancelled, isCurrent(session, token: token),
                   session.presentationRevision == revision, session.canBeginApproval else { return false }
             let currentCatalog = await walletEnvironment.currentReviewCatalog()
@@ -927,12 +936,12 @@ public final class PopupApprovalAuthority {
                   current.requestBinding == session.binding,
                   !Task.isCancelled, isCurrent(session, token: token),
                   session.presentationRevision == revision, session.canBeginApproval else { return false }
-            if case .resolved(let resolved) = resolution { network = resolved.network }
-            else { network = nil }
-        } else {
-            network = nil
+            if case .resolved(let resolved) = resolution, !selection.matches(resolved.network, for: action) {
+                discardSession(handle: session.handle)
+                return false
+            }
         }
-        session.setSelection(accounts: Set(resolvedAccounts), network: network)
+        session.setSelection(accounts: Set(resolvedAccounts), network: reviewedNetwork)
         return await runClaimedApproval(for: session) { _, _ in
             guard let consent = session.acceptAccounts(selection, approvedAt: self.clock()) else {
                 return .stopped(.notAccepted)
@@ -1041,9 +1050,10 @@ public final class PopupApprovalAuthority {
             } else {
                 transactionExecution = nil
             }
-            switch await self.validateSigningAccess(
-                for: session, token: token, catalog: catalog, preparation: preparation
-            ) {
+            guard case .value(let access) = await context.runBeforeDeadline(operation: {
+                await self.validateSigningAccess(for: session, token: token, catalog: catalog, preparation: preparation)
+            }) else { return .abandon }
+            switch access {
             case .unlocked:
                 break
             case .rejected(let resolution):
@@ -1426,4 +1436,3 @@ public final class PopupApprovalAuthority {
     }
 
 }
-

@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import Synchronization
+import WalletDomain
 import XCTest
 @testable import WalletAuthority
 @testable import Big_Wallet
@@ -83,6 +84,22 @@ final class WalletAccessTestFixture {
         XCTAssertTrue(attempt.complete(session))
         return session
     }
+}
+
+@MainActor
+func accountlessRecoveryWalletRecords() throws -> (original: Data, replacement: Data) {
+    typealias Vectors = WalletCoreProxyTestVectors
+    var record = try XCTUnwrap(JSONSerialization.jsonObject(with: Vectors.ownedMnemonicWalletJSON) as? [String: Any])
+    record["activeAccounts"] = []
+    record.removeValue(forKey: "address")
+    let original = try JSONSerialization.data(withJSONObject: record)
+    let password = SecretBytes(copying: Vectors.walletCoreJSONMnemonicPassword)
+    defer { password.invalidate() }
+    let key = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.abandonMnemonic,
+        name: "", password: password, coin: .ethereum))
+    let replacement = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(key.exportJSON())) as? [String: Any])
+    record["crypto"] = try XCTUnwrap(replacement["crypto"])
+    return (original, try JSONSerialization.data(withJSONObject: record))
 }
 
 @MainActor

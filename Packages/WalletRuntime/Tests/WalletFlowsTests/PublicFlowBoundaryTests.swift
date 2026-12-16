@@ -58,6 +58,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
             "id": 37, "name": "requestAccounts", "provider": "ethereum", "body": body,
             "host": "wallet.example", "configurationKey": "https://wallet.example",
             "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
+            "approvalWindow": ["deadline": 2_000_000_000_000, "remaining": 900_000],
             "workflowVersion": ExtensionBridge.workflowVersion,
             "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 2, "solana": 3]],
             WireProtocol.nativeContextKey: [
@@ -119,6 +120,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         raw.merge([
             "provider": "ethereum", "name": "requestAccounts", "host": "wallet.example", "configurationKey": "https://wallet.example",
             "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
+            "approvalWindow": ["deadline": 2_000_000_000_000, "remaining": 900_000],
             "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 0, "solana": 0]],
             "body": ["address": "", "chainId": "0x1"],
         ]) { _, value in value }
@@ -149,6 +151,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         raw.merge([
             "provider": "ethereum", "name": "signTransaction", "host": "wallet.example", "configurationKey": "https://wallet.example",
             "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
+            "approvalWindow": ["deadline": 2_000_000_000_000, "remaining": 900_000],
             "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 2, "solana": 3],
                           "ethereumNonceEpoch": String(repeating: "c", count: 64)],
             "body": ["address": "0x0000000000000000000000000000000000000001", "chainId": "0x1",
@@ -190,6 +193,13 @@ final class PublicFlowBoundaryTests: XCTestCase {
             XCTAssertEqual(error["code"] as? Int, reason == "expired" ? 4001 : 4100)
             XCTAssertNil(error["data"])
         }
+        raw["approvalWindow"] = ["deadline": 2_000_000_000_000, "remaining": 0]
+        raw["replayOnly"] = true
+        let replay = try gate.admit(raw, profileIdentifier: nil)
+        defer { replay.finish() }
+        let dispatcher = makeDispatcher(policy: .native, calls: Calls(), bridge: UnavailableBridge(enqueueResult: .rejected))
+        let refusal = try await dispatcher.dispatch(replay)
+        XCTAssertEqual(refusal.json["admissionRefusal"] as? String, "expired")
     }
 
     func testCancellationKeepsTheDispatchLeaseUntilTheDependencyExits() async throws {

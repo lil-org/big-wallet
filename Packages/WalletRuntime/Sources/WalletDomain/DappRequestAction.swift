@@ -167,4 +167,3 @@ public struct AddEthereumChainAction: Sendable {
             chainToAdd.nativeCurrency.decimals == network.network.nativeCurrencyDecimals
     }
 }
-

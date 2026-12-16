@@ -32,7 +32,7 @@ protocol WalletSourceMutating: Sendable {
 }
 
 public actor ExtensionBridge {
-    
+
     public struct Snapshot: Sendable {
         public enum State: Sendable {
             case queued(request: SafariRequest, approval: QueuedApproval)
@@ -62,6 +62,9 @@ public actor ExtensionBridge {
         public let sequence: Int
         public let isManualSwitch: Bool
         let requestBinding: RequestBinding?
+        let activeClaimID: UUID?
+        let pendingDeadline: ContinuousClock.Instant?
+        let pendingWallDeadline: Date?
 
         init(
             handle: RequestHandle,
@@ -74,6 +77,9 @@ public actor ExtensionBridge {
             enqueueAttempt: String,
             sequence: Int,
             requestBinding: RequestBinding? = nil,
+            activeClaimID: UUID? = nil,
+            pendingDeadline: ContinuousClock.Instant? = nil,
+            pendingWallDeadline: Date? = nil,
             isManualSwitch: Bool = false
         ) {
             self.handle = handle
@@ -86,6 +92,9 @@ public actor ExtensionBridge {
             self.enqueueAttempt = enqueueAttempt
             self.sequence = sequence
             self.requestBinding = requestBinding
+            self.activeClaimID = activeClaimID
+            self.pendingDeadline = pendingDeadline
+            self.pendingWallDeadline = pendingWallDeadline
             switch state {
             case .queued(let request, _), .approving(let request, _):
                 self.isManualSwitch = request.provider == .unknown && request.name == "switchAccount"
@@ -139,12 +148,35 @@ public actor ExtensionBridge {
             }
         }
     }
-    
+
     public enum AuthorityReadResult: Sendable { case snapshot(RequestAuthoritySnapshot), unavailable }
     public enum AuthorityMutationResult: Sendable { case revoked(RequestAuthoritySnapshot), stale(RequestAuthoritySnapshot), unavailable }
 
     public enum RecoveryRequestsResult: Sendable {
         case available([RecoveryRequest]), partial([RecoveryRequest]), unavailable
+    }
+
+    struct ClaimDeadline: Sendable {
+        private(set) var wall: Date
+        private var continuous: ContinuousClock.Instant
+        private let clock: @Sendable () -> ContinuousClock.Instant
+
+        init(now: Date, cutoff: Date, start: ContinuousClock.Instant, clock: @escaping @Sendable () -> ContinuousClock.Instant) {
+            self.clock = clock
+            wall = min(now.addingTimeInterval(ExtensionBridge.executionLifetime), cutoff)
+            continuous = start + .seconds(wall.timeIntervalSince(now))
+        }
+
+        var hasElapsed: Bool { clock() >= continuous }
+
+        mutating func shorten(to snapshot: Snapshot) {
+            if let cutoff = snapshot.pendingWallDeadline { wall = min(wall, cutoff) }
+            if let cutoff = snapshot.pendingDeadline { continuous = min(continuous, cutoff) }
+        }
+
+        func remaining(at now: Date) -> Duration {
+            min(continuous - clock(), .seconds(min(ExtensionBridge.executionLifetime, wall.timeIntervalSince(now))))
+        }
     }
 
     enum ExecutionAuthority: Equatable, Sendable {
@@ -205,14 +237,43 @@ public actor ExtensionBridge {
         }
     }
 
+    package struct ReceiptTime: Sendable {
+        let date: Date
+        let instant: ContinuousClock.Instant
+        let monotonicClock: @Sendable () -> ContinuousClock.Instant
+
+        package init(clock: () -> Date = Date.init,
+                     monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+            self.monotonicClock = monotonicClock
+            instant = monotonicClock()
+            date = clock()
+        }
+    }
+
     public struct Ingress: Sendable {
+        struct ApprovalWindow: Sendable {
+            let deadline: Date
+            let elapsedDeadline: ContinuousClock.Instant
+            let monotonicClock: @Sendable () -> ContinuousClock.Instant
+
+            func cutoff(at now: Date) -> Date {
+                let remaining = (elapsedDeadline - monotonicClock()) / Duration.seconds(1)
+                return min(deadline, now.addingTimeInterval(remaining))
+            }
+        }
+
         public let request: SafariRequest
         let canonicalData: Data
         let fingerprint: Data
         let authority: RequestAuthorityVersion
-        let replayOnly: Bool
+        package let replayOnly: Bool
         let responseOwner: NativeRequestContext.ResponseOwner
+        let approvalWindow: ApprovalWindow?
         var transportContext: NativeRequestContext? = nil
+
+        func approvalCutoff(at now: Date) -> Date {
+            approvalWindow?.cutoff(at: now) ?? request.admissionDeadline
+        }
     }
 
     final class OperationLease: Sendable {
@@ -330,20 +391,34 @@ public actor ExtensionBridge {
     static func dappIngressResult(
         request: SafariRequest,
         rawObject: [String: Any],
-        responseOwner: NativeRequestContext.ResponseOwner
+        responseOwner: NativeRequestContext.ResponseOwner,
+        receivedAt: ReceiptTime = .init()
     ) -> DappIngressResult {
         guard let wire = WireProtocol.object(.dappRequest, value: rawObject) else { return .invalid }
-        return dappIngressResult(request: request, wire: wire, responseOwner: responseOwner)
+        return dappIngressResult(request: request, wire: wire, responseOwner: responseOwner, receivedAt: receivedAt)
     }
 
     static func dappIngressResult(
         request: SafariRequest,
         wire: WireProtocol.ValidatedObject,
-        responseOwner: NativeRequestContext.ResponseOwner
+        responseOwner: NativeRequestContext.ResponseOwner,
+        receivedAt: ReceiptTime = .init()
     ) -> DappIngressResult {
         guard wire.contract == .dappRequest, responseOwner.isValid else { return .invalid }
         var rawObject = wire.json
         let replayOnly = rawObject.removeValue(forKey: "replayOnly") as? Bool ?? false
+        let window: Ingress.ApprovalWindow?
+        if let raw = rawObject.removeValue(forKey: "approvalWindow") {
+            guard let fields = raw as? [String: Any],
+                  let deadline = fields["deadline"] as? Int, deadline <= request.admissionDeadlineMilliseconds,
+                  let remaining = fields["remaining"] as? Int else { return .invalid }
+            let cutoff = Date(timeIntervalSince1970: TimeInterval(deadline) / 1_000)
+            let budget = min(TimeInterval(remaining) / 1_000, max(0, cutoff.timeIntervalSince(receivedAt.date)))
+            window = .init(deadline: cutoff, elapsedDeadline: receivedAt.instant + .seconds(budget),
+                           monotonicClock: receivedAt.monotonicClock)
+        } else {
+            window = nil
+        }
         guard request.workflowVersion == workflowVersion,
               isValidIdentity(
                   host: request.host,
@@ -367,6 +442,7 @@ public actor ExtensionBridge {
             authority: authority,
             replayOnly: replayOnly,
             responseOwner: responseOwner,
+            approvalWindow: window,
             transportContext: nil
         ))
     }
@@ -427,10 +503,16 @@ public actor ExtensionBridge {
 
     public static func admittedIngress(wire: WireProtocol.ValidatedObject,
                                        context: NativeRequestContext) -> DappIngressResult {
+        admittedIngress(wire: wire, context: context, receivedAt: .init())
+    }
+
+    package static func admittedIngress(wire: WireProtocol.ValidatedObject,
+                                        context: NativeRequestContext, receivedAt: ReceiptTime) -> DappIngressResult {
         guard wire.contract == .dappRequest, let request = SafariRequest(wire: wire),
               context.authorizes(request), let responseOwner = context.responseOwner else { return .invalid }
-        switch dappIngressResult(request: request, wire: wire, responseOwner: responseOwner) {
+        switch dappIngressResult(request: request, wire: wire, responseOwner: responseOwner, receivedAt: receivedAt) {
         case .accepted(var ingress):
+            if case .site = context.source, request.provider != .unknown, ingress.approvalWindow == nil { return .invalid }
             ingress.transportContext = context
             return .accepted(ingress)
         case .payloadTooLarge: return .payloadTooLarge
@@ -704,7 +786,7 @@ public actor ExtensionBridge {
             access: access
         )
     }
-    
+
 }
 
 protocol PopupRequestStore: AnyObject, Sendable {
@@ -746,4 +828,3 @@ protocol NativeApprovalStore: PopupRequestStore {
 }
 
 extension ExtensionBridge: NativeApprovalStore {}
-

@@ -91,6 +91,7 @@
                                                 <connections>
                                                     <outlet property="addressImageView" destination="pdB-jS-gKE" id="Feb-Zz-q1a" />
                                                     <outlet property="addressTextField" destination="sef-hl-iPV" id="aGb-wC-t98" />
+                                                    <outlet property="walletListCenterX" destination="8fG-j2-tRf" id="6cF-pk-7vT" />
                                                 </connections>
                                             </tableCellView>
                                             <tableCellView identifier="AccountsHeaderRowView" id="HeR-ji-8cK" customClass="AccountsHeaderRowView" customModule="Big_Wallet" customModuleProvider="target">

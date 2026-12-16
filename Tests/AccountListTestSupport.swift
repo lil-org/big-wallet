@@ -109,6 +109,11 @@ func pressKey(
     isRepeat: Bool = false
 ) throws {
     XCTAssertTrue(window.firstResponder === table)
+    try sendKeyToWindow(characters, keyCode: keyCode, window: window, isRepeat: isRepeat)
+}
+
+@MainActor
+func sendKeyToWindow(_ characters: String, keyCode: UInt16, window: NSWindow, isRepeat: Bool = false) throws {
     let down = try XCTUnwrap(NSEvent.keyEvent(
         with: .keyDown,
         location: .zero,

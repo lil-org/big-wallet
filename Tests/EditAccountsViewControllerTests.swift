@@ -14,6 +14,53 @@ import UIKit
 @MainActor
 final class EditAccountsViewControllerTests: XCTestCase {
 #if os(macOS)
+    func testConflictingStoredAddressesCloseEditorAfterInstallation() async throws {
+        let fixture = try AccountEditorFixture()
+        addTeardownBlock { try await fixture.tearDown() }
+        await assertWalletReload(fixture.manager)
+        let account = try XCTUnwrap(fixture.manager.wallets.first?.accounts.first)
+        let other = WalletAccount(address: "0x" + String(repeating: "1", count: 40), coin: account.coin,
+            derivation: account.derivation, derivationPath: account.derivationPath, publicKey: "", extendedPublicKey: "")
+        try await fixture.replaceAccounts([account, other])
+        let wallet = try XCTUnwrap(fixture.manager.wallets.first)
+        XCTAssertEqual(wallet.accounts.count, 2)
+        let access = NativeWalletAccess(fixture.accessFixture.access)
+        let editor = EditAccountsViewController.with(access: access)
+        editor.wallet = wallet
+        editor.walletsManager = fixture.manager
+        let window = AccountEditorWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let owner = WalletWindowController(window: window)
+        owner.bindAccess(access.controller, unlock: {})
+        defer { window.close() }
+        window.orderFront(nil)
+
+        owner.installProtectedContent(editor, access: access)
+
+        await expectEventually { owner.contentViewController is AccountsListViewController }
+        XCTAssertEqual(window.departures, 1)
+        XCTAssertNil(editor.previewState)
+    }
+
+    func testPendingEditorCloseCannotReplaceNewerContent() async throws {
+        let fixture = try AccountEditorFixture()
+        addTeardownBlock { try await fixture.tearDown() }
+        await assertWalletReload(fixture.manager)
+        let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access) { editor in
+            editor.wallet = WalletSnapshot(id: "removed", isMnemonic: true, accounts: [])
+        }
+        defer { host.close() }
+        let replacement = NSViewController()
+        replacement.view = NSView(frame: host.controller.view.bounds)
+        host.windowController.installProtectedContent(replacement, access: host.controller.walletAccess)
+
+        host.controller.viewDidAppear()
+
+        XCTAssertTrue(host.windowController.contentViewController === replacement)
+        XCTAssertEqual(host.departures, 1)
+    }
+
     func testClosingWindowRetiresPreviewAndSuppressesLateSaveFailure() async throws {
         let entered = expectation(description: "Save reached storage")
         let release = DispatchSemaphore(value: 0)
@@ -82,6 +129,102 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertTrue(host.controller.okButton.isEnabled)
         XCTAssertTrue(state.canEdit)
         XCTAssertFalse(state.canRetry)
+    }
+
+    func testFirstPageCannotAdoptReplacementMaterialAfterAStoreOutage() async throws {
+        let fixture = try AccountEditorFixture()
+        addTeardownBlock { try await fixture.tearDown() }
+        await assertWalletReload(fixture.manager)
+        let creation = HeldAccountEditorPreviewCreation(heldCall: 1)
+        defer { creation.release() }
+        let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access) {
+            $0.makePreviewSession = { try await creation.makeSession(manager: $0, wallet: $1, access: $2) }
+        }
+        defer { host.close() }
+        let state = try XCTUnwrap(host.controller.previewState)
+        await fulfillment(of: [creation.entered], timeout: 5)
+        let original = state.wallet
+        fixture.reader.attributesStatus = errSecInteractionNotAllowed
+        await assertWalletReload(fixture.manager, succeeds: false)
+        XCTAssertTrue(state.canRetry)
+        XCTAssertTrue(state.accounts.isEmpty)
+
+        let password = SecretBytes(copying: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword)
+        defer { password.invalidate() }
+        let key = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: WalletCoreProxyTestVectors.abandonMnemonic,
+            name: "", password: password, coin: .ethereum))
+        let material = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(key.exportJSON())) as? [String: Any])
+        var replacement = try XCTUnwrap(JSONSerialization.jsonObject(with: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON) as? [String: Any])
+        replacement["crypto"] = try XCTUnwrap(material["crypto"])
+        fixture.reader.walletData[original.id] = try JSONSerialization.data(withJSONObject: replacement)
+        fixture.reader.attributesStatus = errSecSuccess
+        await assertWalletReload(fixture.manager)
+        let current = try XCTUnwrap(fixture.manager.currentWallet(id: original.id))
+        XCTAssertEqual(current.accounts, original.accounts)
+        XCTAssertFalse(current.hasSameAccountSource(as: original))
+        XCTAssertEqual(host.departures, 1)
+        XCTAssertTrue(state.wallet.hasSameAccountSource(as: original))
+        creation.release()
+        await fulfillment(of: [creation.returned], timeout: 2)
+        XCTAssertEqual(creation.calls, 1)
+        XCTAssertFalse(state.canSave)
+        XCTAssertFalse(state.canRetry)
+    }
+
+    func testFailedAdditionPreflightMakesEveryAffectedEditorRetryable() async throws {
+        try await assertFailedEditRestoresPeerDraft(.addition)
+    }
+
+    func testFailedRemovalOnlySaveMakesEveryAffectedEditorRetryable() async throws {
+        try await assertFailedEditRestoresPeerDraft(.removalOnly)
+    }
+
+    func testFailedDirectRemovalMakesEveryAffectedEditorRetryable() async throws {
+        try await assertFailedEditRestoresPeerDraft(.directRemoval)
+    }
+
+    private enum FailedEdit { case addition, removalOnly, directRemoval }
+
+    private func assertFailedEditRestoresPeerDraft(_ operation: FailedEdit) async throws {
+        let fixture = try AccountEditorFixture()
+        addTeardownBlock { try await fixture.tearDown() }
+        await assertWalletReload(fixture.manager)
+        let access = fixture.accessFixture.access
+        let first = try AccountEditorHost(manager: fixture.manager, access: access)
+        defer { first.close() }
+        let second = try AccountEditorHost(manager: fixture.manager, access: access)
+        defer { second.close() }
+        let editing = try XCTUnwrap(first.controller.previewState)
+        let peer = try XCTUnwrap(second.controller.previewState)
+        await expectEventually(timeout: 5) { editing.canEdit && peer.canEdit }
+        let removed = try XCTUnwrap(editing.wallet.accounts.first)
+        if operation == .addition {
+            editing.toggle(at: try XCTUnwrap(editing.accounts.firstIndex { !editing.isEnabled($0) }))
+        } else {
+            editing.toggle(at: try XCTUnwrap(editing.accounts.firstIndex { $0.previewAccountKey == removed.previewAccountKey }))
+        }
+        peer.toggle(at: try XCTUnwrap(peer.accounts.lastIndex { !peer.isEnabled($0) }))
+        let peerDraft = peer.enabledAccounts
+        fixture.reader.walletReadStatuses[editing.wallet.id] = errSecIO
+        do {
+            if operation == .directRemoval {
+                try await fixture.manager.update(wallet: editing.wallet, removeAccounts: [removed],
+                                                 access: access.requireCurrentAccess())
+            } else {
+                try await fixture.manager.update(wallet: editing.wallet, enabledAccounts: editing.enabledAccounts,
+                                                 access: access.requireCurrentAccess())
+            }
+            XCTFail("A failed wallet read reached commit")
+        } catch WalletCredentialError.failedToRead(errSecIO) {}
+        XCTAssertTrue(editing.canRetry)
+        XCTAssertTrue(peer.canRetry)
+        XCTAssertFalse(peer.canSave)
+        XCTAssertEqual(second.departures, 0)
+        fixture.reader.walletReadStatuses = [:]
+        second.controller.retryPreview()
+        await expectEventually(timeout: 5) { peer.canSave }
+        XCTAssertEqual(peer.enabledAccounts, peerDraft)
+        XCTAssertTrue(editing.canRetry)
     }
 
     func testVisibleEditorAutomaticallyFillsItsViewportWithSmallPages() async throws {
@@ -188,6 +331,55 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertEqual(state.enabledAccounts, enabled)
         XCTAssertTrue(host.controller.okButton.isEnabled)
         XCTAssertTrue(host.controller.previewRetryButton.isHidden)
+    }
+
+    func testWalletRemovedBeforeOpeningEditorRefreshesWalletListAndClosesEditor() async throws {
+        let fixture = try AccountEditorFixture()
+        addTeardownBlock { try await fixture.tearDown() }
+        await assertWalletReload(fixture.manager)
+        fixture.reader.attributes = []
+        fixture.reader.walletData = [:]
+        let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access)
+        defer { host.close() }
+        let state = try XCTUnwrap(host.controller.previewState)
+
+        await expectEventually(timeout: 5) { host.departures == 1 }
+
+        XCTAssertTrue(fixture.manager.isStoreReady)
+        XCTAssertTrue(fixture.manager.wallets.isEmpty)
+        XCTAssertFalse(state.canRetry)
+        XCTAssertFalse(state.canEdit)
+        XCTAssertTrue(fixture.accessFixture.access.validateCurrentAccess())
+    }
+
+    func testConfirmedWalletRemovalClosesTheEditorEvenWhenInventoryRefreshFails() async throws {
+        enum Detection: CaseIterable { case opening, paging, reload }
+        for detection in Detection.allCases {
+            let fixture = try AccountEditorFixture()
+            addTeardownBlock { try await fixture.tearDown() }
+            await assertWalletReload(fixture.manager)
+            func removeWallet() {
+                fixture.reader.walletData = [:]
+                fixture.reader.attributesStatus = errSecIO
+            }
+            if detection == .opening { removeWallet() }
+            let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access)
+            defer { host.close() }
+            let state = try XCTUnwrap(host.controller.previewState)
+            if detection != .opening {
+                await expectEventually(timeout: 5) { state.canEdit }
+                removeWallet()
+                if detection == .reload { await assertWalletReload(fixture.manager, succeeds: false) }
+            }
+            await expectEventually(timeout: 5) {
+                if detection == .paging { state.requestPaging { true } }
+                return host.departures == 1
+            }
+            XCTAssertEqual(fixture.manager.loadState, .failed(.unavailable))
+            XCTAssertFalse(state.canRetry)
+            XCTAssertFalse(state.canSave)
+            XCTAssertTrue(fixture.accessFixture.access.validateCurrentAccess())
+        }
     }
 
     func testInitialPreviewFailureShowsRetryWithoutClosingTheEditor() async throws {
@@ -516,6 +708,7 @@ private final class SmallPageAccountEditorPreview: AccountPreviewSession {
     private let state = Mutex(State())
 
     var requestedPages: [Int] { state.withLock { $0.requestedPages } }
+    var status: WalletPreviewSession.Status { state.withLock { $0.invalidated ? .invalidated : .active } }
 
     init(accounts: [WalletAccount]) { self.accounts = accounts }
 
@@ -734,7 +927,7 @@ private final class AccountEditorHost {
 #if os(macOS)
     let controller: EditAccountsViewController
     private let window: AccountEditorWindow
-    private let windowController: WalletWindowController
+    let windowController: WalletWindowController
     var departures: Int { window.departures }
 #else
     let controller = AccountEditorController()

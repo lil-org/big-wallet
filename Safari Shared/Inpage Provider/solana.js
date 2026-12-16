@@ -8,6 +8,7 @@ import {
     definePropertyNormally,
     freezeObjectNormally,
     getOwnPropertyDescriptorNormally,
+    hasOwnProperty,
     isArrayNormally,
     isSafeIntegerNormally,
 } from "./intrinsics";
@@ -66,6 +67,11 @@ const dataViewBufferNormally = getOwnPropertyDescriptorNormally(DataView.prototy
 const dataViewByteOffsetNormally = getOwnPropertyDescriptorNormally(DataView.prototype, "byteOffset").get;
 const dataViewByteLengthNormally = getOwnPropertyDescriptorNormally(DataView.prototype, "byteLength").get;
 const isArrayBufferViewNormally = ArrayBuffer.isView;
+const getPrototypeOfNormally = Object.getPrototypeOf;
+const ProxyConstructor = Proxy;
+const objectPrototype = Object.prototype;
+const functionToString = Function.prototype.toString;
+const objectConstructorSource = applyFunction(functionToString, Object, []);
 const providerStates = new WeakMap;
 
 function getProviderState(provider) {
@@ -176,7 +182,7 @@ function ownDataDescriptor(value, name) {
         return null;
     }
     const descriptor = getOwnPropertyDescriptorNormally(value, name);
-    return descriptor && "value" in descriptor ? descriptor : null;
+    return descriptor && hasOwnProperty(descriptor, "value") ? descriptor : null;
 }
 
 function notify(provider, notification) {
@@ -600,19 +606,65 @@ function createMetadata(method) {
     };
 }
 
+function isObjectPrototype(owner) {
+    if (owner === objectPrototype) { return true; }
+    if (getPrototypeOfNormally(owner) !== null) { return false; }
+    const constructor = ownDataDescriptor(owner, "constructor")?.value;
+    return typeof constructor === "function" &&
+        ownDataDescriptor(constructor, "prototype")?.value === owner &&
+        applyFunction(functionToString, constructor, []) === objectConstructorSource;
+}
+
+function connectOptions(params) {
+    if (!params || typeof params !== "object") { return {source: params, trust: undefined}; }
+    const seen = new Set;
+    for (let owner = params; owner !== null; owner = getPrototypeOfNormally(owner)) {
+        if (seen.has(owner)) { throw new ProviderRpcError(-32602, "Invalid connection options"); }
+        seen.add(owner);
+        const descriptor = getOwnPropertyDescriptorNormally(owner, "onlyIfTrusted");
+        if (!descriptor) { continue; }
+        if (isObjectPrototype(owner)) { break; }
+        const isData = hasOwnProperty(descriptor, "value");
+        const trust = isData ? descriptor.value : params.onlyIfTrusted;
+        if (trust !== undefined && typeof trust !== "boolean") {
+            throw new ProviderRpcError(-32602, "onlyIfTrusted must be a boolean");
+        }
+        if (isData || owner !== params || !descriptor.enumerable || isArrayNormally(params)) {
+            return {source: params, trust};
+        }
+        const serialize = params.toJSON;
+        const root = typeof serialize === "function" ? applyFunction(serialize, params, [""]) : params;
+        // Reuse the captured getter value when JSON enumerates the original options.
+        const value = root === params ? new ProxyConstructor(params, {
+            __proto__: null,
+            get: (target, key) => key === "onlyIfTrusted" ? trust : target[key],
+        }) : root;
+        return {source: {__proto__: null, toJSON: () => value}, trust};
+    }
+    return {source: params, trust: undefined};
+}
+
 function normalizeRequest(method, params) {
     const metadata = createMetadata(method);
     let normalizedParams;
     switch (method) {
         case "connect": {
-            normalizedParams = typeof params === "undefined"
+            const {source, trust} = connectOptions(params);
+            normalizedParams = typeof source === "undefined"
                 ? undefined
-                : outboundDataSnapshot(params);
-            const onlyIfTrusted = normalizedParams !== null && typeof normalizedParams === "object"
-                ? getOwnPropertyDescriptorNormally(normalizedParams, "onlyIfTrusted")
-                : undefined;
-            if (onlyIfTrusted && typeof onlyIfTrusted.value !== "boolean") {
+                : outboundDataSnapshot(source);
+            const serialized = ownDataDescriptor(normalizedParams, "onlyIfTrusted");
+            if (serialized && typeof serialized.value !== "boolean") {
                 throw new ProviderRpcError(-32602, "onlyIfTrusted must be a boolean");
+            }
+            if (trust !== undefined) {
+                if (!normalizedParams || typeof normalizedParams !== "object" || isArrayNormally(normalizedParams) ||
+                    (serialized && serialized.value !== trust)) {
+                    throw new ProviderRpcError(-32602, "Invalid connection options");
+                }
+                definePropertyNormally(normalizedParams, "onlyIfTrusted", {
+                    __proto__: null, value: trust, enumerable: true,
+                });
             }
             break;
         }

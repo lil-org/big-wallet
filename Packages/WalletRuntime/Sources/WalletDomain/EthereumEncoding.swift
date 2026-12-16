@@ -128,4 +128,3 @@ public enum RLP {
         return Data([offset + 55 + UInt8(lengthBytes.count)]) + lengthBytes
     }
 }
-

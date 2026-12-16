@@ -80,10 +80,10 @@ final class NativeSecretAlertPresentationTests: XCTestCase {
         try assertBackupFailure(in: fixture.window)
     }
 
-    private func assertBackupFailure(in window: NSWindow) throws {
+    private func assertBackupFailure(in window: NSWindow, message: String = Strings.walletBackupFailed) throws {
         let sheet = try XCTUnwrap(window.attachedSheet)
         func containsMessage(_ view: NSView) -> Bool {
-            (view as? NSTextField)?.stringValue == Strings.walletBackupFailed || view.subviews.contains(where: containsMessage)
+            (view as? NSTextField)?.stringValue == message || view.subviews.contains(where: containsMessage)
         }
         XCTAssertTrue(sheet.contentView.map(containsMessage) == true)
         window.endSheet(sheet)
@@ -155,6 +155,26 @@ final class NativeSecretAlertPresentationTests: XCTestCase {
 
         XCTAssertTrue(fixture.copies.isEmpty)
         XCTAssertEqual(pasteboard.string(forType: .string), "public address")
+        await expectEventually { fixture.window.attachedSheet != nil && fixture.window.attachedSheet !== alert.window }
+        try assertBackupFailure(in: fixture.window, message: Strings.copyFailed)
+    }
+
+    func testRejectedClipboardWriteShowsCopyFailureAfterClearingTheSecret() async throws {
+        let fixture = PresentationFixture()
+        defer { fixture.close() }
+        fixture.copySucceeds = false
+        let secret = WalletExportedSecret(text: "test secret")
+        let alert = try await fixture.show(secret)
+        let field = try XCTUnwrap(alert.accessoryView as? NSTextField)
+
+        alert.buttons[1].performClick(nil)
+
+        await expectEventually { fixture.window.attachedSheet != nil && fixture.window.attachedSheet !== alert.window }
+        XCTAssertFalse(secret.withText { _ in XCTFail("Copy failure retained the secret") })
+        XCTAssertEqual(field.stringValue, "")
+        XCTAssertNil(fixture.presentation?.alert)
+        XCTAssertTrue(fixture.copies.isEmpty)
+        try assertBackupFailure(in: fixture.window, message: Strings.copyFailed)
     }
 
     func testNativeCopyActionRunsBeforeSheetIsDetached() async throws {
@@ -487,6 +507,7 @@ private final class PresentationFixture {
     var sourceIsCurrent = true
     var checkSource: (() -> Bool)?
     var beforeCopy: (() -> Void)?
+    var copySucceeds = true
     var copies = [String]()
 
     init(beginCopy: @escaping () -> Bool = { true }, pasteboardChangeCount: @escaping () -> Int = { 0 }) {
@@ -506,8 +527,11 @@ private final class PresentationFixture {
             beginCopy: beginCopy,
             pasteboardChangeCount: pasteboardChangeCount,
             copy: { [weak self] text in
-                self?.beforeCopy?()
-                self?.copies.append(text)
+                guard let self else { return false }
+                beforeCopy?()
+                guard copySucceeds else { return false }
+                copies.append(text)
+                return true
             },
             notifications: notifications,
             applicationIsActive: { [weak self] in self?.applicationIsActive == true },

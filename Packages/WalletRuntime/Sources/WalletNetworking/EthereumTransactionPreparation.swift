@@ -42,7 +42,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         return balance
     }
 
-    
+
     private enum PreparationStep: Sendable {
         case nonce(String)
         case estimate(GasEstimate)
@@ -394,7 +394,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     public static func shouldInspect(_ transaction: Transaction) -> Bool {
         return transaction.interpretation == nil && !transaction.to.isEmpty
     }
-    
+
     private func getGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
         do {
             let estimated = try await rpc.estimateGas(network: network, transaction: transaction)

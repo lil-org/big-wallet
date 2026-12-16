@@ -851,7 +851,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let expiryWaits = ScheduledWaits()
         defer { expiryWaits.resumeAll() }
         let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
-            now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID, uptime: { (Double(clock.uptimeNanoseconds) / 1_000_000_000) },
+            now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
             wait: { _ in XCTFail("Authentication expiry must not use recovery polling") },
             waitForAuthenticationExpiry: { await expiryWaits.wait(UInt64($0 * 1_000_000_000)) }
         ))
@@ -900,7 +901,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let expiryWaits = ScheduledWaits()
         defer { expiryWaits.resumeAll() }
         let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
-            now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID, uptime: { (Double(clock.uptimeNanoseconds) / 1_000_000_000) },
+            now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
             wait: { _ in XCTFail("Authentication expiry must not use recovery polling") },
             waitForAuthenticationExpiry: { await expiryWaits.wait(UInt64($0 * 1_000_000_000)) }
         ))
@@ -924,6 +926,340 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertEqual(fixture.events.presentations.count, 1)
     }
 
+
+    func testForwardClockChangeExpiresAuthenticationWithoutWaitingForElapsedTime() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+            now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            wait: { _ in XCTFail("Authentication must not poll the store") },
+            waitForAuthenticationExpiry: { try await clock.sleep(for: UInt64($0 * 1_000_000_000)) }
+        ))
+        start(fixture)
+        await waitForCondition { clock.activeSleepCount == 1 }
+        clock.setDate(clock.date.addingTimeInterval(300))
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitForState(fixture.coordinator, .finished)
+        XCTAssertEqual(clock.activeSleepCount, 0)
+        XCTAssertEqual(fixture.events.authenticationCount, 1)
+    }
+
+    func testShortenedApprovalWindowExpiresAuthenticationAndSigningChallengesOnClockChange() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let fixture = try ApprovedExecutionTestFixture(now: clock.date)
+        let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
+            normalizedAddress: "0x0000000000000000000000000000000000000001", derivationPath: "m/44'/60'/0'/0/7")
+        try fixture.establishGrant(account)
+        let bridge = ExtensionBridge(store: fixture.store)
+        let origin = "https://wallet.example"
+        guard case .snapshot(let authority) = await bridge.configurationSnapshot(configurationKey: origin, profileIdentifier: nil)
+        else { return XCTFail("Missing account grant") }
+        let message = Data("reviewed".utf8)
+        let action = DappRequestAction.approveMessage(SignMessageAction(
+            subject: .signPersonalMessage, walletId: account.walletID, account: account.account,
+            meta: "reviewed", payload: .signature(.ethereumPersonalMessage(message))
+        ))
+        let cutoff = clock.date.addingTimeInterval(30)
+        let original = clock.date.addingTimeInterval(300)
+        let raw: [String: Any] = [
+            "id": 1, "name": "signPersonalMessage", "provider": "ethereum",
+            "body": ["address": account.normalizedAddress, "chainId": "0x1", "object": ["data": WalletEncoding.hexString(data: message)]],
+            "host": "wallet.example", "configurationKey": origin, "authority": authority.version.json,
+            "enqueueAttempt": String(repeating: "a", count: 32), "workflowVersion": ExtensionBridge.workflowVersion,
+            "admissionDeadline": Int(original.timeIntervalSince1970 * 1_000),
+            "approvalWindow": ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": 60_000],
+        ]
+        let request = try XCTUnwrap(SafariRequest(json: raw))
+        guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+            request: request, rawObject: raw, responseOwner: testDocumentResponseOwner,
+            receivedAt: .init(clock: { clock.date }, monotonicClock: { clock.instant })
+        ), case .accepted(let handle, _, _, _, let nonce) = await bridge.enqueue(ingress: ingress, profileIdentifier: nil),
+           case .found(let pending) = await bridge.load(handle: handle) else { return XCTFail("Expected admission") }
+        XCTAssertEqual(pending.request?.admissionDeadline, original)
+        XCTAssertEqual(pending.pendingWallDeadline, cutoff)
+        let store = CoordinatorStore()
+        store.snapshot = pending
+        let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce, store: store,
+            environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                wait: { _ in try? await TestDeferred<Void>().value() },
+                waitForAuthenticationExpiry: { try await clock.sleep(for: UInt64($0 * 1_000_000_000)) },
+                prepare: { binding, _ in self.approvalPreparation(binding, action: action) }
+            ))
+        coordinator.start(nativeDeliveryOwner: nativeOwner(runtime: UUID()))
+        await waitForCondition { clock.activeSleepCount == 1 }
+        clock.setDate(cutoff.addingTimeInterval(-1))
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitForCondition { clock.pendingSleeps.first?.durationNanoseconds == 1_000_000_000 }
+        XCTAssertTrue(coordinator.canResumeAuthentication)
+        coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        await waitForState(coordinator, .reviewing)
+        let review = try presentedReview(coordinator)
+        let challenge = try XCTUnwrap(review.makeMessageAuthenticationChallenge(solanaCluster: nil))
+        XCTAssertTrue(challenge.isPending(for: challenge.authorityID))
+        clock.setDate(cutoff)
+        XCTAssertFalse(review.canRetryAuthentication)
+        XCTAssertFalse(challenge.isPending(for: challenge.authorityID))
+        XCTAssertTrue(review.isActive)
+        XCTAssertEqual(clock.uptimeNanoseconds, 0)
+    }
+
+    func testShorterReplayAppliesToDisplayedReviewAndOutstandingAuthentication() async throws {
+        let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
+            normalizedAddress: "0x0000000000000000000000000000000000000001", derivationPath: "m/44'/60'/0'/0/7")
+        let action = DappRequestAction.approveMessage(SignMessageAction(
+            subject: .signPersonalMessage, walletId: account.walletID, account: account.account,
+            meta: "reviewed", payload: .signature(.ethereumPersonalMessage(Data("reviewed".utf8)))
+        ))
+        for issued in [false, true] {
+            let clock = TestClock(uptimeNanoseconds: 0)
+            let waits = ScheduledWaits()
+            defer { waits.resumeAll() }
+            let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                wait: waits.wait, prepare: { binding, _ in self.approvalPreparation(binding, action: action) }
+            ), requestAction: action)
+            start(fixture)
+            await waitForState(fixture.coordinator, .awaitingAuthentication)
+            fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+            await waitForScheduledWait(waits, count: 1)
+            let review = try presentedReview(fixture.coordinator)
+            let challenge = try XCTUnwrap(review.makeMessageAuthenticationChallenge(solanaCluster: nil))
+            let id = challenge.authorityID
+            let identity = WalletCredentialIdentity(status: { .current })
+            let grant = issued ? try XCTUnwrap(challenge.issueGrant(for: id, credentialIdentity: identity)) : nil
+            let current = try XCTUnwrap(fixture.store.snapshot)
+            fixture.store.snapshot = ExtensionBridge.Snapshot(
+                handle: current.handle, state: current.state, nativeDeliveryNonce: current.nativeDeliveryNonce,
+                host: current.host, configurationKey: current.configurationKey, revisions: current.revisions,
+                createdAt: current.createdAt, enqueueAttempt: current.enqueueAttempt, sequence: current.sequence,
+                requestBinding: current.requestBinding, pendingDeadline: clock.instant + .seconds(5),
+                pendingWallDeadline: clock.date.addingTimeInterval(5)
+            )
+            waits.resume(0)
+            await waitForScheduledWait(waits, count: 2)
+            clock.advance(by: 4_000_000_000)
+            XCTAssertTrue(review.canRetryAuthentication)
+            if issued { clock.advanceUptime(by: 1_000_000_000) }
+            else { clock.setDate(clock.date.addingTimeInterval(1)) }
+            XCTAssertTrue(review.isActive)
+            XCTAssertFalse(review.canRetryAuthentication)
+            if let grant {
+                XCTAssertFalse(grant.consume(authorityID: id, purpose: challenge.purpose))
+            } else {
+                XCTAssertFalse(challenge.isPending(for: id))
+                XCTAssertNil(challenge.issueGrant(for: id, credentialIdentity: identity))
+            }
+        }
+    }
+
+    private func makeTimedAdmission(clock: TestClock) async throws -> (ExtensionBridge, SafariRequest, RequestHandle, NativeDeliveryNonce) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        let bridge = ExtensionBridge(store: ExtensionRequestFileStore(
+            rootURL: root, directoryBoundary: root, dependencies: .init(
+                messages: .testingEnglish, clock: { clock.date }, monotonicClock: { clock.instant },
+                continuousTime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 }
+            )
+        ))
+        let origin = "https://wallet.example"
+        guard case .snapshot(let authority) = await bridge.configurationSnapshot(configurationKey: origin, profileIdentifier: nil)
+        else { throw CocoaError(.fileReadUnknown) }
+        let raw: [String: Any] = [
+            "id": 1, "name": "requestAccounts", "provider": "ethereum", "body": ["address": ""],
+            "host": "wallet.example", "configurationKey": origin, "authority": authority.version.json,
+            "enqueueAttempt": String(repeating: "a", count: 32), "workflowVersion": ExtensionBridge.workflowVersion,
+            "admissionDeadline": Int(clock.date.addingTimeInterval(30).timeIntervalSince1970 * 1_000),
+        ]
+        let request = try XCTUnwrap(SafariRequest(json: raw))
+        guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+            request: request, rawObject: raw, responseOwner: testDocumentResponseOwner
+        ), case .accepted(let handle, _, _, _, let nonce) = await bridge.enqueue(ingress: ingress, profileIdentifier: nil)
+        else { throw CocoaError(.coderInvalidValue) }
+        return (bridge, request, handle, nonce)
+    }
+
+    func testClockJumpPastDeadlineCannotLeaveAnOwnedRequestAfterRollback() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let (bridge, request, handle, nonce) = try await makeTimedAdmission(clock: clock)
+        let start = clock.date
+        let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce, store: bridge,
+            environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                wait: { _ in XCTFail("Unexpected recovery") },
+                waitForAuthenticationExpiry: { _ in clock.setDate(request.admissionDeadline) }
+            ))
+        coordinator.onEvent = { event in
+            if case .presentationChanged = event { clock.setDate(start) }
+        }
+        coordinator.start(nativeDeliveryOwner: nativeOwner(runtime: UUID()))
+        await waitForState(coordinator, .finished)
+        XCTAssertEqual(clock.date, start)
+        await expectEventually {
+            guard case .found(let snapshot) = await bridge.load(handle: handle) else { return false }
+            return snapshot.phase == .responded
+        }
+    }
+
+    func testForwardClockObservationThenRollbackExpiresBothPromptAndStoredRequest() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let (bridge, request, handle, nonce) = try await makeTimedAdmission(clock: clock)
+        let observations = ScheduledWaits()
+        defer { observations.resumeAll() }
+        let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce, store: bridge,
+            environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                wait: { _ in XCTFail("Pending authentication must not start recovery") },
+                waitForPendingObservation: observations.wait,
+                waitForAuthenticationExpiry: { _ in try await TestDeferred<Void>().value() }
+            ))
+        coordinator.start(nativeDeliveryOwner: nativeOwner(runtime: UUID()))
+        await waitForScheduledWait(observations, count: 1)
+        let originalDate = clock.date
+        clock.setDate(request.admissionDeadline.addingTimeInterval(-5))
+        observations.resume(0)
+        await waitForScheduledWait(observations, count: 2)
+
+        clock.setDate(originalDate)
+        clock.advance(by: 4_000_000_000)
+        observations.resume(1)
+        await waitForScheduledWait(observations, count: 3)
+        XCTAssertTrue(coordinator.canResumeAuthentication)
+        XCTAssertEqual(observations.delays.last, 1_000_000_000)
+        clock.advance(by: 1_000_000_000)
+        observations.resume(2)
+        await waitForState(coordinator, .finished)
+        XCTAssertTrue(coordinator.expiredWhileWaiting)
+        XCTAssertLessThan(clock.date, request.admissionDeadline)
+        guard case .found(let terminal) = await bridge.load(handle: handle), case .responded = terminal.state else {
+            return XCTFail("A closed authentication prompt must not leave its request pending")
+        }
+        XCTAssertNil(terminal.nativeDeliveryReceipt)
+    }
+
+    func testLocalDeadlineSurvivesNativeClaimAndReturnToReview() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let (bridge, request, handle, nonce) = try await makeTimedAdmission(clock: clock)
+        let start = clock.date
+        let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce, store: bridge,
+            environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                wait: { _ in try? await TestDeferred<Void>().value() },
+                prepare: { binding, _ in self.approvalPreparation(binding) },
+                attemptNativeDecision: { consent in
+                    clock.advance(by: 2_000_000_000)
+                    guard case .claimed(let claim) = await bridge.claimNativeExecution(consent: consent) else {
+                        XCTFail("A fresh approval must still be claimable")
+                        return .responseReady
+                    }
+                    XCTAssertEqual(claim.executionDeadline, start.addingTimeInterval(5))
+                    XCTAssertEqual(claim.deadline.remaining(at: clock.date), .seconds(3))
+                    XCTAssertTrue(claim.adoptForExecution())
+                    let result = await bridge.returnToReview(claim: claim, consent: consent)
+                    XCTAssertEqual(result, .persisted)
+                    return .reviewRequired
+                }
+            ))
+        coordinator.start(nativeDeliveryOwner: nativeOwner(runtime: UUID()))
+        await waitForState(coordinator, .awaitingAuthentication)
+        clock.setDate(request.admissionDeadline.addingTimeInterval(-5))
+        XCTAssertTrue(coordinator.canResumeAuthentication)
+        clock.setDate(start)
+        coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        await waitForState(coordinator, .reviewing)
+        coordinator.approveAccounts([], ethereumNetwork: nil, review: try presentedReview(coordinator))
+        await waitForState(coordinator, .paused)
+        clock.advanceUptime(by: 3_000_000_000)
+        guard case .found(let terminal) = await bridge.load(handle: handle), case .responded = terminal.state else {
+            return XCTFail("The returned request must retain the helper's shorter elapsed deadline")
+        }
+    }
+
+    func testLocalExpiryDuringFinalizationReadRetiresPendingReceipt() async throws {
+        let fixture = try makeFixture(attemptNativeDecision: { _ in
+            XCTFail("Expired consent reached execution")
+            return .responseReady
+        })
+        start(fixture)
+        await waitForState(fixture.coordinator, .awaitingAuthentication)
+        fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        await waitForState(fixture.coordinator, .reviewing)
+        let review = try presentedReview(fixture.coordinator)
+        let snapshot = try XCTUnwrap(fixture.store.snapshot)
+        let start = fixture.clock.date
+        fixture.clock.setDate(start.addingTimeInterval(295))
+        XCTAssertTrue(review.canRetryAuthentication)
+        fixture.clock.setDate(start)
+        fixture.store.loadHandler = { [clock = fixture.clock] _ in
+            clock.advanceUptime(by: 5_000_000_000)
+            return .found(snapshot)
+        }
+        var expirations = 0
+        fixture.store.rejectHandler = { _, _, _ in expirations += 1; return .persisted }
+        fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: review)
+        await waitForState(fixture.coordinator, .finished)
+        await waitForCondition { expirations == 1 }
+        XCTAssertTrue(fixture.coordinator.expiredWhileWaiting)
+    }
+
+    func testLateAuthenticationWaitUsesRemainingStoreLifetimeAcrossClockCorrections() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let (bridge, request, handle, nonce) = try await makeTimedAdmission(clock: clock)
+        clock.advanceUptime(by: 23_000_000_000)
+        clock.setDate(clock.date.addingTimeInterval(-3_600))
+        let waits = ScheduledWaits()
+        defer { waits.resumeAll() }
+        let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce, store: bridge,
+            environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
+                wait: { _ in XCTFail("Authentication expiry must not poll") },
+                waitForAuthenticationExpiry: { await waits.wait(UInt64($0 * 1_000_000_000)) }
+            ))
+        let events = Events()
+        coordinator.onEvent = { [weak coordinator] in events.record($0, coordinator: coordinator) }
+        coordinator.start(nativeDeliveryOwner: nativeOwner(runtime: UUID()))
+        await waitForScheduledWait(waits, count: 1)
+        XCTAssertEqual(waits.delays, [7_000_000_000])
+        clock.advanceUptime(by: 4_000_000_000)
+        clock.setDate(clock.date.addingTimeInterval(-3_600))
+        waits.resume(0)
+        await waitForScheduledWait(waits, count: 2)
+        XCTAssertEqual(waits.delays, [7_000_000_000, 3_000_000_000])
+        clock.advanceUptime(by: 3_000_000_000)
+        waits.resume(1)
+        await waitForState(coordinator, .finished)
+        XCTAssertEqual(events.authenticationCount, 1)
+        XCTAssertEqual(events.presentations.count, 1)
+        XCTAssertLessThan(clock.date, request.admissionDeadline)
+        guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("The store must agree on expiry") }
+    }
+
+    func testElapsedAdmissionBlocksLateReceiptAndAuthenticationCallbacks() async throws {
+        for delayedReceipt in [false, true] {
+            let fixture = try makeFixture()
+            let clock = fixture.clock
+            if delayedReceipt {
+                fixture.store.recordHandler = { _, _, _ in
+                    clock.advanceUptime(by: 300_000_000_000)
+                    return .persisted
+                }
+            }
+            start(fixture)
+            if !delayedReceipt {
+                await waitForState(fixture.coordinator, .awaitingAuthentication)
+                XCTAssertTrue(fixture.coordinator.canResumeAuthentication)
+                clock.advanceUptime(by: 300_000_000_000)
+                XCTAssertFalse(fixture.coordinator.canResumeAuthentication)
+                fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+            }
+            await waitForState(fixture.coordinator, .finished)
+            XCTAssertFalse(fixture.coordinator.canResumeAuthentication)
+            XCTAssertFalse(fixture.coordinator.hasAuthenticated)
+            XCTAssertEqual(fixture.events.authenticationCount, delayedReceipt ? 0 : 1)
+            XCTAssertEqual(fixture.events.presentations.count, 1)
+        }
+    }
 
     func testAuthenticationExpiryDoesNotInterruptCancellationPersistence() async throws {
         let clock = TestClock(uptimeNanoseconds: 0)
@@ -2033,6 +2369,185 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     }
 
 
+    private func makeVisibleRetryFixture(observeStorage: Bool = false) async throws -> Fixture {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+            now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
+            wait: { _ in try? await TestDeferred<Void>().value() },
+            waitForPendingObservation: { delay in
+                if observeStorage { try? await clock.sleep(for: delay) }
+                else { try? await TestDeferred<Void>().value() }
+            },
+            waitForAuthenticationExpiry: { try await clock.sleep(for: UInt64($0 * 1_000_000_000)) },
+            prepare: { binding, _ in self.approvalPreparation(binding) },
+            attemptNativeDecision: { consent in
+                consent.invalidateAuthorization()
+                return .reviewRequired
+            }
+        ))
+        start(fixture)
+        await waitForState(fixture.coordinator, .awaitingAuthentication)
+        await waitForCondition { clock.pendingSleeps.first?.startedAt == 0 }
+        clock.advance(by: 280_000_000_000)
+        fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+        await waitForState(fixture.coordinator, .reviewing)
+        await waitForCondition { clock.activeSleepCount == 0 }
+        XCTAssertFalse(fixture.coordinator.canResumeAuthentication)
+        let review = try presentedReview(fixture.coordinator)
+        fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: review)
+        await waitForState(fixture.coordinator, .paused)
+        XCTAssertTrue(fixture.coordinator.requiresExplicitReviewRetry)
+        await waitForCondition {
+            clock.activeSleepCount == (observeStorage ? 2 : 1) && clock.pendingSleeps.first?.startedAt == 280_000_000_000
+        }
+        return fixture
+    }
+
+    func testVisibleRetryObservesStoredExpiryWithoutRetryingOrInterrupting() async throws {
+        for phase: RequestPhase in [.responded, .approving, .queued] {
+            let fixture = try await makeVisibleRetryFixture(observeStorage: true)
+            let clock = fixture.clock
+            fixture.store.onWrite = { XCTFail("Passive observation wrote a decision") }
+            fixture.store.loadHandler = { _ in .unavailable }
+            clock.advance(by: 1_000_000_000)
+            await waitForCondition { clock.pendingSleeps.first?.durationNanoseconds == 2_000_000_000 }
+            XCTAssertTrue(fixture.coordinator.isPaused)
+            fixture.store.loadHandler = nil
+            if phase == .queued {
+                let current = try XCTUnwrap(fixture.store.snapshot)
+                fixture.store.snapshot = ExtensionBridge.Snapshot(
+                    handle: current.handle, state: current.state, nativeDeliveryNonce: current.nativeDeliveryNonce,
+                    host: current.host, configurationKey: current.configurationKey, revisions: current.revisions,
+                    createdAt: current.createdAt, enqueueAttempt: current.enqueueAttempt, sequence: current.sequence,
+                    requestBinding: current.requestBinding, pendingDeadline: clock.instant + .seconds(3)
+                )
+            } else {
+                fixture.store.snapshot = try ownedSnapshot(fixture, phase: phase)
+            }
+            clock.advance(by: 2_000_000_000)
+            if phase == .queued {
+                await waitForCondition { clock.pendingSleeps.first?.durationNanoseconds == 1_000_000_000 }
+                XCTAssertTrue(fixture.coordinator.isPaused)
+                clock.advanceUptime(by: 1_000_000_000)
+            }
+            await waitForState(fixture.coordinator, .finished)
+            XCTAssertTrue(fixture.coordinator.expiredWhileWaiting)
+            XCTAssertEqual(fixture.store.interruptionCount, 0)
+            XCTAssertEqual(fixture.events.authenticationCount, 1)
+        }
+    }
+
+    func testVisibleRetryExpiresAtOriginalDeadlineAcrossClockRollback() async throws {
+        let fixture = try await makeVisibleRetryFixture()
+        let clock = fixture.clock
+        let expiry = try XCTUnwrap(clock.pendingSleeps.first)
+        XCTAssertEqual(expiry.durationNanoseconds, 20_000_000_000)
+        fixture.store.onRead = { XCTFail("Expiry must not retry the request") }
+        fixture.store.onWrite = { XCTFail("Expiry must not persist another decision") }
+        clock.setDate(clock.date.addingTimeInterval(-3_600))
+        clock.advanceUptime(by: 19_000_000_000)
+        XCTAssertTrue(clock.wake(expiry.id))
+        await waitForCondition { clock.pendingSleeps.first?.durationNanoseconds == 1_000_000_000 }
+        guard case .retryRequired? = fixture.coordinator.currentPresentation?.presentation else {
+            return XCTFail("The retry must remain visible until expiry")
+        }
+        clock.advanceUptime(by: 1_000_000_000)
+        await waitForState(fixture.coordinator, .finished)
+        guard case .finished? = fixture.events.presentations.last else { return XCTFail("Expected terminal presentation") }
+        XCTAssertEqual(clock.activeSleepCount, 0)
+        XCTAssertEqual(fixture.events.authenticationCount, 1)
+    }
+
+    func testForwardClockChangeShortensVisibleRetryWithoutRestartingReview() async throws {
+        let fixture = try await makeVisibleRetryFixture()
+        let clock = fixture.clock
+        fixture.store.onRead = { XCTFail("Clock changes must not retry the request") }
+        clock.setDate(clock.date.addingTimeInterval(15))
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitForCondition { clock.pendingSleeps.first?.durationNanoseconds == 5_000_000_000 }
+        XCTAssertTrue(fixture.coordinator.isPaused)
+        clock.advance(by: 5_000_000_000)
+        await waitForState(fixture.coordinator, .finished)
+        XCTAssertTrue(fixture.coordinator.expiredWhileWaiting)
+        XCTAssertEqual(clock.activeSleepCount, 0)
+    }
+
+    func testClockRollbackBeforeNextStoragePollCannotRenewRetryOrLeaveReceiptPending() async throws {
+        let fixture = try await makeVisibleRetryFixture()
+        let clock = fixture.clock
+        let start = clock.date
+        var rejections = 0
+        fixture.store.rejectHandler = { _, _, _ in rejections += 1; return .persisted }
+        fixture.store.onRead = { XCTFail("No intervening store poll expected") }
+        clock.setDate(start.addingTimeInterval(15))
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitForCondition { clock.pendingSleeps.first?.durationNanoseconds == 5_000_000_000 }
+        let registrations = clock.registrations.count
+        clock.setDate(start)
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitForCondition { clock.registrations.count > registrations }
+        XCTAssertEqual(clock.pendingSleeps.first?.durationNanoseconds, 5_000_000_000)
+        clock.advanceUptime(by: 5_000_000_000)
+        await waitForState(fixture.coordinator, .finished)
+        await waitForCondition { rejections == 1 }
+        XCTAssertTrue(fixture.coordinator.expiredWhileWaiting)
+    }
+
+    func testRetryOrRejectionCancelsVisiblePauseExpiry() async throws {
+        for retry in [true, false] {
+            let fixture = try await makeVisibleRetryFixture()
+            if retry {
+                fixture.coordinator.retryRecovery()
+                await waitForState(fixture.coordinator, .reviewing)
+            } else {
+                fixture.store.rejectHandler = { _, _, _ in .persisted }
+                fixture.coordinator.reject()
+                await waitForState(fixture.coordinator, .finished)
+            }
+            await waitForCondition { fixture.clock.activeSleepCount == 0 }
+            XCTAssertEqual(fixture.store.interruptionCount, 0)
+            XCTAssertEqual(fixture.events.authenticationCount, 1)
+        }
+    }
+
+    func testReviewRetryCannotRenewElapsedAdmissionAfterClockRollback() async throws {
+        for retryBeforeExpiry in [false, true] {
+            var decisions = 0
+            let fixture = try makeFixture(attemptNativeDecision: { consent in
+                decisions += 1
+                consent.invalidateAuthorization()
+                return .reviewRequired
+            })
+            start(fixture)
+            await waitForState(fixture.coordinator, .awaitingAuthentication)
+            fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+            await waitForState(fixture.coordinator, .reviewing)
+            let original = try presentedReview(fixture.coordinator)
+            fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: original)
+            await waitForState(fixture.coordinator, .paused)
+            fixture.clock.setDate(fixture.clock.date.addingTimeInterval(-3_600))
+            fixture.clock.advanceUptime(by: 299_000_000_000)
+            XCTAssertFalse(fixture.coordinator.isExpiredDormant)
+            if retryBeforeExpiry {
+                fixture.coordinator.retryRecovery()
+                await waitForState(fixture.coordinator, .reviewing)
+                let renewed = try presentedReview(fixture.coordinator)
+                XCTAssertTrue(renewed.canRetryAuthentication)
+                fixture.clock.advanceUptime(by: 1_000_000_000)
+                XCTAssertFalse(renewed.canRetryAuthentication)
+                fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: renewed)
+            } else {
+                fixture.clock.advanceUptime(by: 1_000_000_000)
+                XCTAssertTrue(fixture.coordinator.isExpiredDormant)
+                fixture.coordinator.retryRecovery()
+            }
+            await waitForState(fixture.coordinator, .finished)
+            XCTAssertEqual(decisions, 1)
+            XCTAssertEqual(fixture.store.interruptionCount, 0)
+        }
+    }
+
     func testReviewRetryReturnedAfterAdmissionDeadlineFinishesWithoutPausing() async throws {
         let clock = TestClock(uptimeNanoseconds: 0)
         let fixture = try makeFixture(clock: clock, attemptNativeDecision: { consent in
@@ -2847,6 +3362,10 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             wait: { delay in
                 clock.advance(to: clock.date.addingTimeInterval(Double(delay) / 1_000_000_000))
                 await Task.yield()
+            },
+            waitForAuthenticationExpiry: { _ in
+                XCTFail("An unverified dormant request must not start a presentation timer")
+                throw CancellationError()
             }
         ))
         var inbox = ApprovalInbox<String>(maximumUnverifiedCount: 1)

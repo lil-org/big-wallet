@@ -102,6 +102,7 @@ struct ExtensionRequestProfileCodec: Sendable {
               Set(profile.records.map(\.enqueueAttempt)).count == profile.records.count else {
             return nil
         }
+        let maximumLifetime = ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew
         for record in profile.records {
             guard record.profileIdentifier == expectedIdentifier,
                   record.responseOwner.isValid,
@@ -116,6 +117,10 @@ struct ExtensionRequestProfileCodec: Sendable {
                       configurationKey: record.configurationKey
                   ),
                   ExtensionBridge.isValidEnqueueAttempt(record.enqueueAttempt),
+                  record.admissionContinuousTime.isFinite, record.admissionContinuousTime >= 0,
+                  record.approvalLifetime >= 0, record.approvalLifetime <= maximumLifetime,
+                  record.approvalCutoff.timeIntervalSince1970.isFinite,
+                  record.approvalCutoff <= record.admissionCreatedAt.addingTimeInterval(maximumLifetime),
                   record.createdAt <= record.admissionCreatedAt,
                   record.nativeApproval.map({
                       $0.approvedAt.timeIntervalSince1970.isFinite &&
@@ -151,7 +156,8 @@ struct ExtensionRequestProfileCodec: Sendable {
             }
             if let payload = record.state.request {
                 let ethereumTransaction = payload.provider == .ethereum && payload.name == SafariRequest.Ethereum.Method.signTransaction.rawValue
-                guard (record.nonceIssuanceGeneration != nil) == ethereumTransaction,
+                guard record.approvalCutoff <= payload.request(for: record).admissionDeadline,
+                      (record.nonceIssuanceGeneration != nil) == ethereumTransaction,
                       let object = payload.wireObject(for: record),
                       let data = ExtensionBridge.payloadData(object, options: [.sortedKeys]),
                       data.count <= ExtensionBridge.maximumPayloadBytes,

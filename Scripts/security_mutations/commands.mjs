@@ -35,4 +35,3 @@ export function javascriptCommand(witnesses, {nodeExecutable, runnerRoot}) {
         `--test-reporter=${join(runnerRoot, "Scripts/security_mutations/node_reporter.mjs")}`,
         ...new Set(witnesses.map(witness => witness.file))]};
 }
-

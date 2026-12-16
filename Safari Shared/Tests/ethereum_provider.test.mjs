@@ -3486,7 +3486,177 @@ test("Solana accepts missing undefined and boolean trust options", async () => {
     }
 });
 
-test("Solana validates only the own trust option in its admission snapshot", async () => {
+test("Solana silent connect preserves non-enumerable and inherited options in queued and ready requests", async () => {
+    for (const ready of [false, true]) {
+        const harness = solanaHarness();
+        if (ready) { applySolanaConfiguration(harness); }
+        let reads = 0;
+        class Options {
+            silent = true;
+            get onlyIfTrusted() { reads += 1; return this.silent; }
+        }
+        const options = new Options();
+        const defaults = Object.assign(Object.create(null), {onlyIfTrusted: true});
+        const pending = [
+            harness.provider.connect(Object.defineProperty({}, "onlyIfTrusted", {value: true})),
+            harness.provider.request({method: "connect", params: options}),
+            harness.provider.connect({onlyIfTrusted: true, toJSON() { return {context: 1}; }}),
+            harness.provider.connect(Object.create(defaults)),
+        ];
+        options.silent = false;
+        defaults.onlyIfTrusted = false;
+        if (!ready) { applySolanaConfiguration(harness); }
+        assert.equal(reads, 1);
+        assert.deepEqual(harness.requests.map(request => normalized(request.body.object.params)), [
+            {onlyIfTrusted: true}, {silent: true, onlyIfTrusted: true}, {context: 1, onlyIfTrusted: true},
+            {onlyIfTrusted: true},
+        ]);
+        for (const [index, request] of harness.requests.entries()) {
+            harness.applyDecodedEnvelope(harness.provider, {
+                id: request.id, kind: "error", name: "connect", error: {code: 4100, message: "Not authorized"},
+            });
+            await assert.rejects(pending[index], error => error.code === 4100);
+        }
+    }
+});
+
+test("Solana never dispatches an interactive connect for invalid or conflicting silent options", async () => {
+    const harness = solanaHarness();
+    applySolanaConfiguration(harness);
+    for (const params of [
+        Object.defineProperty({}, "onlyIfTrusted", {value: "true"}),
+        Object.create({get onlyIfTrusted() { return 1; }}),
+        Object.create({__proto__: null, get onlyIfTrusted() { return "true"; }}),
+        {onlyIfTrusted: true, toJSON() { return {onlyIfTrusted: false}; }},
+        {onlyIfTrusted: true, toJSON() { return null; }},
+    ]) {
+        await assert.rejects(harness.provider.connect(params), error => error.code === -32602);
+    }
+    assert.equal(harness.requests.length, 0);
+});
+
+test("Solana rejects malformed trust getters before JSON can omit or coerce their values", async () => {
+    for (const ready of [false, true]) {
+        const harness = solanaHarness();
+        if (ready) { applySolanaConfiguration(harness); }
+        let serializations = 0;
+        const malformed = [
+            () => true,
+            Symbol("silent"),
+            {toJSON() { serializations += 1; return undefined; }},
+            {toJSON() { serializations += 1; return true; }},
+        ];
+        for (const value of malformed) {
+            for (const params of [{}, {toJSON: null}, Object.create({toJSON: false}),
+                {toJSON() { serializations += 1; return {}; }}]) {
+                let reads = 0;
+                Object.defineProperty(params, "onlyIfTrusted", {
+                    enumerable: true, get() { reads += 1; return value; },
+                });
+                await assert.rejects(harness.provider.connect(params), error => error.code === -32602);
+                assert.equal(reads, 1);
+            }
+        }
+        if (!ready) { applySolanaConfiguration(harness); }
+        assert.equal(serializations, 0);
+        assert.equal(harness.requests.length, 0);
+    }
+});
+
+test("Solana reads an enumerable trust getter once when toJSON is not a serializer", async () => {
+    for (const ready of [false, true]) {
+        const harness = solanaHarness();
+        if (ready) { applySolanaConfiguration(harness); }
+        let serializerReads = 0;
+        const inherited = {get toJSON() { serializerReads += 1; return undefined; }};
+        const options = [
+            {toJSON: undefined},
+            {toJSON: null},
+            {},
+            Object.create({toJSON: false}),
+            Object.create(inherited),
+            Object.create({toJSON() { throw new Error("Shadowed serializer"); }}, {toJSON: {value: 0}}),
+        ];
+        const reads = options.map(() => 0);
+        const connections = options.map((option, index) => harness.provider.connect(
+            Object.defineProperty(option, "onlyIfTrusted", {
+                enumerable: true,
+                get() { return ++reads[index] === 1; },
+            })
+        ));
+        if (!ready) { applySolanaConfiguration(harness); }
+        assert.deepEqual(reads, options.map(() => 1));
+        assert.equal(serializerReads, 1);
+        assert.equal(harness.requests.length, options.length);
+        for (const [index, request] of harness.requests.entries()) {
+            assert.deepEqual(normalized(request.body.object.params),
+                index === 1 ? {toJSON: null, onlyIfTrusted: true} : {onlyIfTrusted: true});
+            grantSolana(harness, request.id, firstSolanaKey);
+        }
+        await Promise.all(connections);
+    }
+});
+
+test("Solana snapshots trust with the original serializer receiver and JSON root key", async () => {
+    const harness = solanaHarness();
+    applySolanaConfiguration(harness);
+    for (const result of ["self", "omitted", "destructured", "conflict"]) {
+        let reads = 0;
+        let calls = 0;
+        const options = {
+            get onlyIfTrusted() { return ++reads === 1; },
+            toJSON(key) {
+                calls += 1;
+                assert.equal(this, options);
+                assert.equal(key, "");
+                if (result === "self") { return this; }
+                if (result === "destructured") {
+                    const {onlyIfTrusted, ...rest} = this;
+                    return rest;
+                }
+                return result === "omitted" ? {} : {onlyIfTrusted: false};
+            },
+        };
+        const count = harness.requests.length;
+        const pending = harness.provider.connect(options);
+        if (result === "conflict") {
+            await assert.rejects(pending, error => error.code === -32602);
+            assert.equal(harness.requests.length, count);
+        } else {
+            const request = harness.requests[count];
+            assert.equal(request.body.object.params.onlyIfTrusted, true);
+            grantSolana(harness, request.id, firstSolanaKey);
+            await pending;
+        }
+        assert.equal(reads, result === "destructured" ? 2 : 1);
+        assert.equal(calls, 1);
+    }
+});
+
+test("Solana reads trust getters once when descriptors inherit a false value", async () => {
+    for (const enumerable of [false, true]) {
+        const harness = solanaHarness(null, {trustReads: 0});
+        const prototype = vm.runInContext("Object.prototype", harness.context);
+        const options = vm.runInContext("({get onlyIfTrusted() { trustReads += 1; return true; }})", harness.context);
+        Object.defineProperty(options, "onlyIfTrusted", {enumerable});
+        Object.defineProperty(prototype, "value", {configurable: true, writable: true, value: false});
+        let connection;
+        try {
+            connection = harness.provider.connect(options);
+        } finally {
+            delete prototype.value;
+        }
+        applySolanaConfiguration(harness);
+        assert.equal(harness.context.trustReads, 1);
+        assert.equal(harness.requests.length, 1);
+        const request = harness.requests[0];
+        assert.equal(request.body.object.params.onlyIfTrusted, true);
+        grantSolana(harness, request.id, firstSolanaKey);
+        assert.equal((await connection).publicKey.toString(), firstSolanaKey);
+    }
+});
+
+test("Solana snapshots its trust getter once and ignores Object.prototype options", async () => {
     const harness = solanaHarness();
     let reads = 0;
     const connection = harness.provider.connect({
@@ -3498,19 +3668,26 @@ test("Solana validates only the own trust option in its admission snapshot", asy
         get() { throw new Error("Inherited trust option accessed"); },
     });
     let withoutOption;
+    let foreign;
     try {
-        withoutOption = harness.provider.connect({});
+        withoutOption = harness.provider.connect(vm.runInContext("({})", harness.context));
+        foreign = harness.provider.connect(vm.runInNewContext(`
+            Object.defineProperty(Object.prototype, "onlyIfTrusted", {
+                get() { throw new Error("Foreign Object.prototype getter accessed"); }
+            });
+            ({})
+        `));
         applySolanaConfiguration(harness);
     } finally {
         delete prototype.onlyIfTrusted;
     }
     assert.equal(reads, 1);
-    assert.equal(harness.requests.length, 2);
+    assert.equal(harness.requests.length, 3);
     assert.equal(harness.requests[0].body.object.params.onlyIfTrusted, true);
     assert.deepEqual(normalized(harness.requests[1].body.object.params), {});
-    grantSolana(harness, harness.requests[0].id, firstSolanaKey);
-    grantSolana(harness, harness.requests[1].id, firstSolanaKey);
-    for (const pending of [connection, withoutOption]) {
+    assert.deepEqual(normalized(harness.requests[2].body.object.params), {});
+    for (const request of harness.requests) { grantSolana(harness, request.id, firstSolanaKey); }
+    for (const pending of [connection, withoutOption, foreign]) {
         assert.equal((await pending).publicKey.toString(), firstSolanaKey);
     }
 });

@@ -474,4 +474,3 @@ struct SolanaDappRequestProcessor {
         }
     }
 }
-

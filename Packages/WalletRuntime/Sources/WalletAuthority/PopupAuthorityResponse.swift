@@ -1,7 +1,7 @@
 import Foundation
 import WalletDomain
 
-public struct PopupNetworkCatalog: Sendable {
+public struct PopupNetworkCatalog: Equatable, Sendable {
     public let networks: [EthereumNetwork]
     public let customNetworkIDs: Set<Int>
 

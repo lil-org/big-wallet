@@ -7,8 +7,9 @@ import Foundation
 final class WalletContainer: Hashable, Equatable {
 
     let id: String
-    var key: WalletStoredKey
-    
+    let key: WalletStoredKey
+    private(set) lazy var encryptedMaterialDigest = key.encryptedMaterialDigest
+
     var isMnemonic: Bool {
         return key.isMnemonic
     }
@@ -16,7 +17,7 @@ final class WalletContainer: Hashable, Equatable {
     var accounts: [WalletAccount] {
         return (0..<key.accountCount).compactMap({ key.account(index: $0) })
     }
-    
+
     init(id: String, key: WalletStoredKey) {
         self.id = id
         self.key = key
@@ -26,11 +27,10 @@ final class WalletContainer: Hashable, Equatable {
         guard !id.isEmpty, id.utf8.count <= 256,
               let key = WalletStoredKey.importJSON(json: data, requireCompleteAccounts: true) else { return nil }
         self.init(id: id, key: key)
-        let snapshot = WalletSnapshot(self)
-        guard snapshot.accounts.count == key.accountCount,
-              WalletAccountCatalog(snapshots: [snapshot]).hasValidAccounts else { return nil }
+        let catalog = WalletAccountCatalog(wallets: [self])
+        guard catalog.accounts.count == key.accountCount, catalog.hasValidAccounts else { return nil }
     }
-    
+
     func getAccount(password: SecretBytes, coin: WalletCoin) throws -> WalletAccount {
         let wallet = key.wallet(password: password)
         defer { wallet?.invalidate() }
@@ -49,7 +49,7 @@ final class WalletContainer: Hashable, Equatable {
             return privateKey
         }
     }
-    
+
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
     }
@@ -57,13 +57,13 @@ final class WalletContainer: Hashable, Equatable {
     static func == (lhs: WalletContainer, rhs: WalletContainer) -> Bool {
         return lhs.id == rhs.id
     }
-    
+
 }
 
 
 extension WalletSnapshot {
     init(_ wallet: WalletContainer) {
-        self.init(id: wallet.id, isMnemonic: wallet.isMnemonic, accounts: wallet.accounts)
+        self.init(id: wallet.id, isMnemonic: wallet.isMnemonic, accounts: wallet.accounts,
+                  encryptedMaterialDigest: wallet.encryptedMaterialDigest)
     }
 }
-

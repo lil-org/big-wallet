@@ -28,7 +28,7 @@ final class SecretClipboard: NSObject {
 
     @MainActor
     enum Pasteboard {
-        case systemManaged(write: @MainActor (String, Date) -> Void)
+        case systemManaged(write: @MainActor (String, Date) -> Bool)
         case applicationManaged(
             write: @MainActor (String) -> Int?,
             changeCount: @MainActor () -> Int,
@@ -68,19 +68,22 @@ final class SecretClipboard: NSObject {
         }
         #else
         static func uiKit(
+            changeCount: @escaping @MainActor () -> Int,
             setItems: @escaping @MainActor ([[String: Any]], [UIPasteboard.OptionsKey: Any]) -> Void
         ) -> Self {
             .systemManaged { secret, deadline in
+                let previous = changeCount()
                 setItems(
                     [[UIPasteboard.typeAutomatic: secret]],
                     [.localOnly: true, .expirationDate: deadline]
                 )
+                return changeCount() != previous
             }
         }
 
         static var general: Self {
             let pasteboard = UIPasteboard.general
-            return uiKit(setItems: { pasteboard.setItems($0, options: $1) })
+            return uiKit(changeCount: { pasteboard.changeCount }, setItems: { pasteboard.setItems($0, options: $1) })
         }
         #endif
     }
@@ -149,27 +152,28 @@ final class SecretClipboard: NSObject {
         )
     }
 
-    func copy(_ secret: String) {
+    @discardableResult
+    func copy(_ secret: String) -> Bool {
         let ownership: Int
         let deadline: ContinuousClock.Instant
         switch pasteboard {
         case .systemManaged(let write):
             retireCopy()
-            write(secret, now().addingTimeInterval(Self.lifetime))
-            return
+            return write(secret, now().addingTimeInterval(Self.lifetime))
         case .applicationManaged(let write, let changeCount, _):
             deadline = monotonicNow().advanced(by: .seconds(Self.lifetime))
-            guard let writtenOwnership = write(secret) else {
+            guard let writtenOwnership = write(secret), changeCount() == writtenOwnership else {
                 if let copy = currentCopy, changeCount() != copy.ownership {
                     retireCopy()
                 }
-                return
+                return false
             }
             ownership = writtenOwnership
         }
         let copy = Copy(ownership: ownership, deadline: deadline)
         currentCopy = copy
         scheduleExpiration(for: copy)
+        return true
     }
 
     private func scheduleExpiration(for copy: Copy) {

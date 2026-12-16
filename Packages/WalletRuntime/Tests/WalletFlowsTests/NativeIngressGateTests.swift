@@ -55,6 +55,7 @@ final class NativeIngressGateTests: XCTestCase {
     func testEncodedPayloadLimitIncludesEscapingButExcludesTheTransportContext() throws {
         for replayOnly: Bool? in [nil, false, true] {
             var raw = dapp(object: ["text": String(repeating: "\u{01}", count: 16)])
+            if replayOnly == true { raw["approvalWindow"] = ["deadline": 2_000_000_000_000, "remaining": 0] }
             raw["replayOnly"] = replayOnly
             var payload = raw
             payload.removeValue(forKey: WireProtocol.nativeContextKey)
@@ -70,6 +71,26 @@ final class NativeIngressGateTests: XCTestCase {
             let limited = NativeIngressGate(limits: limits)
             assertRejected(limited, raw, reason: .requestTooLarge)
             assertDrained(limited)
+        }
+    }
+
+    func testSiteAdmissionRequiresABoundedApprovalWindowWithinTheOriginalDeadline() throws {
+        let gate = NativeIngressGate()
+        var raw = dapp(object: ["text": "hello"])
+        let deadline = try XCTUnwrap(raw["admissionDeadline"] as? Int)
+        raw.removeValue(forKey: "approvalWindow")
+        assertInvalid(gate, raw)
+        assertDrained(gate)
+
+        for window in [
+            ["deadline": deadline, "remaining": 900_001],
+            ["deadline": deadline, "remaining": -1],
+            ["deadline": deadline + 1, "remaining": 1],
+            ["deadline": 0, "remaining": 1],
+        ] {
+            raw["approvalWindow"] = window
+            assertInvalid(gate, raw)
+            assertDrained(gate)
         }
     }
 
@@ -601,6 +622,7 @@ final class NativeIngressGateTests: XCTestCase {
     private func dapp(object: Any) -> [String: Any] {
         ["id": 1, "workflowVersion": WireProtocol.workflowVersion, "host": Self.host, "configurationKey": Self.origin,
          "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
+         "approvalWindow": ["deadline": 2_000_000_000_000, "remaining": 900_000],
          "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 0, "solana": 0]],
          "provider": "ethereum", "name": "requestAccounts", "body": ["address": "", "object": object],
          WireProtocol.nativeContextKey: context()]

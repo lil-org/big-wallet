@@ -47,11 +47,21 @@ public struct WalletSnapshot: Hashable, Sendable {
     public let id: String
     public let isMnemonic: Bool
     public let accounts: [WalletAccount]
+    package let encryptedMaterialDigest: Data?
 
     public init(id: String, isMnemonic: Bool, accounts: [WalletAccount]) {
+        self.init(id: id, isMnemonic: isMnemonic, accounts: accounts, encryptedMaterialDigest: nil)
+    }
+
+    package init(id: String, isMnemonic: Bool, accounts: [WalletAccount], encryptedMaterialDigest: Data?) {
         self.id = id
         self.isMnemonic = isMnemonic
         self.accounts = accounts
+        self.encryptedMaterialDigest = encryptedMaterialDigest
+    }
+
+    public func hasSameAccountSource(as other: Self) -> Bool {
+        id == other.id && isMnemonic == other.isMnemonic && encryptedMaterialDigest == other.encryptedMaterialDigest
     }
 
     public func hasAccountMatching(_ account: WalletAccount) -> Bool {
@@ -102,5 +112,5 @@ extension WalletCoin {
             return address
         }
     }
-    
+
 }

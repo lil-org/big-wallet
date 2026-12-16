@@ -5,7 +5,7 @@ public enum ApprovalSubject: Sendable {
     case signPersonalMessage
     case signTypedData
     case approveTransaction
-    
+
     public var asAuthenticationReason: AuthenticationReason {
         switch self {
         case .signMessage:
@@ -18,5 +18,5 @@ public enum ApprovalSubject: Sendable {
             return .approveTransaction
         }
     }
-    
+
 }

@@ -578,6 +578,178 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         }
     }
 
+    func testAccountPickerCentersLongNamesBesideCheckboxAcrossRowReuse() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let controller = try accountSelectionController(manager: manager, mode: .selectAccount, selectedAccounts: [])
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+        let table = try XCTUnwrap(controller.tableView)
+        let row = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: true) as? AccountCellView)
+        let label = try XCTUnwrap(row.addressTextField)
+        let content = try XCTUnwrap(label.superview)
+
+        func assertPickerLayout() throws {
+            let button = try XCTUnwrap(row.selectionButton)
+            label.stringValue = "Long-term savings and retirement contributions account 0123"
+            controller.view.layoutSubtreeIfNeeded()
+            let checkbox = button.alignmentRect(forFrame: button.frame)
+            let visible = row.convert(table.visibleRect, from: table)
+            XCTAssertGreaterThanOrEqual(checkbox.minX, visible.minX)
+            XCTAssertLessThanOrEqual(checkbox.maxX, visible.maxX)
+            let rightToLeft = row.userInterfaceLayoutDirection == .rightToLeft
+            let start = rightToLeft ? checkbox.maxX : row.bounds.minX
+            let end = rightToLeft ? row.bounds.maxX : checkbox.minX
+            XCTAssertEqual(content.frame.midX, (start + end) / 2, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(content.frame.minX - start, 7)
+            XCTAssertGreaterThanOrEqual(end - content.frame.maxX, 7)
+            XCTAssertLessThan(label.alignmentRect(forFrame: label.frame).width, label.intrinsicContentSize.width,
+                              "Row \(row.bounds), visible \(visible), content \(content.frame), checkbox \(checkbox)")
+            XCTAssertEqual(label.lineBreakMode, .byTruncatingMiddle)
+        }
+
+        try assertPickerLayout()
+        row.setup(account: account, walletId: wallet.id, isSelected: false, isDisabled: false)
+        controller.view.layoutSubtreeIfNeeded()
+        XCTAssertNil(row.selectionButton)
+        XCTAssertEqual(content.frame.midX, row.bounds.midX, accuracy: 1)
+        XCTAssertEqual(label.lineBreakMode, .byClipping)
+
+        row.setup(account: account, walletId: wallet.id, isSelected: true, isDisabled: false) { _ in }
+        try assertPickerLayout()
+    }
+
+    func testAccountPickerCheckboxesExposeApprovalSelectionIndependentlyOfKeyboardFocus() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let accounts = wallet.accounts.map { SpecificWalletAccount(walletId: wallet.id, account: $0) }
+        let controller = try accountSelectionController(manager: manager, mode: .switchAccount,
+            selectedAccounts: [accounts[0], accounts[2]])
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+        let table = controller.tableView
+        func checkbox(at row: Int) throws -> NSButton {
+            let view = table.rowView(atRow: row, makeIfNecessary: true) as? AccountCellView
+            return try XCTUnwrap(view?.selectionButton)
+        }
+
+        table.selectRowIndexes([2], byExtendingSelection: false)
+        XCTAssertEqual(table.selectedRow, 2)
+        for (index, specific) in accounts.enumerated() {
+            let button = try checkbox(at: index + 1)
+            XCTAssertEqual(button.accessibilityRole(), .checkBox)
+            let label = try XCTUnwrap(button.accessibilityLabel())
+            XCTAssertTrue(label.contains(specific.account.coin.name))
+            XCTAssertTrue(label.contains(specific.account.address))
+            XCTAssertEqual((button.accessibilityValue() as? NSNumber)?.boolValue, index != 1)
+        }
+        XCTAssertTrue(try checkbox(at: 2).accessibilityPerformPress())
+        await expectEventually { controller.accountSelection.selectedAccounts == [accounts[1], accounts[2]] }
+        XCTAssertEqual(try checkbox(at: 1).state, .off)
+        XCTAssertEqual(try checkbox(at: 2).state, .on)
+        XCTAssertTrue(try checkbox(at: 2).accessibilityPerformPress())
+        await expectEventually { controller.accountSelection.selectedAccounts == [accounts[2]] }
+        XCTAssertEqual(table.selectedRow, 2)
+        XCTAssertEqual(try checkbox(at: 2).state, .off)
+        XCTAssertEqual(try checkbox(at: 3).state, .on)
+        try clickAccountRow(1, in: table, window: window)
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [accounts[0], accounts[2]])
+        XCTAssertEqual(try checkbox(at: 1).state, .on)
+        XCTAssertTrue(window.makeFirstResponder(table))
+        try pressKey(" ", keyCode: 49, in: table, window: window)
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [accounts[2]])
+        XCTAssertEqual(try checkbox(at: 1).state, .off)
+        XCTAssertEqual(try checkbox(at: 3).state, .on)
+        XCTAssertFalse(controller.accountSelection.hasCompleted)
+    }
+
+    func testAccountPickerDisablesCheckboxesForOtherCoinsAndAfterSubmission() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let selected = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
+        let controller = try accountSelectionController(manager: manager, mode: .selectAccount,
+            selectedAccounts: [selected], coinType: .ethereum)
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+        let table = controller.tableView
+        let ethereum = try XCTUnwrap((table.rowView(atRow: 1, makeIfNecessary: true) as? AccountCellView)?.selectionButton)
+        let solana = try XCTUnwrap((table.rowView(atRow: 3, makeIfNecessary: true) as? AccountCellView)?.selectionButton)
+        XCTAssertTrue(ethereum.isEnabled)
+        XCTAssertFalse(solana.isEnabled)
+        XCTAssertFalse(solana.isAccessibilityEnabled())
+        XCTAssertFalse(solana.accessibilityPerformPress())
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [selected])
+        controller.didClickPrimaryButton(controller.primaryButton)
+        XCTAssertFalse(ethereum.isEnabled)
+        XCTAssertFalse(ethereum.accessibilityPerformPress())
+        XCTAssertFalse(solana.isEnabled)
+    }
+
+    func testInvalidatedMountedPickerRejectsCheckboxKeyboardAndMouseActions() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let selected = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
+        let controller = try accountSelectionController(manager: manager, mode: .switchAccount,
+            selectedAccounts: [selected], completion: { _, _ in XCTFail("Invalidated picker submitted a decision") })
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+        let table = controller.tableView
+        table.selectRowIndexes([2], byExtendingSelection: false)
+        let activate = try XCTUnwrap(table.keyboardActivation)
+        let checked = try XCTUnwrap((table.rowView(atRow: 1, makeIfNecessary: true) as? AccountCellView)?.selectionButton)
+        let unchecked = try XCTUnwrap((table.rowView(atRow: 2, makeIfNecessary: true) as? AccountCellView)?.selectionButton)
+        XCTAssertTrue(checked.isEnabled && unchecked.isEnabled)
+        XCTAssertTrue(controller.primaryButton.isEnabled)
+
+        controller.accountSelection.review.invalidate()
+
+        XCTAssertTrue(window.contentViewController === controller)
+        XCTAssertFalse(table.isEnabled)
+        XCTAssertNil(table.keyboardActivation)
+        XCTAssertFalse(controller.primaryButton.isEnabled)
+        XCTAssertFalse(controller.secondaryButton.isEnabled)
+        XCTAssertFalse(controller.networkButton.isEnabled)
+        for button in [checked, unchecked] {
+            XCTAssertFalse(button.isEnabled)
+            XCTAssertFalse(button.isAccessibilityEnabled())
+            XCTAssertFalse(button.accessibilityPerformPress())
+        }
+        activate()
+        try clickAccountRow(2, in: table, window: window)
+        controller.didClickPrimaryButton(controller.primaryButton)
+        controller.didClickSecondaryButton(controller.secondaryButton)
+        XCTAssertEqual(checked.state, .on)
+        XCTAssertEqual(unchecked.state, .off)
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [selected])
+        XCTAssertFalse(controller.accountSelection.hasCompleted)
+
+        controller.viewDidAppear()
+        await assertWalletReload(manager)
+        table.reloadData()
+        let rebuilt = try XCTUnwrap((table.rowView(atRow: 2, makeIfNecessary: true) as? AccountCellView)?.selectionButton)
+        XCTAssertFalse(rebuilt.isEnabled)
+        XCTAssertFalse(rebuilt.accessibilityPerformPress())
+        XCTAssertEqual(rebuilt.state, .off)
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [selected])
+    }
+
+    func testInvalidatedPickerCannotReenableStoreRetryOnReappearance() async throws {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributesStatus = errSecInteractionNotAllowed
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager, succeeds: false)
+        let controller = try accountSelectionController(manager: manager, mode: .selectAccount, selectedAccounts: [])
+        let retry = try XCTUnwrap(controller.content.loadRetryButton)
+        XCTAssertTrue(retry.isEnabled)
+
+        controller.accountSelection.review.invalidate()
+        controller.viewDidAppear()
+
+        XCTAssertFalse(retry.isEnabled)
+        XCTAssertFalse(controller.secondaryButton.isEnabled)
+    }
+
     func testAccountPickerKeyboardNavigatesAndActivatesWithoutSubmitting() async throws {
         let manager = try await accountSelectionWalletsManager()
         let wallet = try XCTUnwrap(manager.wallets.first)
@@ -654,7 +826,9 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         XCTAssertFalse(controller.primaryButton.isEnabled)
 
         controller.accountSelection.review.invalidate()
-        try pressKey(" ", keyCode: 49, in: table, window: window)
+        XCTAssertFalse(table.isEnabled)
+        XCTAssertNil(table.keyboardActivation)
+        try sendKeyToWindow(" ", keyCode: 49, window: window)
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [])
     }
 

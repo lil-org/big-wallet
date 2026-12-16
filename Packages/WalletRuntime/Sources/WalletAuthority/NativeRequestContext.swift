@@ -231,4 +231,3 @@ public protocol NativeMessageBridge: Sendable {
 }
 
 extension ExtensionBridge: NativeMessageBridge {}
-

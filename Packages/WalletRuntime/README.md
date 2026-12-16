@@ -52,10 +52,21 @@ verification can issue a grant. Copies share consumption and invalidation state;
 review changes, cancellation, expiry, and credential changes invalidate the
 corresponding authority. Access/export challenges and initial-backup authorization
 expire after 150 continuous-clock seconds, including device sleep. Backup grant
-issuance preserves its original deadline. Native reviews capture one continuous
-admission horizon and also retain their absolute request deadline; replacement
-challenges cannot renew that horizon. Persisted request and recovery timestamps
-remain wall-clock based.
+issuance preserves its original deadline. Native authentication starts with
+the time remaining when the app first observes the pending request. Later
+observations, retries and replacement challenges can shorten that deadline
+but cannot extend it. Site requests carry their remaining approval time
+from the document. At admission the store records the cutoff and the time
+since boot, including sleep. A shorter retry window survives reopening and
+returning a claim to review. The original deadline still identifies the
+request for recovery. Approvals and uncommitted claims expire at the earlier of
+the wall-clock deadline and the remaining elapsed lifetime. A backward clock
+correction can adjust the displayed creation time without restarting that
+lifetime. A lower reading of time since boot expires pending work. Each native or popup claim
+also has a continuous-clock deadline set before publication. The entire
+execution, including retries, shares the shorter of the remaining request
+lifetime and 150 seconds. Deduplication and recovery of committed broadcasts
+retain their original timestamps.
 
 A wallet access session permits loading and reviewing wallet metadata. Signing
 requires a grant bound to the current message or transaction review. Secret
@@ -250,13 +261,22 @@ The vault publishes a generation only after every account key is stored. If an a
 
 The mobile app and Safari use the same ownership check. Address actions require
 the wallet to derive the stored addresses. The app reuses successful checks
-only for the same record and credential. Edits recheck the encrypted material
-and credential before writing. A credential change ends the session.
+only for the same record and credential. A check from Safari reconciliation
+applies to the displayed wallet only when its ID, kind, encrypted key material
+and complete list of accounts match. Edits recheck the material and credential before
+writing. A credential change ends the session.
 
-Safari keeps unreadable accounts in the catalog to preserve site permissions,
-but publishes keys only for verified accounts. A corrupt catalog or ownership
-mismatch blocks publication. Recovery retires stale signing keys even when
-iOS denies background execution.
+Safari keeps unavailable accounts in the catalog to preserve site permissions.
+During reconciliation, if a wallet cannot be decrypted or any of its addresses
+fails ownership verification, Safari excludes every key for that wallet.
+This includes keys staged before the mismatch was discovered. Other verified
+wallets and independently imported backups remain available. A new import
+gets its own wallet ID and needs a separate site connection. Structural catalog
+errors still block publication. A wallet reload retires stale signing keys
+even when iOS denies background execution or the vault integrity key is locked.
+If a separate reconciliation discovers an unavailable wallet after its
+background task expires, it requests one fresh read under a new lease. A
+denied or expired retry leaves recovery pending for the next wallet reload.
 If no wallets are readable, Safari offers setup guidance and the app offers
 backup import without deleting any records.
 
@@ -302,6 +322,12 @@ even if cancellation or expiry occurs during the insertion.
 An add-network request uses the preferred RPC endpoint throughout review,
 retry and replay. A concurrent addition must match its endpoint, symbol and decimals.
 Transaction reviews include the chain ID alongside the sanitized network name.
+Account selection binds the displayed chain ID, RPC endpoint, authorization
+policy and native currency scale to the decision. The popup renews the review
+token when its network catalog changes. Each attempt to commit a custom network
+grant rereads that route under the network storage lock and holds the lock
+through publication. A competing network writer delays the attempt. A
+replacement route requires fresh consent.
 
 Request preparation and final approval network refreshes wait asynchronously for
 competing cache readers within a bounded deadline. Actual storage unavailability still requires explicit Retry;
@@ -448,6 +474,28 @@ users to open and unlock the app before editing names until that migration finis
 
 The account editor merges external account changes into its open draft. Local additions and removals are reapplied to the latest wallet; untouched accounts follow that wallet's current state. An edit already satisfied externally becomes clean, so later external changes apply normally. Existing preview pages remain available, and only removal or replacement of the wallet closes the editor. Saving still merges against current storage and cannot remove the final account.
 
+The editor checks the wallet's encrypted key material before opening a
+preview, including its first page. An unavailable preview source disables
+saving. Retry matches cached accounts by coin, derivation path and normalized
+address, even if additional accounts appear between them. A partial result
+keeps the draft available for retry. A conflicting address closes the editor
+before a pending removal can apply to the replacement. A concurrent addition
+at the same path must match the coin and normalized address. Detecting a
+missing or replaced wallet while opening, paging or saving refreshes the
+catalog and closes the stale editor. A confirmed change disables cached
+address actions until the refresh succeeds. Backup also refreshes a changed
+wallet and requires a new selection.
+When preparing additions or writing a wallet change fails,
+the app rechecks active previews and notifies all affected editors. Each
+editor can retry a temporary failure without losing its draft.
+Before an edit adds accounts, Authority derives each new address from the
+wallet's mnemonic outside the storage lock. The transaction rechecks the
+encrypted material, credential and exact proposed additions before revoking
+permissions or writing account data. Repair of a wallet without enabled
+accounts also requires an unchanged source record. Both direct removal and
+account editing check the address at each selected derivation path before
+removing it, so an older draft cannot remove a replacement account.
+
 The shared preview state coalesces paging requests and waits for layout before
 asking the controller whether the viewport needs more accounts. It owns paging
 cancellation and throttling; controllers report demand and render changes.
@@ -460,6 +508,11 @@ warning and the irreversible-removal warning, followed by fresh authentication.
 The deletion transaction checks that the confirmed account is still the wallet's
 only account before revoking authority or removing the wallet.
 
+Whole-wallet removal requires a snapshot from the wallet repository. Before
+deletion, the wallet must retain its kind and encrypted key material. An
+account enabled or replaced after confirmation requires a new review.
+Disabling an account or editing a display name leaves the confirmation valid.
+
 On iOS and visionOS, creation, import, and account edits check the entire proposed
 catalog against the approval vault's 8 MiB source and envelope limits before
 revoking authority, clearing the vault, or writing wallet storage. The envelope
@@ -468,6 +521,12 @@ can still lose accounts when neither serialized size grows; whole-wallet deletio
 remains available.
 
 ### Password setup and secret exports
+
+Backup confirmation follows the selected wallet's encrypted key material,
+including during recovery when a wallet has no enabled accounts. Replacing
+that material requires a fresh selection and confirmation even if the wallet
+ID and visible accounts stay the same. Display name changes leave the
+selection intact.
 
 On macOS, the wallet list pauses account editing, renaming, removal, and other
 exports while creating a wallet and presenting its first backup. Public address
@@ -485,9 +544,28 @@ Initial password setup only inserts a missing credential; it never replaces an e
 
 During macOS startup or onboarding, a credential-storage failure cancels the current step, clears password drafts, and shows Retry in the same window. Only explicit Retry restarts the flow from current storage state; an existing password requires fresh authentication. Closing the flow cancels its pending wallet-open and pre-authentication approval requests.
 
+When a macOS approval needs access, the helper shares the startup prompt
+across waiting approvals and explicit requests to open the wallet. If the
+last waiting approval expires and nobody asked to open the wallet, the
+helper dismisses the password or retry window, cancels biometric
+authentication and discards late results. Closing the prompt cancels the
+waiting approvals.
+
+While waiting for authentication or a review retry, the helper checks for
+earlier deadlines and completed requests in storage. Expiry closes a
+background prompt without activating another window or retrying a decision. The account
+picker exposes the approved accounts as checkboxes independently of row
+focus. Ending a review disables the picker, including keyboard and
+accessibility actions.
+
 On macOS, password prompts for wallet actions and approvals use a sheet attached to the requesting window. Each window authenticates independently. Closing that window or retiring its approval cancels the prompt; an authentication result is never shared with another action.
 
 Seed phrases and private keys disappear when their scene or window becomes inactive or closes. Returning requires a fresh reveal and authentication. Secret clipboard copies stay on the current device and expire after 30 seconds. iOS and visionOS enforce expiration through the system; macOS uses elapsed time while the app is running, checks ownership before clearing, and clears its own copy on normal termination. Forced termination can prevent macOS cleanup. These controls do not guarantee erasure of Swift string storage or copies already obtained by another application.
+
+Copy reports a failure if the pasteboard changes during validation or the
+write fails. A newer pasteboard entry stays intact. On iOS and visionOS, the
+account list pauses competing wallet actions from the start of backup
+authentication until the reveal and any pending copy validation finish.
 
 ## Network handoff
 

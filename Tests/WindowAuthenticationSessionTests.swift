@@ -532,7 +532,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
     func testAccountPreviewRenderingDoesNotRetireItsModelMidUpdate() async throws {
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "render-preview")]
-        reader.walletData = ["render-preview": WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        reader.walletData = ["render-preview": WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
         let fixture = WalletAccessTestFixture(password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), authorityID: fixture.authorityID)

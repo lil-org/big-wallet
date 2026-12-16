@@ -30,6 +30,7 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
     private(set) var previewState: AccountPreviewState!
     private let previewAccountsPreloadThreshold = 4
     private var didAppear = false
+    private var closeOnAppearance = false
     private var isRetired = false
     private var hasCurrentPresentation: Bool { walletAccess.hasCurrentPresentation && !isRetired }
     private var canEditPreview: Bool {
@@ -108,6 +109,11 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
     override func viewDidAppear() {
         super.viewDidAppear()
         guard validateManagementActions() else { return }
+        if closeOnAppearance {
+            closeOnAppearance = false
+            showAccountsList()
+            return
+        }
         didAppear = true
         requestPreviewPaging()
     }
@@ -132,7 +138,8 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
 
     private func showAccountsList() {
         guard validateManagementActions() else { return }
-        guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController else { return }
+        guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController,
+              window.contentViewController === self else { return }
         let accountsListViewController = AccountsListViewController(access: walletAccess)
         accountsListViewController.getBackToRect = getBackToRect
         window.installProtectedContent(accountsListViewController, access: walletAccess)
@@ -170,7 +177,8 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
         case .selection, .status:
             break
         case .close:
-            showAccountsList()
+            if viewIfLoaded?.window == nil { closeOnAppearance = true }
+            else { showAccountsList() }
         case .saveFailed:
             presentMessageAlert(Strings.somethingWentWrong, style: .informational)
         }

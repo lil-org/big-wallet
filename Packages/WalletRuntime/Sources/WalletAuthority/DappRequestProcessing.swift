@@ -43,4 +43,3 @@ extension DappRequestProcessing {
         return .prepared(preparation, catalog: catalog)
     }
 }
-

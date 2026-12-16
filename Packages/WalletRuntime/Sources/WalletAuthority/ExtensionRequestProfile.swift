@@ -247,6 +247,13 @@ struct ExtensionRequestProfile: Sendable {
                 }
             }
 
+            var isUncommitted: Bool {
+                switch self {
+                case .pending, .claimed: true
+                case .broadcastPrepared, .completed: false
+                }
+            }
+
             var isActive: Bool {
                 switch self {
                 case .pending, .claimed, .broadcastPrepared:
@@ -270,6 +277,9 @@ struct ExtensionRequestProfile: Sendable {
         let authorizedAccount: WalletAccountDescriptor?
         var revisions: ProviderRevisions { authority.revisions }
         let admissionCreatedAt: Date
+        let admissionContinuousTime: TimeInterval
+        var approvalCutoff: Date
+        var approvalLifetime: TimeInterval
         var createdAt: Date
         var state: State
         var replacementNonce: ReplacementNonce?
@@ -277,6 +287,23 @@ struct ExtensionRequestProfile: Sendable {
         var pendingEthereumSettlement: PendingEthereumSettlement?
         var recoveredReceipt: ExtensionRequestStoreFiles.ReceiptRetention?
         let nativeDeliveryNonce: NativeDeliveryNonce
+
+        func remainingApprovalLifetime(at continuousTime: TimeInterval) -> TimeInterval {
+            guard continuousTime.isFinite, continuousTime >= admissionContinuousTime else { return 0 }
+            return max(0, approvalLifetime - (continuousTime - admissionContinuousTime))
+        }
+
+        mutating func shortenApproval(to cutoff: Date, now: Date, continuousTime: TimeInterval) -> Bool {
+            let lifetime = cutoff <= now ? 0 : (continuousTime - admissionContinuousTime) + cutoff.timeIntervalSince(now)
+            guard cutoff < approvalCutoff || lifetime < approvalLifetime else { return false }
+            approvalCutoff = min(approvalCutoff, cutoff)
+            approvalLifetime = min(approvalLifetime, lifetime)
+            return true
+        }
+
+        func approvalDeadline(now: Date, continuousTime: TimeInterval) -> Date {
+            min(approvalCutoff, now.addingTimeInterval(remainingApprovalLifetime(at: continuousTime)))
+        }
 
         var boundReplacementNonce: ReplacementNonce? {
             switch state {
@@ -452,7 +479,7 @@ struct ExtensionRequestProfile: Sendable {
     }
 
     enum PendingDeadlineTransition: Sendable {
-        case active(SafariRequest), expired, unavailable
+        case active(SafariRequest, deadline: Date), expired, unavailable
     }
 
     enum AuthorityStatus: Sendable { case current, stale, inconsistentGrant }
@@ -811,13 +838,14 @@ struct ExtensionRequestProfile: Sendable {
     mutating func transitionExpiredPending(
         at index: Int,
         now: Date,
+        continuousTime: TimeInterval,
         responses: ExtensionResponseEncoder
     ) -> PendingDeadlineTransition {
         let request = self.request(for: self.state.records[index])
         return Self.transitionExpiredPending(
             &self.state.records[index],
             request: request,
-            now: now, responses: responses
+            now: now, continuousTime: continuousTime, responses: responses
         )
     }
 
@@ -825,13 +853,15 @@ struct ExtensionRequestProfile: Sendable {
         _ record: inout Record,
         request: SafariRequest?,
         now: Date,
+        continuousTime: TimeInterval,
         responses: ExtensionResponseEncoder
     ) -> PendingDeadlineTransition {
         guard case .pending = record.state, let request else {
             return .unavailable
         }
-        guard request.admissionDeadline <= now else {
-            return .active(request)
+        let deadline = record.approvalDeadline(now: now, continuousTime: continuousTime)
+        guard deadline <= now else {
+            return .active(request, deadline: deadline)
         }
         guard let responseData = responses.expirationResponseData(for: request) else {
             return .unavailable
@@ -854,8 +884,12 @@ struct ExtensionRequestProfile: Sendable {
         var changed = false
         for index in state.records.indices {
             var record = state.records[index]
-            if record.createdAt > futureLimit {
+            if record.createdAt > (record.state.isUncommitted ? now : futureLimit) {
                 record.createdAt = now
+                if record.state.isUncommitted {
+                    let lifetime = min(record.approvalLifetime, ExtensionBridge.requestTTL)
+                    record.approvalCutoff = min(record.approvalCutoff, now.addingTimeInterval(lifetime))
+                }
                 changed = true
             }
             switch record.state {
@@ -956,12 +990,19 @@ struct ExtensionRequestProfile: Sendable {
         let operationLocksToRemove: [RequestHandle]
     }
 
+    struct ClockSample {
+        let continuous: TimeInterval
+        let wall: Date
+    }
+
     mutating func maintain(
-        now: Date,
+        startedAt: ClockSample,
+        checkedAt: ClockSample,
         recoveredReceiptExpired: (inout ExtensionRequestStoreFiles.ReceiptRetention, Record, Date) throws -> Bool,
         abandonedHandles: Set<RequestHandle>,
         responses: ExtensionResponseEncoder
     ) -> Maintenance? {
+        let now = startedAt.wall
         var changed = false
         var locksToRemove = [RequestHandle]()
         var kept = [Record]()
@@ -969,6 +1010,11 @@ struct ExtensionRequestProfile: Sendable {
             if deferredEthereumRequests.contains(record.handle) {
                 kept.append(record)
                 continue
+            }
+            if record.state.isUncommitted,
+               record.remainingApprovalLifetime(at: startedAt.continuous) - record.approvalCutoff.timeIntervalSince(now) > 0.001,
+               record.shortenApproval(to: record.approvalCutoff, now: now, continuousTime: startedAt.continuous) {
+                changed = true
             }
             switch record.state {
             case .claimed:
@@ -999,7 +1045,7 @@ struct ExtensionRequestProfile: Sendable {
                 switch Self.transitionExpiredPending(
                     &record,
                     request: request,
-                    now: now, responses: responses
+                    now: checkedAt.wall, continuousTime: checkedAt.continuous, responses: responses
                 ) {
                 case .active:
                     break
@@ -1178,4 +1224,3 @@ struct ExtensionRequestProfile: Sendable {
         return state
     }
 }
-

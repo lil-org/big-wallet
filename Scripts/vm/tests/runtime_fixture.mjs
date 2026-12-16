@@ -202,4 +202,3 @@ export function runtimeRepairFixture({platform = 'iOS', healthy = false, sibling
         inspect: (repairPlatforms = [], retirement) => provisioner(repairPlatforms).inspectRuntime(pin, buildRoot, retirement), verifier, journal: () => JSON.parse(readFileSync(journalPath, 'utf8')),
         close: () => rmSync(root, {recursive: true, force: true})};
 }
-

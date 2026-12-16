@@ -23,4 +23,3 @@ struct PopupWalletEnvironment: Sendable {
         unlock = unlockWallets
     }
 }
-

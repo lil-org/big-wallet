@@ -30,6 +30,9 @@ final class HarnessNetworks: Sendable {
     }
 
     func approval(_ id: Int) -> ApprovalNetworkResolution { resolved(id).map(ApprovalNetworkResolution.resolved) ?? .missing }
+    func acquireNetwork(_ reviewed: EthereumNetwork) throws(WalletAccountAvailability.AcquisitionError) -> WalletAccountAvailabilityLease? {
+        try WalletAccountAvailability.acquireNetwork(reviewed, lock: lock) { resolved(reviewed.chainId)?.network }
+    }
     func resolution(_ id: Int) -> EthereumNetworkResolution { resolved(id).map(EthereumNetworkResolution.resolved) ?? .unknown }
     func network(_ value: String?) -> EthereumNetwork? { value.flatMap { Int(hexString: $0) }.flatMap { resolved($0)?.network } }
     func all() -> [EthereumNetwork] { ((try? load().keys.compactMap { Int($0) }.sorted()) ?? []).compactMap { resolved($0)?.network } }
@@ -96,7 +99,7 @@ final class HarnessRuntime {
     private var consentLabels = [RequestHandle: String]()
     private var reviewedRevisions = [RequestHandle: UInt64]()
     private var configurationKeys = Set<String>()
-    private let ingressGate = NativeIngressGate()
+    private let ingressGate: NativeIngressGate
     private var heldClaims = [String: ExtensionBridge.ApprovalClaim]()
     private var heldNetworkLock: AuthorityFileLock?
     private var activeCommands = Set<String>()
@@ -108,6 +111,7 @@ final class HarnessRuntime {
         self.ipc = ipc
         let fixtures = try HarnessFixtureStorage(root: options.root, role: options.role)
         self.fixtures = fixtures
+        ingressGate = NativeIngressGate(limits: .init(), clock: fixtures.clock.now, monotonicClock: fixtures.clock.instant)
         let networks = try HarnessNetworks(root: fixtures.root)
         self.networks = networks
         let persistence = HarnessPersistence(ipc: ipc)
@@ -115,8 +119,10 @@ final class HarnessRuntime {
         let fileStore = ExtensionRequestFileStore(rootURL: fixtures.root.appendingPathComponent("bridge", isDirectory: true),
             directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now,
                 monotonicClock: fixtures.clock.instant, systemUptime: { persistence.sampleNonceUptime(fixtures.clock) },
+                continuousTime: fixtures.clock.uptimeSeconds,
                 fileIO: persistence.fileIO(directoryBoundary: fixtures.root),
                 accountAvailability: accountAvailability.acquire,
+                networkAvailability: networks.acquireNetwork,
                 ethereumNetworkResolver: networks.approval,
                 completeChainAddition: { permit in
                     EthereumDappRequestProcessor.completeApprovedChainAddition(permit: permit,
@@ -280,6 +286,9 @@ final class HarnessRuntime {
             monotonicClock: fixtures.clock.instant,
             waitForExecutionDeadline: { [clock = fixtures.clock] deadline in
                 try? await clock.sleep(until: deadline)
+            },
+            waitForClaimObservation: { [clock = fixtures.clock] duration in
+                try await clock.sleep(for: UInt64((duration / .nanoseconds(1)).rounded(.up)))
             },
             waitForBroadcastTimeout: { [clock = fixtures.clock] duration in
                 try? await clock.sleep(for: duration)
@@ -822,6 +831,7 @@ final class HarnessRuntime {
         let files = ExtensionRequestStoreFiles(rootURL: fixtures.root.appendingPathComponent("bridge", isDirectory: true),
             directoryBoundary: fixtures.root, dependencies: .init(messages: .testingEnglish, clock: fixtures.clock.now,
                 monotonicClock: fixtures.clock.instant, systemUptime: fixtures.clock.uptimeSeconds,
+                continuousTime: fixtures.clock.uptimeSeconds,
                 completeChainAddition: { _ in .failed(.init(messageKey: .somethingWentWrong)) }))
         return files.withExistingStoreLock(unavailable: nil, missing: [:]) {
             let data: Data

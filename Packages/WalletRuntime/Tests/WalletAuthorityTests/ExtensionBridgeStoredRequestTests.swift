@@ -33,7 +33,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private var rootURL: URL!
     private var clock: TestClock!
     private var bridge: ExtensionBridge!
-    private var configurationUptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    private var configurationUptime: (@Sendable () -> TimeInterval)?
     private let nativeClaimConsents = LockedTestValue([(claim: ExtensionBridge.ApprovalClaim, consent: ReviewConsent)]())
 
     override func setUpWithError() throws {
@@ -334,7 +334,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 accounts: action.selectedAccounts.map {
                     WalletAccountDescriptor(walletID: $0.walletId, account: $0.account)
                 },
-                ethereumChainID: chainID
+                ethereumNetwork: AuthorityTestNetworks.withChainIdHex(chainID)
             ))
             let approval = try resolvedApprovalForTesting(
                 snapshot: snapshot, action: .switchAccount(action), decision: decision,
@@ -2558,7 +2558,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
         )
         let result = await claimingWriter.claimNativeExecution(consent: consent)
-        XCTAssertEqual(result, .ownershipLost)
+        XCTAssertEqual(result, .responded)
         XCTAssertEqual(writes.value, 1)
         let delivery = try await deliveredAuthority(admission.handle)
         XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int,
@@ -3337,11 +3337,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     private func removalStore(
-        systemUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         configureIO: (inout ExtensionRequestStoreFiles.IO) -> Void = { _ in }
     ) -> ExtensionRequestFileStore {
         ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL, dependencies: storeDependenciesForTesting(
-            clock: { [clock = clock!] in clock.date }, systemUptime: systemUptime,
+            clock: { [clock = clock!] in clock.date }, systemUptime: configurationUptime,
                 fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO)
             ))
     }
@@ -3360,7 +3359,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private func authorityFixture(_ object: [String: Any]) throws -> Fixture {
         let request = try XCTUnwrap(SafariRequest(json: object))
-        guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(request: request, rawObject: object, responseOwner: testDocumentResponseOwner) else { throw Failure.expectedValue }
+        let testClock = try XCTUnwrap(clock)
+        guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+            request: request, rawObject: object, responseOwner: testDocumentResponseOwner,
+            receivedAt: .init(clock: { testClock.date }, monotonicClock: { testClock.instant })
+        ) else { throw Failure.expectedValue }
         return Fixture(request: request, ingress: ingress)
     }
 
@@ -3505,7 +3508,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let resolved = try await resolvedApprovalForTesting(
             snapshot: snapshot,
             action: .selectAccount(.init(coinType: account.coin, selectedAccounts: [], initiallyConnectedProviders: [], network: AuthorityTestNetworks.withChainIdHex(chainId))),
-            decision: .accountSelection(.init(accounts: [account], ethereumChainID: chainId)),
+            decision: .accountSelection(.init(accounts: [account], ethereumNetwork: AuthorityTestNetworks.withChainIdHex(chainId))),
             accounts: [account.specificAccount], approvedAt: clock.date
         )
         guard case .authorized(let authorized) = await bridge.authorize(claim: claim, approval: resolved),
@@ -3743,6 +3746,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         try mutateFirstStoredRecord { record in
             record["createdAt"] = future
             record["admissionCreatedAt"] = future
+            record["approvalCutoff"] = future.addingTimeInterval(ExtensionBridge.requestTTL)
             var state = try XCTUnwrap(record["state"] as? [String: Any])
             var completed = try XCTUnwrap(state["completed"] as? [String: Any])
             completed["since"] = future
@@ -4526,7 +4530,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             fingerprint: fixture.ingress.fingerprint,
             authority: fixture.ingress.authority,
             replayOnly: false,
-            responseOwner: fixture.ingress.responseOwner
+            responseOwner: fixture.ingress.responseOwner,
+            approvalWindow: fixture.ingress.approvalWindow
         )
         let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil)).handle
         let initialClaim = try approvalClaim(store.claim(handle: handle))
@@ -5166,13 +5171,79 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 profileIdentifier: profile
             ) else { return XCTFail("Recovery must match the request and profile") }
         }
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: replay.ingress.canonicalData) as? [String: Any])
+        raw["replayOnly"] = true
+        let foreignOwner = NativeRequestContext.ResponseOwner.document(.init(tabID: 2, frameID: 0,
+            documentID: nil, documentSession: attempt(for: 3)))
+        guard case .accepted(let foreign) = ExtensionBridge.dappIngressResult(
+            request: replay.request, rawObject: raw, responseOwner: foreignOwner
+        ), case .rejected = await bridge.enqueue(ingress: foreign, profileIdentifier: nil) else {
+            return XCTFail("A foreign document cannot expire the original request")
+        }
         guard case .available(let snapshots) = await bridge.list(
             profileIdentifier: nil
         ) else { return XCTFail("Expected list") }
         XCTAssertEqual(snapshots.count, 1)
+        XCTAssertEqual(snapshots[admission.handle]?.phase, .queued)
     }
 
-    func testReplayOnlyRejectsQueuedRequestsAndRecoversCompletedResponseAfterAdmissionDeadline() async throws {
+    func testReplayOnlyExpiresMatchingQueuedRequestBeforeAcknowledging() async throws {
+        for delivered in [false, true] {
+            let id = delivered ? 3 : 2
+            let fixture = try makeFixture(id: id, name: "requestAccounts")
+            let replay = try makeFixture(id: id, name: "requestAccounts", replayOnly: true)
+            let original = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+            if delivered {
+                let recorded = try await recordNativeDelivery(handle: original.handle)
+                XCTAssertEqual(recorded, .persisted)
+            }
+            XCTAssertLessThan(clock.date, fixture.request.admissionDeadline)
+            let expired = try accepted(await bridge.enqueue(ingress: replay.ingress, profileIdentifier: nil))
+            XCTAssertEqual(expired.handle, original.handle)
+            XCTAssertEqual(expired.admissionKind, .replay)
+            XCTAssertFalse(expired.approvalRequired)
+            let reopened = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .responded = await reopened.claim(handle: original.handle),
+                  case .found(let terminal) = await reopened.load(handle: original.handle),
+                  case .document(let owner) = fixture.ingress.responseOwner else {
+                return XCTFail("The acknowledged expiry must retire the pending approval")
+            }
+            XCTAssertNil(terminal.nativeDeliveryReceipt)
+            let response = try responseJSON(await reopened.prepareResponseDelivery(
+                id: id, configurationKey: fixture.request.configurationKey,
+                requestToken: original.handle.requestToken, profileIdentifier: nil, access: .document(owner)
+            ))
+            XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
+            XCTAssertEqual(response["approvalCommitted"] as? Bool, false)
+            let retry = try accepted(await reopened.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+            XCTAssertEqual(retry.handle, original.handle)
+            XCTAssertFalse(retry.approvalRequired)
+        }
+    }
+
+    func testReplayOnlyDoesNotAcknowledgeAnUnpublishedExpiry() async throws {
+        let fixture = try makeFixture(id: 2)
+        let replay = try makeFixture(id: 2, replayOnly: true)
+        let original = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        let target = defaultProfileURL
+        let failing = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                if url == target { throw Failure.injectedWrite }
+                try replace(data, url)
+            }
+        })
+        guard case .unavailable = await failing.enqueue(ingress: replay.ingress, profileIdentifier: nil),
+              case .found(let pending) = await bridge.load(handle: original.handle),
+              case .queued = pending.state else {
+            return XCTFail("Failed expiry publication must keep the recovery attempt retryable")
+        }
+        let retry = try accepted(await bridge.enqueue(ingress: replay.ingress, profileIdentifier: nil))
+        XCTAssertEqual(retry.handle, original.handle)
+        XCTAssertFalse(retry.approvalRequired)
+    }
+
+    func testReplayOnlyRecoversCompletedResponseAfterAdmissionDeadline() async throws {
         let fixture = try makeFixture(id: 2)
         let replay = try makeFixture(
             id: 2,
@@ -5182,10 +5253,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             ingress: fixture.ingress,
             profileIdentifier: nil
         ))
-        guard case .rejected = await bridge.enqueue(
-            ingress: replay.ingress,
-            profileIdentifier: nil
-        ) else { return XCTFail("Queued unauthorized requests must not keep polling") }
         let completion = await bridge.completeImmediate(
             handle: original.handle,
             resolution: .ethereumRecoveredAddress("signed")
@@ -5211,8 +5278,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual((response["response"] as? [String: Any])?["result"] as? String, "signed")
     }
 
-    @MainActor
-    func testReplayOnlyWaitsForClaimResolutionAndRecoversDroppedBroadcast() async throws {
+    func testReplayOnlyWaitsForClaimResolutionThenExpiresReleasedRequest() async throws {
         let fixture = try makeTransactionFixture(id: 2)
         let replay = try makeTransactionFixture(id: 2, replayOnly: true)
         let original = try accepted(await bridge.enqueue(
@@ -5226,11 +5292,19 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         ) else { return XCTFail("An uncommitted claim must keep admission retrying") }
         let release = await bridge.abandon(claim: claim)
         XCTAssertEqual(release, .persisted)
-        guard case .rejected = await bridge.enqueue(
-            ingress: replay.ingress,
-            profileIdentifier: nil
-        ) else { return XCTFail("A released claim must reject the unauthorized retry") }
+        guard case .responded = await bridge.claim(handle: original.handle) else {
+            return XCTFail("An expired released claim must not require another document poll")
+        }
+        let expired = try accepted(await bridge.enqueue(ingress: replay.ingress, profileIdentifier: nil))
+        XCTAssertEqual(expired.handle, original.handle)
+        XCTAssertFalse(expired.approvalRequired)
+    }
 
+    @MainActor
+    func testReplayOnlyRecoversDroppedBroadcastWithoutRequestingApproval() async throws {
+        let fixture = try makeTransactionFixture(id: 3)
+        let replay = try makeTransactionFixture(id: 3, replayOnly: true)
+        let original = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
         let nextClaim = try approvalClaim(await bridge.claim(handle: original.handle))
         let permit = try await reviewedExecution(nextClaim)
         let checkpoint = await prepareReviewedBroadcast(permit, in: bridge)
@@ -5240,7 +5314,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             profileIdentifier: nil
         ))
         XCTAssertEqual(broadcasting.handle, original.handle)
-        XCTAssertTrue(broadcasting.approvalRequired)
+        XCTAssertFalse(broadcasting.approvalRequired)
         permit.releaseLease()
 
         let recovered = try accepted(await bridge.enqueue(
@@ -9162,6 +9236,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertNil(claimedRecords.first?["executionDeadline"])
 
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
+        guard case .found(let first) = await observer.load(handle: handle) else { throw Failure.expectedValue }
+        XCTAssertEqual(first.activeClaimID, firstClaim.claimID)
         let firstPermit = try await reviewedExecution(firstClaim)
         let rolledBack = await observer.abandon(permit: firstPermit.permit)
         XCTAssertEqual(rolledBack, .persisted)
@@ -9170,9 +9246,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let nextClaim = try approvalClaim(await observer.claim(handle: handle))
         defer { nextClaim.releaseUnapproved() }
         XCTAssertGreaterThan(nextClaim.executionDeadline, firstClaim.executionDeadline)
+        guard case .found(let next) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        XCTAssertEqual(next.activeClaimID, nextClaim.claimID)
+        XCTAssertNotEqual(next.activeClaimID, first.activeClaimID)
         let nextPermit = try await reviewedExecution(nextClaim)
         let checkpointed = await prepareReviewedBroadcast(nextPermit, in: observer)
         XCTAssertEqual(checkpointed, .persisted)
+        guard case .found(let committed) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+        XCTAssertNil(committed.activeClaimID)
         let broadcastState = try firstStoredState("broadcastPrepared")
         let broadcastApproval = try XCTUnwrap(broadcastState["approval"] as? [String: Any])
         let ordinaryBroadcast = try XCTUnwrap(broadcastApproval["ordinary"] as? [String: Any])
@@ -10270,7 +10351,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let failNextWrite = LockedTestValue(false)
         let uptime = LockedTestValue<TimeInterval>(100)
         configurationUptime = { uptime.value }
-        let store = removalStore(systemUptime: configurationUptime, configureIO: { io in
+        let store = removalStore(configureIO: { io in
             let replace = io.replace
             io.replace = { data, url in
                 if url == journal, failNextWrite.value {
@@ -10541,7 +10622,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     private func unavailableLedgerPoller() -> (ExtensionRequestFileStore, ResponseDeliveryPoller) {
-        let writer = removalStore(systemUptime: configurationUptime) { io in
+        let writer = removalStore { io in
             let read = io.readSnapshot
             io.readSnapshot = { url, limit in
                 url.lastPathComponent == "wallet-authority-revocations.state" ? .unavailable : read(url, limit)
@@ -10557,7 +10638,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     private func maintenancePoller(_ store: ExtensionRequestFileStore? = nil) -> ResponseDeliveryPoller {
-        let store = store ?? removalStore(systemUptime: configurationUptime)
+        let store = store ?? removalStore()
         return ResponseDeliveryPoller(
             authorize: { store.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
             responseStatus: { store.responseStatus(handle: $0, configurationKey: $1, access: $2) },
@@ -13393,7 +13474,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private func makeNonceReservationBridge(uptime: LockedTestValue<TimeInterval>) -> ExtensionBridge {
         configurationUptime = { uptime.value }
-        return makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: configurationUptime)
+        return makeBridge(clock: { [clock = clock!] in clock.date })
     }
 
     @MainActor
@@ -13718,6 +13799,546 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .available = await bridge.list(profileIdentifier: nil) else {
             return XCTFail("Expected normalized profile to remain readable")
         }
+    }
+
+    func testBackwardClockCorrectionBoundsPopupClaimsWithoutRenewingAdmission() async throws {
+        let elapsed = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: elapsed)
+        for (index, lifetime) in [ExtensionBridge.requestTTL, 30].enumerated() {
+            let fixture = try makeFixture(id: 640 + index, name: "requestAccounts",
+                                          admissionDeadline: clock.date.addingTimeInterval(lifetime))
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let corrected = clock.date.addingTimeInterval(-3_600)
+            let expiry = corrected.addingTimeInterval(lifetime)
+            clock.setDate(corrected)
+            guard case .found(let pending) = await bridge.load(handle: handle) else {
+                return XCTFail("Expected corrected request")
+            }
+            XCTAssertEqual(pending.createdAt, corrected)
+            XCTAssertEqual(pending.request?.admissionDeadline, fixture.request.admissionDeadline)
+
+            let reopened = makeBridge(clock: { [clock = clock!] in clock.date })
+            elapsed.value += lifetime - 1
+            clock.setDate(expiry.addingTimeInterval(-1))
+            let claim = try approvalClaim(await reopened.claim(handle: handle))
+            XCTAssertEqual(claim.executionDeadline, expiry)
+            let released = await reopened.abandon(claim: claim)
+            XCTAssertEqual(released, .persisted)
+
+            elapsed.value += 1
+            clock.setDate(expiry)
+            guard case .responded = await bridge.claim(handle: handle) else {
+                return XCTFail("A corrected request cannot enter another approval after its bounded lifetime")
+            }
+            let replay = try accepted(await reopened.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+            XCTAssertEqual(replay.handle, handle)
+            XCTAssertFalse(replay.approvalRequired)
+            let response = try responseJSON(await reopened.prepareResponseDelivery(
+                id: handle.id, configurationKey: fixture.request.configurationKey,
+                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            ))
+            XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
+        }
+    }
+
+    func testDelayedAdmissionPreservesTheLastSecondAcrossReplayAndRestart() async throws {
+        let testClock = try XCTUnwrap(clock)
+        let start = testClock.date
+        let uptime = LockedTestValue<TimeInterval>(999)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let original = try makeFixture(id: 650, name: "requestAccounts")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: original.ingress.canonicalData) as? [String: Any])
+        testClock.setDate(start.addingTimeInterval(-1))
+        raw["approvalWindow"] = ["deadline": Int(start.timeIntervalSince1970 * 1_000), "remaining": 1_000]
+        let late = try authorityFixture(raw)
+        XCTAssertEqual(late.ingress.canonicalData, original.ingress.canonicalData)
+        XCTAssertEqual(late.ingress.fingerprint, original.ingress.fingerprint)
+        let admitted = try accepted(await bridge.enqueue(ingress: late.ingress, profileIdentifier: nil))
+        XCTAssertTrue(admitted.approvalRequired)
+
+        let reopened = makeBridge(clock: { testClock.date })
+        raw["approvalWindow"] = ["deadline": original.request.admissionDeadlineMilliseconds, "remaining": 900_000]
+        let retry = try authorityFixture(raw)
+        let duplicate = try accepted(await reopened.enqueue(ingress: retry.ingress, profileIdentifier: nil))
+        XCTAssertEqual(duplicate.handle, admitted.handle)
+        XCTAssertEqual(duplicate.admissionKind, .replay)
+        let claim = try approvalClaim(await reopened.claim(handle: admitted.handle))
+        XCTAssertLessThanOrEqual(claim.executionDeadline, start)
+        XCTAssertEqual(claim.request.admissionDeadline, original.request.admissionDeadline)
+        let release = await reopened.abandon(claim: claim)
+        XCTAssertEqual(release, .persisted)
+
+        testClock.setDate(start.addingTimeInterval(-3_600))
+        uptime.value += 1
+        guard case .responded = await bridge.claim(handle: admitted.handle) else {
+            return XCTFail("The original elapsed deadline must survive a later rollback")
+        }
+        let terminal = try accepted(await bridge.enqueue(ingress: retry.ingress, profileIdentifier: nil))
+        XCTAssertEqual(terminal.handle, admitted.handle)
+        XCTAssertFalse(terminal.approvalRequired)
+    }
+
+    func testShorterReplayWindowSurvivesReopenAndCannotBeExtended() async throws {
+        enum State: CaseIterable { case queued, delivered, claimed }
+        let testClock = try XCTUnwrap(clock)
+        let elapsed = LockedTestValue<TimeInterval>(100)
+        bridge = makeNonceReservationBridge(uptime: elapsed)
+        for (index, state) in State.allCases.enumerated() {
+            let start = testClock.date
+            let fixture = try makeFixture(id: 654 + index, name: "requestAccounts",
+                                          admissionDeadline: start.addingTimeInterval(30))
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = state == .claimed ? try approvalClaim(await bridge.claim(handle: handle)) : nil
+            if state == .delivered {
+                let result = try await recordNativeDelivery(handle: handle)
+                XCTAssertEqual(result, .persisted)
+            }
+            elapsed.value += 5
+            testClock.setDate(start.addingTimeInterval(-40))
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            let cutoff = testClock.date.addingTimeInterval(10)
+            raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": 10_000]
+            let retry = try authorityFixture(raw)
+            let replay = try accepted(await bridge.enqueue(ingress: retry.ingress, profileIdentifier: nil))
+            XCTAssertEqual(replay.handle, handle)
+            XCTAssertTrue(replay.approvalRequired)
+            if let claim {
+                let release = await bridge.abandon(claim: claim)
+                XCTAssertEqual(release, .persisted)
+            }
+
+            let reopened = makeBridge(clock: { testClock.date })
+            raw["approvalWindow"] = ["deadline": fixture.request.admissionDeadlineMilliseconds, "remaining": 30_000]
+            let longer = try authorityFixture(raw)
+            let duplicate = try accepted(await reopened.enqueue(ingress: longer.ingress, profileIdentifier: nil))
+            XCTAssertEqual(duplicate.handle, handle)
+            guard case .found(let pending) = await reopened.load(handle: handle), case .queued = pending.state else {
+                return XCTFail("A shorter positive window must preserve the pending request")
+            }
+            XCTAssertEqual(pending.nativeDeliveryReceipt != nil, state == .delivered)
+            XCTAssertEqual(pending.request?.admissionDeadline, fixture.request.admissionDeadline)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(pending.pendingWallDeadline), cutoff)
+            if state == .delivered {
+                testClock.setDate(cutoff)
+            } else {
+                elapsed.value += 10
+                testClock.setDate(start.addingTimeInterval(-3_600))
+            }
+            guard case .found(let expired) = await reopened.load(handle: handle), case .responded = expired.state else {
+                return XCTFail("The shorter replay must expire on either clock without another poll")
+            }
+        }
+    }
+
+    @MainActor
+    func testShortenedReplayBeforeOriginalCreationStillAllowsFreshApproval() async throws {
+        for native in [false, true] {
+            let start = clock.date
+            let fixture = try makeFixture(id: native ? 658 : 657, name: "requestAccounts",
+                                          host: native ? "native.example" : "popup.example",
+                                          admissionDeadline: start.addingTimeInterval(30))
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            if native { _ = try await recordNativeDelivery(handle: handle) }
+            clock.setDate(start.addingTimeInterval(-40))
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            let cutoff = clock.date.addingTimeInterval(10)
+            raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": 10_000]
+            let retry = try authorityFixture(raw)
+            let replay = try accepted(await bridge.enqueue(ingress: retry.ingress, profileIdentifier: nil))
+            XCTAssertEqual(replay.handle, handle)
+            guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            XCTAssertEqual(snapshot.createdAt, clock.date)
+            let account = authorityTestAccount()
+            let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date, accounts: [account])
+            let claim: ExtensionBridge.ApprovalClaim
+            if native {
+                guard case .claimed(let value) = await bridge.claimNativeExecution(consent: consent) else {
+                    return XCTFail("A fresh native decision was rejected after the clock correction")
+                }
+                claim = value
+            } else {
+                claim = try approvalClaim(await bridge.claim(handle: handle))
+            }
+            XCTAssertLessThanOrEqual(claim.executionDeadline, cutoff)
+            let resolved = try consent.resolve(context: approvalResolutionContextForTesting(
+                action: consent.intent.action, decision: consent.decision, accounts: [account.specificAccount])).get()
+            guard claim.adoptForExecution(), case .authorized(let permit) = await bridge.authorize(claim: claim, approval: resolved),
+                  permit.consumeExecution(), let completion = ApprovedCompletion.accountSelection(permit: permit) else {
+                return XCTFail("A fresh approval should remain valid until the corrected cutoff")
+            }
+            let result = await bridge.complete(permit: permit, result: completion)
+            XCTAssertEqual(result, .persisted)
+        }
+    }
+
+    func testRollbackDuringAdmissionCannotRestoreTimeSpentInTransit() async throws {
+        let testClock = try XCTUnwrap(clock)
+        let start = testClock.date
+        let original = try makeFixture(id: 651, name: "requestAccounts")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: original.ingress.canonicalData) as? [String: Any])
+        raw["approvalWindow"] = ["deadline": Int(start.timeIntervalSince1970 * 1_000) + 1_000, "remaining": 1_000]
+        testClock.advance(by: 800_000_000)
+        let delayed = try authorityFixture(raw)
+        let target = defaultProfileURL
+        let reads = LockedTestValue(0)
+        let store = makeBridge(clock: { testClock.date }, configureIO: { io in
+            let readSnapshot = io.readSnapshot
+            io.readSnapshot = { url, maximumBytes in
+                let data = readSnapshot(url, maximumBytes)
+                if url == target, reads.increment() == 1 {
+                    testClock.advanceUptime(by: 300_000_000)
+                    testClock.setDate(start.addingTimeInterval(0.1))
+                }
+                return data
+            }
+        })
+
+        guard case .expired = await store.enqueue(ingress: delayed.ingress, profileIdentifier: nil) else {
+            return XCTFail("Only 200 ms remained at receipt")
+        }
+        XCTAssertGreaterThan(reads.value, 0)
+        guard case .available(let entries) = await store.list(profileIdentifier: nil) else { return XCTFail("Missing queue") }
+        XCTAssertTrue(entries.isEmpty)
+    }
+
+    func testDeliveryDelayAndRollbackCannotExtendTheDocumentApprovalWindow() async throws {
+        let start = clock.date
+        let original = try makeFixture(id: 651, name: "requestAccounts")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: original.ingress.canonicalData) as? [String: Any])
+        let cutoff = start.addingTimeInterval(30)
+        raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": 30_000]
+        let delayed = try authorityFixture(raw)
+        clock.setDate(cutoff)
+        guard case .expired = await bridge.enqueue(ingress: delayed.ingress, profileIdentifier: nil) else {
+            return XCTFail("An attempt that expired in transit must not create an approval")
+        }
+        guard case .available(let entries) = await bridge.list(profileIdentifier: nil) else {
+            return XCTFail("Expected an empty queue")
+        }
+        XCTAssertTrue(entries.isEmpty)
+
+        let next = try makeFixture(id: 652, name: "requestAccounts")
+        raw = try XCTUnwrap(JSONSerialization.jsonObject(with: next.ingress.canonicalData) as? [String: Any])
+        raw["approvalWindow"] = ["deadline": next.request.admissionDeadlineMilliseconds, "remaining": 30_000]
+        let bounded = try authorityFixture(raw)
+        clock.setDate(start)
+        let admitted = try accepted(await bridge.enqueue(ingress: bounded.ingress, profileIdentifier: nil))
+        let claim = try approvalClaim(await bridge.claim(handle: admitted.handle))
+        defer { claim.releaseUnapproved() }
+        XCTAssertLessThanOrEqual(claim.executionDeadline, cutoff)
+    }
+
+    func testSleepCountsTowardApprovalExpiryAfterClockCorrectionAndReopen() async throws {
+        let testClock = try XCTUnwrap(clock)
+        let start = testClock.date
+        let elapsed = LockedTestValue<TimeInterval>(100)
+        let fixture = try makeFixture(id: 653, name: "requestAccounts", admissionDeadline: start.addingTimeInterval(30))
+        let writer = makeBridge(clock: { testClock.date }, systemUptime: { 10 }, continuousTime: { elapsed.value })
+        let handle = try accepted(await writer.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+
+        elapsed.value += 45
+        testClock.setDate(start.addingTimeInterval(15))
+        let reopened = makeBridge(clock: { testClock.date }, systemUptime: { 10 }, continuousTime: { elapsed.value })
+        guard case .responded = await reopened.claim(handle: handle) else {
+            return XCTFail("Sleep must count toward the original approval deadline")
+        }
+        let replay = try accepted(await reopened.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertFalse(replay.approvalRequired)
+    }
+
+    func testSlowProfileReadCannotRestoreTimeAfterClockCorrection() async throws {
+        let testClock = try XCTUnwrap(clock)
+        let start = testClock.date
+        let elapsed = LockedTestValue<TimeInterval>(100)
+        let target = defaultProfileURL
+        let writer = makeBridge(clock: { testClock.date }, continuousTime: { elapsed.value })
+        let fixture = try makeFixture(id: 643, name: "requestAccounts", admissionDeadline: start.addingTimeInterval(30))
+        let handle = try accepted(await writer.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+
+        elapsed.value = 101
+        testClock.setDate(start.addingTimeInterval(29))
+        let reader = makeBridge(clock: { testClock.date }, continuousTime: { elapsed.value }, configureIO: { io in
+            let readSnapshot = io.readSnapshot
+            io.readSnapshot = { url, maximumBytes in
+                let data = readSnapshot(url, maximumBytes)
+                if url == target {
+                    elapsed.value = 103
+                    testClock.setDate(start.addingTimeInterval(3))
+                }
+                return data
+            }
+        })
+
+        guard case .found(let snapshot) = await reader.load(handle: handle) else { return XCTFail("Missing request") }
+        XCTAssertEqual(snapshot.phase, .responded)
+        guard case .responded = await writer.claim(handle: handle) else {
+            return XCTFail("The last second elapsed during the profile read")
+        }
+    }
+
+    func testLateAndRepeatedClockCorrectionsCannotRestartThePendingLifetime() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        let testClock = try XCTUnwrap(clock)
+        let start = testClock.date
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeFixture(id: 643, name: "requestAccounts", admissionDeadline: start.addingTimeInterval(30))
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+
+        for (elapsed, wallOffset) in [(25, 5), (27, -3600), (29, -7200)] {
+            uptime.value = 100 + Double(elapsed)
+            testClock.setDate(start.addingTimeInterval(Double(wallOffset)))
+            let reader = makeBridge(clock: { testClock.date })
+            let claim = try approvalClaim(await reader.claim(handle: handle))
+            XCTAssertEqual(claim.executionDeadline, testClock.date.addingTimeInterval(Double(30 - elapsed)))
+            let released = await reader.abandon(claim: claim)
+            XCTAssertEqual(released, .persisted)
+        }
+        uptime.value = 130
+        guard case .responded = await bridge.claim(handle: handle) else {
+            return XCTFail("A clock rollback renewed approval after the elapsed admission deadline")
+        }
+        let replay = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertFalse(replay.approvalRequired)
+    }
+
+    @MainActor
+    func testReplayFromAnotherBridgeExpiresNativeClaimDuringCatalogRefresh() async throws {
+        let testClock = try XCTUnwrap(clock)
+        let observer = makeBridge(clock: { testClock.date })
+        let account = authorityTestAccount()
+        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()),
+                                          orderedAccounts: [account.specificAccount])
+        for remaining in [0, 30] {
+            let fixture = try makeFixture(id: 659 + remaining, name: "requestAccounts")
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let receipt = try await recordNativeDelivery(handle: handle)
+            XCTAssertEqual(receipt, .persisted)
+            guard case .found(let pending) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            let consent = try Self.reviewedConsent(pending, approvedAt: testClock.date, accounts: [account])
+            let processor = StorageExecutionProcessor(broadcasts: false)
+            let release = TestGate<Void>()
+            let cancelled = LockedTestValue(false)
+            var refreshing = false
+            let finalizer = NativeApprovalFinalizer(store: bridge, executionEnvironment: .init(
+                requestProcessor: processor, broadcaster: StorageBroadcastSender(), clock: { testClock.date },
+                waitForClaimObservation: { try await testClock.sleep(for: UInt64(($0 / .nanoseconds(1)).rounded(.up))) }
+            ), refreshWalletCatalog: {
+                refreshing = true
+                defer { refreshing = false }
+                await withTaskCancellationHandler {
+                    await release.wait()
+                } onCancel: { cancelled.value = true }
+                return catalog
+            }, makeSigningPreparation: { makeWalletSigningPreparationForTesting(scope: $0) },
+            networkResolver: { _ in XCTFail("An expired native claim must not resolve the network"); return .unavailable },
+            customDefinitionResult: { _ in .unavailable })
+            var result: NativeApprovalOperation.Result?
+            let task = Task { result = await finalizer.attempt(consent: consent) }
+            defer { task.cancel(); release.resolve(()) }
+            guard await expectEventually({ refreshing }) else { return }
+
+            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            let cutoff = testClock.date.addingTimeInterval(TimeInterval(remaining))
+            raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": remaining * 1_000]
+            raw["replayOnly"] = remaining == 0
+            let replay = try authorityFixture(raw)
+            let admission = await observer.enqueue(ingress: replay.ingress, profileIdentifier: nil)
+            if remaining == 0 {
+                guard case .unavailable = admission else { return XCTFail("Replay must wait for the native claim") }
+            } else {
+                let duplicate = try accepted(admission)
+                XCTAssertEqual(duplicate.handle, handle)
+                XCTAssertTrue(duplicate.approvalRequired)
+            }
+            guard await expectEventually({ !testClock.pendingSleeps.isEmpty }) else { return }
+            testClock.advance(by: 1_000_000_000)
+            if remaining > 0 {
+                guard await expectEventually({ !testClock.pendingSleeps.isEmpty }) else { return }
+                XCTAssertFalse(cancelled.value)
+                XCTAssertNil(result)
+                testClock.advance(to: cutoff)
+            }
+            guard await expectEventually({ cancelled.value && result != nil }) else { return }
+            XCTAssertEqual(result, .interruptionRequired)
+            XCTAssertTrue(refreshing)
+            XCTAssertFalse(consent.authorizationIsAvailable)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: operationLockURL(handle).path))
+            guard case .responded = await observer.claim(handle: handle) else {
+                return XCTFail("The expired native claim must be terminal before the late refresh returns")
+            }
+            release.resolve(())
+            guard await expectEventually({ !refreshing }) else { return }
+            XCTAssertEqual(processor.calls, 0)
+        }
+    }
+
+    @MainActor
+    func testExecutorStagesShareTheOriginalElapsedClaimDeadline() async throws {
+        let testClock = try XCTUnwrap(clock)
+        bridge = ExtensionBridge(store: ExtensionRequestFileStore(
+            rootURL: rootURL, directoryBoundary: rootURL,
+            dependencies: .init(messages: .testingEnglish, clock: { testClock.date }, monotonicClock: { testClock.instant })
+        ))
+        let fixture = try makeFixture(id: 649, name: "requestAccounts")
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        testClock.advance(by: 60_000_000_000)
+        testClock.setDate(testClock.date.addingTimeInterval(-40))
+        let executor = DurableApprovalExecutor(store: bridge, environment: .init(
+            requestProcessor: StorageExecutionProcessor(broadcasts: false), broadcaster: StorageBroadcastSender(),
+            clock: { testClock.date }
+        ))
+        let outcome = await executor.execute(claim: claim, prepare: { context -> DurableApprovalExecutor.Preparation<Bool> in
+            let first = await context.runBeforeDeadline {
+                testClock.advance(by: 90_000_000_000)
+                return true
+            }
+            guard case .stopped = first else { return .stopped(false) }
+            let next = await context.runBeforeDeadline {
+                XCTFail("An elapsed claim cannot start more work")
+                return true
+            }
+            guard case .stopped = next else { return .stopped(false) }
+            return .stopped(true)
+        }, resolve: { _ in
+            XCTFail("An elapsed claim cannot resolve consent")
+            return .abandon
+        })
+        XCTAssertEqual(outcome, .preparationStopped(reason: true, release: .persisted))
+        XCTAssertLessThan(testClock.date, claim.executionDeadline)
+    }
+
+    @MainActor
+    func testPopupAndNativeGrantRetriesCannotRenewElapsedClaimLifetime() async throws {
+        for native in [false, true] {
+            let testClock = try XCTUnwrap(clock)
+            let attempts = LockedTestValue(0)
+            let releases = LockedTestValue(0)
+            bridge = ExtensionBridge(store: ExtensionRequestFileStore(
+                rootURL: rootURL, directoryBoundary: rootURL, dependencies: .init(
+                    messages: .testingEnglish, clock: { testClock.date }, monotonicClock: { testClock.instant },
+                    accountAvailability: { _ in .init(validate: { true }, release: { releases.increment() }) },
+                    networkAvailability: { _ throws(WalletAccountAvailability.AcquisitionError) in
+                        if attempts.increment() == 1 { throw .busy }
+                        testClock.advance(by: 110_000_000_000)
+                        return .init(validate: { true })
+                    }
+                )
+            ))
+            let fixture = try makeFixture(id: native ? 646 : 645, name: "requestAccounts")
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            if native { _ = try await recordNativeDelivery(handle: handle) }
+            guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
+            let account = authorityTestAccount()
+            let consent = try Self.reviewedConsent(snapshot, approvedAt: testClock.date, accounts: [account])
+            let claim: ExtensionBridge.ApprovalClaim
+            if native {
+                guard case .claimed(let value) = await bridge.claimNativeExecution(consent: consent) else {
+                    throw Failure.expectedValue
+                }
+                claim = value
+            } else {
+                claim = try approvalClaim(await bridge.claim(handle: handle))
+            }
+            let resolved = try consent.resolve(context: approvalResolutionContextForTesting(
+                action: consent.intent.action, decision: consent.decision, accounts: [account.specificAccount])).get()
+            guard claim.adoptForExecution(), case .authorized(let permit) = await bridge.authorize(claim: claim, approval: resolved),
+                  permit.consumeExecution(), let completion = ApprovedCompletion.accountSelection(permit: permit) else {
+                throw Failure.expectedValue
+            }
+            testClock.advance(by: 40_000_000_000)
+            testClock.setDate(testClock.date.addingTimeInterval(-20))
+            XCTAssertEqual(claim.deadline.remaining(at: testClock.date), .seconds(110))
+            let result = await bridge.complete(permit: permit, result: completion)
+            XCTAssertEqual(result, .ownershipLost)
+            XCTAssertEqual(attempts.value, 2)
+            XCTAssertEqual(releases.value, 2)
+            XCTAssertLessThan(testClock.date, claim.executionDeadline)
+            XCTAssertLessThan(testClock.date, fixture.request.admissionDeadline)
+            guard case .snapshot(let authority) = await bridge.configurationSnapshot(
+                configurationKey: fixture.request.configurationKey, profileIdentifier: nil
+            ) else { return XCTFail("Expected current authority") }
+            XCTAssertNil(authority.ethereumAccount)
+        }
+    }
+
+    @MainActor
+    func testElapsedClaimDeadlineBlocksOnlyUncommittedBroadcasts() async throws {
+        for committed in [false, true] {
+            let testClock = try XCTUnwrap(clock)
+            bridge = ExtensionBridge(store: ExtensionRequestFileStore(
+                rootURL: rootURL, directoryBoundary: rootURL,
+                dependencies: .init(messages: .testingEnglish, clock: { testClock.date }, monotonicClock: { testClock.instant })
+            ))
+            let fixture = try makeTransactionFixture(id: committed ? 648 : 647)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let claim = try approvalClaim(await bridge.claim(handle: handle))
+            let execution = try await reviewedExecution(claim, automaticNonce: committed ? "0x1" : "0x0")
+            defer { execution.releaseLease() }
+            if committed {
+                let checkpoint = await prepareReviewedBroadcast(execution)
+                XCTAssertEqual(checkpoint, .persisted)
+            }
+            testClock.advanceUptime(by: 150_000_000_000)
+            XCTAssertLessThan(testClock.date, claim.executionDeadline)
+            if committed {
+                XCTAssertTrue(execution.permit.canRetryCompletion)
+                let broadcast = try XCTUnwrap(execution.broadcast)
+                let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: StorageBroadcastSender())
+                let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+                XCTAssertEqual(completed, .persisted)
+            } else {
+                XCTAssertFalse(execution.permit.isExecuting)
+                XCTAssertFalse(execution.permit.canRetryCompletion)
+                let checkpoint = await prepareReviewedBroadcast(execution)
+                XCTAssertEqual(checkpoint, .ownershipLost)
+            }
+        }
+    }
+
+    @MainActor
+    func testElapsedAdmissionDeadlineStopsAClaimAfterWallClockRollback() async throws {
+        let uptime = LockedTestValue<TimeInterval>(100)
+        let testClock = try XCTUnwrap(clock)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 644, admissionDeadline: testClock.date.addingTimeInterval(30))
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim)
+        defer { execution.releaseLease() }
+        testClock.setDate(testClock.date.addingTimeInterval(-10))
+        uptime.value = 130
+        let result = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(result, .ownershipLost)
+    }
+
+    func testPopupClaimExpiresWhenProfileReadCrossesCorrectedDeadline() async throws {
+        let fixture = try makeFixture(id: 642, name: "requestAccounts")
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let testClock = try XCTUnwrap(clock)
+        testClock.setDate(testClock.date.addingTimeInterval(-3_600))
+        guard case .found(let corrected) = await bridge.load(handle: handle) else {
+            return XCTFail("Expected corrected request")
+        }
+        let expiry = corrected.createdAt.addingTimeInterval(ExtensionBridge.requestTTL)
+        testClock.setDate(expiry.addingTimeInterval(-0.01))
+        let target = defaultProfileURL
+        let reopened = makeBridge(clock: { testClock.date }, configureIO: { io in
+            let readSnapshot = io.readSnapshot
+            io.readSnapshot = { url, maximumBytes in
+                let result = readSnapshot(url, maximumBytes)
+                if url == target { testClock.setDate(expiry) }
+                return result
+            }
+        })
+        guard case .responded = await reopened.claim(handle: handle) else {
+            return XCTFail("A stale profile read must not produce an approval claim")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: operationLockURL(handle).path))
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
     }
 
     func testBackwardClockCorrectionPreservesDeduplicationUntilAdmissionCutoff() async throws {
@@ -15924,7 +16545,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private func makeBridge(
         clock: @escaping @Sendable () -> Date = { Date() },
-        systemUptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        systemUptime: (@Sendable () -> TimeInterval)? = nil,
+        continuousTime: (@Sendable () -> TimeInterval)? = nil,
         ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution,
         configureIO: (inout ExtensionRequestStoreFiles.IO) -> Void = { _ in }
     ) -> ExtensionBridge {
@@ -15932,7 +16554,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             rootURL: rootURL,
             directoryBoundary: rootURL,
             dependencies: storeDependenciesForTesting(
-                clock: clock, systemUptime: systemUptime, fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO),
+                clock: clock, systemUptime: systemUptime ?? configurationUptime, continuousTime: continuousTime,
+                fileIO: approvalStoreIO(directoryBoundary: rootURL, configure: configureIO),
                 ethereumNetworkResolver: ethereumNetworkResolver)
         ))
     }
@@ -16355,7 +16978,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let decision: DappApprovalDecision
         switch action {
         case .selectAccount, .switchAccount:
-            decision = .accountSelection(.init(accounts: descriptors, ethereumChainID: chainID))
+            decision = .accountSelection(.init(accounts: descriptors, ethereumNetwork: AuthorityTestNetworks.withChainIdHex(chainID)))
         case .approveMessage(let message):
             decision = .message(.init(
                 approvedAccount: .init(walletID: message.walletId, account: message.account),

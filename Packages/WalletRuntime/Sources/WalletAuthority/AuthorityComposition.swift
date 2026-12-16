@@ -28,6 +28,7 @@ struct AuthorityComposition {
         var freshCustomSnapshotAsync: (@Sendable () async -> CustomNetworkSnapshotLoadResult)?
         var definitionResult: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = Self.customDefinitionResult
         var insertNetwork: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = SharedDefaults.insertNetwork
+        var acquireCustomNetwork: WalletAccountAvailability.AcquireNetwork = SharedDefaults.acquireCustomNetwork
         var networkRecovery = CustomNetworkRecoveryOperations()
         var invalidateCache: @Sendable () -> Void = { CustomNetworkCache.shared.invalidate() }
         var fileIO: ExtensionRequestStoreFiles.IO?
@@ -72,10 +73,19 @@ struct AuthorityComposition {
         let definitionResult = dependencies.definitionResult
         let routingSnapshot = dependencies.routingCustomSnapshot
         let insertNetwork = dependencies.insertNetwork
+        let acquireCustomNetwork = dependencies.acquireCustomNetwork
         let store = ExtensionRequestFileStore(containerURL: configuration.storage.containerURL, dependencies: .init(
             messages: configuration.messages, clock: dependencies.clock, monotonicClock: dependencies.monotonicClock,
             fileIO: dependencies.fileIO,
             accountAvailability: accountAvailability.acquire,
+            networkAvailability: { reviewed throws(WalletAccountAvailability.AcquisitionError) in
+                switch networks.catalogResolution(chainId: reviewed.chainId) {
+                case .resolved(let current):
+                    return WalletAccountAvailabilityLease(validate: { current.network.hasSameRoute(as: reviewed) })
+                case .catalogOwnedButUnavailable: return nil
+                case .unknown: return try acquireCustomNetwork(reviewed)
+                }
+            },
             ethereumNetworkResolver: networks.approvalResolution,
             completeChainAddition: { permit in
                 EthereumDappRequestProcessor.completeApprovedChainAddition(

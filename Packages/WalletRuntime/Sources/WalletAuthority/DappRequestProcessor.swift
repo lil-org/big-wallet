@@ -329,4 +329,3 @@ struct DappRequestProcessor: DappRequestProcessing {
         return ResponseToExtension(for: request, payload: .error(error))
     }
 }
-

@@ -8,7 +8,7 @@ import Foundation
 final class DurableApprovalExecutor {
 
     @MainActor
-    struct ClaimContext {
+    final class ClaimContext {
         enum DeadlineResult<Value: Sendable>: Sendable {
             case value(Value)
             case stopped
@@ -16,19 +16,47 @@ final class DurableApprovalExecutor {
 
         let handle: RequestHandle
         let executionDeadline: Date
+        private var deadline: ExtensionBridge.ClaimDeadline
+        private let store: PopupRequestStore
+        private let claimID: UUID
+        private let waitForObservation: @Sendable (Duration) async throws -> Void
         private let clock: @MainActor @Sendable () -> Date
         private let waitForDeadline: (@MainActor @Sendable (Date) async -> Void)?
 
         fileprivate init(
-            handle: RequestHandle,
-            executionDeadline: Date,
+            claim: ExtensionBridge.ApprovalClaim,
+            store: PopupRequestStore,
+            waitForObservation: @escaping @Sendable (Duration) async throws -> Void,
             clock: @escaping @MainActor @Sendable () -> Date,
             waitForDeadline: (@MainActor @Sendable (Date) async -> Void)?
         ) {
-            self.handle = handle
-            self.executionDeadline = executionDeadline
+            handle = claim.handle
+            executionDeadline = claim.executionDeadline
+            deadline = claim.deadline
+            self.store = store
+            claimID = claim.claimID
+            self.waitForObservation = waitForObservation
             self.clock = clock
             self.waitForDeadline = waitForDeadline
+        }
+
+        private func waitForClaimExpiry() async {
+            while !Task.isCancelled {
+                let remaining = deadline.remaining(at: clock())
+                guard remaining > .zero else { return }
+                do { try await waitForObservation(min(remaining, .seconds(1))) }
+                catch { return }
+                guard !Task.isCancelled, deadline.remaining(at: clock()) > .zero else { return }
+                let result = await store.load(handle: handle)
+                guard !Task.isCancelled else { return }
+                switch result {
+                case .unavailable: continue
+                case .missing: return
+                case .found(let snapshot):
+                    guard snapshot.handle == handle, snapshot.activeClaimID == claimID else { return }
+                    deadline.shorten(to: snapshot)
+                }
+            }
         }
 
         func runBeforeDeadline<Value: Sendable>(
@@ -36,19 +64,26 @@ final class DurableApprovalExecutor {
             discardValue: @escaping @Sendable (Value) -> Void = { _ in },
             operation: @escaping @MainActor () async -> Value
         ) async -> DeadlineResult<Value> {
-            guard !Task.isCancelled, clock() < executionDeadline else {
+            let remaining = deadline.remaining(at: clock())
+            guard !Task.isCancelled, remaining > .zero else {
                 onStop()
                 return .stopped
             }
-            let executionDeadline = self.executionDeadline
+            let cutoff = deadline.wall
             let customWait = waitForDeadline
-            let monotonicDeadline = ContinuousClock.now + .seconds(max(0, executionDeadline.timeIntervalSince(clock())))
-            let result = await ApprovalResolution<DeadlineResult<Value>>().value(
+            let monotonicDeadline = ContinuousClock.now + remaining
+            let resolution = ApprovalResolution<DeadlineResult<Value>>()
+            let observer = Task {
+                await waitForClaimExpiry()
+                if !Task.isCancelled { await resolution.resolve(.stopped) }
+            }
+            defer { observer.cancel() }
+            let result = await resolution.value(
                 timeoutValue: .stopped,
                 callerCancellation: .resolveTimeout,
                 waitForTimeout: {
                     if let customWait {
-                        await customWait(executionDeadline)
+                        await customWait(cutoff)
                     } else {
                         try? await ContinuousClock().sleep(until: monotonicDeadline, tolerance: nil)
                     }
@@ -57,12 +92,12 @@ final class DurableApprovalExecutor {
                     if case .value(let value) = result { discardValue(value) }
                 },
                 operation: { @MainActor in
-                    guard !Task.isCancelled, clock() < executionDeadline else { return .stopped }
+                    guard !Task.isCancelled, self.deadline.remaining(at: self.clock()) > .zero else { return .stopped }
                     return .value(await operation())
                 }
             )
             if case .value(let value) = result {
-                guard !Task.isCancelled, clock() < executionDeadline else {
+                guard !Task.isCancelled, deadline.remaining(at: clock()) > .zero else {
                     discardValue(value)
                     onStop()
                     return .stopped
@@ -115,6 +150,7 @@ final class DurableApprovalExecutor {
         let clock: @MainActor @Sendable () -> Date
         let monotonicClock: @Sendable () -> ContinuousClock.Instant
         let waitForExecutionDeadline: (@MainActor @Sendable (Date) async -> Void)?
+        let waitForClaimObservation: @Sendable (Duration) async throws -> Void
         let waitForBroadcastTimeout: @Sendable (UInt64) async -> Void
 
         init(
@@ -126,6 +162,7 @@ final class DurableApprovalExecutor {
             clock: @escaping @MainActor @Sendable () -> Date = Date.init,
             monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
             waitForExecutionDeadline: (@MainActor @Sendable (Date) async -> Void)? = nil,
+            waitForClaimObservation: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
             waitForBroadcastTimeout: @escaping @Sendable (UInt64) async -> Void = {
                 try? await Task.sleep(nanoseconds: $0)
             }
@@ -137,6 +174,7 @@ final class DurableApprovalExecutor {
             self.clock = clock
             self.monotonicClock = monotonicClock
             self.waitForExecutionDeadline = waitForExecutionDeadline
+            self.waitForClaimObservation = waitForClaimObservation
             self.waitForBroadcastTimeout = waitForBroadcastTimeout
         }
     }
@@ -148,6 +186,7 @@ final class DurableApprovalExecutor {
     private let broadcastTimeoutNanoseconds: UInt64
     private let clock: @MainActor @Sendable () -> Date
     private let waitForExecutionDeadline: (@MainActor @Sendable (Date) async -> Void)?
+    private let waitForClaimObservation: @Sendable (Duration) async throws -> Void
     private let waitForBroadcastTimeout: @Sendable (UInt64) async -> Void
 
     init(
@@ -161,6 +200,7 @@ final class DurableApprovalExecutor {
         broadcastTimeoutNanoseconds = environment.broadcastTimeoutNanoseconds
         clock = environment.clock
         waitForExecutionDeadline = environment.waitForExecutionDeadline
+        waitForClaimObservation = environment.waitForClaimObservation
         waitForBroadcastTimeout = environment.waitForBroadcastTimeout
     }
 
@@ -183,10 +223,13 @@ final class DurableApprovalExecutor {
     ) async -> ExecutionOutcome<Stop> {
         guard claim.adoptForExecution() else { return .finished(.ownershipLost) }
         defer { claim.releaseUnapproved() }
-        guard !Task.isCancelled else { return .finished(await abandon(claim: claim)) }
+        guard claim.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
+            return .finished(await abandon(claim: claim))
+        }
         let context = ClaimContext(
-            handle: claim.handle,
-            executionDeadline: claim.executionDeadline,
+            claim: claim,
+            store: store,
+            waitForObservation: waitForClaimObservation,
             clock: clock,
             waitForDeadline: waitForExecutionDeadline
         )
@@ -208,15 +251,13 @@ final class DurableApprovalExecutor {
             return .finished(await abandon(claim: claim))
         }
         defer { consent.invalidateAuthorization() }
-        guard await signingPreparationMatches(signing, consent: consent, claim: claim),
-              claim.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
-            return .finished(await abandon(claim: claim))
-        }
-        guard claim.authority.isDecisionFresh(for: claim.request, at: clock()) else {
-            return .finished(await complete(claim: claim, resolution: Self.staleResolution))
-        }
-        guard case .value(let resolution) = await context.runBeforeDeadline(operation: {
-            await resolve(consent)
+        guard case .value(let resolution) = await context.runBeforeDeadline(operation: { () -> Resolution in
+            guard await self.signingPreparationMatches(signing, consent: consent, claim: claim),
+                  claim.allowsExecution(at: self.clock(), isCancelled: Task.isCancelled) else { return .abandon }
+            guard claim.authority.isDecisionFresh(for: claim.request, at: self.clock()) else {
+                return .immediate(Self.staleResolution)
+            }
+            return await resolve(consent)
         }) else {
             return .finished(await abandon(claim: claim))
         }
@@ -268,7 +309,7 @@ final class DurableApprovalExecutor {
         signing preparation: WalletSigningPreparation?,
         context: ClaimContext
     ) async -> Result {
-        guard claim.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
+        guard claim.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
             return await abandon(claim: claim)
         }
         let permit: ExtensionBridge.ApprovedExecutionPermit
@@ -301,7 +342,9 @@ final class DurableApprovalExecutor {
         AuthorityExecutionHooks.emit(.init(.authorization))
         let signing: WalletSigningSession?
         if let preparation {
-            guard let session = await preparation.consume(permit: permit) else {
+            guard case .value(let session?) = await context.runBeforeDeadline(
+                discardValue: { $0?.invalidate() }, operation: { await preparation.consume(permit: permit) }
+            ) else {
                 return await abandon(permit: permit)
             }
             signing = session
@@ -341,7 +384,7 @@ final class DurableApprovalExecutor {
         defer { acquiredExecutionLease?.release() }
         switch operationResult {
         case .completed(let completion):
-            guard claim.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
+            guard claim.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
                 return await abandon(permit: permit)
             }
             return await complete(
@@ -352,7 +395,7 @@ final class DurableApprovalExecutor {
             guard let recovery = prepared.recoveryCompletion(for: permit) else {
                 return await abandon(permit: permit)
             }
-            guard claim.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
+            guard claim.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
                 return await abandon(permit: permit)
             }
             let dispatch: ExtensionBridge.BroadcastDispatchPermit
@@ -389,7 +432,7 @@ final class DurableApprovalExecutor {
         claim: ExtensionBridge.ApprovalClaim,
         resolution: ImmediateResolution
     ) async -> Result {
-        guard claim.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
+        guard claim.allowsExecution(at: clock(), isCancelled: Task.isCancelled) else {
             return await abandon(claim: claim)
         }
         switch await store.complete(claim: claim, resolution: resolution) {
@@ -417,7 +460,7 @@ final class DurableApprovalExecutor {
     }
 
     private func abandon(permit: ExtensionBridge.ApprovedExecutionPermit) async -> Result {
-        let retryExpiredPreflight = !permit.preflightIsCurrent && permit.authority.allowsExecution(at: clock(), isCancelled: Task.isCancelled)
+        let retryExpiredPreflight = !permit.preflightIsCurrent && permit.allowsExecution(at: clock(), isCancelled: Task.isCancelled)
         switch await store.abandon(permit: permit, retryExpiredPreflight: retryExpiredPreflight) {
         case .persisted: return retryExpiredPreflight ? .preflightExpired : .abandoned
         case .ownershipLost: return .ownershipLost
@@ -464,4 +507,3 @@ final class DurableApprovalExecutor {
 }
 
 extension DurableApprovalExecutor.ExecutionOutcome: Equatable where Stop: Equatable {}
-

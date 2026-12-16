@@ -107,4 +107,3 @@ public actor ApprovalResolution<Value: Sendable> {
         return true
     }
 }
-

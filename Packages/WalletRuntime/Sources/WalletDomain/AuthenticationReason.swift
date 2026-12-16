@@ -10,5 +10,5 @@ public enum AuthenticationReason: Sendable {
     case signPersonalMessage
     case signTypedData
     case approveTransaction
-    
+
 }

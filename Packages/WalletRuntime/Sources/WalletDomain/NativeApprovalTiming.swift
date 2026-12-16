@@ -11,4 +11,3 @@ public enum NativeApprovalTiming: Sendable {
     public static let runtimeIdentityGracePeriodNanoseconds: UInt64 = 1_000_000_000
     public static let receiptWaitTimeoutNanoseconds: UInt64 = 250_000_000
 }
-

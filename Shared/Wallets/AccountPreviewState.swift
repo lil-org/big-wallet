@@ -4,11 +4,25 @@ import WalletNetworking
 import Foundation
 
 protocol AccountPreviewSession: Sendable {
+    var status: WalletPreviewSession.Status { get }
     func previewAccounts(page: Int) async throws -> [WalletAccount]
     func invalidate()
 }
 
 extension WalletPreviewSession: AccountPreviewSession {}
+
+private extension AccountPreviewSession {
+    func loadAccounts(page: Int) async throws -> [WalletAccount] {
+        do {
+            let accounts = try await previewAccounts(page: page)
+            guard status == .active else { throw CancellationError() }
+            return accounts
+        } catch {
+            if status == .invalidated { throw WalletsManager.Error.accountSourceChanged }
+            throw error
+        }
+    }
+}
 
 @MainActor
 final class AccountPreviewState {
@@ -60,6 +74,7 @@ final class AccountPreviewState {
     private var loadTask: Task<Void, Never>?
     private var pagingTask: Task<Void, Never>?
     private var generation: UInt64 = 0
+    private var suspendedCreation: UInt64?
     private var nextPage = 0
     private var lastCompletedPageAt: ContinuousClock.Instant?
     private var hasLoadedAllPages = false
@@ -104,7 +119,7 @@ final class AccountPreviewState {
     }
 
     var canEdit: Bool {
-        isActive && storeReady && !isSaving && session != nil && (status == .ready || status == .loadingMore)
+        isActive && storeReady && !isSaving && session?.status == .active && (status == .ready || status == .loadingMore)
     }
 
     var canRetry: Bool {
@@ -207,6 +222,14 @@ final class AccountPreviewState {
                 guard !Task.isCancelled, let self, ownsAction(generation) else { return }
                 actionTask = nil
                 action = nil
+                if case WalletsManager.Error.accountSourceChanged = error {
+                    finishEditing()
+                    return
+                }
+                if let session, session.status != .active {
+                    suspendForStore()
+                    guard isActive else { return }
+                }
                 didChange(.saveFailed)
             }
         }
@@ -250,18 +273,33 @@ final class AccountPreviewState {
         startFreshSession(through: page, change: change)
     }
 
-    func suspendForStore() {
-        guard status != .idle else { didChange(.status); return }
+    private static func addressesAgree(_ groups: [WalletAccount]...) -> Bool {
+        var addresses = [WalletPreviewAccountKey: String]()
+        for account in groups.joined() {
+            let address = account.normalizedPreviewAddress
+            if let previous = addresses.updateValue(address, forKey: account.previewAccountKey), previous != address {
+                return false
+            }
+        }
+        return true
+    }
+
+    func suspendForStore(change: Change = .status) {
+        guard status != .idle else { didChange(change); return }
+        if loadTask != nil, session == nil, preparingSession == nil {
+            suspendedCreation = generation
+        }
         let page: Int
         if case .failed(let failedPage) = status { page = failedPage }
         else if status == .recovering { page = recoveryTargetPage }
         else { page = status == .loadingMore ? nextPage : max(nextPage - 1, 0) }
         cancelWork()
         status = .failed(page: page)
-        didChange(.status)
+        didChange(change)
     }
 
     private func startFreshSession(through lastPage: Int, change: Change) {
+        suspendedCreation = nil
         recoveryTargetPage = lastPage
         let wallet = wallet
         let makeSession = makeSession
@@ -288,7 +326,7 @@ final class AccountPreviewState {
                 var completedPages = 0
                 var reachedEnd = false
                 for page in 0...lastPage {
-                    let pageAccounts = try await session.previewAccounts(page: page)
+                    let pageAccounts = try await session.loadAccounts(page: page)
                     try Task.checkCancellation()
                     guard self?.generation == generation else { return }
                     completedPages = page + 1
@@ -301,6 +339,16 @@ final class AccountPreviewState {
                 try Task.checkCancellation()
                 guard let self, self.generation == generation else { return }
                 loadTask = nil
+                let sourceStatus = session.status
+                if sourceStatus == .unavailable { throw CancellationError() }
+                guard sourceStatus == .active, Self.addressesAgree(self.wallet.accounts, self.accounts, accounts) else {
+                    finishEditing()
+                    return
+                }
+                let recoveredKeys = Set(accounts.map(\.previewAccountKey))
+                guard self.accounts.allSatisfy({ recoveredKeys.contains($0.previewAccountKey) }) else {
+                    throw WalletsManager.Error.failedToDeriveAccount
+                }
                 self.session = session
                 preparingSession = nil
                 adopted = true
@@ -311,7 +359,13 @@ final class AccountPreviewState {
                 status = .ready
                 didChange(.initialPage)
             } catch {
-                guard !Task.isCancelled, let self, self.generation == generation else { return }
+                guard let self, isActive else { return }
+                if case WalletsManager.Error.accountSourceChanged = error,
+                   self.generation == generation || suspendedCreation == generation {
+                    finishEditing()
+                    return
+                }
+                guard !Task.isCancelled, self.generation == generation else { return }
                 loadTask = nil
                 status = .failed(page: lastPage)
                 didChange(.status)
@@ -349,10 +403,14 @@ final class AccountPreviewState {
                 try Task.checkCancellation()
                 if let deadline, timing.now() < deadline { try await timing.sleepUntil(deadline) }
                 try Task.checkCancellation()
-                let accounts = try await session.previewAccounts(page: page)
+                let accounts = try await session.loadAccounts(page: page)
                 try Task.checkCancellation()
                 guard let self, self.generation == generation else { return }
                 loadTask = nil
+                guard Self.addressesAgree(self.wallet.accounts, accounts) else {
+                    finishEditing()
+                    return
+                }
                 nextPage = page + 1
                 lastCompletedPageAt = timing.now()
                 hasLoadedAllPages = accounts.isEmpty
@@ -364,6 +422,10 @@ final class AccountPreviewState {
             } catch {
                 guard !Task.isCancelled, let self, self.generation == generation else { return }
                 loadTask = nil
+                if case WalletsManager.Error.accountSourceChanged = error {
+                    finishEditing()
+                    return
+                }
                 self.session?.invalidate()
                 self.session = nil
                 status = .failed(page: page)
@@ -374,13 +436,18 @@ final class AccountPreviewState {
 
     func reconcileStore(loadState: WalletsManager.LoadState, isReady: Bool, wallet: WalletSnapshot?) {
         guard isActive else { return }
+        let sourceStatus = session?.status ?? preparingSession?.session.status
+        if sourceStatus == .invalidated {
+            finishEditing()
+            return
+        }
         storeLoadState = loadState
         storeReady = isReady
         switch loadState {
         case .ready where isReady:
             let recoveringStore = needsStoreRecovery
             needsStoreRecovery = false
-            refresh(wallet: wallet, recoveringStore: recoveringStore)
+            refresh(wallet: wallet, recoveringStore: recoveringStore, sourceUnavailable: sourceStatus == .unavailable)
         case .failed:
             needsStoreRecovery = true
             suspendForStore()
@@ -392,19 +459,22 @@ final class AccountPreviewState {
         }
     }
 
-    private func refresh(wallet: WalletSnapshot?, recoveringStore: Bool) {
-        guard let wallet, wallet.id == self.wallet.id else {
+    private func refresh(wallet: WalletSnapshot?, recoveringStore: Bool, sourceUnavailable: Bool) {
+        guard let wallet, wallet.hasSameAccountSource(as: self.wallet),
+              Self.addressesAgree(self.wallet.accounts, wallet.accounts, accounts) else {
             finishEditing()
             return
         }
-        let unchanged = wallet.isMnemonic == self.wallet.isMnemonic && wallet.accounts == self.wallet.accounts
+        let unchanged = wallet.accounts == self.wallet.accounts
         let previousKeys = Set(self.wallet.accounts.map(\.previewAccountKey))
         let currentKeys = Set(wallet.accounts.map(\.previewAccountKey))
         let addedKeys = selectedKeys.subtracting(previousKeys)
         let removedKeys = previousKeys.subtracting(selectedKeys)
         selectedKeys = currentKeys.subtracting(removedKeys).union(addedKeys)
         self.wallet = wallet
-        if recoveringStore, case .failed(let page) = status {
+        if sourceUnavailable {
+            suspendForStore(change: .reload)
+        } else if recoveringStore, case .failed(let page) = status {
             startRecovery(through: page, change: .reload)
         } else if session != nil || hasPreviewFailure || status == .recovering || status == .loadingInitial && unchanged {
             didChange(.reload)

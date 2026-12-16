@@ -216,4 +216,3 @@ public struct WalletReviewCatalog: Sendable {
         return [account]
     }
 }
-

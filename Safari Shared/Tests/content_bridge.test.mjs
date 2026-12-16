@@ -5,7 +5,7 @@ import {webcrypto} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import {nativeError, nativeAdmissionRejection} from "./test_helpers.mjs";
+import {deferred, nativeError, nativeAdmissionRejection} from "./test_helpers.mjs";
 
 const [bridgeSource, protocolSource, contentSource] = await Promise.all([
     readFile(new URL("../Resources/bridge_wire.js", import.meta.url), "utf8"),
@@ -287,6 +287,12 @@ function dappRequest(id = 7) {
         provider: "ethereum",
         body: {address: "", chainId: "0x1"},
     };
+}
+
+function assertAdmissionRetry(first, retry, now) {
+    const remaining = first.admissionDeadline - now;
+    assert.ok(remaining > 0 && remaining < first.approvalWindow.remaining);
+    assert.deepEqual(retry, {...first, approvalWindow: {deadline: first.admissionDeadline, remaining}});
 }
 
 test("a definite native admission rejection fails once without enqueue retries", async () => {
@@ -1445,6 +1451,7 @@ test("enqueues a trusted transient request with one generated attempt", async ()
         15 * 60 * 1000
     );
     assert.equal(Number.isSafeInteger(enqueue.admissionDeadline), true);
+    assert.deepEqual(enqueue.approvalWindow, {deadline: enqueue.admissionDeadline, remaining: 900_000});
     assert.deepEqual(enqueue.message, dappRequest());
 });
 
@@ -1468,8 +1475,7 @@ test("a lost enqueue reply retries the identical attempt", async () => {
         return message.subject === "message-to-wallet";
     });
     assert.equal(enqueues.length, 2);
-    assert.deepEqual(enqueues[1], enqueues[0]);
-    assert.equal(enqueues[0].admissionDeadline, enqueues[1].admissionDeadline);
+    assertAdmissionRetry(enqueues[0], enqueues[1], harness.now());
 });
 
 test("replacement generations do not alias an old pending request ID", async () => {
@@ -1539,7 +1545,7 @@ test("Ethereum transactions keep their original nonce epoch across admission ret
 
         const enqueues = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
         assert.deepEqual(enqueues.map(message => message.message.id), [10, 10, 11, 12]);
-        assert.deepEqual(enqueues[1], enqueues[0]);
+        assertAdmissionRetry(enqueues[0], enqueues[1], harness.now());
         assert.equal(enqueues[0].authority.ethereumNonceEpoch, issued.ethereumNonceEpoch);
         assert.equal(enqueues[2].authority.ethereumNonceEpoch, refreshed.ethereumNonceEpoch);
         assert.equal(Object.hasOwn(enqueues[3].authority, "ethereumNonceEpoch"), false);
@@ -1616,7 +1622,7 @@ test("a stale authority rejection after a lost acknowledgement reports unknown a
         await settle();
         const enqueues = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
         assert.deepEqual(enqueues.map(({message}) => message.id), [10, 10, 11]);
-        assert.deepEqual(enqueues[1], enqueues[0]);
+        assertAdmissionRetry(enqueues[0], enqueues[1], harness.now());
         assert.equal(enqueues[2].authority.ethereumNonceEpoch, verified.ethereumNonceEpoch);
         assert.equal(reads, 2);
     }
@@ -1658,7 +1664,7 @@ test("Solana admission retries report unknown submission when the broadcast auth
             message: expectedCode === 4100 ? "Changed" : "Transaction submission status is unknown."});
         const enqueues = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
         assert.equal(enqueues.length, loseAck ? 2 : 1);
-        if (loseAck) { assert.deepEqual(enqueues[0], enqueues[1]); }
+        if (loseAck) { assertAdmissionRetry(enqueues[0], enqueues[1], harness.now()); }
     }
 });
 
@@ -1685,8 +1691,12 @@ test("an expired Solana admission retry cannot reject a possibly submitted payme
         harness.dispatchPage("request", {id: 8, provider: "solana", name, body: {publicKey, object: {method: name}}});
         await settle();
         if (outcome !== "first rejection") {
+            harness.advance(-60 * 60 * 1000);
             harness.advance(61 * 60 * 1000);
             await harness.runTimer();
+            const retries = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+            assert.equal(retries[1].replayOnly, true);
+            assert.deepEqual(retries[1].approvalWindow, {deadline: harness.now(), remaining: 0});
         }
         const replies = harness.postedMessages.filter(({message}) => message.response?.id === 8);
         assert.equal(replies.length, 1);
@@ -1722,6 +1732,7 @@ test("an unstamped transfer retains its identity and deadline through a configur
     assert.deepEqual(enqueues().map(message => message.message.id), [11, 10]);
     const transferMessage = enqueues()[1];
     assert.equal(transferMessage.admissionDeadline, deadline);
+    assert.deepEqual(transferMessage.approvalWindow, {deadline, remaining: requestTTLMilliseconds - 8_000});
     assert.equal(transferMessage.enqueueAttempt, token);
     assert.equal(transferMessage.documentSession, documentSession);
     assert.deepEqual(transferMessage.authority, {context: latest.context, revisions: {ethereum: 0, solana: 0},
@@ -1825,7 +1836,7 @@ test("an unstamped configuration read makes new transfers wait while an earlier 
     await harness.runTimer();
     assert.deepEqual(admissions().map(message => message.message.id), [13, 13]);
     assert.equal(admissions()[0].authority.ethereumNonceEpoch, stamp);
-    assert.deepEqual(admissions()[1], admissions()[0]);
+    assertAdmissionRetry(admissions()[0], admissions()[1], harness.now());
     latest = {...latest, ethereumNonceEpoch: "d".repeat(64)};
     harness.focus();
     await settle();
@@ -1857,6 +1868,10 @@ test("an unacknowledged enqueue retries past its admission deadline", async () =
         return message.subject === "message-to-wallet";
     });
     assert.equal(enqueues.length, 3);
+    assert.deepEqual(enqueues.map(message => message.replayOnly), [undefined, true, true]);
+    for (const retry of enqueues.slice(1)) {
+        assert.deepEqual(retry.approvalWindow, {deadline: first.admissionDeadline, remaining: 0});
+    }
     assert.equal(harness.now() > first.admissionDeadline, true);
     assert.equal(enqueues.every(message => {
         return message.enqueueAttempt === first.enqueueAttempt &&
@@ -1865,6 +1880,146 @@ test("an unacknowledged enqueue retries past its admission deadline", async () =
     assert.equal(harness.postedMessages.some(value => {
         return value.message.response?.id === 19;
     }), false);
+});
+
+test("an enqueue first reaching the wallet after a clock rollback has only its last second left", async () => {
+    let sends = 0;
+    const harness = makeHarness({sendMessage: message => {
+        if (message.subject !== "message-to-wallet" || ++sends === 1) { return undefined; }
+        return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state: configurationState()};
+    }});
+    await settle();
+    harness.dispatchPage("request", dappRequest());
+    await settle();
+    harness.advance(899_000);
+    harness.advance(-900_000);
+    await harness.runTimer();
+    const [first, retry] = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+    assert.equal(first.admissionDeadline - harness.now(), 901_000);
+    assert.deepEqual(first.approvalWindow, {deadline: first.admissionDeadline, remaining: 900_000});
+    assert.deepEqual(retry, {...first, approvalWindow: {deadline: harness.now() + 1_000, remaining: 1_000}});
+    assert.equal([...harness.context.bigWalletRequests.values()][0].phase, "waiting");
+});
+
+test("a late pending acknowledgement expires its attempt without losing a committed transfer during replacement", async () => {
+    for (const approvalRequired of [false, true]) {
+        const ack = deferred(), correction = deferred();
+        const initial = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+        const hash = "0x" + "ab".repeat(32);
+        let configuration = initial;
+        let sends = 0;
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state: configuration}),
+            sendMessage: message => {
+                if (message.subject === "message-to-wallet") {
+                    if (message.replayOnly) { return correction.promise; }
+                    return ++sends === 1 ? undefined : ack.promise;
+                }
+                if (message.subject === "getResponse") {
+                    return {kind: "result", id: 7, provider: "ethereum", name: "signTransaction",
+                        result: hash, approvalCommitted: true, state: initial};
+                }
+            },
+        });
+        await settle();
+        const generation = harness.generation();
+        harness.dispatchPage("request", {...dappRequest(), name: "signTransaction"});
+        await settle();
+        harness.advance(899_000);
+        await harness.runTimer();
+        harness.advance(1_500);
+        harness.advance(-10_000);
+        configuration = configurationState(undefined, "c".repeat(64));
+        harness.focus();
+        await settle();
+        ack.resolve({id: 7, requestToken, admissionKind: "new", approvalRequired, state: initial});
+        await settle();
+        const attempts = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+        assert.equal(attempts[1].approvalWindow.remaining, 1_000);
+        assert.equal(attempts.length, approvalRequired ? 3 : 2);
+        if (approvalRequired) {
+            assert.deepEqual(attempts[2], {...attempts[1], replayOnly: true, approvalWindow: {deadline: harness.now(), remaining: 0}});
+        }
+        assert.deepEqual(harness.runtimeMessages.filter(message => message.subject === "getResponse").map(message => message.requestToken), [requestToken]);
+        correction.resolve({id: 7, requestToken, admissionKind: "replay", approvalRequired: false, state: initial});
+        await settle();
+        const replies = harness.postedMessages.filter(({message}) => message.response?.id === 7);
+        assert.equal(replies.length, 1);
+        assert.equal(replies[0].message.providerGeneration, generation);
+        assert.equal(replies[0].message.response.result, hash);
+        assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), configuration);
+        assert.equal(harness.context.bigWalletRequests.size, 0);
+        assert.equal(harness.pendingTimers(), 0);
+    }
+});
+
+test("expired pending polls retry a busy or lost correction only until the original token is confirmed", async () => {
+    let corrections = 0;
+    let polls = 0;
+    const state = configurationState();
+    const harness = makeHarness({sendMessage: message => {
+        if (message.subject === "message-to-wallet") {
+            if (!message.replayOnly) { return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state}; }
+            if (++corrections === 1) { return nativeAdmissionRejection(7); }
+            if (corrections === 2) { throw new Error("Transport failed"); }
+            const token = corrections === 3 ? "123e4567-e89b-12d3-a456-426614174001" : requestToken;
+            return {id: 7, requestToken: token, admissionKind: "replay", approvalRequired: false, state};
+        }
+        if (message.subject === "getResponse") {
+            return ++polls <= 5 ? {id: 7, pending: true} : {kind: "error", id: 7, provider: "ethereum",
+                name: "requestAccounts", state, error: {code: 4001, message: "Canceled"}};
+        }
+    }});
+    await settle();
+    harness.dispatchPage("request", dappRequest());
+    await settle();
+    harness.advance(900_000);
+    harness.advance(-60_000);
+    for (const expected of [1, 2, 3, 4, 4, 4]) {
+        assert.equal(await harness.runTimer(), true);
+        assert.equal(corrections, expected);
+    }
+    const reads = harness.runtimeMessages.filter(message => message.subject === "getResponse");
+    assert.deepEqual(reads.map(message => message.requestToken), Array(6).fill(requestToken));
+    assert.equal(harness.postedMessages.at(-1).message.response.error.code, 4001);
+    assert.equal(harness.pendingTimers(), 0);
+});
+
+test("clock rollback allows only recovery after the original elapsed admission interval", async () => {
+    const harness = makeHarness({sendMessage: () => undefined});
+    await settle();
+    harness.dispatchPage("request", dappRequest(19));
+    await settle();
+    const {requestTTLMilliseconds, responseExpiryMilliseconds} = harness.context.bigWalletWire.WORKFLOW_POLICY;
+    const enqueues = () => harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+    const [first] = enqueues();
+    harness.advance(-requestTTLMilliseconds);
+    harness.advance(requestTTLMilliseconds - 1);
+    await harness.runTimer();
+    assert.deepEqual(enqueues()[1], {...first, approvalWindow: {deadline: harness.now() + 1, remaining: 1}});
+    harness.advance(1);
+    await harness.runTimer();
+    assert.ok(harness.now() < first.admissionDeadline);
+    assert.deepEqual(enqueues()[2], {...first, approvalWindow: {deadline: harness.now(), remaining: 0}, replayOnly: true});
+    harness.advance(-responseExpiryMilliseconds);
+    harness.advance(responseExpiryMilliseconds);
+    await harness.runTimer();
+    assert.equal(enqueues().length, 3);
+    assert.equal(harness.context.bigWalletRequests.size, 0);
+    assert.equal(harness.postedMessages.filter(({message}) => message.response?.id === 19).length, 1);
+});
+
+test("a fractional millisecond left on the elapsed clock permits only recovery", async () => {
+    const harness = makeHarness();
+    await settle();
+    harness.dispatchPage("request", dappRequest());
+    await settle();
+    harness.advance(899_999.5);
+    harness.advance(-0.5);
+    await harness.runTimer();
+    const [first, retry] = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+    assert.equal(first.admissionDeadline - harness.now(), 1);
+    assert.deepEqual(retry, {...first, approvalWindow: {deadline: harness.now(), remaining: 0}, replayOnly: true});
 });
 
 test("enqueue recovery fails once at the retained-response horizon", async () => {

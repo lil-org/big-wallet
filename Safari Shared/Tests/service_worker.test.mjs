@@ -381,6 +381,7 @@ function request(id = 7, overrides = {}) {
     const {message: messageOverrides = {}, ...requestOverrides} = overrides;
     return {
         admissionDeadline,
+        approvalWindow: {deadline: admissionDeadline, remaining: 900_000},
         authority: {context: "a".repeat(64), revisions: {ethereum: 0, solana: 0}},
         subject: "message-to-wallet",
         message: {
@@ -783,15 +784,51 @@ test("admission relays native authority preconditions and obtains native ACK", a
     assert.deepEqual(clone(response), {id: 7, admissionKind: "new", approvalRequired: true, requestToken, state});
     const message = harness.nativeMessages.at(-1).message;
     assert.deepEqual(message.authority, request().authority);
+    assert.deepEqual(message.approvalWindow, request().approvalWindow);
     assert.equal(message.host, "wallet.example");
     assert.equal(message.configurationKey, "https://wallet.example");
     assert.deepEqual(message.__bwContext, {source: "site", privateBrowsing: false,
         site: {host: "wallet.example", configurationKey: "https://wallet.example"}, document: {documentSession, tabId: 9, frameId: 0}});
     assert.equal(Object.hasOwn(message, "revisions"), false);
-    assert.equal(Object.hasOwn(message, "replayOnly"), false);
+    assert.equal(message.replayOnly, false);
     assert.equal(harness.popupCalls.length, 1);
     assert.equal(harness.alarms.has(recoveryAlarmName), true);
     assert.deepEqual(harness.storageWrites, []);
+});
+
+test("worker forwards a shortened approval window without changing the original attempt", async () => {
+    const harness = makeHarness({native: message => ({
+        id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot(),
+    })});
+    const approvalWindow = {deadline: admissionDeadline - 900_000, remaining: 1_000};
+    const response = await harness.dispatch(request(7, {approvalWindow}));
+    assert.equal(response.requestToken, requestToken);
+    const message = harness.nativeMessages.at(-1).message;
+    assert.deepEqual(message.approvalWindow, approvalWindow);
+    assert.equal(message.admissionDeadline, admissionDeadline);
+    assert.equal(message.enqueueAttempt, attempt);
+    assert.equal(message.replayOnly, false);
+});
+
+test("late document retries forward a recovery-only lookup for the original attempt", async () => {
+    const harness = makeHarness({native: message => ({
+        id: message.id, admissionKind: "replay", approvalRequired: false, requestToken, state: snapshot(),
+    })});
+    for (const replayOnly of [false, "true", null]) {
+        assert.equal(await harness.dispatch(request(7, {replayOnly})), undefined);
+    }
+    assert.equal(harness.nativeMessages.some(({message}) => message.enqueueAttempt === attempt), false);
+    await harness.dispatch(request());
+    const approvalWindow = {deadline: admissionDeadline - 900_000, remaining: 0};
+    const response = await harness.dispatch(request(7, {approvalWindow, replayOnly: true}));
+    assert.equal(response.admissionKind, "replay");
+    const [{message: original}, {message}] = harness.nativeMessages.filter(({message}) => message.enqueueAttempt === attempt);
+    assert.deepEqual(message, {...original, approvalWindow, replayOnly: true});
+    assert.ok(Buffer.byteLength(JSON.stringify(message)) <= Buffer.byteLength(JSON.stringify(original)));
+    assert.equal(message.replayOnly, true);
+    assert.equal(message.admissionDeadline, admissionDeadline);
+    assert.equal(message.__bwContext.document.documentSession, documentSession);
+    assert.equal(harness.popupCalls.length, 0);
 });
 
 test("raw Ethereum signing cannot reach native messaging", async () => {
@@ -875,6 +912,8 @@ test("sender identity and strict native authority schema precede admission", asy
     await settle();
     for (const changed of [{authority: undefined}, {authority: {context: "a".repeat(64), revisions: {ethereum: -1, solana: 0}}},
         {host: "forged.example"}, {configurationKey: "https://forged.example"}, {revisions: {ethereum: 0, solana: 0}},
+        {approvalWindow: undefined}, {approvalWindow: {deadline: admissionDeadline, remaining: -1}},
+        {approvalWindow: {deadline: admissionDeadline, remaining: 900_001}},
         {enqueueAttempt: "bad"}, {workflowVersion: 3}]) {
         assert.equal(await harness.dispatch(request(7, changed)), undefined);
     }

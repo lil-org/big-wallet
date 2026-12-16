@@ -202,6 +202,13 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
         return rpcEndpoint.allowsAlchemyAuthorization
     }
 
+    public func hasSameRoute(as other: EthereumNetwork) -> Bool {
+        chainId == other.chainId && nativeCurrencyDecimals == other.nativeCurrencyDecimals &&
+            allowsAlchemyAuthorization == other.allowsAlchemyAuthorization &&
+            CustomNetworkDefinition.normalizedRPCURL(rpcEndpoint.url) ==
+                CustomNetworkDefinition.normalizedRPCURL(other.rpcEndpoint.url)
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(chainId, forKey: .chainId)

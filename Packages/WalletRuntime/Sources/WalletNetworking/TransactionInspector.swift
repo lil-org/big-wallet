@@ -24,7 +24,7 @@ public struct TransactionInspector: Sendable {
             inArraySuffix = false
         }
     }
-    
+
     private let methodSignatures: MethodSignatureStore
     private let decoder:
     (@Sendable (_ data: String, _ nameHex: String, _ signature: String) -> String?)?
@@ -137,7 +137,7 @@ public struct TransactionInspector: Sendable {
         frames[0].finishArgument()
         return frames[0].maximumDepth <= 32
     }
-    
+
     private func parseArguments(_ arguments: String) -> [ParsedArgument]? {
         var args = [ParsedArgument]()
         var currentArg = ""
@@ -158,7 +158,7 @@ public struct TransactionInspector: Sendable {
             }
             return true
         }
-        
+
         for char in arguments {
             if char == "(" {
                 guard pendingTupleComponents == nil else { return nil }
@@ -189,12 +189,12 @@ public struct TransactionInspector: Sendable {
                 currentArg.append(char)
             }
         }
-        
+
         guard parenthesisLevel == 0, appendCurrentArgument() else { return nil }
-        
+
         return args
     }
-    
+
     private func flatValueFrom(input: [String: Any], inAggregate: Bool = false) -> String? {
         if let components = input["components"] as? [[String: Any]] {
             return flatTupleFrom(components: components)
@@ -234,7 +234,7 @@ public struct TransactionInspector: Sendable {
         let joined = flatComponents.joined(separator: ", ")
         return "(" + joined + ")"
     }
-    
+
     private func argToDict(arg: ParsedArgument) -> [String: Any] {
         switch arg {
         case let .type(argString):
@@ -272,7 +272,7 @@ public struct TransactionInspector: Sendable {
               json.hasSuffix("]") else { return "\"\(value)\"" }
         return String(json.dropFirst().dropLast())
     }
-    
+
 }
 
 private actor MethodSignatureStore {

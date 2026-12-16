@@ -2,6 +2,60 @@ import WalletDomain
 // ∅ 2026 lil org
 
 import Foundation
+import Synchronization
+
+final class NativeApprovalDeadline: Sendable {
+    private struct Limits: Sendable {
+        var wall: Date
+        var elapsed: ContinuousClock.Instant
+        var storedElapsed: ContinuousClock.Instant
+    }
+
+    private let limits: Mutex<Limits>
+    private let now: @Sendable () -> Date
+    private let instant: @Sendable () -> ContinuousClock.Instant
+
+    init(requestDeadline: Date? = nil, now: @escaping @Sendable () -> Date,
+         instant: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.now = now
+        self.instant = instant
+        let start = instant()
+        let date = now()
+        let wall = requestDeadline ?? date.addingTimeInterval(ExtensionBridge.requestTTL)
+        let lifetime = min(ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew,
+                           max(0, wall.timeIntervalSince(date)))
+        let elapsed = start + .seconds(lifetime)
+        limits = Mutex(Limits(wall: wall, elapsed: elapsed, storedElapsed: elapsed))
+    }
+
+    func observe(wall: Date, elapsed: ContinuousClock.Instant?) {
+        let start = instant()
+        let date = now()
+        limits.withLock {
+            $0.wall = min($0.wall, wall)
+            let remaining = min(ExtensionBridge.requestTTL, max(0, $0.wall.timeIntervalSince(date)))
+            $0.storedElapsed = min($0.storedElapsed, elapsed ?? start + .seconds(remaining))
+            $0.elapsed = min($0.elapsed, $0.storedElapsed)
+        }
+    }
+
+    var remaining: TimeInterval {
+        let sample = instant()
+        let date = now()
+        return limits.withLock {
+            let seconds = max(0, $0.wall.timeIntervalSince(date))
+            if seconds < ($0.elapsed - sample) / Duration.seconds(1) {
+                $0.elapsed = sample + .seconds(seconds)
+            }
+            return ($0.elapsed - sample) / Duration.seconds(1)
+        }
+    }
+
+    var needsExpiryPersistence: Bool {
+        let sample = instant()
+        return limits.withLock { $0.elapsed <= sample && sample < $0.storedElapsed }
+    }
+}
 
 @MainActor
 public protocol NativeApprovalReviewTeardown: AnyObject {
@@ -17,8 +71,7 @@ public final class NativeApprovalReview {
     let approval: ApprovalReview
     private let authorityID: UUID
     private let clock: @Sendable () -> Date
-    private let monotonicClock: @Sendable () -> ContinuousClock.Instant
-    private let authenticationDeadline: ContinuousClock.Instant
+    private let deadline: NativeApprovalDeadline
     private let authenticationScope = UUID()
     private let access: WalletAccessSession?
     private let receipt: NativeDeliveryReceipt?
@@ -38,20 +91,16 @@ public final class NativeApprovalReview {
     init(intent: BoundApprovalIntent, authorityID: UUID = UUID(), clock: @escaping @Sendable () -> Date = Date.init,
          monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }, hooks: AuthorityExecutionHooks = .none,
          access: WalletAccessSession? = nil, receipt: NativeDeliveryReceipt? = nil,
+         deadline: NativeApprovalDeadline? = nil,
          finalize: @escaping @MainActor @Sendable (ReviewConsent) async -> NativeApprovalOperation.Result = { _ in .pending }) {
         self.access = access
         self.receipt = receipt
         self.finalize = finalize
-        approval = ApprovalReview(intent: intent, hooks: hooks)
         self.authorityID = authorityID
         self.clock = clock
-        self.monotonicClock = monotonicClock
-        let instant = monotonicClock()
-        let remaining = intent.binding.request.admissionDeadline.timeIntervalSince(clock())
-        let lifetime = remaining.isFinite
-            ? min(max(0, remaining), ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew)
-            : 0
-        authenticationDeadline = instant + .seconds(lifetime)
+        self.deadline = deadline ?? NativeApprovalDeadline(requestDeadline: intent.binding.request.admissionDeadline,
+                                                          now: clock, instant: monotonicClock)
+        approval = ApprovalReview(intent: intent, hooks: hooks, nativeDeadline: self.deadline)
     }
 
     public func makeMessageAuthenticationChallenge(solanaCluster: Solana.Cluster?) -> WalletAuthenticationChallenge? {
@@ -75,10 +124,7 @@ public final class NativeApprovalReview {
 
     private func makeChallenge(_ purpose: WalletAuthenticationChallenge.Purpose) -> WalletAuthenticationChallenge {
         authenticationChallenge?.invalidate()
-        let challenge = WalletAuthenticationChallenge(
-            authorityID: authorityID, purpose: purpose, deadline: authenticationDeadline, clock: monotonicClock,
-            requestDeadline: request.admissionDeadline, requestClock: clock
-        )
+        let challenge = WalletAuthenticationChallenge(authorityID: authorityID, purpose: purpose, approvalDeadline: deadline)
         authenticationChallenge = challenge
         return challenge
     }
@@ -94,7 +140,7 @@ public final class NativeApprovalReview {
     public func approveAccounts(_ accounts: [SpecificWalletAccount], ethereumNetwork: EthereumNetwork?) -> NativeApprovalOperation? {
         let identities = accounts.map { WalletAccountDescriptor(walletID: $0.walletId, account: $0.account) }
         return accept { approval, approvedAt, receipt in
-            approval.acceptAccounts(selection: .init(accounts: identities, ethereumChainID: ethereumNetwork?.chainIdHexString),
+            approval.acceptAccounts(selection: .init(accounts: identities, ethereumNetwork: ethereumNetwork),
                                     approvedAt: approvedAt, nativeReceipt: receipt)
         }
     }
@@ -128,7 +174,7 @@ public final class NativeApprovalReview {
     }
 
     public var canRetryAuthentication: Bool {
-        isActive && monotonicClock() < authenticationDeadline && clock() < request.admissionDeadline
+        isActive && deadline.remaining > 0
     }
 
     private var canAccept: Bool {
@@ -246,6 +292,7 @@ public final class NativeApprovalAuthority {
         let monotonicClock: @Sendable () -> ContinuousClock.Instant
         public let uptime: @MainActor @Sendable () -> TimeInterval
         public let wait: @MainActor @Sendable (UInt64) async -> Void
+        package let waitForPendingObservation: @MainActor @Sendable (UInt64) async -> Void
         public let waitForAuthenticationExpiry: @MainActor @Sendable (TimeInterval) async throws -> Void
 
         init(
@@ -253,12 +300,14 @@ public final class NativeApprovalAuthority {
             monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
             uptime: (@MainActor @Sendable () -> TimeInterval)? = nil,
             wait: @escaping @MainActor @Sendable (UInt64) async -> Void,
+            waitForPendingObservation: (@MainActor @Sendable (UInt64) async -> Void)? = nil,
             waitForAuthenticationExpiry: (@MainActor @Sendable (TimeInterval) async throws -> Void)? = nil
         ) {
             self.now = now
             self.monotonicClock = monotonicClock
             self.uptime = uptime ?? { ProcessInfo.processInfo.systemUptime }
             self.wait = wait
+            self.waitForPendingObservation = waitForPendingObservation ?? wait
             self.waitForAuthenticationExpiry = waitForAuthenticationExpiry ?? { seconds in
                 let clock = ContinuousClock()
                 try await clock.sleep(until: clock.now.advanced(by: .seconds(seconds)), tolerance: nil)
@@ -315,6 +364,7 @@ public final class NativeApprovalAuthority {
     private var authenticatedAccess: WalletAccessSession?
     private var preparationRevision: UInt64 = 0
     private var currentReview: NativeApprovalReview?
+    private let deadline: NativeApprovalDeadline
 
     public var messages: AuthorityMessages { environment.messages }
     public var timing: Timing { environment.timing }
@@ -324,7 +374,18 @@ public final class NativeApprovalAuthority {
         self.nativeDeliveryNonce = nativeDeliveryNonce
         self.store = store
         self.environment = environment
+        deadline = NativeApprovalDeadline(now: environment.timing.now, instant: environment.timing.monotonicClock)
     }
+
+    package func observeAdmission(_ snapshot: ExtensionBridge.Snapshot) {
+        guard snapshot.handle == handle, snapshot.nativeDeliveryNonce == nativeDeliveryNonce,
+              let request = snapshot.request else { return }
+        deadline.observe(wall: min(request.admissionDeadline, snapshot.pendingWallDeadline ?? request.admissionDeadline),
+                         elapsed: snapshot.pendingDeadline)
+    }
+
+    package var remainingAdmissionLifetime: TimeInterval { deadline.remaining }
+    package var needsExpiryPersistence: Bool { deadline.needsExpiryPersistence }
 
     public func acceptAccess(_ access: WalletAccessSession) -> Bool {
         guard access.validateCredentials(for: environment.authorityID) else { return false }
@@ -359,7 +420,8 @@ public final class NativeApprovalAuthority {
     }
 
     private func isCurrent(_ revision: UInt64, access: WalletAccessSession, deadline: TimeInterval) -> Bool {
-        !Task.isCancelled && preparationRevision == revision && environment.timing.uptime() < deadline && permitsPresentation(access)
+        !Task.isCancelled && preparationRevision == revision && environment.timing.uptime() < deadline &&
+            remainingAdmissionLifetime > 0 && permitsPresentation(access)
     }
 
     isolated deinit { currentReview?.invalidate() }
@@ -376,18 +438,15 @@ public final class NativeApprovalAuthority {
             return initial.nativeDeliveryReceipt?.owner.runtimeInstanceIdentifier == owner.runtimeInstanceIdentifier
                 ? .unavailable : .changed
         }
-        guard environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+        guard remainingAdmissionLifetime > 0 else { return .unavailable }
         var preparation = await environment.prepare(binding, nil)
-        guard isCurrent(revision, access: access, deadline: deadline),
-              environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
         if case .needsCatalog = preparation {
             guard await environment.reloadWallets() else { return .retry }
         }
-        guard isCurrent(revision, access: access, deadline: deadline),
-              environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
         let refreshed = await deliveryStore.load(handle: handle)
-        guard isCurrent(revision, access: access, deadline: deadline),
-              environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
         guard case .found(let current) = refreshed else {
             if case .unavailable = refreshed { return .retry }
             return .changed
@@ -397,14 +456,13 @@ public final class NativeApprovalAuthority {
                 ? .unavailable : .changed
         }
         guard refreshedBinding == binding else { return .changed }
+        guard remainingAdmissionLifetime > 0 else { return .unavailable }
         if case .needsCatalog(let resolve) = preparation {
             guard let reviewedCatalog = environment.currentReviewCatalog() else { return .retry }
             preparation = await resolve(reviewedCatalog)
-            guard isCurrent(revision, access: access, deadline: deadline),
-                  environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+            guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
             let reloaded = await deliveryStore.load(handle: handle)
-            guard isCurrent(revision, access: access, deadline: deadline),
-                  environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+            guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
             guard case .found(let afterPreparation) = reloaded else {
                 if case .unavailable = reloaded { return .retry }
                 return .changed
@@ -419,7 +477,7 @@ public final class NativeApprovalAuthority {
                   currentCatalog.orderedAccounts == reviewedCatalog.orderedAccounts,
                   currentCatalog.knownAccounts == reviewedCatalog.knownAccounts else { return .retry }
         }
-        guard isCurrent(revision, access: access, deadline: deadline), environment.timing.now() < binding.request.admissionDeadline else { return .unavailable }
+        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
         let receipt = NativeDeliveryReceipt(nativeDeliveryNonce: nativeDeliveryNonce, owner: owner)
         switch preparation {
         case .needsCatalog: return .unavailable
@@ -428,7 +486,7 @@ public final class NativeApprovalAuthority {
             guard intent.binding == binding else { return .unavailable }
             let review = NativeApprovalReview(intent: intent, authorityID: environment.authorityID,
                 clock: environment.timing.now, monotonicClock: environment.timing.monotonicClock,
-                hooks: environment.hooks, access: access, receipt: receipt,
+                hooks: environment.hooks, access: access, receipt: receipt, deadline: self.deadline,
                 finalize: { [environment] consent in
                     await AuthorityExecutionHooks.$current.withValue(environment.hooks) {
                         await environment.attemptNativeDecision(consent)
@@ -454,6 +512,7 @@ public final class NativeApprovalAuthority {
         guard snapshot.handle == handle, snapshot.nativeDeliveryNonce == nativeDeliveryNonce,
               case .queued(_, .delivered(let receipt)) = snapshot.state,
               receipt.nativeDeliveryNonce == nativeDeliveryNonce, receipt.owner == owner else { return nil }
+        observeAdmission(snapshot)
         return snapshot.requestBinding
     }
 }

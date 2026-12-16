@@ -147,10 +147,13 @@ final class WalletAccessController {
         private weak var owner: WalletAccessController?
         private var state = State.active
         private var operation: Operation?
+        fileprivate let canComplete: @MainActor () -> Bool
         private var onCancelled: (@MainActor (AuthenticationAttempt) -> Void)?
 
-        fileprivate init(owner: WalletAccessController, onCancelled: @escaping @MainActor (AuthenticationAttempt) -> Void) {
+        fileprivate init(owner: WalletAccessController, canComplete: @escaping @MainActor () -> Bool,
+                         onCancelled: @escaping @MainActor (AuthenticationAttempt) -> Void) {
             self.owner = owner
+            self.canComplete = canComplete
             self.onCancelled = onCancelled
         }
 
@@ -252,8 +255,9 @@ final class WalletAccessController {
     }
 
     @discardableResult
-    func beginAuthentication(onCancelled: @escaping @MainActor (AuthenticationAttempt) -> Void) -> AuthenticationAttempt {
-        let attempt = AuthenticationAttempt(owner: self, onCancelled: onCancelled)
+    func beginAuthentication(canComplete: @escaping @MainActor () -> Bool = { true },
+                             onCancelled: @escaping @MainActor (AuthenticationAttempt) -> Void) -> AuthenticationAttempt {
+        let attempt = AuthenticationAttempt(owner: self, canComplete: canComplete, onCancelled: onCancelled)
         guard !isLockTransitioning else {
             attempt.retire(cancelled: true)
             return attempt
@@ -278,7 +282,7 @@ final class WalletAccessController {
             lock(reason: .protectedDataUnavailable)
             return false
         }
-        guard attempt.isCurrent else { session.invalidate(); return false }
+        guard attempt.isCurrent, attempt.canComplete(), attempt.isCurrent else { session.invalidate(); return false }
         let generation = generation
         authentication = nil
         attempt.retire(cancelled: false)

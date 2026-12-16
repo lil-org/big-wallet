@@ -930,6 +930,52 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertTrue(exports.allSatisfy { !$0.isEnabled })
     }
 
+    func testAccountlessRecoveryReplacementRequiresReopeningTheBackupWarning() async throws {
+        let records = try accountlessRecoveryWalletRecords()
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let id = try XCTUnwrap(host.manager.wallets.first?.id)
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        host.reader.walletData[id] = records.original
+        await assertWalletReload(host.manager, succeeds: false)
+        let original = try XCTUnwrap(host.manager.walletsForDisplay.first)
+        XCTAssertTrue(original.accounts.isEmpty)
+        let controller = host.controller
+        controller.didTapExportWallet(original, specificAccount: nil)
+        let warning = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        let confirmation = try XCTUnwrap(warning.actions.first { $0.title == Strings.iUnderstandTheRisks })
+        await expectEventually { warning.viewIfLoaded?.window != nil && !warning.isBeingPresented }
+        XCTAssertTrue(confirmation.isEnabled)
+
+        host.reader.walletData[id] = records.replacement
+        await assertWalletReload(host.manager, succeeds: false)
+
+        let replacement = try XCTUnwrap(host.manager.walletsForDisplay.first)
+        XCTAssertEqual(replacement.id, original.id)
+        XCTAssertTrue(replacement.accounts.isEmpty)
+        XCTAssertFalse(confirmation.isEnabled)
+        controller.authenticateForExport(original, specificAccount: nil, dismissing: warning)
+        XCTAssertTrue(controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(controller.presentedViewController === warning)
+        warning.dismiss(animated: false)
+        await expectEventually { controller.presentedViewController == nil }
+        controller.didTapExportWallet(replacement, specificAccount: nil)
+        let fresh = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertFalse(fresh === warning)
+        XCTAssertTrue(fresh.actions.contains { $0.title == Strings.iUnderstandTheRisks && $0.isEnabled })
+        await expectEventually { fresh.viewIfLoaded?.window != nil && !fresh.isBeingPresented }
+        controller.authenticateForExport(replacement, specificAccount: nil, dismissing: fresh)
+        await fulfillment(of: [host.authentication.entered], timeout: 3)
+        host.authentication.complete()
+        await expectEventually(timeout: 5) {
+            guard let alert = controller.secretPresentation.alert else { return false }
+            return alert.message == WalletCoreProxyTestVectors.abandonMnemonic &&
+                alert.viewIfLoaded?.window != nil && !alert.isBeingPresented
+        }
+    }
+
     func testAuthenticatedBackupFailureIsReportedForTheSelectedWallet() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }
@@ -949,6 +995,88 @@ final class MobileWalletAccessTests: XCTestCase {
             (host.controller.presentedViewController as? UIAlertController)?.title == Strings.walletBackupFailed
         }
         XCTAssertNil(host.controller.secretPresentation.alert)
+    }
+
+    func testManualBackupBlocksCompetingSheetsFromAuthenticationThroughReveal() async throws {
+        let export = HeldMobileWalletInventory()
+        let host = try await MobileWalletOperationHost(prepareWalletRead: { _ in
+            if !Thread.isMainThread { export.waitIfHeld() }
+        })
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { export.release(); host.close() }
+        let controller = host.controller
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        try await host.begin(.export)
+
+        func assertBusy() {
+            XCTAssertFalse(controller.view.isUserInteractionEnabled)
+            XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.allSatisfy { !$0.isEnabled } == true)
+            _ = controller.perform(NSSelectorFromString("preferencesButtonTapped"))
+            controller.didTapExportWallet(wallet, specificAccount: nil)
+            controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+            XCTAssertNil(controller.presentedViewController)
+        }
+
+        assertBusy()
+        export.holdNextRead()
+        host.authentication.complete()
+        await fulfillment(of: [export.entered], timeout: 5)
+        assertBusy()
+        export.release()
+        await expectEventually(timeout: 5) { host.didPerform(.export) }
+        XCTAssertFalse(controller.view.isUserInteractionEnabled)
+        controller.secretPresentation.invalidate()
+        await expectEventually { controller.presentedViewController == nil }
+        XCTAssertTrue(controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.allSatisfy(\.isEnabled) == true)
+    }
+
+    func testCancelledManualBackupAuthenticationRestoresActions() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        host.controller.authenticate = { _, _, _, _ in nil }
+        host.controller.authenticateForExport(wallet, specificAccount: nil)
+        XCTAssertFalse(host.controller.view.isUserInteractionEnabled)
+        await expectEventually { host.controller.view.isUserInteractionEnabled }
+        XCTAssertTrue(host.controller.navigationItem.rightBarButtonItems?.allSatisfy(\.isEnabled) == true)
+        XCTAssertNil(host.controller.presentedViewController)
+    }
+
+    func testCopyFailureRemainsPresentableAfterTheSecretAlertAutoDismisses() async throws {
+        let copy = HeldMobileWalletInventory()
+        let host = try await MobileWalletOperationHost(prepareWalletRead: { _ in
+            if !Thread.isMainThread { copy.waitIfHeld() }
+        })
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { copy.release(); host.close() }
+        let controller = host.controller
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let token = try XCTUnwrap(controller.beginSecretPresentation())
+        let challenge = try await host.manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current })))
+        controller.showKey(wallet: wallet, specificAccount: nil, authorization: grant, initialBackupToken: token)
+        await expectEventually(timeout: 5) { host.didPerform(.export) }
+        let alert = try XCTUnwrap(controller.secretPresentation.alert)
+
+        copy.holdNextRead()
+        controller.secretPresentation.finish(token, copying: true)
+        await fulfillment(of: [copy.entered], timeout: 5)
+        alert.dismiss(animated: false)
+        await expectEventually { controller.presentedViewController == nil }
+        XCTAssertNil(alert.message)
+        XCTAssertFalse(controller.view.isUserInteractionEnabled)
+        _ = controller.perform(NSSelectorFromString("preferencesButtonTapped"))
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertNil(controller.presentedViewController)
+        host.reader.walletReadStatuses[wallet.id] = errSecInteractionNotAllowed
+        copy.release()
+
+        await expectEventually { (controller.presentedViewController as? UIAlertController)?.title == Strings.copyFailed }
+        XCTAssertNil(controller.secretPresentation.alert)
+        XCTAssertTrue(controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.allSatisfy(\.isEnabled) == true)
     }
 
     func testInitialBackupKeepsWalletActionsBusyUntilDismissed() async throws {

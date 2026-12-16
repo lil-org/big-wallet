@@ -860,4 +860,3 @@ final class WalletSigningSession: WalletSigning {
 
     deinit { invalidate() }
 }
-

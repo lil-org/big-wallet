@@ -53,26 +53,24 @@ public final class WalletAuthenticationChallenge: Sendable {
     let authorityID: UUID
     let purpose: Purpose
     static let standaloneLifetime = Duration.seconds(150)
-    private let deadline: ContinuousClock.Instant
-    private let clock: @Sendable () -> ContinuousClock.Instant
-    private let requestDeadline: Date?
-    private let requestClock: @Sendable () -> Date
+    private let withinDeadline: @Sendable () -> Bool
     private let state = Mutex(State.pending)
 
     init(
         authorityID: UUID,
         purpose: Purpose,
         deadline: ContinuousClock.Instant,
-        clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-        requestDeadline: Date? = nil,
-        requestClock: @escaping @Sendable () -> Date = Date.init
+        clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         self.authorityID = authorityID
         self.purpose = purpose
-        self.deadline = deadline
-        self.clock = clock
-        self.requestDeadline = requestDeadline
-        self.requestClock = requestClock
+        withinDeadline = { clock() < deadline }
+    }
+
+    init(authorityID: UUID, purpose: Purpose, approvalDeadline: NativeApprovalDeadline) {
+        self.authorityID = authorityID
+        self.purpose = purpose
+        withinDeadline = { approvalDeadline.remaining > 0 }
     }
 
     func isPending(for authorityID: UUID) -> Bool {
@@ -114,8 +112,7 @@ public final class WalletAuthenticationChallenge: Sendable {
     }
 
     private func lifetimeIsCurrent(state: inout State) -> Bool {
-        guard clock() < deadline,
-              requestDeadline.map({ requestClock() < $0 }) ?? true else {
+        guard withinDeadline() else {
             state = .invalidated
             return false
         }

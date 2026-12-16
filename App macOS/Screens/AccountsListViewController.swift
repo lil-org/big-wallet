@@ -413,8 +413,10 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 try await operation(session)
             } catch {
                 guard let self, !Task.isCancelled, !(error is CancellationError) else { return }
-                let message = if case WalletsManager.Error.lastAccountChanged = error { Strings.reviewChanged }
-                    else { failureMessage }
+                let message = switch error {
+                case WalletsManager.Error.lastAccountChanged, WalletsManager.Error.accountSourceChanged: Strings.reviewChanged
+                default: failureMessage
+                }
                 reportMutationFailure(message)
             }
         }
@@ -874,11 +876,13 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         } else {
             rows = WalletAccountListRow.makeRows(wallets: wallets).map(CellModel.wallet)
         }
-        guard rows != cellModels else { return false }
-        menuTask?.cancel()
-        cancelMenuTracking()
+        let changed = rows != cellModels
+        if changed {
+            menuTask?.cancel()
+            cancelMenuTracking()
+        }
         cellModels = rows
-        return true
+        return changed
     }
     
     private func showMenuOnCellSelection(row: Int) {

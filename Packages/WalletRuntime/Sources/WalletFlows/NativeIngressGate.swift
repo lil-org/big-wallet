@@ -159,10 +159,15 @@ public final class NativeIngressGate: Sendable {
     }
 
     private let limits: Limits
+    private let receiptTime: @Sendable () -> ExtensionBridge.ReceiptTime
     private let state = Mutex(State())
 
     public convenience init() { self.init(limits: Limits()) }
-    init(limits: Limits) { self.limits = limits }
+    init(limits: Limits, clock: @escaping @Sendable () -> Date = Date.init,
+         monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.limits = limits
+        receiptTime = { .init(clock: clock, monotonicClock: monotonicClock) }
+    }
 
     var statistics: Statistics {
         state.withLock { state in
@@ -182,6 +187,7 @@ public final class NativeIngressGate: Sendable {
     }
 
     public func admit(_ raw: Any, profileIdentifier: UUID?) throws -> Admission {
+        let receivedAt = receiptTime()
         guard let object = raw as? NSDictionary else { throw Failure.invalidMessage }
         let correlation = Self.correlationID(object)
         let provisionalLane = Self.provisionalLane(object)
@@ -201,7 +207,7 @@ public final class NativeIngressGate: Sendable {
             guard let snapshot = WireProtocol.JSONObject(object),
                   let ingress = NativeRequestContext.extract(from: snapshot, profileIdentifier: profileIdentifier)
             else { throw Failure.invalidMessage }
-            let (request, lane) = try Self.validatedRequest(message: ingress.message, context: ingress.context)
+            let (request, lane) = try Self.validatedRequest(message: ingress.message, context: ingress.context, receivedAt: receivedAt)
             guard lane == provisionalLane else { throw Failure.invalidMessage }
             if lane != .rpc {
                 guard let encoded = ExtensionBridge.payloadData(ingress.message.json) else { throw Failure.invalidMessage }
@@ -297,11 +303,12 @@ public final class NativeIngressGate: Sendable {
 
     private static func validatedRequest(
         message: WireProtocol.JSONObject,
-        context: NativeRequestContext
+        context: NativeRequestContext,
+        receivedAt: ExtensionBridge.ReceiptTime
     ) throws -> (Request, Lane) {
         if message["subject"] == nil {
             guard let wire = WireProtocol.object(.dappRequest, snapshot: message) else { throw Failure.invalidMessage }
-            switch ExtensionBridge.admittedIngress(wire: wire, context: context) {
+            switch ExtensionBridge.admittedIngress(wire: wire, context: context, receivedAt: receivedAt) {
             case .accepted(let ingress): return (.dapp(ingress), .ordinary)
             case .payloadTooLarge: throw InspectionFailure.rejected(.requestTooLarge)
             case .invalid: throw Failure.invalidMessage

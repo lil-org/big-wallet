@@ -9,6 +9,83 @@ import XCTest
 
 @MainActor
 final class OnboardingCancellationTests: XCTestCase {
+    func testApprovalExpiringDuringPasswordReadDoesNotOpenDockOrRetry() {
+        for failedRead in [false, true] {
+            let fixture = OnboardingKeychainFixture()
+            if failedRead { fixture.readStatus = errSecInteractionNotAllowed }
+            var events = [StartupCredentialCoordinator.Event]()
+            let flow = StartupCredentialCoordinator(dependencies: .init(
+                credentials: fixture.credentials, canCreatePassword: false,
+                openDock: { XCTFail("Expired approval opened the Dock app"); return false }
+            ), needsAccess: { fixture.passwordReads == 0 }) { events.append($0) }
+            defer { flow.cancel() }
+
+            flow.requestAccess()
+
+            XCTAssertEqual(fixture.passwordReads, 1)
+            XCTAssertTrue(events.isEmpty)
+            XCTAssertNil(flow.windowController)
+            XCTAssertNil(flow.accessSession)
+        }
+    }
+
+    func testExpiryDuringUnlockedCredentialCheckDoesNotPresentOrLeaveRetry() throws {
+        enum Stage: CaseIterable { case idle, authenticated, retry }
+        for stage in Stage.allCases {
+            let fixture = WalletAccessTestFixture()
+            let session = try fixture.unlock()
+            var cutoff = Int.max
+            var events = [StartupCredentialCoordinator.Event]()
+            let flow = StartupCredentialCoordinator(dependencies: .init(
+                credentials: fixture.credentials, access: fixture.access
+            ), needsAccess: { fixture.keychain.passwordReadCount < cutoff }) { events.append($0) }
+            defer { flow.cancel() }
+            if stage == .authenticated { flow.requestAccess() }
+            fixture.keychain.readStatus = errSecInteractionNotAllowed
+            if stage == .retry { flow.requestAccess() }
+            cutoff = fixture.keychain.passwordReadCount + 1
+
+            if stage == .retry {
+                let retry = try XCTUnwrap(flow.windowController?.contentViewController as? WaitingViewController)
+                retry.actionButtonTapped(retry.okButton as Any)
+            } else {
+                flow.requestAccess()
+            }
+
+            XCTAssertEqual(fixture.keychain.passwordReadCount, cutoff)
+            XCTAssertNil(flow.windowController)
+            XCTAssertTrue(flow.accessSession === session)
+            XCTAssertEqual(events, stage == .authenticated ? [.authenticated] : [])
+        }
+    }
+
+    func testExpiryDuringManualPasswordVerificationRetiresTheFormWithoutRetry() async throws {
+        let reads = LockedTestValue(0)
+        let cutoff = LockedTestValue(Int.max)
+        let keychain = Keychain(copyMatching: { _, result in
+            if reads.increment() == cutoff.value { return errSecInteractionNotAllowed }
+            result?.pointee = Data("password".utf8) as CFData
+            return errSecSuccess
+        })
+        let credentials = WalletCredentials(keychain: keychain, messages: .testingEnglish, authorityID: UUID())
+        let flow = StartupCredentialCoordinator(dependencies: .init(
+            credentials: credentials, attemptBiometrics: { _, _ in nil }
+        ), needsAccess: { reads.value < cutoff.value }) { _ in XCTFail("Expired authentication produced an event") }
+        defer { flow.cancel() }
+        flow.requestAccess()
+        await waitUntil { flow.windowController?.contentViewController is PasswordViewController }
+        let password = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
+        password.passwordTextField.stringValue = "password"
+        cutoff.value = reads.value + 2
+
+        password.actionButtonTapped(password.okButton as Any)
+
+        XCTAssertEqual(reads.value, cutoff.value)
+        XCTAssertTrue(password.passwordTextField.stringValue.isEmpty)
+        XCTAssertNil(flow.windowController)
+        XCTAssertNil(flow.accessSession)
+    }
+
     func testTemporaryKeychainFailureShowsRetryWithoutDiscardingTheAccessSession() throws {
         let fixture = WalletAccessTestFixture()
         let session = try fixture.unlock()

@@ -24,11 +24,12 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
 
     private enum State {
         case idle, welcome, creating, repeating(String), authenticating
-        case enteringPassword, saving, unavailable, handingOff, authenticated, locked
+        case enteringPassword, saving, unavailable, handingOff, handoffFailed, authenticated, locked
     }
 
     private let dependencies: Dependencies
     private let access: WalletAccessController
+    private let needsAccess: @MainActor () -> Bool
     private let onEvent: (Event) -> Void
     private var state = State.idle
     private var presentationGeneration: UInt64 = 0
@@ -38,9 +39,11 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
     private var closeObserver: NativeApprovalWindowCloseObserver?
     private(set) var windowController: WalletWindowController?
 
-    init(dependencies: Dependencies = Dependencies(), onEvent: @escaping (Event) -> Void) {
+    init(dependencies: Dependencies = Dependencies(), needsAccess: @escaping @MainActor () -> Bool = { true },
+         onEvent: @escaping (Event) -> Void) {
         self.dependencies = dependencies
         access = dependencies.access ?? WalletAccessController(credentials: dependencies.credentials)
+        self.needsAccess = needsAccess
         self.onEvent = onEvent
         super.init()
         access.addObserver(self)
@@ -60,26 +63,29 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
 
     func requestAccess(openWallet: Bool = false) {
         if access.validateCurrentAccess() {
-            do {
-                _ = try access.requireCurrentAccess()
+            let valid = (try? access.requireCurrentAccess()) != nil
+            guard openWallet || needsAccess() else {
+                dismissUnneededAuthentication()
+                return
+            }
+            if valid {
                 transition(to: .authenticated)
                 closeWindow()
                 onEvent(.authenticated)
                 return
-            } catch {
-                if !access.isLocked {
-                    showUnavailable(openWallet: openWallet)
-                    if let windowController { Window.reactivateWindow(windowController) }
-                    return
-                }
-                if openWallet { onEvent(.unlockRequested) }
             }
+            if !access.isLocked {
+                showUnavailable(openWallet: openWallet)
+                if let windowController { Window.reactivateWindow(windowController) }
+                return
+            }
+            if openWallet { onEvent(.unlockRequested) }
         }
         if authenticationAttempt?.isCurrent != true { beginAccessAuthentication() }
         guard authenticationAttempt?.isCurrent == true else { return }
         if case .locked = state { transition(to: .idle) }
         switch state {
-        case .unavailable, .saving: break
+        case .unavailable, .handoffFailed, .saving: break
         default: reconcile()
         }
         if let windowController { Window.reactivateWindow(windowController) }
@@ -87,7 +93,7 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
 
     func refresh() {
         switch state {
-        case .idle, .authenticated, .unavailable, .saving, .locked: return
+        case .idle, .authenticated, .unavailable, .handoffFailed, .saving, .locked: return
         default: reconcile()
         }
     }
@@ -120,7 +126,7 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
     }
 
     private func beginAccessAuthentication() {
-        let attempt = access.beginAuthentication { [weak self] cancelled in
+        let attempt = access.beginAuthentication(canComplete: needsAccess) { [weak self] cancelled in
             guard let self, authenticationAttempt === cancelled else { return }
             authenticationAttempt = nil
             transition(to: .locked)
@@ -139,8 +145,11 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
     }
 
     private func reconcile() {
+        guard !dismissUnneededAuthentication() else { return }
         do {
-            switch try dependencies.credentials.passwordState() {
+            let passwordState = try dependencies.credentials.passwordState()
+            guard !dismissUnneededAuthentication() else { return }
+            switch passwordState {
             case .missing:
                 if dependencies.canCreatePassword {
                     switch state {
@@ -165,7 +174,7 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
                 }
             }
         } catch {
-            showUnavailable()
+            if !dismissUnneededAuthentication() { showUnavailable() }
         }
     }
 
@@ -282,11 +291,13 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
                 do {
                     if let grant = try dependencies.credentials.verify(password: password, challenge: challenge) {
                         completeAuthentication(grant, operation: operation)
+                    } else if operation.isCurrent {
+                        dismissUnneededAuthentication()
                     }
                 } catch WalletCredentialError.authorizationUnavailable {
-                    cancel()
+                    if operation.isCurrent, !dismissUnneededAuthentication() { cancel() }
                 } catch {
-                    showUnavailable()
+                    if operation.isCurrent, !dismissUnneededAuthentication() { showUnavailable() }
                 }
             default:
                 break
@@ -304,8 +315,10 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
         guard accepts(generation) else { challenge.invalidate(); return }
         let attempt = dependencies.attemptBiometrics
         authenticationAttempt.replaceOperation(challenge: challenge) { [weak self] operation in
+            guard self?.dismissUnneededAuthentication() == false else { return }
             let outcome = await attempt(AuthenticationReason.start.title, challenge)
-            guard let self, !Task.isCancelled, operation.isCurrent, accepts(generation) else {
+            guard let self, !Task.isCancelled, operation.isCurrent, accepts(generation),
+                  !dismissUnneededAuthentication() else {
                 if case .granted(let grant)? = outcome { grant.invalidate() }
                 return
             }
@@ -315,17 +328,18 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
                     reconcile()
                     return
                 }
+                guard operation.isCurrent, !dismissUnneededAuthentication() else { return }
                 if case .granted(let grant)? = outcome { completeAuthentication(grant, operation: operation) }
                 else { showPassword(mode: .enter) }
             } catch {
-                showUnavailable()
+                if operation.isCurrent, !dismissUnneededAuthentication() { showUnavailable() }
             }
         }
     }
 
     private func completeAuthentication(_ grant: WalletAuthenticationGrant, operation: WalletAccessController.AuthenticationAttempt.Operation) {
         defer { grant.invalidate() }
-        guard operation.isCurrent else { return }
+        guard operation.isCurrent, !dismissUnneededAuthentication() else { return }
         let generation = presentationGeneration
         do {
             guard try dependencies.credentials.passwordState() == .present else {
@@ -333,16 +347,17 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
                 return
             }
         } catch {
-            if operation.isCurrent { showUnavailable() }
+            if operation.isCurrent, !dismissUnneededAuthentication() { showUnavailable() }
             return
         }
-        guard operation.isCurrent, let attempt = authenticationAttempt,
+        guard operation.isCurrent, !dismissUnneededAuthentication() else { return }
+        guard let attempt = authenticationAttempt,
               let session = dependencies.credentials.accessSession(authorization: grant) else {
             if operation.isCurrent { cancel() }
             return
         }
         guard operation.complete(session) else {
-            if authenticationAttempt === attempt {
+            if authenticationAttempt === attempt, !dismissUnneededAuthentication() {
                 cancelAccessAuthentication()
                 access.lock(reason: .idle)
             }
@@ -389,12 +404,33 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
         }
     }
 
-    private func showUnavailable(reason: String = Strings.failedToLoad, openWallet: Bool = false) {
-        let generation = transition(to: .unavailable)
+    @discardableResult
+    func dismissUnneededAuthentication() -> Bool {
+        guard !needsAccess() else { return false }
+        switch state {
+        case .authenticating, .enteringPassword, .unavailable: break
+        case .idle where authenticationAttempt != nil || windowController != nil: break
+        default: return false
+        }
+        let generation = transition(to: .idle)
+        guard generation == presentationGeneration else { return true }
+        cancelAccessAuthentication()
+        guard generation == presentationGeneration else { return true }
+        closeWindow()
+        return true
+    }
+
+    func showUnavailable(reason: String = Strings.failedToLoad, openWallet: Bool = false) {
+        let failedHandoff = if case .handingOff = state { true } else { false }
+        let generation = transition(to: failedHandoff ? .handoffFailed : .unavailable)
         let controller = WaitingViewController.with(
             reason: reason, isWorking: false,
             retryAction: { [weak self] in
-                guard let self, accepts(generation) else { return }
+                guard let self, accepts(generation), !dismissUnneededAuthentication() else { return }
+                if failedHandoff && !needsAccess() {
+                    beginDockHandoff()
+                    return
+                }
                 transition(to: .idle)
                 requestAccess(openWallet: openWallet)
             }

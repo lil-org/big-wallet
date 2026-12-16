@@ -96,7 +96,7 @@ final class NativeSecretAlertPresentation {
     private let validateSource: (NSWindow) -> Bool
     private let beginCopy: () -> Bool
     private let pasteboardChangeCount: () -> Int
-    private let copy: (String) -> Void
+    private let copy: (String) -> Bool
     private let notifications: NotificationCenter
     private let applicationIsActive: () -> Bool
     private let keyWindow: () -> NSWindow?
@@ -110,7 +110,7 @@ final class NativeSecretAlertPresentation {
         validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool,
         beginCopy: @escaping () -> Bool = { true },
         pasteboardChangeCount: @escaping () -> Int = { NSPasteboard.general.changeCount },
-        copy: @escaping (String) -> Void = { SecretClipboard.shared.copy($0) },
+        copy: @escaping (String) -> Bool = { SecretClipboard.shared.copy($0) },
         notifications: NotificationCenter = .default,
         applicationIsActive: @escaping () -> Bool = { NSApp.isActive },
         keyWindow: @escaping () -> NSWindow? = { NSApp.keyWindow }
@@ -227,9 +227,13 @@ final class NativeSecretAlertPresentation {
         guard !Task.isCancelled, let reveal = active, reveal.token == token, reveal.canExport(),
               let window = reveal.window, validatePresentation(reveal) else { invalidate(ifCurrent: token); return }
         invalidate(ifCurrent: token)
+        showFailure(in: window, copying: copying, initialBackup: reveal.initialBackup)
+    }
+
+    private func showFailure(in window: NSWindow, copying: Bool, initialBackup: Bool) {
         let alert = NSAlert()
         alert.messageText = copying ? Strings.copyFailed : Strings.walletBackupFailed
-        if reveal.initialBackup && !copying {
+        if initialBackup && !copying {
             alert.informativeText = String(format: Strings.createdWalletBackupHelp, Strings.showSecretWords)
         }
         alert.addButton(withTitle: Strings.ok)
@@ -288,10 +292,16 @@ final class NativeSecretAlertPresentation {
         sheet.secretField.stringValue = ""
         session.validate(token, forCopy: true) { [weak self, weak reveal] outcome in
             guard let self, let export = handleValidation(outcome, for: token, copying: true) else { return }
-            guard let reveal, let window = reveal.window, validatePresentation(reveal), export.withText({ text in
+            guard let reveal, let window = reveal.window, validatePresentation(reveal) else { invalidate(ifCurrent: token); return }
+            var copied = false
+            guard export.withText({ text in
                 invalidate(ifCurrent: token)
-                if validateSource(window), active == nil, pasteboardChangeCount() == changeCount { copy(text) }
-            }) else { invalidate(ifCurrent: token); return }
+                guard validateSource(window), active == nil else { return }
+                copied = pasteboardChangeCount() == changeCount && copy(text)
+            }) else { reportFailure(for: token, copying: true); return }
+            if !copied, active == nil, validateSource(window), applicationIsActive(), window.isVisible, !window.isMiniaturized {
+                showFailure(in: window, copying: true, initialBackup: reveal.initialBackup)
+            }
         }
     }
 

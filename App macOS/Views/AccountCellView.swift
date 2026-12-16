@@ -5,9 +5,23 @@ import WalletNetworking
 
 import Cocoa
 
+private final class AccountSelectionButton: NSButton {
+    override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    override func accessibilityValue() -> Any? { NSNumber(value: state == .on) }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
+}
+
 class AccountCellView: NSTableRowView {
 
-    private var showsAccountSelection = false
+    private(set) var selectionButton: NSButton?
+    private var toggleSelection: ((AccountCellView) -> Void)?
+    private var showsAccountSelection: Bool { toggleSelection != nil }
     
     @IBOutlet weak var addressImageView: NSImageView! {
         didSet {
@@ -17,12 +31,27 @@ class AccountCellView: NSTableRowView {
         }
     }
     @IBOutlet weak var addressTextField: NSTextField!
+    @IBOutlet private var walletListCenterX: NSLayoutConstraint!
     
-    func setup(account: WalletAccount, walletId: String, isSelected: Bool, isDisabled: Bool, showsAccountSelection: Bool = false) {
+    func setup(account: WalletAccount, walletId: String, isSelected: Bool, isDisabled: Bool,
+               toggleSelection: ((AccountCellView) -> Void)? = nil) {
         wantsLayer = true
-        self.showsAccountSelection = showsAccountSelection
+        self.toggleSelection = toggleSelection
         addressImageView.image = account.image
-        addressTextField.stringValue = account.nameOrCroppedAddress(walletId: walletId)
+        let name = account.name(walletId: walletId)
+        addressTextField.stringValue = name ?? account.croppedAddress
+        if showsAccountSelection {
+            let button = selectionButton ?? makeSelectionButton()
+            button.setAccessibilityLabel([name, account.coin.name, account.address].compactMap { $0 }.joined(separator: ", "))
+            button.isEnabled = !isDisabled
+            button.state = isSelected ? .on : .off
+        } else if let selectionButton {
+            selectionButton.removeFromSuperview()
+            self.selectionButton = nil
+            walletListCenterX.isActive = true
+            addressTextField.lineBreakMode = .byClipping
+            addressTextField.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        }
 #if BW_SAFARI_VM_TESTING
         let address = account.coin == .ethereum ? account.address.lowercased() : account.address
         let selection = isSelected ? "selected" : "unselected"
@@ -31,6 +60,35 @@ class AccountCellView: NSTableRowView {
 #endif
         setSelected(isSelected)
         setDisabled(isDisabled)
+    }
+
+    private func makeSelectionButton() -> NSButton {
+        let button = AccountSelectionButton(frame: .zero)
+        button.setButtonType(.switch)
+        button.title = ""
+        button.target = self
+        button.action = #selector(toggleAccount)
+        button.setAccessibilityElement(true)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addSubview(button)
+        walletListCenterX.isActive = false
+        addressTextField.lineBreakMode = .byTruncatingMiddle
+        addressTextField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let leadingSpace = leadingAnchor.anchorWithOffset(to: addressImageView.leadingAnchor)
+        let trailingSpace = addressTextField.trailingAnchor.anchorWithOffset(to: button.leadingAnchor)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            leadingSpace.constraint(equalTo: trailingSpace),
+            button.leadingAnchor.constraint(greaterThanOrEqualTo: addressTextField.trailingAnchor, constant: 8)
+        ])
+        selectionButton = button
+        return button
+    }
+
+    @objc private func toggleAccount() {
+        toggleSelection?(self)
     }
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle {

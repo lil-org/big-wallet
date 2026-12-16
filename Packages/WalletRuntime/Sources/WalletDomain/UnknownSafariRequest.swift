@@ -23,19 +23,19 @@ extension SafariRequest {
             Set(connectedAccounts.map(\.coin.correspondingInpageProvider))
         }
     }
-    
+
     public struct Unknown: Sendable {
-        
+
         public enum Method: String, Sendable {
             case switchAccount
         }
-        
+
         public let method: Method
-        
+
         public init?(name: String) {
             guard let method = Method(rawValue: name) else { return nil }
             self.method = method
         }
     }
-    
+
 }

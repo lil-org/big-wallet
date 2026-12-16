@@ -11,17 +11,18 @@ final class SecretAlertPresentation {
     private let validateSource: () -> Bool
     private let beginCopy: () -> Bool
     private let pasteboardChangeCount: () -> Int
-    private let copy: (String) -> Void
+    private let copy: (String) -> Bool
     private(set) var alert: UIAlertController?
-    private var onReadFailure: ((_ copying: Bool) -> Void)?
+    private var onFailure: ((_ copying: Bool) -> Void)?
     private var onEnd: (() -> Void)?
+    private var isReportingFailure = false
 
     init(
         validateSource: @escaping () -> Bool,
         validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool,
         beginCopy: @escaping () -> Bool = { true },
         pasteboardChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
-        copy: @escaping (String) -> Void = { SecretClipboard.shared.copy($0) }
+        copy: @escaping (String) -> Bool = { SecretClipboard.shared.copy($0) }
     ) {
         self.validateSource = validateSource
         session = SecretPresentationSession(validateExport: validateExport)
@@ -46,16 +47,19 @@ final class SecretAlertPresentation {
         return session.isCurrent(token)
     }
 
-    func show(_ secret: WalletExportedSecret, title: String, token: Token, onReadFailure: ((_ copying: Bool) -> Void)? = nil,
+    func show(_ secret: WalletExportedSecret, title: String, token: Token, onFailure: ((_ copying: Bool) -> Void)? = nil,
               from presenter: UIViewController, completion: (() -> Void)? = nil) {
-        guard validate(token) else { secret.invalidate(); return }
+        guard validate(token) else { secret.invalidate(); invalidate(ifCurrent: token); return }
         guard session.store(secret, for: token) else { return }
-        self.onReadFailure = { [weak presenter] copying in
-            if presenter != nil { onReadFailure?(copying) }
+        self.onFailure = { [weak presenter] copying in
+            if presenter != nil { onFailure?(copying) }
         }
         session.validate(token) { [weak self, weak presenter] outcome in
             guard let self, let export = handleValidation(outcome, for: token) else { return }
-            guard let presenter, validate(token) else { invalidate(ifCurrent: token); return }
+            guard let presenter, validate(token), presenter.presentedViewController == nil else {
+                invalidate(ifCurrent: token)
+                return
+            }
             present(export, title: title, token: token, from: presenter, completion: completion)
         }
     }
@@ -80,18 +84,19 @@ final class SecretAlertPresentation {
     }
 
     func finish(_ token: Token, copying: Bool) {
-        guard session.isCurrent(token) else { return }
+        guard session.isCurrent(token), !isReportingFailure else { return }
         guard copying, validate(token) else { invalidate(ifCurrent: token); return }
         let changeCount = pasteboardChangeCount()
         guard beginCopy() else { invalidate(ifCurrent: token); return }
         alert?.message = nil
         session.validate(token, forCopy: true) { [weak self] outcome in
             guard let self, let export = handleValidation(outcome, for: token, copying: true) else { return }
-            defer { invalidate(ifCurrent: token) }
-            guard validate(token) else { return }
-            export.withText { text in
-                if pasteboardChangeCount() == changeCount { copy(text) }
-            }
+            guard validate(token) else { invalidate(ifCurrent: token); return }
+            var copied = false
+            export.withText { text in copied = pasteboardChangeCount() == changeCount && copy(text) }
+            export.invalidate()
+            if copied { invalidate(ifCurrent: token) }
+            else { reportFailure(for: token, copying: true) }
         }
     }
 
@@ -100,15 +105,17 @@ final class SecretAlertPresentation {
         switch outcome {
         case .valid(let secret): return secret
         case .stale: invalidate(ifCurrent: token)
-        case .unreadable: reportReadFailure(for: token, copying: copying)
+        case .unreadable: reportFailure(for: token, copying: copying)
         }
         return nil
     }
 
-    private func reportReadFailure(for token: Token, copying: Bool) {
+    private func reportFailure(for token: Token, copying: Bool) {
+        guard session.isCurrent(token), !isReportingFailure else { return }
+        isReportingFailure = true
         let report = { @MainActor [weak self] in
             guard let self, session.isCurrent(token) else { return }
-            let notify = validate(token) ? onReadFailure : nil
+            let notify = validate(token) ? onFailure : nil
             invalidate(ifCurrent: token)
             notify?(copying)
         }
@@ -126,7 +133,8 @@ final class SecretAlertPresentation {
         if let token, !session.isCurrent(token) { return }
         let completion = onEnd
         onEnd = nil
-        onReadFailure = nil
+        onFailure = nil
+        isReportingFailure = false
         session.invalidate()
         let previous = alert
         alert = nil
@@ -137,6 +145,7 @@ final class SecretAlertPresentation {
     }
 
     func sourceDidChange() {
+        guard !isReportingFailure else { return }
         alert?.message = nil
         session.sourceDidChange { [weak self] token, outcome in
             guard let self, let export = handleValidation(outcome, for: token) else { return }

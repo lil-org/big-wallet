@@ -38,7 +38,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     @IBOutlet weak var slowSpeedLabel: NSTextField!
     @IBOutlet weak var fastSpeedLabel: NSTextField!
     @IBOutlet weak var peerNameLabel: NSTextField!
-    
+
     private let ethereum = ApplicationServices.shared.ethereum
     private let priceService = ApplicationServices.shared.prices
     struct ApprovedTransaction {

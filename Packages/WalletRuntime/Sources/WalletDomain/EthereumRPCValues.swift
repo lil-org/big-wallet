@@ -142,4 +142,3 @@ public enum TransactionPreparationEvent: Sendable {
     case interpretation(String)
     case ready
 }
-

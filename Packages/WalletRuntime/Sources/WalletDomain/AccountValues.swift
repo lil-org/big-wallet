@@ -16,6 +16,11 @@ extension WalletAccount {
         return WalletPreviewAccountKey(coin: coin, derivationPath: derivationPath)
     }
 
+    public var normalizedPreviewAddress: String {
+        let normalized = coin.normalizedAddress(address)
+        return coin == .ethereum ? normalized.cleanHex : normalized
+    }
+
     public var previewDerivationIndex: Int {
         return WalletEncoding.previewDerivationIndex(derivationPath: derivationPath, coin: coin)
     }
@@ -31,7 +36,7 @@ extension WalletAccount {
         let withoutCommonPart = String(address.dropFirst(dropFirstCount))
         return withoutCommonPart.prefix(4) + "..." + withoutCommonPart.suffix(4)
     }
-    
+
 }
 
 extension WalletCoin {
@@ -43,5 +48,5 @@ extension WalletCoin {
             return "Ethereum"
         }
     }
-    
+
 }

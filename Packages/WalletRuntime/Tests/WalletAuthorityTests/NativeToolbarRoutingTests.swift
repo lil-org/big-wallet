@@ -249,6 +249,9 @@ final class NativeToolbarRoutingTests: XCTestCase {
                 context["document"] = ["tabId": 1, "frameId": 0, "documentSession": "0123456789abcdef0123456789abcdef"]
             }
             var transport = message
+            if message["provider"] as? String == "ethereum", let deadline = message["admissionDeadline"] as? Int {
+                transport["approvalWindow"] = ["deadline": deadline, "remaining": 60_000]
+            }
             transport[WireProtocol.nativeContextKey] = context
             let ingress = try ingressGate.admit(transport, profileIdentifier: nil)
             defer { ingress.finish() }

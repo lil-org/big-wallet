@@ -823,6 +823,10 @@ final class SafariVMCustomNetworks: Sendable {
         } catch { return .unavailable }
     }
 
+    func acquireNetwork(_ reviewed: EthereumNetwork) throws(WalletAccountAvailability.AcquisitionError) -> WalletAccountAvailabilityLease? {
+        try SharedDefaults.acquireCustomNetwork(reviewed, from: preferences, lock: fileLock)
+    }
+
     func prepareRecovery(validateAccess: () throws -> Void) throws -> CustomNetworkRecovery? {
         try SharedDefaults.prepareCustomNetworkRecovery(from: preferences, crossProcessLock: fileLock,
             validateAccess: validateAccess)
@@ -908,6 +912,7 @@ struct SafariVMRuntimeEnvironment {
         dependencies.routingCustomSnapshot = { cache.routingSnapshot() }
         dependencies.freshCustomSnapshot = { cache.refreshSnapshot() }
         dependencies.freshCustomSnapshotAsync = { await cache.refreshSnapshotWhenAvailable() }
+        dependencies.acquireCustomNetwork = custom.acquireNetwork
         dependencies.definitionResult = { network in
             guard let chainID = Int(hexString: network.chainId), let entry = cache.routingSnapshot()?.entriesByChainId[chainID] else { return .unavailable }
             let urls = CustomNetworkDefinition.requestedRPCURLs(for: network)

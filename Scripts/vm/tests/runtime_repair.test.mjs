@@ -666,4 +666,3 @@ test('resume rejects foreign failed image entries and changed preserved-source o
         } finally { fixture.close(); }
     }
 });
-

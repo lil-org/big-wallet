@@ -141,7 +141,9 @@ extension NativeApprovalCoordinatorTests {
                 createdAt: current.createdAt,
                 enqueueAttempt: current.enqueueAttempt,
                 sequence: current.sequence,
-                requestBinding: current.requestBinding
+                requestBinding: current.requestBinding,
+                pendingDeadline: current.pendingDeadline,
+                pendingWallDeadline: current.pendingWallDeadline
             )
             return .persisted
         }
@@ -328,7 +330,7 @@ extension NativeApprovalCoordinatorTests {
             nativeDeliveryNonce: key.nativeDeliveryNonce,
             store: store,
             environment: environment ?? nativeApprovalEnvironmentForTesting(
-                now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
                 uptime: { (Double(clock.uptimeNanoseconds) / 1_000_000_000) },
                 wait: { _ in try? await TestDeferred<Void>().value() },
                 prepare: { binding, _ in self.approvalPreparation(binding, action: action) },

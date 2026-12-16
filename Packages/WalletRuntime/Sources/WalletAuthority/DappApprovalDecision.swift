@@ -9,12 +9,11 @@ enum DappApprovalDecision: Equatable, Sendable {
 
     struct AccountSelection: Equatable, Sendable {
         let accounts: [WalletAccountDescriptor]
-        let ethereumChainID: String?
+        let ethereumNetwork: EthereumNetwork?
         var requiresEthereumNetwork: Bool { accounts.contains { $0.coin == .ethereum } }
 
-        init(accounts: [WalletAccountDescriptor], ethereumChainID: String?) {
-            self.accounts = accounts
-            self.ethereumChainID = ethereumChainID
+        func matches(_ current: EthereumNetwork, for action: SelectAccountAction) -> Bool {
+            (ethereumNetwork ?? action.network)?.hasSameRoute(as: current) == true
         }
     }
 
@@ -177,23 +176,27 @@ final class ApprovalReview {
 
     let intent: BoundApprovalIntent
     private let hooks: AuthorityExecutionHooks
+    private let nativeDeadline: NativeApprovalDeadline?
     private var state = State.open
 
     var binding: ExtensionBridge.RequestBinding { intent.binding }
     var request: SafariRequest { binding.request }
     var action: DappRequestAction { intent.action }
 
-    init(intent: BoundApprovalIntent, hooks: AuthorityExecutionHooks = .none) {
+    init(intent: BoundApprovalIntent, hooks: AuthorityExecutionHooks = .none, nativeDeadline: NativeApprovalDeadline? = nil) {
         self.intent = intent
         self.hooks = hooks
+        self.nativeDeadline = nativeDeadline
     }
 
     func renewed() -> ApprovalReview {
-        ApprovalReview(intent: intent, hooks: hooks)
+        ApprovalReview(intent: intent, hooks: hooks, nativeDeadline: nativeDeadline)
     }
 
     func renewed(binding: ExtensionBridge.RequestBinding, expectedReplacementNonce: ReplacementNonce?) -> ApprovalReview? {
-        intent.rebinding(to: binding, expectedReplacementNonce: expectedReplacementNonce).map { ApprovalReview(intent: $0, hooks: hooks) }
+        intent.rebinding(to: binding, expectedReplacementNonce: expectedReplacementNonce).map {
+            ApprovalReview(intent: $0, hooks: hooks, nativeDeadline: nativeDeadline)
+        }
     }
 
     func invalidate() {
@@ -250,7 +253,8 @@ final class ApprovalReview {
         guard case .open = state,
               approvedAt.timeIntervalSince1970.isFinite else { return nil }
         state = .accepted
-        let consent = ReviewConsent(intent: intent, decision: decision, approvedAt: approvedAt, nativeReceipt: nativeReceipt)
+        let consent = ReviewConsent(intent: intent, decision: decision, approvedAt: approvedAt,
+                                    nativeReceipt: nativeReceipt, nativeDeadline: nativeDeadline)
         hooks.event(.init(.consentAccepted, context: .init(binding: binding), consentID: consent.authorizationIdentifier))
         return consent
     }
@@ -294,18 +298,21 @@ struct ReviewConsent: Sendable {
     let decision: DappApprovalDecision
     let approvedAt: Date
     let nativeReceipt: NativeDeliveryReceipt?
+    let nativeDeadline: NativeApprovalDeadline?
 
     fileprivate init(
         intent: BoundApprovalIntent,
         decision: DappApprovalDecision,
         approvedAt: Date,
-        nativeReceipt: NativeDeliveryReceipt?
+        nativeReceipt: NativeDeliveryReceipt?,
+        nativeDeadline: NativeApprovalDeadline?
     ) {
         self.intent = intent
         authorizationUse = ConsentAuthorizationUse()
         self.decision = decision
         self.approvedAt = approvedAt
         self.nativeReceipt = nativeReceipt
+        self.nativeDeadline = nativeDeadline
     }
 
     var binding: ExtensionBridge.RequestBinding { intent.binding }
@@ -457,15 +464,15 @@ enum DappApprovalResolver {
         switch (consent.intent.action, consent.decision) {
         case (.selectAccount(let action), .accountSelection(let selection)),
              (.switchAccount(let action), .accountSelection(let selection)):
-            if selection.requiresEthereumNetwork,
-               let chainID = selection.ethereumChainID ?? action.network?.chainIdHexString {
-                guard let value = Int(hexString: chainID), value > 0 else {
+            if selection.requiresEthereumNetwork {
+                guard let value = (selection.ethereumNetwork ?? action.network)?.chainId, value > 0 else {
                     return .immediate(.failure(.internalError))
                 }
                 let resolution = await networkResolver(value)
                 guard !Task.isCancelled, isCurrent(), consent.authorizationIsAvailable else { return .abandon }
                 switch resolution {
                 case .resolved(let network):
+                    guard selection.matches(network.network, for: action) else { return .immediate(staleResolution) }
                     selectionNetwork = network.network
                     networkToRecheck = (value, network)
                 case .missing, .catalogOwnedButUnavailable: return .immediate(.failure(.internalError))
@@ -669,7 +676,9 @@ enum DappApprovalValidator {
             action: action, selection: selection, accounts: accounts
         ) else { return nil }
         let needsNetwork = selection.requiresEthereumNetwork
-        guard !needsNetwork || network != nil else { return nil }
+        if needsNetwork {
+            guard let network, selection.matches(network, for: action) else { return nil }
+        }
         return ResolvedDappApproval.Selection(accounts: resolvedAccounts, network: needsNetwork ? network : nil)
     }
 
@@ -696,4 +705,3 @@ enum DappApprovalValidator {
         return resolvedAccounts
     }
 }
-

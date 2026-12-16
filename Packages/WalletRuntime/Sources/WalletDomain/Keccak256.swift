@@ -134,4 +134,3 @@ public enum Keccak256 {
         return (value << UInt64(amount)) | (value >> UInt64(64 - amount))
     }
 }
-

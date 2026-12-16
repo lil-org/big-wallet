@@ -805,6 +805,344 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     }
 
 
+    private func startupApproval(id: Int = 100, expiry: ScheduledWaits, observation: ScheduledWaits? = nil) throws -> Fixture {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        return try makeFixture(key: approvalKey(id: id), clock: clock, environment: nativeApprovalEnvironmentForTesting(
+            now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
+            wait: { _ in try? await TestDeferred<Void>().value() },
+            waitForPendingObservation: { delay in
+                if let observation { await observation.wait(delay) }
+                else { try? await TestDeferred<Void>().value() }
+            },
+            waitForAuthenticationExpiry: { await expiry.wait(UInt64($0 * 1_000_000_000)) },
+            prepare: { binding, _ in self.approvalPreparation(binding) }
+        ))
+    }
+
+    private func startApproval(_ fixture: Fixture, in agent: Agent) {
+        agent.start(openOnLaunch: false, runtimeIdentity: .init(
+            instanceIdentifier: fixture.runtime, processIdentifier: 42,
+            bundlePath: "/tmp/Big Wallet.app", version: .init(marketing: "1.0.99", build: "148"),
+            workflowVersion: ExtensionBridge.workflowVersion,
+            launchedAt: Date(timeIntervalSince1970: 1_800_000_000)
+        ))
+        agent.process(route: .approval(workflowVersion: ExtensionBridge.workflowVersion,
+            handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
+    }
+
+    func testExpiredRequestCannotStartAuthenticationBeforeExpiryCallbackRuns() async throws {
+        let expiry = ScheduledWaits()
+        defer { expiry.resumeAll() }
+        let fixture = try startupApproval(expiry: expiry)
+        start(fixture)
+        await waitForScheduledWait(expiry, count: 1)
+        fixture.clock.advanceUptime(by: 300_000_000_000)
+        XCTAssertTrue(fixture.coordinator.isAwaitingAuthentication)
+        XCTAssertFalse(fixture.coordinator.canResumeAuthentication)
+        var inbox = ApprovalInbox<Agent.ActiveApproval>()
+        XCTAssertTrue(inbox.register(fixture.coordinator))
+        let credentials = authenticationCredentials()
+        let access = WalletAccessController(credentials: credentials)
+        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(
+            credentials: credentials, attemptBiometrics: { _, _ in XCTFail("Expired request authenticated"); return nil },
+            access: access
+        ))
+
+        agent.start(openOnLaunch: false)
+        agent.applicationDidBecomeActive()
+        expiry.resume(0)
+        await waitForState(fixture.coordinator, .finished)
+        XCTAssertEqual(access.generation, 0)
+        XCTAssertNil(access.session)
+        withExtendedLifetime(agent) {}
+    }
+
+    func testEarlyExpiryRetriesOwnedRejectionAfterPromptClosesAndClockRollsBack() async throws {
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let initialDate = clock.date
+        let retries = ScheduledWaits()
+        defer { retries.resumeAll() }
+        let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+            now: { clock.date }, monotonicClock: { clock.instant },
+            uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
+            wait: retries.wait,
+            waitForAuthenticationExpiry: { clock.setDate(initialDate.addingTimeInterval($0)) }
+        ))
+        let key = fixture.key
+        let owner = fixture.runtime
+        var attempts = 0
+        fixture.store.unownedRejectHandler = { _ in XCTFail("Expiry requires the original receipt"); return .ownershipLost }
+        fixture.store.rejectHandler = { handle, nonce, runtime in
+            XCTAssertEqual(handle, key.handle)
+            XCTAssertEqual(nonce, key.nativeDeliveryNonce)
+            XCTAssertEqual(runtime, owner)
+            attempts += 1
+            return attempts == 1 ? .retryablePersistenceFailure : .persisted
+        }
+
+        start(fixture)
+        await waitForScheduledWait(retries, count: 1)
+        XCTAssertTrue(fixture.coordinator.expiredWhileWaiting)
+        XCTAssertEqual(fixture.events.presentations.count, 1)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(retries.delays, [NativeApprovalTiming.recoveryRetryNanoseconds])
+
+        clock.setDate(initialDate)
+        clock.advance(by: NativeApprovalTiming.recoveryRetryNanoseconds)
+        retries.resume(0)
+        await waitForCondition { attempts == 2 }
+        XCTAssertEqual(retries.delays.count, 1)
+        XCTAssertEqual(fixture.events.authenticationCount, 1)
+        XCTAssertEqual(fixture.events.presentations.count, 1)
+        XCTAssertEqual(fixture.store.maximumOutstandingWrites, 1)
+    }
+
+    func testApprovalExpiryRetiresPasswordOnlyAfterLastRequestUnlessWalletOpenIsPending() async throws {
+        try await verifySharedPromptExpiry(stored: false)
+    }
+
+    func testStoredExpiryRetiresOnlyTheLastPendingPasswordPrompt() async throws {
+        try await verifySharedPromptExpiry(stored: true)
+    }
+
+    private func verifySharedPromptExpiry(stored: Bool) async throws {
+        enum Remaining: CaseIterable { case none, approval, wallet }
+        for remaining in Remaining.allCases {
+            let expiry = ScheduledWaits()
+            let observation = ScheduledWaits()
+            defer { expiry.resumeAll(); observation.resumeAll() }
+            let first = try startupApproval(expiry: expiry, observation: observation)
+            let second = try startupApproval(id: 101, expiry: expiry)
+            let credentials = authenticationCredentials()
+            let access = WalletAccessController(credentials: credentials)
+            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+                credentials: credentials, attemptBiometrics: { _, _ in nil }, access: access
+            ), makeApprovalCoordinator: { handle, _ in
+                handle == first.key.handle ? first.coordinator : second.coordinator
+            })
+            let prior = Set(NSApp.windows.map(ObjectIdentifier.init))
+            defer {
+                first.coordinator.onEvent = nil
+                second.coordinator.onEvent = nil
+                NSApp.windows.filter { !prior.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            }
+            startApproval(first, in: agent)
+            await waitForScheduledWait(expiry, count: 1)
+            await expectEventually {
+                NSApp.windows.contains { !prior.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController }
+            }
+            let window = try XCTUnwrap(NSApp.windows.first {
+                !prior.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController
+            })
+            let password = try XCTUnwrap(window.contentViewController as? PasswordViewController)
+            password.passwordTextField.stringValue = "test-password"
+            switch remaining {
+            case .none: break
+            case .wallet: agent.open()
+            case .approval:
+                agent.process(route: .approval(workflowVersion: ExtensionBridge.workflowVersion,
+                    handle: second.key.handle, nativeDeliveryNonce: second.key.nativeDeliveryNonce))
+                await waitForScheduledWait(expiry, count: 2)
+            }
+
+            if stored {
+                await waitForScheduledWait(observation, count: 1)
+                first.store.snapshot = try ownedSnapshot(first, phase: .responded)
+                observation.resume(0)
+            } else {
+                first.clock.advanceUptime(by: 300_000_000_000)
+                expiry.resume(0)
+            }
+            await waitForState(first.coordinator, .finished)
+            XCTAssertTrue(first.coordinator.expiredWhileWaiting)
+            agent.applicationDidBecomeActive()
+            XCTAssertEqual(window.isVisible, remaining != .none)
+            XCTAssertEqual(password.passwordTextField.stringValue, remaining == .none ? "" : "test-password")
+            password.actionButtonTapped(password.okButton as Any)
+            switch remaining {
+            case .none:
+                XCTAssertNil(access.session)
+                XCTAssertFalse(access.hasLocked)
+                XCTAssertFalse(password.okButton.isEnabled)
+            case .approval:
+                await waitForState(second.coordinator, .reviewing)
+                XCTAssertTrue(access.validateCurrentAccess())
+                second.store.rejectHandler = { _, _, _ in .persisted }
+                second.coordinator.reject()
+                await waitForState(second.coordinator, .finished)
+            case .wallet:
+                XCTAssertTrue(access.validateCurrentAccess())
+                XCTAssertTrue(NSApp.windows.contains {
+                    !prior.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController
+                })
+            }
+            withExtendedLifetime(agent) {}
+        }
+    }
+
+    func testExpiredApprovalDiscardsBiometricSuccessBeforeAndAfterExpiryCallbackAndDuringFinalRead() async throws {
+        enum Expiration: CaseIterable { case timerFirst, callbackFirst, finalRead }
+        for expiration in Expiration.allCases {
+            let expiry = ScheduledWaits()
+            defer { expiry.resumeAll() }
+            let fixture = try startupApproval(expiry: expiry)
+            let clock = fixture.clock
+            let credentials = authenticationCredentials()
+            let access = WalletAccessController(credentials: credentials)
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()) }
+            let entered = expectation(description: "Authentication started")
+            let returned = expectation(description: "Late authentication returned")
+            let cancelled = expiration == .timerFirst ? expectation(description: "Authentication cancelled") : nil
+            let reads = LockedTestValue(0)
+            let expiresDuringRead = expiration == .finalRead
+            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+                credentials: credentials, attemptBiometrics: { _, challenge in
+                    let grant = challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: {
+                        if reads.increment() == 3, expiresDuringRead { clock.advanceUptime(by: 300_000_000_000) }
+                        return .current
+                    }))
+                    return await withTaskCancellationHandler {
+                        entered.fulfill()
+                        await gate.wait()
+                        returned.fulfill()
+                        return grant.map { WalletAuthenticationResult.granted($0) }
+                    } onCancel: { cancelled?.fulfill() }
+                }, access: access
+            ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
+            startApproval(fixture, in: agent)
+            await waitForScheduledWait(expiry, count: 1)
+            await fulfillment(of: [entered], timeout: 2)
+            let generation = access.generation
+            if !expiresDuringRead { clock.advanceUptime(by: 300_000_000_000) }
+            if let cancelled {
+                expiry.resume(0)
+                await waitForState(fixture.coordinator, .finished)
+                await fulfillment(of: [cancelled], timeout: 2)
+            }
+            gate.resolve(())
+            await fulfillment(of: [returned], timeout: 2)
+            await expectEventually { access.generation != generation || access.session != nil }
+            XCTAssertEqual(access.generation, generation + 1)
+            XCTAssertNil(access.session)
+            XCTAssertTrue(access.isLocked)
+            XCTAssertFalse(access.hasLocked)
+            XCTAssertEqual(reads.value, expiresDuringRead ? 3 : 1)
+            expiry.resume(0)
+            await waitForState(fixture.coordinator, .finished)
+            XCTAssertNil(access.session)
+            withExtendedLifetime(agent) {}
+        }
+    }
+
+    func testFailedApprovalHandoffOffersRetryOrCancellationWithoutAnotherRoute() async throws {
+        enum Outcome: CaseIterable { case retry, cancel, expire, expireWithWalletOpen }
+        for outcome in Outcome.allCases {
+            let clock = TestClock(uptimeNanoseconds: 0)
+            let expiryWaits = ScheduledWaits()
+            defer { expiryWaits.resumeAll() }
+            let authorityID = NativeApprovalTestAuthorization.authorityID
+            let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: authorityID,
+                uptime: { Double(clock.uptimeNanoseconds) / 1_000_000_000 },
+                wait: { _ in try? await TestDeferred<Void>().value() },
+                waitForAuthenticationExpiry: { await expiryWaits.wait(UInt64($0 * 1_000_000_000)) },
+                prepare: { binding, _ in self.approvalPreparation(binding) }
+            ))
+            let credentials = authenticationCredentials()
+            let access = WalletAccessController(credentials: credentials)
+            let challenge = WalletAuthenticationChallenge(authorityID: authorityID,
+                purpose: .walletAccess(UUID()), deadline: .now + .seconds(150))
+            let remainingSuccessfulReads = LockedTestValue<Int?>(nil)
+            let grant = try XCTUnwrap(challenge.issueGrant(for: authorityID, credentialIdentity: .init(status: {
+                remainingSuccessfulReads.withValue { remaining in
+                    guard let count = remaining else { return .current }
+                    guard count > 0 else { return .unavailable }
+                    remaining = count - 1
+                    return .current
+                }
+            })))
+            let session = try XCTUnwrap(credentials.accessSession(authorization: grant))
+            XCTAssertTrue(access.beginAuthentication(onCancelled: { _ in }).complete(session))
+            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+                credentials: credentials, attemptBiometrics: { _, _ in XCTFail("Access is already unlocked"); return nil },
+                access: access
+            ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
+            let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+            var rejections = 0
+            fixture.store.rejectHandler = { _, _, _ in rejections += 1; return .persisted }
+            defer {
+                fixture.coordinator.onEvent = nil
+                fixture.coordinator.reject()
+                NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            }
+            agent.start(openOnLaunch: false, runtimeIdentity: .init(
+                instanceIdentifier: fixture.runtime, processIdentifier: 42,
+                bundlePath: "/tmp/Big Wallet.app", version: .init(marketing: "1.0.99", build: "148"),
+                workflowVersion: ExtensionBridge.workflowVersion,
+                launchedAt: Date(timeIntervalSince1970: 1_800_000_000)
+            ))
+            remainingSuccessfulReads.value = 1
+            agent.process(route: .approval(workflowVersion: ExtensionBridge.workflowVersion,
+                handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
+            await waitForState(fixture.coordinator, .awaitingAuthentication)
+            let window = try XCTUnwrap(NSApp.windows.first {
+                !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is WaitingViewController
+            })
+            let unavailable = try XCTUnwrap(window.contentViewController as? WaitingViewController)
+            XCTAssertEqual(unavailable.okButton.title, Strings.tryAgain)
+            XCTAssertTrue(access.session === session)
+            XCTAssertEqual(rejections, 0)
+            if outcome == .expire || outcome == .expireWithWalletOpen {
+                await waitForScheduledWait(expiryWaits, count: 1)
+                if outcome == .expireWithWalletOpen { agent.open() }
+                clock.advance(to: clock.date.addingTimeInterval(301))
+                expiryWaits.resume(0)
+                await waitForState(fixture.coordinator, .finished)
+                let retries = NSApp.windows.filter {
+                    !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible &&
+                        $0.contentViewController is WaitingViewController
+                }
+                XCTAssertEqual(retries.count, outcome == .expireWithWalletOpen ? 1 : 0)
+                XCTAssertEqual(rejections, 0)
+                remainingSuccessfulReads.value = nil
+                if outcome == .expireWithWalletOpen {
+                    let retry = try XCTUnwrap(retries.first?.contentViewController as? WaitingViewController)
+                    retry.actionButtonTapped(retry.okButton as Any)
+                    XCTAssertTrue(NSApp.windows.contains {
+                        !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible &&
+                            $0.contentViewController is AccountsListViewController
+                    })
+                } else {
+                    XCTAssertFalse(unavailable.okButton.isEnabled)
+                    unavailable.actionButtonTapped(unavailable.okButton as Any)
+                    XCTAssertFalse(window.isVisible)
+                }
+                withExtendedLifetime(agent) {}
+                continue
+            }
+            remainingSuccessfulReads.value = nil
+            if outcome == .retry {
+                unavailable.actionButtonTapped(unavailable.okButton as Any)
+                await waitForState(fixture.coordinator, .reviewing)
+                XCTAssertFalse(window.isVisible)
+                XCTAssertTrue(NSApp.windows.contains {
+                    !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible &&
+                        $0.contentViewController is NativeAccountSelectionViewController
+                })
+                fixture.coordinator.reject()
+            } else {
+                window.close()
+            }
+            await waitForState(fixture.coordinator, .finished)
+            XCTAssertEqual(rejections, 1)
+            XCTAssertEqual(fixture.store.recordCount, 1)
+            XCTAssertTrue(access.session === session)
+            withExtendedLifetime(agent) {}
+        }
+    }
+
     func testFailedAuthenticationHandoffReusesActiveApprovalOnRetry() async throws {
         let fixture = try makeFixture()
         start(fixture)
@@ -911,6 +1249,34 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     }
 
 
+    func testFailedDockHandoffCanRetryOrCancelAfterApprovalWasRejected() async throws {
+        var needsAccess = true
+        var launches = 0
+        var events = [StartupCredentialCoordinator.Event]()
+        let flow = StartupCredentialCoordinator(dependencies: .init(
+            credentials: authenticationCredentials(password: nil), canCreatePassword: false,
+            openDock: { launches += 1; return false }
+        ), needsAccess: { needsAccess }) { event in
+            events.append(event)
+            if event == .setupRequiredInDockApp { needsAccess = false }
+        }
+        defer { flow.cancel() }
+        flow.requestAccess()
+        for attempt in 1...2 {
+            await expectEventually {
+                launches == attempt && (flow.windowController?.contentViewController as? WaitingViewController)?.okButton.title == Strings.tryAgain
+            }
+            let retry = try XCTUnwrap(flow.windowController?.contentViewController as? WaitingViewController)
+            XCTAssertFalse(flow.dismissUnneededAuthentication())
+            XCTAssertTrue(retry.okButton.isEnabled)
+            if attempt == 1 { retry.actionButtonTapped(retry.okButton as Any) }
+            else { flow.windowController?.close() }
+        }
+        XCTAssertEqual(launches, 2)
+        XCTAssertEqual(events, [.setupRequiredInDockApp, .setupRequiredInDockApp, .cancelled])
+        XCTAssertNil(flow.windowController)
+    }
+
     func testAmbientMissingPasswordRejectsApprovalBeforeOnboarding() async throws {
         let fixture = try makeFixture()
         start(fixture)
@@ -950,6 +1316,100 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
     }
 
+
+    func testBackgroundRetryExpiresWithoutActivatingAnotherApproval() async throws {
+        try await assertBackgroundExpiryPreservesFocus(during: .paused)
+    }
+
+    func testBackgroundReviewExpiresWithoutActivatingAnotherApproval() async throws {
+        try await assertBackgroundExpiryPreservesFocus(during: .reviewing)
+    }
+
+    func testBackgroundReviewPreparationExpiresWithoutActivatingAnotherApproval() async throws {
+        try await assertBackgroundExpiryPreservesFocus(during: .loading)
+    }
+
+    func testStoredExpiryPreservesFocusDuringReviewAndPreparation() async throws {
+        try await assertBackgroundExpiryPreservesFocus(during: .loading, stored: true)
+        try await assertBackgroundExpiryPreservesFocus(during: .reviewing, stored: true)
+    }
+
+    func testBackgroundAccessHandoffExpiresWithoutActivatingAnotherApproval() async throws {
+        try await assertBackgroundExpiryPreservesFocus(during: .awaitingAuthentication)
+    }
+
+    private func assertBackgroundExpiryPreservesFocus(during phase: NativeApprovalCoordinator.Phase, stored: Bool = false) async throws {
+        let access = try unlockedWalletAccessForTesting()
+        let other = try makeFixture(key: approvalKey(id: 101))
+        start(other)
+        await waitForState(other.coordinator, .awaitingAuthentication)
+        let otherApproval = Agent.ActiveApproval(coordinator: other.coordinator, access: access)
+        let otherWindow = TrackingWindow(contentRect: NSRect(x: -9_700, y: -10_000, width: 320, height: 320),
+                                         styleMask: [.titled], backing: .buffered, defer: false)
+        otherWindow.contentViewController = NSViewController()
+        otherApproval.windowController = WalletWindowController(window: otherWindow)
+        var inbox = ApprovalInbox<Agent.ActiveApproval>()
+        XCTAssertTrue(inbox.register(other.coordinator))
+        XCTAssertTrue(inbox.activate(otherApproval, for: other.key))
+
+        let clock = TestClock(uptimeNanoseconds: 0)
+        let waits = ScheduledWaits()
+        defer { waits.resumeAll() }
+        let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
+            now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+            wait: waits.wait, prepare: { binding, _ in
+                if phase == .loading { await waits.wait(0) }
+                return self.approvalPreparation(binding)
+            },
+            attemptNativeDecision: { consent in
+                consent.invalidateAuthorization()
+                return .reviewRequired
+            }
+        ))
+        start(fixture)
+        await waitForState(fixture.coordinator, .awaitingAuthentication)
+        let (agent, _, window) = try attachApprovalWindow(to: fixture, access: access, inbox: inbox)
+        defer { fixture.coordinator.onEvent = nil; window.close(); otherWindow.close() }
+        if phase != .awaitingAuthentication {
+            fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+            await waitForScheduledWait(waits, count: 1)
+        }
+        if phase == .paused {
+            fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: try presentedReview(fixture.coordinator))
+            await waitForState(fixture.coordinator, .paused)
+        }
+        XCTAssertEqual(fixture.coordinator.phase, phase)
+        otherWindow.makeKeyAndOrderFront(nil)
+        otherWindow.resetActivationCount()
+        XCTAssertFalse(window.isKeyWindow)
+        XCTAssertTrue(Window.isVisibleContentWindow(otherWindow))
+        if phase == .awaitingAuthentication {
+            let authorityID = NativeApprovalTestAuthorization.authorityID
+            let challenge = WalletAuthenticationChallenge(authorityID: authorityID, purpose: .walletAccess(UUID()),
+                                                          deadline: .now + .seconds(150))
+            let checkingAccess = LockedTestValue(false)
+            let grant = try XCTUnwrap(challenge.issueGrant(for: authorityID, credentialIdentity: .init(status: {
+                if checkingAccess.value { clock.advanceUptime(by: 300_000_000_000) }
+                return .current
+            })))
+            let session = try XCTUnwrap(grant.accessSession(authorityID: authorityID))
+            checkingAccess.value = true
+            fixture.coordinator.resumeAfterAuthentication(authorization: session)
+        } else if phase == .paused {
+            clock.setDate(clock.date.addingTimeInterval(300))
+            NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        } else {
+            if stored { fixture.store.snapshot = try ownedSnapshot(fixture, phase: .responded) }
+            else { clock.setDate(clock.date.addingTimeInterval(300)) }
+            waits.resume(0)
+        }
+        await waitForState(fixture.coordinator, .finished)
+        XCTAssertTrue(fixture.coordinator.expiredWhileWaiting)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(otherWindow.isVisible)
+        XCTAssertEqual(otherWindow.activationCount, 0)
+        withExtendedLifetime(agent) {}
+    }
 
     func testFinishedApprovalAlwaysClosesExistingWindow() async {
         XCTAssertEqual(Agent.ActiveApproval.finishedApprovalWindowAction(
@@ -2145,12 +2605,14 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         ), requestAction: action)
     }
 
-    func attachApprovalWindow(to fixture: Fixture, access: WalletAccessController? = nil, credentials: WalletCredentials? = nil, authenticate: Agent.ActiveApproval.Authentication? = nil) throws -> (Agent, Agent.ActiveApproval, TrackingWindow) {
+    func attachApprovalWindow(to fixture: Fixture, access: WalletAccessController? = nil, credentials: WalletCredentials? = nil,
+                              authenticate: Agent.ActiveApproval.Authentication? = nil,
+                              inbox initialInbox: ApprovalInbox<Agent.ActiveApproval> = .init()) throws -> (Agent, Agent.ActiveApproval, TrackingWindow) {
         let access = try access ?? unlockedWalletAccessForTesting()
         let approval: Agent.ActiveApproval
         if let authenticate { approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: access, authenticate: authenticate) }
         else { approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: access) }
-        var inbox = ApprovalInbox<Agent.ActiveApproval>()
+        var inbox = initialInbox
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
         var dependencies = StartupCredentialCoordinator.Dependencies()

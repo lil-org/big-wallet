@@ -142,6 +142,9 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.reject(control: control)
             _ = try await control.result("ethereum-sign", success: false)
             try await control.assertNoSigningOrBroadcast()
+#if os(iOS)
+            if self.popupDone.exists { try self.closeApproval() }
+#endif
             try await self.perform("ethereum-sign", control: control)
             try await self.approve(control: control, doubleClick: true)
             _ = try await control.result("ethereum-sign", occurrence: 2)
@@ -2205,8 +2208,9 @@ final class SafariLifecycleTests: XCTestCase {
 #if os(macOS)
         if !helperIsRunning { return [] }
         helper.activate()
-        let windows = helper.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@", "safari.approval.window."))
-        let identifiers = windows.allElementsBoundByIndex.map(\.identifier)
+        let identifiers = try helper.snapshot().children
+            .filter { $0.elementType == .window && $0.identifier.hasPrefix("safari.approval.window.") }
+            .map(\.identifier)
         for identifier in identifiers {
             let window = helper.windows[identifier]
             guard window.exists else { continue }

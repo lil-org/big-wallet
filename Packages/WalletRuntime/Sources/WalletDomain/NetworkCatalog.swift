@@ -303,4 +303,3 @@ public enum ApprovalNetworkResolution: Equatable, Sendable {
     case repairRequired
     case unavailable
 }
-

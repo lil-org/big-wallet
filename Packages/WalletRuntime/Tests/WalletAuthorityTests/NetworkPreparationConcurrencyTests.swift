@@ -395,7 +395,7 @@ final class NetworkPreparationConcurrencyTests: XCTestCase {
             try XCTUnwrap(snapshot.requestBinding), catalog: catalog
         ) else { return XCTFail("Expected account selection") }
         let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
-            selection: .init(accounts: [account], ethereumChainID: "0x1"), approvedAt: fixture.now
+            selection: .init(accounts: [account], ethereumNetwork: networkSnapshot().entriesByChainId[1]?.resolvedNetwork.network), approvedAt: fixture.now
         ))
         let gate = NetworkReadGate(entered: expectation(description: "Final network read started"), snapshot: networkSnapshot())
         defer { gate.release.signal() }
@@ -453,6 +453,38 @@ final class NetworkPreparationConcurrencyTests: XCTestCase {
         gate.release.signal()
         guard case .abandon = await pending.value else {
             return XCTFail("Invalidated consent must not complete after a definition read")
+        }
+    }
+
+    func testAccountConsentRejectsRouteReplacedBeforeTheFirstNetworkRead() async throws {
+        let (consent, catalog) = try await approvalFixture(transaction: false)
+        let replacement = try XCTUnwrap(networkSnapshot(rpcURL: "https://replacement.example/rpc").entriesByChainId[1]?.resolvedNetwork)
+        let result = await DappApprovalResolver.resolve(consent, refreshWalletCatalog: { catalog },
+            networkResolver: { _ in .resolved(replacement) }, customDefinitionResult: { _ in .unavailable })
+        guard case .immediate(.failure(let error)) = result else {
+            return XCTFail("A replacement endpoint must require new consent even if both reads agree")
+        }
+        XCTAssertEqual(error.code, 4100)
+    }
+
+    func testAccountSelectionBindsTheRouteForExplicitAndSuggestedNetworks() throws {
+        let account = accountDescriptor()
+        let selected = try XCTUnwrap(networkSnapshot().entriesByChainId[1]?.resolvedNetwork.network)
+        let equivalent = try XCTUnwrap(networkSnapshot(rpcURL: "https://CUSTOM.example:443/rpc", name: "New label")
+            .entriesByChainId[1]?.resolvedNetwork.network)
+        var differentScale = networkDefinition()
+        differentScale.nativeCurrency.decimals = 6
+        let scaled = try XCTUnwrap(CustomNetworkSnapshot(records: [differentScale]).entriesByChainId[1]?.resolvedNetwork.network)
+        let replacement = try XCTUnwrap(networkSnapshot(rpcURL: "https://custom.example/other").entriesByChainId[1]?.resolvedNetwork.network)
+        for explicit in [true, false] {
+            let action = SelectAccountAction(coinType: .ethereum, selectedAccounts: [], initiallyConnectedProviders: [],
+                network: explicit ? replacement : selected)
+            let decision = DappApprovalDecision.AccountSelection(accounts: [account], ethereumNetwork: explicit ? selected : nil)
+            for network in [selected, equivalent, scaled, replacement] {
+                let result = DappApprovalValidator.resolveSelection(action: action, selection: decision,
+                    accounts: [account.specificAccount], network: network)
+                XCTAssertEqual(result?.network, network == selected || network == equivalent ? network : nil)
+            }
         }
     }
 
@@ -630,7 +662,7 @@ final class NetworkPreparationConcurrencyTests: XCTestCase {
             return (try XCTUnwrap(review.acceptTransaction(execution: execution, approvedAt: Date())), catalog)
         }
         return (try XCTUnwrap(review.acceptAccounts(
-            selection: .init(accounts: [account], ethereumChainID: "0x1"), approvedAt: Date()
+            selection: .init(accounts: [account], ethereumNetwork: network.network), approvedAt: Date()
         )), catalog)
     }
 

@@ -161,8 +161,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletAuthority/WalletAuthentication.swift",
       "edits": [
         {
-          "find": "guard clock() < deadline,",
-          "replace": "guard clock() <= deadline,"
+          "find": "withinDeadline = { clock() < deadline }",
+          "replace": "withinDeadline = { clock() <= deadline }"
         }
       ],
       "witness": {

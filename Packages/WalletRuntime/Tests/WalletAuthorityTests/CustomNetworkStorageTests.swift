@@ -10,6 +10,30 @@ import WalletRuntimeTestSupport
 
 final class CustomNetworkStorageTests: XCTestCase {
 
+    func testGrantLocksTheReviewedNetworkAndRejectsItsSameIDReplacement() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let owner = AuthorityFileLock(fileURL: file)
+        let competing = AuthorityFileLock(fileURL: file)
+        let stored = customNetwork(chainId: 64_240, rpcURLs: ["https://original.example"])
+        XCTAssertEqual(SharedDefaults.insertNetwork(stored, to: defaults), .inserted)
+        let reviewed = try XCTUnwrap(loadedSnapshot(from: defaults).entriesByChainId[64_240]?.resolvedNetwork.network)
+        let lease = try XCTUnwrap(SharedDefaults.acquireCustomNetwork(reviewed, from: defaults, lock: owner))
+        XCTAssertTrue(lease.isValid)
+        XCTAssertFalse(try competing.tryAcquire())
+        lease.release()
+        XCTAssertFalse(lease.isValid)
+        XCTAssertTrue(try competing.tryAcquire())
+        let replacement = customNetwork(chainId: 64_240, rpcURLs: ["https://replacement.example"])
+        defaults.set(try JSONEncoder().encode([replacement]), forKey: SharedDefaults.customEthereumNetworksKey)
+        competing.release()
+        XCTAssertNil(try SharedDefaults.acquireCustomNetwork(reviewed, from: defaults, lock: owner))
+        XCTAssertTrue(try competing.tryAcquire())
+        competing.release()
+    }
+
     func testNativeCurrencyDecimalsSurvivePersistenceAndResolution() throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }

@@ -1480,6 +1480,10 @@
           "ethereum": 2,
           "solana": 3
         }
+      },
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 900000
       }
     }
   },
@@ -1706,6 +1710,10 @@
           "ethereum": 2,
           "solana": 3
         }
+      },
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 900000
       }
     }
   },
@@ -2137,7 +2145,11 @@
           "solana": 3
         }
       },
-      "replayOnly": true
+      "replayOnly": true,
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 0
+      }
     }
   },
   {
@@ -5859,6 +5871,42 @@
     }
   },
   {
+    "name": "pending document approval window",
+    "type": "ApprovalWindow",
+    "valid": true,
+    "value": {
+      "deadline": 2000000900000,
+      "remaining": 900000
+    }
+  },
+  {
+    "name": "elapsed document approval window",
+    "type": "ApprovalWindow",
+    "valid": true,
+    "value": {
+      "deadline": 2000000900000,
+      "remaining": 0
+    }
+  },
+  {
+    "name": "overlong document approval window",
+    "type": "ApprovalWindow",
+    "valid": false,
+    "value": {
+      "deadline": 2000000900000,
+      "remaining": 900001
+    }
+  },
+  {
+    "name": "negative document approval window",
+    "type": "ApprovalWindow",
+    "valid": false,
+    "value": {
+      "deadline": 2000000900000,
+      "remaining": -1
+    }
+  },
+  {
     "name": "RuntimeDappRequest",
     "type": "RuntimeDappRequest",
     "valid": true,
@@ -5899,7 +5947,11 @@
           "solana": 3
         }
       },
-      "documentSession": "0123456789abcdef0123456789abcdef"
+      "documentSession": "0123456789abcdef0123456789abcdef",
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 900000
+      }
     }
   },
   {
@@ -5943,7 +5995,11 @@
           "solana": 3
         }
       },
-      "documentSession": "0123456789abcdef0123456789abcdef"
+      "documentSession": "0123456789abcdef0123456789abcdef",
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 900000
+      }
     }
   },
   {
@@ -6819,7 +6875,11 @@
           "solana": 3
         }
       },
-      "documentSession": "0123456789abcdef0123456789abcdef"
+      "documentSession": "0123456789abcdef0123456789abcdef",
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 900000
+      }
     }
   },
   {
@@ -8477,7 +8537,11 @@
           "solana": 3
         }
       },
-      "documentSession": null
+      "documentSession": null,
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 900000
+      }
     }
   },
   {
@@ -8520,6 +8584,10 @@
           "ethereum": 2,
           "solana": 3
         }
+      },
+      "approvalWindow": {
+        "deadline": 2000000900000,
+        "remaining": 900000
       }
     }
   },

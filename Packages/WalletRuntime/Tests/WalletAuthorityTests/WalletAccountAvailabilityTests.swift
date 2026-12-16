@@ -79,7 +79,7 @@ final class WalletAccountAvailabilityTests: XCTestCase {
         let permit = try fixture.authorize(snapshot: snapshot,
             action: .selectAccount(.init(coinType: .ethereum, selectedAccounts: [],
                                         initiallyConnectedProviders: [], network: network)),
-            decision: .accountSelection(.init(accounts: [account], ethereumChainID: network.chainIdHexString)),
+            decision: .accountSelection(.init(accounts: [account], ethereumNetwork: network)),
             accounts: [account.specificAccount])
         XCTAssertTrue(permit.consumeExecution())
         let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
@@ -92,6 +92,62 @@ final class WalletAccountAvailabilityTests: XCTestCase {
             configurationKey: snapshot.configurationKey, profileIdentifier: nil
         ) else { return XCTFail("Expected unchanged authority") }
         XCTAssertNil(authority.ethereumAccount)
+    }
+
+    func testGrantRechecksTheReviewedRouteAfterContentionAndHoldsItThroughCommit() async throws {
+        let reviewed = try XCTUnwrap(AuthorityTestNetworks.ethereum)
+        let changed = EthereumNetwork(chainId: reviewed.chainId, name: reviewed.name, symbol: reviewed.symbol,
+            nativeCurrencyDecimals: reviewed.nativeCurrencyDecimals, rpcEndpoint: .unauthenticated(
+                try XCTUnwrap(URL(string: "https://replacement.example/"))),
+            isTestnet: false, mightShowPrice: false, explorer: nil)
+        for replace in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let url = root.appendingPathComponent("network.lock")
+            let writer = AuthorityFileLock(fileURL: url)
+            let reader = AuthorityFileLock(fileURL: url)
+            let route = LockedTestValue(reviewed)
+            let checks = LockedTestValue(0)
+            let releases = LockedTestValue(0)
+            let fixture = try ApprovedExecutionTestFixture(accountAvailability: { _ in
+                WalletAccountAvailabilityLease(validate: {
+                    checks.increment()
+                    XCTAssertEqual(try? writer.tryAcquire(), false)
+                    return true
+                }, release: { releases.increment() })
+            }, networkAvailability: { selected throws(WalletAccountAvailability.AcquisitionError) in
+                try WalletAccountAvailability.acquireNetwork(selected, lock: reader) { route.value }
+            })
+            let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
+                normalizedAddress: "0x" + String(repeating: "1", count: 40), derivationPath: "m/44'/60'/0'/0/0")
+            let snapshot = try fixture.enqueue(id: 1, name: "requestAccounts", provider: .ethereum, body: ["address": ""])
+            let permit = try fixture.authorize(snapshot: snapshot,
+                action: .selectAccount(.init(coinType: .ethereum, selectedAccounts: [],
+                    initiallyConnectedProviders: [], network: reviewed)),
+                decision: .accountSelection(.init(accounts: [account], ethereumNetwork: reviewed)),
+                accounts: [account.specificAccount])
+            XCTAssertTrue(permit.consumeExecution())
+            let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
+            XCTAssertTrue(try writer.tryAcquire())
+            guard case .retry = fixture.store.attemptCompletion(permit: permit, result: completion) else {
+                return XCTFail("A contended grant must retry before changing permissions")
+            }
+            XCTAssertEqual(releases.value, 1)
+            if replace { route.value = changed }
+            writer.release()
+            let bridge = ExtensionBridge(store: fixture.store)
+            let completed = await bridge.complete(permit: permit, result: completion)
+            XCTAssertEqual(completed, .persisted)
+            XCTAssertEqual(releases.value, 2)
+            XCTAssertEqual(checks.value, replace ? 0 : 1)
+            XCTAssertTrue(try writer.tryAcquire())
+            writer.release()
+            guard case .snapshot(let authority) = await bridge.configurationSnapshot(
+                configurationKey: snapshot.configurationKey, profileIdentifier: nil
+            ) else { return XCTFail("Expected current authority") }
+            XCTAssertEqual(authority.ethereumAccount, replace ? nil : account)
+        }
     }
 
     func testBlockedAvailabilityPreparationKeepsBridgeResponsiveAndHonorsRevocation() async throws {
@@ -200,7 +256,7 @@ final class WalletAccountAvailabilityTests: XCTestCase {
         let permit = try fixture.authorize(snapshot: snapshot,
             action: .selectAccount(.init(coinType: .ethereum, selectedAccounts: [],
                                         initiallyConnectedProviders: [], network: network)),
-            decision: .accountSelection(.init(accounts: [account], ethereumChainID: network.chainIdHexString)),
+            decision: .accountSelection(.init(accounts: [account], ethereumNetwork: network)),
             accounts: [account.specificAccount])
         XCTAssertTrue(permit.consumeExecution())
         let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))

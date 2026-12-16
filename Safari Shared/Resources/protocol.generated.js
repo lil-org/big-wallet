@@ -430,7 +430,7 @@
     }
 
     function n44(value, context) {
-        return n317(value, context);
+        return n320(value, context);
     }
 
     function n45(value, context) {
@@ -912,42 +912,33 @@
     }
 
     function n108(value, context) {
-        try { return n109(value, context); } catch {}
-        try { return n112(value, context); } catch {}
-        try { return n113(value, context); } catch {}
-        return invalid();
-    }
-
-    function n109(value, context) {
-        record(value, ["id","workflowVersion","host","configurationKey","enqueueAttempt","admissionDeadline","authority","provider","name","body"], ["replayOnly"]);
+        record(value, ["deadline","remaining"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "host", n28(read(value, "host"), context));
-            put(result, "configurationKey", n28(read(value, "configurationKey"), context));
-            put(result, "enqueueAttempt", n56(read(value, "enqueueAttempt"), context));
-            put(result, "admissionDeadline", n110(read(value, "admissionDeadline"), context));
-            put(result, "authority", n57(read(value, "authority"), context));
-            put(result, "provider", n94(read(value, "provider"), context));
-            put(result, "name", n103(read(value, "name"), context));
-            put(result, "body", n104(read(value, "body"), context));
-            if (descriptor(value, "replayOnly")) { put(result, "replayOnly", n111(read(value, "replayOnly"), context)); }
+            put(result, "deadline", n109(read(value, "deadline"), context));
+            put(result, "remaining", n110(read(value, "remaining"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n110(value, context) {
+    function n109(value, context) {
         return n2(value, context);
     }
 
+    function n110(value, context) {
+        if (!integer(value) || value < 0 || value > 900000) { invalid(); } return value;
+    }
+
     function n111(value, context) {
-        if (typeof value !== "boolean") { invalid(); } return value;
+        try { return n112(value, context); } catch {}
+        try { return n115(value, context); } catch {}
+        try { return n116(value, context); } catch {}
+        return invalid();
     }
 
     function n112(value, context) {
-        record(value, ["id","workflowVersion","host","configurationKey","enqueueAttempt","admissionDeadline","authority","provider","name","body"], ["replayOnly"]);
+        record(value, ["id","workflowVersion","host","configurationKey","enqueueAttempt","admissionDeadline","authority","provider","name","body"], ["approvalWindow","replayOnly"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
@@ -956,17 +947,47 @@
             put(result, "host", n28(read(value, "host"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
             put(result, "enqueueAttempt", n56(read(value, "enqueueAttempt"), context));
-            put(result, "admissionDeadline", n110(read(value, "admissionDeadline"), context));
+            put(result, "admissionDeadline", n109(read(value, "admissionDeadline"), context));
             put(result, "authority", n57(read(value, "authority"), context));
-            put(result, "provider", n97(read(value, "provider"), context));
-            put(result, "name", n106(read(value, "name"), context));
-            put(result, "body", n107(read(value, "body"), context));
-            if (descriptor(value, "replayOnly")) { put(result, "replayOnly", n111(read(value, "replayOnly"), context)); }
+            put(result, "provider", n94(read(value, "provider"), context));
+            put(result, "name", n103(read(value, "name"), context));
+            put(result, "body", n104(read(value, "body"), context));
+            if (descriptor(value, "approvalWindow")) { put(result, "approvalWindow", n113(read(value, "approvalWindow"), context)); }
+            if (descriptor(value, "replayOnly")) { put(result, "replayOnly", n114(read(value, "replayOnly"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n113(value, context) {
+        return n108(value, context);
+    }
+
+    function n114(value, context) {
+        if (typeof value !== "boolean") { invalid(); } return value;
+    }
+
+    function n115(value, context) {
+        record(value, ["id","workflowVersion","host","configurationKey","enqueueAttempt","admissionDeadline","authority","provider","name","body"], ["approvalWindow","replayOnly"]);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
+            put(result, "host", n28(read(value, "host"), context));
+            put(result, "configurationKey", n28(read(value, "configurationKey"), context));
+            put(result, "enqueueAttempt", n56(read(value, "enqueueAttempt"), context));
+            put(result, "admissionDeadline", n109(read(value, "admissionDeadline"), context));
+            put(result, "authority", n57(read(value, "authority"), context));
+            put(result, "provider", n97(read(value, "provider"), context));
+            put(result, "name", n106(read(value, "name"), context));
+            put(result, "body", n107(read(value, "body"), context));
+            if (descriptor(value, "approvalWindow")) { put(result, "approvalWindow", n113(read(value, "approvalWindow"), context)); }
+            if (descriptor(value, "replayOnly")) { put(result, "replayOnly", n114(read(value, "replayOnly"), context)); }
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n116(value, context) {
         record(value, ["id","workflowVersion","host","configurationKey","enqueueAttempt","admissionDeadline","authority","provider","name","body"], ["replayOnly"]);
         const previous = enter(value, context);
         try {
@@ -976,53 +997,53 @@
             put(result, "host", n28(read(value, "host"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
             put(result, "enqueueAttempt", n56(read(value, "enqueueAttempt"), context));
-            put(result, "admissionDeadline", n110(read(value, "admissionDeadline"), context));
+            put(result, "admissionDeadline", n109(read(value, "admissionDeadline"), context));
             put(result, "authority", n57(read(value, "authority"), context));
-            put(result, "provider", n114(read(value, "provider"), context));
-            put(result, "name", n115(read(value, "name"), context));
-            put(result, "body", n116(read(value, "body"), context));
-            if (descriptor(value, "replayOnly")) { put(result, "replayOnly", n111(read(value, "replayOnly"), context)); }
+            put(result, "provider", n117(read(value, "provider"), context));
+            put(result, "name", n118(read(value, "name"), context));
+            put(result, "body", n119(read(value, "body"), context));
+            if (descriptor(value, "replayOnly")) { put(result, "replayOnly", n114(read(value, "replayOnly"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n114(value, context) {
+    function n117(value, context) {
         if (value !== "unknown") { invalid(); } return value;
     }
 
-    function n115(value, context) {
+    function n118(value, context) {
         if (value !== "switchAccount") { invalid(); } return value;
     }
 
-    function n116(value, context) {
+    function n119(value, context) {
         return n98(value, context);
     }
 
-    function n117(value, context) {
+    function n120(value, context) {
         record(value, ["code","message"], ["data"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "code", n118(read(value, "code"), context));
+            put(result, "code", n121(read(value, "code"), context));
             put(result, "message", n17(read(value, "message"), context));
             if (descriptor(value, "data")) { put(result, "data", n88(read(value, "data"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n118(value, context) {
-        return n319(value, context);
+    function n121(value, context) {
+        return n322(value, context);
     }
 
-    function n119(value, context) {
+    function n122(value, context) {
         try { return n25(value, context); } catch {}
         try { return n17(value, context); } catch {}
         try { return n95(value, context); } catch {}
-        try { return n120(value, context); } catch {}
+        try { return n123(value, context); } catch {}
         return invalid();
     }
 
-    function n120(value, context) {
+    function n123(value, context) {
         record(value, ["publicKey"], []);
         const previous = enter(value, context);
         try {
@@ -1032,159 +1053,159 @@
         } finally { context.path = previous; }
     }
 
-    function n121(value, context) {
-        try { return n122(value, context); } catch {}
-        try { return n126(value, context); } catch {}
+    function n124(value, context) {
+        try { return n125(value, context); } catch {}
         try { return n129(value, context); } catch {}
         try { return n132(value, context); } catch {}
+        try { return n135(value, context); } catch {}
         return invalid();
     }
 
-    function n122(value, context) {
+    function n125(value, context) {
         record(value, ["id","name","provider","approvalCommitted","kind","result"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "name", n123(read(value, "name"), context));
+            put(result, "name", n126(read(value, "name"), context));
             put(result, "provider", n27(read(value, "provider"), context));
-            put(result, "approvalCommitted", n111(read(value, "approvalCommitted"), context));
-            put(result, "kind", n124(read(value, "kind"), context));
-            put(result, "result", n125(read(value, "result"), context));
+            put(result, "approvalCommitted", n114(read(value, "approvalCommitted"), context));
+            put(result, "kind", n127(read(value, "kind"), context));
+            put(result, "result", n128(read(value, "result"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n123(value, context) {
+    function n126(value, context) {
         if (typeof value !== "string" || value === "switchAccount") { invalid(); } return value;
     }
 
-    function n124(value, context) {
+    function n127(value, context) {
         if (value !== "result") { invalid(); } return value;
     }
 
-    function n125(value, context) {
-        return n119(value, context);
+    function n128(value, context) {
+        return n122(value, context);
     }
 
-    function n126(value, context) {
+    function n129(value, context) {
         record(value, ["id","name","provider","approvalCommitted","kind","error","authorizationFailure"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "name", n123(read(value, "name"), context));
+            put(result, "name", n126(read(value, "name"), context));
             put(result, "provider", n27(read(value, "provider"), context));
-            put(result, "approvalCommitted", n111(read(value, "approvalCommitted"), context));
-            put(result, "kind", n127(read(value, "kind"), context));
-            put(result, "error", n128(read(value, "error"), context));
-            put(result, "authorizationFailure", n111(read(value, "authorizationFailure"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n127(value, context) {
-        if (value !== "error") { invalid(); } return value;
-    }
-
-    function n128(value, context) {
-        return n117(value, context);
-    }
-
-    function n129(value, context) {
-        record(value, ["id","name","provider","approvalCommitted","kind","result"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "name", n130(read(value, "name"), context));
-            put(result, "provider", n131(read(value, "provider"), context));
-            put(result, "approvalCommitted", n111(read(value, "approvalCommitted"), context));
-            put(result, "kind", n124(read(value, "kind"), context));
-            put(result, "result", n25(read(value, "result"), context));
+            put(result, "approvalCommitted", n114(read(value, "approvalCommitted"), context));
+            put(result, "kind", n130(read(value, "kind"), context));
+            put(result, "error", n131(read(value, "error"), context));
+            put(result, "authorizationFailure", n114(read(value, "authorizationFailure"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n130(value, context) {
-        if (value !== "switchAccount") { invalid(); } return value;
+        if (value !== "error") { invalid(); } return value;
     }
 
     function n131(value, context) {
-        if (value !== "multiple") { invalid(); } return value;
+        return n120(value, context);
     }
 
     function n132(value, context) {
-        record(value, ["id","name","provider","approvalCommitted","kind","error","authorizationFailure"], []);
+        record(value, ["id","name","provider","approvalCommitted","kind","result"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "name", n130(read(value, "name"), context));
-            put(result, "provider", n131(read(value, "provider"), context));
-            put(result, "approvalCommitted", n111(read(value, "approvalCommitted"), context));
+            put(result, "name", n133(read(value, "name"), context));
+            put(result, "provider", n134(read(value, "provider"), context));
+            put(result, "approvalCommitted", n114(read(value, "approvalCommitted"), context));
             put(result, "kind", n127(read(value, "kind"), context));
-            put(result, "error", n133(read(value, "error"), context));
-            put(result, "authorizationFailure", n111(read(value, "authorizationFailure"), context));
+            put(result, "result", n25(read(value, "result"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n133(value, context) {
+        if (value !== "switchAccount") { invalid(); } return value;
+    }
+
+    function n134(value, context) {
+        if (value !== "multiple") { invalid(); } return value;
+    }
+
+    function n135(value, context) {
+        record(value, ["id","name","provider","approvalCommitted","kind","error","authorizationFailure"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "name", n133(read(value, "name"), context));
+            put(result, "provider", n134(read(value, "provider"), context));
+            put(result, "approvalCommitted", n114(read(value, "approvalCommitted"), context));
+            put(result, "kind", n130(read(value, "kind"), context));
+            put(result, "error", n136(read(value, "error"), context));
+            put(result, "authorizationFailure", n114(read(value, "authorizationFailure"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n136(value, context) {
         record(value, ["code","message"], ["data"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "code", n118(read(value, "code"), context));
+            put(result, "code", n121(read(value, "code"), context));
             put(result, "message", n28(read(value, "message"), context));
             if (descriptor(value, "data")) { put(result, "data", n88(read(value, "data"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n134(value, context) {
-        try { return n135(value, context); } catch {}
+    function n137(value, context) {
         try { return n138(value, context); } catch {}
-        try { return n140(value, context); } catch {}
-        try { return n142(value, context); } catch {}
+        try { return n141(value, context); } catch {}
+        try { return n143(value, context); } catch {}
+        try { return n145(value, context); } catch {}
         return invalid();
     }
 
-    function n135(value, context) {
+    function n138(value, context) {
         record(value, ["kind","state"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "kind", n136(read(value, "kind"), context));
-            put(result, "state", n137(read(value, "state"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n136(value, context) {
-        if (value !== "configuration") { invalid(); } return value;
-    }
-
-    function n137(value, context) {
-        return n21(value, context);
-    }
-
-    function n138(value, context) {
-        record(value, ["kind","error"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
             put(result, "kind", n139(read(value, "kind"), context));
-            put(result, "error", n128(read(value, "error"), context));
+            put(result, "state", n140(read(value, "state"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n139(value, context) {
-        if (value !== "configurationError") { invalid(); } return value;
+        if (value !== "configuration") { invalid(); } return value;
     }
 
     function n140(value, context) {
+        return n21(value, context);
+    }
+
+    function n141(value, context) {
+        record(value, ["kind","error"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "kind", n142(read(value, "kind"), context));
+            put(result, "error", n131(read(value, "error"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n142(value, context) {
+        if (value !== "configurationError") { invalid(); } return value;
+    }
+
+    function n143(value, context) {
         record(value, ["id","name","provider","state","kind","result","approvalCommitted"], []);
         const previous = enter(value, context);
         try {
@@ -1192,21 +1213,21 @@
             put(result, "id", n43(read(value, "id"), context));
             put(result, "name", n87(read(value, "name"), context));
             put(result, "provider", n27(read(value, "provider"), context));
-            put(result, "state", n141(read(value, "state"), context));
-            put(result, "kind", n124(read(value, "kind"), context));
+            put(result, "state", n144(read(value, "state"), context));
+            put(result, "kind", n127(read(value, "kind"), context));
             put(result, "result", n88(read(value, "result"), context));
-            put(result, "approvalCommitted", n111(read(value, "approvalCommitted"), context));
+            put(result, "approvalCommitted", n114(read(value, "approvalCommitted"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n141(value, context) {
-        try { return n137(value, context); } catch {}
+    function n144(value, context) {
+        try { return n140(value, context); } catch {}
         try { return n25(value, context); } catch {}
         return invalid();
     }
 
-    function n142(value, context) {
+    function n145(value, context) {
         record(value, ["id","name","provider","state","kind","error"], []);
         const previous = enter(value, context);
         try {
@@ -1214,206 +1235,206 @@
             put(result, "id", n43(read(value, "id"), context));
             put(result, "name", n87(read(value, "name"), context));
             put(result, "provider", n27(read(value, "provider"), context));
-            put(result, "state", n141(read(value, "state"), context));
-            put(result, "kind", n127(read(value, "kind"), context));
-            put(result, "error", n128(read(value, "error"), context));
+            put(result, "state", n144(read(value, "state"), context));
+            put(result, "kind", n130(read(value, "kind"), context));
+            put(result, "error", n131(read(value, "error"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n143(value, context) {
+    function n146(value, context) {
         record(value, ["id","requestToken","approvalRequired","admissionKind","state"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
             put(result, "requestToken", n60(read(value, "requestToken"), context));
-            put(result, "approvalRequired", n111(read(value, "approvalRequired"), context));
-            put(result, "admissionKind", n144(read(value, "admissionKind"), context));
-            put(result, "state", n137(read(value, "state"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n144(value, context) {
-        if (value !== "new" && value !== "replay" && value !== "coalesced") { invalid(); } return value;
-    }
-
-    function n145(value, context) {
-        return n143(value, context);
-    }
-
-    function n146(value, context) {
-        record(value, ["id","response","state"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "response", n147(read(value, "response"), context));
-            put(result, "state", n137(read(value, "state"), context));
+            put(result, "approvalRequired", n114(read(value, "approvalRequired"), context));
+            put(result, "admissionKind", n147(read(value, "admissionKind"), context));
+            put(result, "state", n140(read(value, "state"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n147(value, context) {
-        return n121(value, context);
+        if (value !== "new" && value !== "replay" && value !== "coalesced") { invalid(); } return value;
     }
 
     function n148(value, context) {
-        try { return n149(value, context); } catch {}
-        try { return n150(value, context); } catch {}
-        try { return n152(value, context); } catch {}
-        try { return n153(value, context); } catch {}
-        return invalid();
-    }
-
-    function n149(value, context) {
         return n146(value, context);
     }
 
+    function n149(value, context) {
+        record(value, ["id","response","state"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "response", n150(read(value, "response"), context));
+            put(result, "state", n140(read(value, "state"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
     function n150(value, context) {
+        return n124(value, context);
+    }
+
+    function n151(value, context) {
+        try { return n152(value, context); } catch {}
+        try { return n153(value, context); } catch {}
+        try { return n155(value, context); } catch {}
+        try { return n156(value, context); } catch {}
+        return invalid();
+    }
+
+    function n152(value, context) {
+        return n149(value, context);
+    }
+
+    function n153(value, context) {
         record(value, ["id","pending"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "pending", n151(read(value, "pending"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n151(value, context) {
-        if (value !== true) { invalid(); } return value;
-    }
-
-    function n152(value, context) {
-        record(value, ["id","missing"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "missing", n151(read(value, "missing"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n153(value, context) {
-        record(value, ["id","unavailable"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "unavailable", n151(read(value, "unavailable"), context));
+            put(result, "pending", n154(read(value, "pending"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n154(value, context) {
-        try { return n150(value, context); } catch {}
-        try { return n155(value, context); } catch {}
-        try { return n152(value, context); } catch {}
-        try { return n153(value, context); } catch {}
-        return invalid();
+        if (value !== true) { invalid(); } return value;
     }
 
     function n155(value, context) {
-        record(value, ["id","ready"], []);
+        record(value, ["id","missing"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "ready", n151(read(value, "ready"), context));
+            put(result, "missing", n154(read(value, "missing"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n156(value, context) {
-        try { return n157(value, context); } catch {}
-        try { return n153(value, context); } catch {}
-        return invalid();
+        record(value, ["id","unavailable"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "unavailable", n154(read(value, "unavailable"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
     }
 
     function n157(value, context) {
+        try { return n153(value, context); } catch {}
+        try { return n158(value, context); } catch {}
+        try { return n155(value, context); } catch {}
+        try { return n156(value, context); } catch {}
+        return invalid();
+    }
+
+    function n158(value, context) {
+        record(value, ["id","ready"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "ready", n154(read(value, "ready"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n159(value, context) {
+        try { return n160(value, context); } catch {}
+        try { return n156(value, context); } catch {}
+        return invalid();
+    }
+
+    function n160(value, context) {
         record(value, ["id","state"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "state", n137(read(value, "state"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n158(value, context) {
-        try { return n159(value, context); } catch {}
-        try { return n160(value, context); } catch {}
-        try { return n153(value, context); } catch {}
-        return invalid();
-    }
-
-    function n159(value, context) {
-        record(value, ["id","state","revoked"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "state", n137(read(value, "state"), context));
-            put(result, "revoked", n151(read(value, "revoked"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n160(value, context) {
-        record(value, ["id","state","stale"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "state", n137(read(value, "state"), context));
-            put(result, "stale", n151(read(value, "stale"), context));
+            put(result, "state", n140(read(value, "state"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n161(value, context) {
         try { return n162(value, context); } catch {}
-        try { return n152(value, context); } catch {}
+        try { return n163(value, context); } catch {}
+        try { return n156(value, context); } catch {}
         return invalid();
     }
 
     function n162(value, context) {
-        record(value, ["id","acknowledged"], []);
+        record(value, ["id","state","revoked"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "acknowledged", n151(read(value, "acknowledged"), context));
+            put(result, "state", n140(read(value, "state"), context));
+            put(result, "revoked", n154(read(value, "revoked"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n163(value, context) {
-        try { return n164(value, context); } catch {}
-        try { return n165(value, context); } catch {}
-        return invalid();
+        record(value, ["id","state","stale"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "state", n140(read(value, "state"), context));
+            put(result, "stale", n154(read(value, "stale"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
     }
 
     function n164(value, context) {
+        try { return n165(value, context); } catch {}
+        try { return n155(value, context); } catch {}
+        return invalid();
+    }
+
+    function n165(value, context) {
+        record(value, ["id","acknowledged"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "acknowledged", n154(read(value, "acknowledged"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n166(value, context) {
+        try { return n167(value, context); } catch {}
+        try { return n168(value, context); } catch {}
+        return invalid();
+    }
+
+    function n167(value, context) {
         record(value, ["id","opened"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "opened", n111(read(value, "opened"), context));
+            put(result, "opened", n114(read(value, "opened"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n165(value, context) {
-        return n154(value, context);
+    function n168(value, context) {
+        return n157(value, context);
     }
 
-    function n166(value, context) {
+    function n169(value, context) {
         record(value, ["id","requestToken","configurationKey","manual","state"], []);
         const previous = enter(value, context);
         try {
@@ -1421,77 +1442,77 @@
             put(result, "id", n43(read(value, "id"), context));
             put(result, "requestToken", n60(read(value, "requestToken"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
-            put(result, "manual", n111(read(value, "manual"), context));
-            put(result, "state", n167(read(value, "state"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n167(value, context) {
-        if (value !== "pending" && value !== "approved" && value !== "completed") { invalid(); } return value;
-    }
-
-    function n168(value, context) {
-        try { return n169(value, context); } catch {}
-        try { return n153(value, context); } catch {}
-        return invalid();
-    }
-
-    function n169(value, context) {
-        record(value, ["id","requests"], ["hasDeferredRequests"]);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "id", n43(read(value, "id"), context));
-            put(result, "requests", n170(read(value, "requests"), context));
-            if (descriptor(value, "hasDeferredRequests")) { put(result, "hasDeferredRequests", n151(read(value, "hasDeferredRequests"), context)); }
+            put(result, "manual", n114(read(value, "manual"), context));
+            put(result, "state", n170(read(value, "state"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n170(value, context) {
-        return array(value, context, n171, 0, 16);
+        if (value !== "pending" && value !== "approved" && value !== "completed") { invalid(); } return value;
     }
 
     function n171(value, context) {
-        return n166(value, context);
-    }
-
-    function n172(value, context) {
-        try { return n173(value, context); } catch {}
-        try { return n175(value, context); } catch {}
+        try { return n172(value, context); } catch {}
+        try { return n156(value, context); } catch {}
         return invalid();
     }
 
+    function n172(value, context) {
+        record(value, ["id","requests"], ["hasDeferredRequests"]);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n43(read(value, "id"), context));
+            put(result, "requests", n173(read(value, "requests"), context));
+            if (descriptor(value, "hasDeferredRequests")) { put(result, "hasDeferredRequests", n154(read(value, "hasDeferredRequests"), context)); }
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
     function n173(value, context) {
+        return array(value, context, n174, 0, 16);
+    }
+
+    function n174(value, context) {
+        return n169(value, context);
+    }
+
+    function n175(value, context) {
+        try { return n176(value, context); } catch {}
+        try { return n178(value, context); } catch {}
+        return invalid();
+    }
+
+    function n176(value, context) {
         record(value, ["id","result"], ["jsonrpc"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
             put(result, "result", n88(read(value, "result"), context));
-            if (descriptor(value, "jsonrpc")) { put(result, "jsonrpc", n174(read(value, "jsonrpc"), context)); }
+            if (descriptor(value, "jsonrpc")) { put(result, "jsonrpc", n177(read(value, "jsonrpc"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n174(value, context) {
+    function n177(value, context) {
         if (value !== "2.0") { invalid(); } return value;
     }
 
-    function n175(value, context) {
+    function n178(value, context) {
         record(value, ["id","error"], ["jsonrpc"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
             put(result, "error", n88(read(value, "error"), context));
-            if (descriptor(value, "jsonrpc")) { put(result, "jsonrpc", n174(read(value, "jsonrpc"), context)); }
+            if (descriptor(value, "jsonrpc")) { put(result, "jsonrpc", n177(read(value, "jsonrpc"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n176(value, context) {
+    function n179(value, context) {
         record(value, ["name","croppedAddress"], ["icon"]);
         const previous = enter(value, context);
         try {
@@ -1503,7 +1524,7 @@
         } finally { context.path = previous; }
     }
 
-    function n177(value, context) {
+    function n180(value, context) {
         record(value, ["name","croppedAddress","walletId","address","coin","derivationPath","isSelected"], ["icon"]);
         const previous = enter(value, context);
         try {
@@ -1514,64 +1535,64 @@
             put(result, "address", n17(read(value, "address"), context));
             put(result, "coin", n27(read(value, "coin"), context));
             put(result, "derivationPath", n28(read(value, "derivationPath"), context));
-            put(result, "isSelected", n111(read(value, "isSelected"), context));
+            put(result, "isSelected", n114(read(value, "isSelected"), context));
             if (descriptor(value, "icon")) { put(result, "icon", n17(read(value, "icon"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n178(value, context) {
+    function n181(value, context) {
         record(value, ["chainId","name","isSelected"], ["isCustom"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "chainId", n18(read(value, "chainId"), context));
             put(result, "name", n17(read(value, "name"), context));
-            put(result, "isSelected", n111(read(value, "isSelected"), context));
-            if (descriptor(value, "isCustom")) { put(result, "isCustom", n111(read(value, "isCustom"), context)); }
+            put(result, "isSelected", n114(read(value, "isSelected"), context));
+            if (descriptor(value, "isCustom")) { put(result, "isCustom", n114(read(value, "isCustom"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n179(value, context) {
+    function n182(value, context) {
         record(value, ["value","label","isSelected"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "value", n32(read(value, "value"), context));
             put(result, "label", n17(read(value, "label"), context));
-            put(result, "isSelected", n111(read(value, "isSelected"), context));
+            put(result, "isSelected", n114(read(value, "isSelected"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n180(value, context) {
+    function n183(value, context) {
         record(value, ["visible","position","maximum"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "visible", n111(read(value, "visible"), context));
+            put(result, "visible", n114(read(value, "visible"), context));
             put(result, "position", n35(read(value, "position"), context));
             put(result, "maximum", n35(read(value, "maximum"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n181(value, context) {
-        try { return n182(value, context); } catch {}
-        try { return n184(value, context); } catch {}
+    function n184(value, context) {
+        try { return n185(value, context); } catch {}
+        try { return n187(value, context); } catch {}
         return invalid();
     }
 
-    function n182(value, context) {
+    function n185(value, context) {
         record(value, ["usesEIP1559","nonce","gasPriceGwei"], ["canResetNonce","suggestedGasPriceGwei","maxPriorityFeePerGasGwei","maxFeePerGasGwei","suggestedMaxPriorityFeePerGasGwei","suggestedMaxFeePerGasGwei"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "usesEIP1559", n183(read(value, "usesEIP1559"), context));
+            put(result, "usesEIP1559", n186(read(value, "usesEIP1559"), context));
             put(result, "nonce", n17(read(value, "nonce"), context));
             put(result, "gasPriceGwei", n17(read(value, "gasPriceGwei"), context));
-            if (descriptor(value, "canResetNonce")) { put(result, "canResetNonce", n151(read(value, "canResetNonce"), context)); }
+            if (descriptor(value, "canResetNonce")) { put(result, "canResetNonce", n154(read(value, "canResetNonce"), context)); }
             if (descriptor(value, "suggestedGasPriceGwei")) { put(result, "suggestedGasPriceGwei", n17(read(value, "suggestedGasPriceGwei"), context)); }
             if (descriptor(value, "maxPriorityFeePerGasGwei")) { put(result, "maxPriorityFeePerGasGwei", n17(read(value, "maxPriorityFeePerGasGwei"), context)); }
             if (descriptor(value, "maxFeePerGasGwei")) { put(result, "maxFeePerGasGwei", n17(read(value, "maxFeePerGasGwei"), context)); }
@@ -1581,20 +1602,20 @@
         } finally { context.path = previous; }
     }
 
-    function n183(value, context) {
+    function n186(value, context) {
         if (value !== false) { invalid(); } return value;
     }
 
-    function n184(value, context) {
+    function n187(value, context) {
         record(value, ["usesEIP1559","nonce","maxPriorityFeePerGasGwei","maxFeePerGasGwei"], ["canResetNonce","suggestedMaxPriorityFeePerGasGwei","suggestedMaxFeePerGasGwei","gasPriceGwei","suggestedGasPriceGwei"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "usesEIP1559", n151(read(value, "usesEIP1559"), context));
+            put(result, "usesEIP1559", n154(read(value, "usesEIP1559"), context));
             put(result, "nonce", n17(read(value, "nonce"), context));
             put(result, "maxPriorityFeePerGasGwei", n17(read(value, "maxPriorityFeePerGasGwei"), context));
             put(result, "maxFeePerGasGwei", n17(read(value, "maxFeePerGasGwei"), context));
-            if (descriptor(value, "canResetNonce")) { put(result, "canResetNonce", n151(read(value, "canResetNonce"), context)); }
+            if (descriptor(value, "canResetNonce")) { put(result, "canResetNonce", n154(read(value, "canResetNonce"), context)); }
             if (descriptor(value, "suggestedMaxPriorityFeePerGasGwei")) { put(result, "suggestedMaxPriorityFeePerGasGwei", n17(read(value, "suggestedMaxPriorityFeePerGasGwei"), context)); }
             if (descriptor(value, "suggestedMaxFeePerGasGwei")) { put(result, "suggestedMaxFeePerGasGwei", n17(read(value, "suggestedMaxFeePerGasGwei"), context)); }
             if (descriptor(value, "gasPriceGwei")) { put(result, "gasPriceGwei", n17(read(value, "gasPriceGwei"), context)); }
@@ -1603,7 +1624,7 @@
         } finally { context.path = previous; }
     }
 
-    function n185(value, context) {
+    function n188(value, context) {
         record(value, ["title"], ["message"]);
         const previous = enter(value, context);
         try {
@@ -1614,103 +1635,77 @@
         } finally { context.path = previous; }
     }
 
-    function n186(value, context) {
-        try { return n187(value, context); } catch {}
-        try { return n195(value, context); } catch {}
+    function n189(value, context) {
+        try { return n190(value, context); } catch {}
         try { return n198(value, context); } catch {}
         try { return n201(value, context); } catch {}
-        try { return n208(value, context); } catch {}
+        try { return n204(value, context); } catch {}
+        try { return n211(value, context); } catch {}
         return invalid();
     }
 
-    function n187(value, context) {
+    function n190(value, context) {
         record(value, ["reviewToken","title","kind","accounts","canSelectNetwork","allowsEmptySelection","accountPage","accountPageCount","selectedAccounts","networkPage","networkPageCount","networkCatalogRevision"], ["networks","emptyMessage","primaryTitle"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "reviewToken", n60(read(value, "reviewToken"), context));
             put(result, "title", n17(read(value, "title"), context));
-            put(result, "kind", n188(read(value, "kind"), context));
-            put(result, "accounts", n189(read(value, "accounts"), context));
-            put(result, "canSelectNetwork", n111(read(value, "canSelectNetwork"), context));
-            put(result, "allowsEmptySelection", n111(read(value, "allowsEmptySelection"), context));
+            put(result, "kind", n191(read(value, "kind"), context));
+            put(result, "accounts", n192(read(value, "accounts"), context));
+            put(result, "canSelectNetwork", n114(read(value, "canSelectNetwork"), context));
+            put(result, "allowsEmptySelection", n114(read(value, "allowsEmptySelection"), context));
             put(result, "accountPage", n69(read(value, "accountPage"), context));
-            put(result, "accountPageCount", n191(read(value, "accountPageCount"), context));
-            put(result, "selectedAccounts", n192(read(value, "selectedAccounts"), context));
+            put(result, "accountPageCount", n194(read(value, "accountPageCount"), context));
+            put(result, "selectedAccounts", n195(read(value, "selectedAccounts"), context));
             put(result, "networkPage", n70(read(value, "networkPage"), context));
             put(result, "networkPageCount", n2(read(value, "networkPageCount"), context));
             put(result, "networkCatalogRevision", n4(read(value, "networkCatalogRevision"), context));
-            if (descriptor(value, "networks")) { put(result, "networks", n193(read(value, "networks"), context)); }
+            if (descriptor(value, "networks")) { put(result, "networks", n196(read(value, "networks"), context)); }
             if (descriptor(value, "emptyMessage")) { put(result, "emptyMessage", n17(read(value, "emptyMessage"), context)); }
             if (descriptor(value, "primaryTitle")) { put(result, "primaryTitle", n17(read(value, "primaryTitle"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n188(value, context) {
+    function n191(value, context) {
         if (value !== "accountSelection") { invalid(); } return value;
     }
 
-    function n189(value, context) {
-        return array(value, context, n190, 0, 32);
-    }
-
-    function n190(value, context) {
-        return n177(value, context);
-    }
-
-    function n191(value, context) {
-        if (!integer(value) || value < 1 || value > 16384) { invalid(); } return value;
-    }
-
     function n192(value, context) {
-        return array(value, context, n31, 0, 2);
+        return array(value, context, n193, 0, 32);
     }
 
     function n193(value, context) {
-        return array(value, context, n194, 0, 64);
+        return n180(value, context);
     }
 
     function n194(value, context) {
-        return n178(value, context);
+        if (!integer(value) || value < 1 || value > 16384) { invalid(); } return value;
     }
 
     function n195(value, context) {
+        return array(value, context, n31, 0, 2);
+    }
+
+    function n196(value, context) {
+        return array(value, context, n197, 0, 64);
+    }
+
+    function n197(value, context) {
+        return n181(value, context);
+    }
+
+    function n198(value, context) {
         record(value, ["reviewToken","title","kind","meta","account","messagePage","messagePageCount"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "reviewToken", n60(read(value, "reviewToken"), context));
             put(result, "title", n17(read(value, "title"), context));
-            put(result, "kind", n196(read(value, "kind"), context));
+            put(result, "kind", n199(read(value, "kind"), context));
             put(result, "meta", n17(read(value, "meta"), context));
-            put(result, "account", n197(read(value, "account"), context));
-            put(result, "messagePage", n70(read(value, "messagePage"), context));
-            put(result, "messagePageCount", n2(read(value, "messagePageCount"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n196(value, context) {
-        if (value !== "signMessage") { invalid(); } return value;
-    }
-
-    function n197(value, context) {
-        return n176(value, context);
-    }
-
-    function n198(value, context) {
-        record(value, ["reviewToken","title","kind","meta","account","clusters","requiresClusterSelection","messagePage","messagePageCount"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "reviewToken", n60(read(value, "reviewToken"), context));
-            put(result, "title", n17(read(value, "title"), context));
-            put(result, "kind", n196(read(value, "kind"), context));
-            put(result, "meta", n17(read(value, "meta"), context));
-            put(result, "account", n197(read(value, "account"), context));
-            put(result, "clusters", n199(read(value, "clusters"), context));
-            put(result, "requiresClusterSelection", n111(read(value, "requiresClusterSelection"), context));
+            put(result, "account", n200(read(value, "account"), context));
             put(result, "messagePage", n70(read(value, "messagePage"), context));
             put(result, "messagePageCount", n2(read(value, "messagePageCount"), context));
             return freeze(result);
@@ -1718,7 +1713,7 @@
     }
 
     function n199(value, context) {
-        return array(value, context, n200, 1, Infinity);
+        if (value !== "signMessage") { invalid(); } return value;
     }
 
     function n200(value, context) {
@@ -1726,160 +1721,186 @@
     }
 
     function n201(value, context) {
+        record(value, ["reviewToken","title","kind","meta","account","clusters","requiresClusterSelection","messagePage","messagePageCount"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "reviewToken", n60(read(value, "reviewToken"), context));
+            put(result, "title", n17(read(value, "title"), context));
+            put(result, "kind", n199(read(value, "kind"), context));
+            put(result, "meta", n17(read(value, "meta"), context));
+            put(result, "account", n200(read(value, "account"), context));
+            put(result, "clusters", n202(read(value, "clusters"), context));
+            put(result, "requiresClusterSelection", n114(read(value, "requiresClusterSelection"), context));
+            put(result, "messagePage", n70(read(value, "messagePage"), context));
+            put(result, "messagePageCount", n2(read(value, "messagePageCount"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n202(value, context) {
+        return array(value, context, n203, 1, Infinity);
+    }
+
+    function n203(value, context) {
+        return n182(value, context);
+    }
+
+    function n204(value, context) {
         record(value, ["reviewToken","title","kind","account","networkName","destination","feeLines","slider","editor"], ["manualNonce","balance","valueLine","dataInterpretation","canBackOffRefresh","notice"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "reviewToken", n60(read(value, "reviewToken"), context));
             put(result, "title", n17(read(value, "title"), context));
-            put(result, "kind", n202(read(value, "kind"), context));
-            put(result, "account", n197(read(value, "account"), context));
+            put(result, "kind", n205(read(value, "kind"), context));
+            put(result, "account", n200(read(value, "account"), context));
             put(result, "networkName", n17(read(value, "networkName"), context));
-            put(result, "destination", n203(read(value, "destination"), context));
+            put(result, "destination", n206(read(value, "destination"), context));
             put(result, "feeLines", n95(read(value, "feeLines"), context));
-            put(result, "slider", n204(read(value, "slider"), context));
-            put(result, "editor", n205(read(value, "editor"), context));
-            if (descriptor(value, "manualNonce")) { put(result, "manualNonce", n206(read(value, "manualNonce"), context)); }
+            put(result, "slider", n207(read(value, "slider"), context));
+            put(result, "editor", n208(read(value, "editor"), context));
+            if (descriptor(value, "manualNonce")) { put(result, "manualNonce", n209(read(value, "manualNonce"), context)); }
             if (descriptor(value, "balance")) { put(result, "balance", n17(read(value, "balance"), context)); }
             if (descriptor(value, "valueLine")) { put(result, "valueLine", n17(read(value, "valueLine"), context)); }
             if (descriptor(value, "dataInterpretation")) { put(result, "dataInterpretation", n17(read(value, "dataInterpretation"), context)); }
-            if (descriptor(value, "canBackOffRefresh")) { put(result, "canBackOffRefresh", n111(read(value, "canBackOffRefresh"), context)); }
-            if (descriptor(value, "notice")) { put(result, "notice", n207(read(value, "notice"), context)); }
+            if (descriptor(value, "canBackOffRefresh")) { put(result, "canBackOffRefresh", n114(read(value, "canBackOffRefresh"), context)); }
+            if (descriptor(value, "notice")) { put(result, "notice", n210(read(value, "notice"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n202(value, context) {
+    function n205(value, context) {
         if (value !== "sendTransaction") { invalid(); } return value;
     }
 
-    function n203(value, context) {
+    function n206(value, context) {
         if (typeof value !== "string" || value.length > 42) { invalid(); } return value;
     }
 
-    function n204(value, context) {
-        return n180(value, context);
-    }
-
-    function n205(value, context) {
-        return n181(value, context);
-    }
-
-    function n206(value, context) {
-        if (typeof value !== "string" || value.length < 1 || value.length > 78) { invalid(); } return value;
-    }
-
     function n207(value, context) {
-        return n185(value, context);
+        return n183(value, context);
     }
 
     function n208(value, context) {
+        return n184(value, context);
+    }
+
+    function n209(value, context) {
+        if (typeof value !== "string" || value.length < 1 || value.length > 78) { invalid(); } return value;
+    }
+
+    function n210(value, context) {
+        return n188(value, context);
+    }
+
+    function n211(value, context) {
         record(value, ["reviewToken","title","kind","chainName","rpcURL","chainId","currencySymbol","currencyDecimals"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "reviewToken", n60(read(value, "reviewToken"), context));
             put(result, "title", n17(read(value, "title"), context));
-            put(result, "kind", n209(read(value, "kind"), context));
+            put(result, "kind", n212(read(value, "kind"), context));
             put(result, "chainName", n17(read(value, "chainName"), context));
             put(result, "rpcURL", n17(read(value, "rpcURL"), context));
             put(result, "chainId", n28(read(value, "chainId"), context));
             put(result, "currencySymbol", n17(read(value, "currencySymbol"), context));
-            put(result, "currencyDecimals", n210(read(value, "currencyDecimals"), context));
+            put(result, "currencyDecimals", n213(read(value, "currencyDecimals"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n209(value, context) {
+    function n212(value, context) {
         if (value !== "addChain") { invalid(); } return value;
     }
 
-    function n210(value, context) {
+    function n213(value, context) {
         if (!integer(value) || value < 0 || value > 255) { invalid(); } return value;
     }
 
-    function n211(value, context) {
-        try { return n212(value, context); } catch {}
-        try { return n217(value, context); } catch {}
+    function n214(value, context) {
+        try { return n215(value, context); } catch {}
         try { return n220(value, context); } catch {}
+        try { return n223(value, context); } catch {}
         return invalid();
     }
 
-    function n212(value, context) {
+    function n215(value, context) {
         record(value, ["id","host","state","actions","review"], ["error"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
             put(result, "host", n28(read(value, "host"), context));
-            put(result, "state", n213(read(value, "state"), context));
-            put(result, "actions", n214(read(value, "actions"), context));
-            put(result, "review", n216(read(value, "review"), context));
+            put(result, "state", n216(read(value, "state"), context));
+            put(result, "actions", n217(read(value, "actions"), context));
+            put(result, "review", n219(read(value, "review"), context));
             if (descriptor(value, "error")) { put(result, "error", n17(read(value, "error"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n213(value, context) {
+    function n216(value, context) {
         if (value !== "review") { invalid(); } return value;
     }
 
-    function n214(value, context) {
-        return array(value, context, n215, 0, Infinity);
+    function n217(value, context) {
+        return array(value, context, n218, 0, Infinity);
     }
 
-    function n215(value, context) {
+    function n218(value, context) {
         if (value !== "approve" && value !== "reject" && value !== "editTransaction" && value !== "setTransactionSpeed" && value !== "retryTransaction") { invalid(); } return value;
     }
 
-    function n216(value, context) {
-        return n186(value, context);
+    function n219(value, context) {
+        return n189(value, context);
     }
 
-    function n217(value, context) {
+    function n220(value, context) {
         record(value, ["id","state","actions","error"], ["host"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "state", n127(read(value, "state"), context));
-            put(result, "actions", n218(read(value, "actions"), context));
+            put(result, "state", n130(read(value, "state"), context));
+            put(result, "actions", n221(read(value, "actions"), context));
             put(result, "error", n17(read(value, "error"), context));
             if (descriptor(value, "host")) { put(result, "host", n28(read(value, "host"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n218(value, context) {
-        return array(value, context, n219, 1, Infinity);
+    function n221(value, context) {
+        return array(value, context, n222, 1, Infinity);
     }
 
-    function n219(value, context) {
+    function n222(value, context) {
         if (value !== "retry" && value !== "reject") { invalid(); } return value;
     }
 
-    function n220(value, context) {
+    function n223(value, context) {
         record(value, ["id","state","actions"], ["host"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
-            put(result, "state", n221(read(value, "state"), context));
-            put(result, "actions", n222(read(value, "actions"), context));
+            put(result, "state", n224(read(value, "state"), context));
+            put(result, "actions", n225(read(value, "actions"), context));
             if (descriptor(value, "host")) { put(result, "host", n28(read(value, "host"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n221(value, context) {
+    function n224(value, context) {
         if (value !== "missing" && value !== "authenticating" && value !== "working") { invalid(); } return value;
     }
 
-    function n222(value, context) {
+    function n225(value, context) {
         return array(value, context, n17, 0, 0);
     }
 
-    function n223(value, context) {
+    function n226(value, context) {
         record(value, ["id","host","receivedAt","sequence","requestToken","configurationKey","provider"], ["enqueueAttempt"]);
         const previous = enter(value, context);
         try {
@@ -1890,17 +1911,17 @@
             put(result, "sequence", n12(read(value, "sequence"), context));
             put(result, "requestToken", n60(read(value, "requestToken"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
-            put(result, "provider", n224(read(value, "provider"), context));
+            put(result, "provider", n227(read(value, "provider"), context));
             if (descriptor(value, "enqueueAttempt")) { put(result, "enqueueAttempt", n56(read(value, "enqueueAttempt"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n224(value, context) {
+    function n227(value, context) {
         return n9(value, context);
     }
 
-    function n225(value, context) {
+    function n228(value, context) {
         record(value, ["id","host","configurationKey","requestToken"], []);
         const previous = enter(value, context);
         try {
@@ -1913,89 +1934,68 @@
         } finally { context.path = previous; }
     }
 
-    function n226(value, context) {
+    function n229(value, context) {
         record(value, ["requests","completedResponses"], ["strings","layoutDirection"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "requests", n227(read(value, "requests"), context));
-            put(result, "completedResponses", n229(read(value, "completedResponses"), context));
-            if (descriptor(value, "strings")) { put(result, "strings", n231(read(value, "strings"), context)); }
-            if (descriptor(value, "layoutDirection")) { put(result, "layoutDirection", n232(read(value, "layoutDirection"), context)); }
+            put(result, "requests", n230(read(value, "requests"), context));
+            put(result, "completedResponses", n232(read(value, "completedResponses"), context));
+            if (descriptor(value, "strings")) { put(result, "strings", n234(read(value, "strings"), context)); }
+            if (descriptor(value, "layoutDirection")) { put(result, "layoutDirection", n235(read(value, "layoutDirection"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
-    }
-
-    function n227(value, context) {
-        return array(value, context, n228, 0, Infinity);
-    }
-
-    function n228(value, context) {
-        return n223(value, context);
-    }
-
-    function n229(value, context) {
-        return array(value, context, n230, 0, Infinity);
     }
 
     function n230(value, context) {
-        return n225(value, context);
+        return array(value, context, n231, 0, Infinity);
     }
 
     function n231(value, context) {
-        return dictionary(value, context, n17);
+        return n226(value, context);
     }
 
     function n232(value, context) {
-        if (value !== "ltr" && value !== "rtl") { invalid(); } return value;
+        return array(value, context, n233, 0, Infinity);
     }
 
     function n233(value, context) {
-        try { return n234(value, context); } catch {}
-        try { return n237(value, context); } catch {}
-        try { return n240(value, context); } catch {}
-        return invalid();
+        return n228(value, context);
     }
 
     function n234(value, context) {
-        record(value, ["status","approval"], ["editsError"]);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "status", n235(read(value, "status"), context));
-            put(result, "approval", n236(read(value, "approval"), context));
-            if (descriptor(value, "editsError")) { put(result, "editsError", n151(read(value, "editsError"), context)); }
-            return freeze(result);
-        } finally { context.path = previous; }
+        return dictionary(value, context, n17);
     }
 
     function n235(value, context) {
-        if (value !== "ok") { invalid(); } return value;
+        if (value !== "ltr" && value !== "rtl") { invalid(); } return value;
     }
 
     function n236(value, context) {
-        return n211(value, context);
+        try { return n237(value, context); } catch {}
+        try { return n240(value, context); } catch {}
+        try { return n243(value, context); } catch {}
+        return invalid();
     }
 
     function n237(value, context) {
-        record(value, ["status","approval"], []);
+        record(value, ["status","approval"], ["editsError"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "status", n238(read(value, "status"), context));
             put(result, "approval", n239(read(value, "approval"), context));
+            if (descriptor(value, "editsError")) { put(result, "editsError", n154(read(value, "editsError"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n238(value, context) {
-        if (value !== "ignored") { invalid(); } return value;
+        if (value !== "ok") { invalid(); } return value;
     }
 
     function n239(value, context) {
-        try { return n236(value, context); } catch {}
-        try { return n25(value, context); } catch {}
-        return invalid();
+        return n214(value, context);
     }
 
     function n240(value, context) {
@@ -2004,41 +2004,62 @@
         try {
             const result = create(null);
             put(result, "status", n241(read(value, "status"), context));
-            put(result, "approval", n25(read(value, "approval"), context));
+            put(result, "approval", n242(read(value, "approval"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n241(value, context) {
-        if (value !== "unavailable") { invalid(); } return value;
+        if (value !== "ignored") { invalid(); } return value;
     }
 
     function n242(value, context) {
-        try { return n243(value, context); } catch {}
-        try { return n244(value, context); } catch {}
-        try { return n245(value, context); } catch {}
+        try { return n239(value, context); } catch {}
+        try { return n25(value, context); } catch {}
         return invalid();
     }
 
     function n243(value, context) {
-        return n226(value, context);
+        record(value, ["status","approval"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "status", n244(read(value, "status"), context));
+            put(result, "approval", n25(read(value, "approval"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
     }
 
     function n244(value, context) {
-        return n233(value, context);
+        if (value !== "unavailable") { invalid(); } return value;
     }
 
     function n245(value, context) {
-        return n318(value, context);
-    }
-
-    function n246(value, context) {
+        try { return n246(value, context); } catch {}
         try { return n247(value, context); } catch {}
         try { return n248(value, context); } catch {}
         return invalid();
     }
 
+    function n246(value, context) {
+        return n229(value, context);
+    }
+
     function n247(value, context) {
+        return n236(value, context);
+    }
+
+    function n248(value, context) {
+        return n321(value, context);
+    }
+
+    function n249(value, context) {
+        try { return n250(value, context); } catch {}
+        try { return n251(value, context); } catch {}
+        return invalid();
+    }
+
+    function n250(value, context) {
         record(value, ["provider","subject","id"], []);
         const previous = enter(value, context);
         try {
@@ -2050,7 +2071,7 @@
         } finally { context.path = previous; }
     }
 
-    function n248(value, context) {
+    function n251(value, context) {
         record(value, ["provider","subject"], ["id"]);
         const previous = enter(value, context);
         try {
@@ -2062,7 +2083,7 @@
         } finally { context.path = previous; }
     }
 
-    function n249(value, context) {
+    function n252(value, context) {
         record(value, ["id","body","chainId","subject"], []);
         const previous = enter(value, context);
         try {
@@ -2075,247 +2096,247 @@
         } finally { context.path = previous; }
     }
 
-    function n250(value, context) {
-        try { return n251(value, context); } catch {}
-        try { return n255(value, context); } catch {}
-        try { return n257(value, context); } catch {}
+    function n253(value, context) {
+        try { return n254(value, context); } catch {}
+        try { return n258(value, context); } catch {}
+        try { return n260(value, context); } catch {}
         return invalid();
     }
 
-    function n251(value, context) {
+    function n254(value, context) {
         record(value, ["direction","kind","message","observedRevision","providerGeneration"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "direction", n252(read(value, "direction"), context));
-            put(result, "kind", n253(read(value, "kind"), context));
-            put(result, "message", n254(read(value, "message"), context));
+            put(result, "direction", n255(read(value, "direction"), context));
+            put(result, "kind", n256(read(value, "kind"), context));
+            put(result, "message", n257(read(value, "message"), context));
             put(result, "observedRevision", n12(read(value, "observedRevision"), context));
             put(result, "providerGeneration", n28(read(value, "providerGeneration"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n252(value, context) {
+    function n255(value, context) {
         if (value !== "big-wallet-provider-v1") { invalid(); } return value;
     }
 
-    function n253(value, context) {
+    function n256(value, context) {
         if (value !== "request") { invalid(); } return value;
     }
 
-    function n254(value, context) {
+    function n257(value, context) {
         return n101(value, context);
     }
 
-    function n255(value, context) {
+    function n258(value, context) {
         record(value, ["direction","kind","message","providerGeneration"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "direction", n252(read(value, "direction"), context));
+            put(result, "direction", n255(read(value, "direction"), context));
             put(result, "kind", n51(read(value, "kind"), context));
-            put(result, "message", n256(read(value, "message"), context));
+            put(result, "message", n259(read(value, "message"), context));
             put(result, "providerGeneration", n28(read(value, "providerGeneration"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n256(value, context) {
-        return n249(value, context);
+    function n259(value, context) {
+        return n252(value, context);
     }
 
-    function n257(value, context) {
+    function n260(value, context) {
         record(value, ["direction","kind","message","observedRevision","providerGeneration"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "direction", n252(read(value, "direction"), context));
+            put(result, "direction", n255(read(value, "direction"), context));
             put(result, "kind", n55(read(value, "kind"), context));
-            put(result, "message", n258(read(value, "message"), context));
+            put(result, "message", n261(read(value, "message"), context));
             put(result, "observedRevision", n12(read(value, "observedRevision"), context));
             put(result, "providerGeneration", n28(read(value, "providerGeneration"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n258(value, context) {
-        return n246(value, context);
+    function n261(value, context) {
+        return n249(value, context);
     }
 
-    function n259(value, context) {
+    function n262(value, context) {
         record(value, ["direction","kind","response","providerGeneration"], ["id"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "direction", n260(read(value, "direction"), context));
-            put(result, "kind", n261(read(value, "kind"), context));
-            put(result, "response", n262(read(value, "response"), context));
+            put(result, "direction", n263(read(value, "direction"), context));
+            put(result, "kind", n264(read(value, "kind"), context));
+            put(result, "response", n265(read(value, "response"), context));
             put(result, "providerGeneration", n28(read(value, "providerGeneration"), context));
             if (descriptor(value, "id")) { put(result, "id", n43(read(value, "id"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n260(value, context) {
+    function n263(value, context) {
         if (value !== "big-wallet-content-v1") { invalid(); } return value;
     }
 
-    function n261(value, context) {
+    function n264(value, context) {
         if (value !== "response" && value !== "rpc") { invalid(); } return value;
     }
 
-    function n262(value, context) {
-        return n134(value, context);
+    function n265(value, context) {
+        return n137(value, context);
     }
 
-    function n263(value, context) {
-        try { return n264(value, context); } catch {}
-        try { return n266(value, context); } catch {}
+    function n266(value, context) {
+        try { return n267(value, context); } catch {}
+        try { return n269(value, context); } catch {}
         return invalid();
     }
 
-    function n264(value, context) {
+    function n267(value, context) {
         record(value, ["workflowVersion","subject","id"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n265(read(value, "subject"), context));
+            put(result, "subject", n268(read(value, "subject"), context));
             put(result, "id", n43(read(value, "id"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n265(value, context) {
+    function n268(value, context) {
         if (value !== "responseReady") { invalid(); } return value;
     }
 
-    function n266(value, context) {
+    function n269(value, context) {
         record(value, ["workflowVersion","subject","ids"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n265(read(value, "subject"), context));
-            put(result, "ids", n267(read(value, "ids"), context));
+            put(result, "subject", n268(read(value, "subject"), context));
+            put(result, "ids", n270(read(value, "ids"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n267(value, context) {
+    function n270(value, context) {
         return array(value, context, n43, 1, 16);
     }
 
-    function n268(value, context) {
+    function n271(value, context) {
         record(value, ["workflowVersion","subject"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n269(read(value, "subject"), context));
+            put(result, "subject", n272(read(value, "subject"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n269(value, context) {
+    function n272(value, context) {
         if (value !== "pendingRequestAvailable") { invalid(); } return value;
     }
 
-    function n270(value, context) {
+    function n273(value, context) {
         record(value, ["workflowVersion","subject","configurationKey"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n271(read(value, "subject"), context));
+            put(result, "subject", n274(read(value, "subject"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n271(value, context) {
+    function n274(value, context) {
         if (value !== "configurationInvalidated") { invalid(); } return value;
     }
 
-    function n272(value, context) {
+    function n275(value, context) {
         record(value, ["workflowVersion","subject","id","configurationKey","requestToken","approvalRequired","state"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n273(read(value, "subject"), context));
+            put(result, "subject", n276(read(value, "subject"), context));
             put(result, "id", n43(read(value, "id"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
             put(result, "requestToken", n60(read(value, "requestToken"), context));
-            put(result, "approvalRequired", n111(read(value, "approvalRequired"), context));
-            put(result, "state", n137(read(value, "state"), context));
+            put(result, "approvalRequired", n114(read(value, "approvalRequired"), context));
+            put(result, "state", n140(read(value, "state"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n273(value, context) {
+    function n276(value, context) {
         if (value !== "manualSwitchAcknowledged") { invalid(); } return value;
     }
 
-    function n274(value, context) {
+    function n277(value, context) {
         record(value, ["workflowVersion","subject","nonce"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n275(read(value, "subject"), context));
+            put(result, "subject", n278(read(value, "subject"), context));
             put(result, "nonce", n56(read(value, "nonce"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n275(value, context) {
+    function n278(value, context) {
         if (value !== "workflowProbe") { invalid(); } return value;
     }
 
-    function n276(value, context) {
+    function n279(value, context) {
         record(value, ["workflowVersion","subject","nonce","buildVersion"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n275(read(value, "subject"), context));
+            put(result, "subject", n278(read(value, "subject"), context));
             put(result, "nonce", n56(read(value, "nonce"), context));
             put(result, "buildVersion", n28(read(value, "buildVersion"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n277(value, context) {
+    function n280(value, context) {
         record(value, ["workflowVersion","subject","configurationKey"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n278(read(value, "subject"), context));
+            put(result, "subject", n281(read(value, "subject"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n278(value, context) {
+    function n281(value, context) {
         if (value !== "manualSwitchIntent") { invalid(); } return value;
     }
 
-    function n279(value, context) {
+    function n282(value, context) {
         record(value, ["workflowVersion","subject","documentSession"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n278(read(value, "subject"), context));
+            put(result, "subject", n281(read(value, "subject"), context));
             put(result, "documentSession", n56(read(value, "documentSession"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n280(value, context) {
+    function n283(value, context) {
         record(value, ["workflowVersion","subject","documentSession"], []);
         const previous = enter(value, context);
         try {
@@ -2327,27 +2348,29 @@
         } finally { context.path = previous; }
     }
 
-    function n281(value, context) {
-        record(value, ["workflowVersion","subject","message","enqueueAttempt","admissionDeadline","authority","documentSession"], []);
+    function n284(value, context) {
+        record(value, ["workflowVersion","subject","message","enqueueAttempt","admissionDeadline","approvalWindow","authority","documentSession"], ["replayOnly"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n282(read(value, "subject"), context));
-            put(result, "message", n254(read(value, "message"), context));
+            put(result, "subject", n285(read(value, "subject"), context));
+            put(result, "message", n257(read(value, "message"), context));
             put(result, "enqueueAttempt", n56(read(value, "enqueueAttempt"), context));
-            put(result, "admissionDeadline", n110(read(value, "admissionDeadline"), context));
+            put(result, "admissionDeadline", n109(read(value, "admissionDeadline"), context));
+            put(result, "approvalWindow", n113(read(value, "approvalWindow"), context));
             put(result, "authority", n57(read(value, "authority"), context));
             put(result, "documentSession", n56(read(value, "documentSession"), context));
+            if (descriptor(value, "replayOnly")) { put(result, "replayOnly", n154(read(value, "replayOnly"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n282(value, context) {
+    function n285(value, context) {
         if (value !== "message-to-wallet") { invalid(); } return value;
     }
 
-    function n283(value, context) {
+    function n286(value, context) {
         record(value, ["workflowVersion","subject","id","provider","attempt","authority","documentSession"], []);
         const previous = enter(value, context);
         try {
@@ -2363,7 +2386,7 @@
         } finally { context.path = previous; }
     }
 
-    function n284(value, context) {
+    function n287(value, context) {
         record(value, ["workflowVersion","subject","id","body","chainId","documentSession"], []);
         const previous = enter(value, context);
         try {
@@ -2378,13 +2401,13 @@
         } finally { context.path = previous; }
     }
 
-    function n285(value, context) {
+    function n288(value, context) {
         record(value, ["workflowVersion","subject","id","requestToken","documentSession"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n286(read(value, "subject"), context));
+            put(result, "subject", n289(read(value, "subject"), context));
             put(result, "id", n43(read(value, "id"), context));
             put(result, "requestToken", n60(read(value, "requestToken"), context));
             put(result, "documentSession", n56(read(value, "documentSession"), context));
@@ -2392,204 +2415,204 @@
         } finally { context.path = previous; }
     }
 
-    function n286(value, context) {
+    function n289(value, context) {
         if (value !== "getResponse") { invalid(); } return value;
     }
 
-    function n287(value, context) {
+    function n290(value, context) {
         record(value, ["workflowVersion","subject","hasPendingRequests"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n288(read(value, "subject"), context));
-            put(result, "hasPendingRequests", n111(read(value, "hasPendingRequests"), context));
+            put(result, "subject", n291(read(value, "subject"), context));
+            put(result, "hasPendingRequests", n114(read(value, "hasPendingRequests"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n288(value, context) {
+    function n291(value, context) {
         if (value !== "updatePendingRequestBadge") { invalid(); } return value;
     }
 
-    function n289(value, context) {
+    function n292(value, context) {
         record(value, ["workflowVersion","subject","id","configurationKey","requestToken","__bwContext"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "subject", n290(read(value, "subject"), context));
+            put(result, "subject", n293(read(value, "subject"), context));
             put(result, "id", n43(read(value, "id"), context));
             put(result, "configurationKey", n28(read(value, "configurationKey"), context));
             put(result, "requestToken", n60(read(value, "requestToken"), context));
-            put(result, "__bwContext", n291(read(value, "__bwContext"), context));
+            put(result, "__bwContext", n294(read(value, "__bwContext"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n290(value, context) {
+    function n293(value, context) {
         if (value !== "applyCompletedResponse") { invalid(); } return value;
     }
 
-    function n291(value, context) {
-        return n330(value, context);
-    }
-
-    function n292(value, context) {
-        try { return n293(value, context); } catch {}
-        try { return n294(value, context); } catch {}
-        try { return n295(value, context); } catch {}
-        try { return n296(value, context); } catch {}
-        try { return n297(value, context); } catch {}
-        try { return n298(value, context); } catch {}
-        return invalid();
-    }
-
-    function n293(value, context) {
-        return n284(value, context);
-    }
-
     function n294(value, context) {
-        return n281(value, context);
+        return n333(value, context);
     }
 
     function n295(value, context) {
-        return n279(value, context);
+        try { return n296(value, context); } catch {}
+        try { return n297(value, context); } catch {}
+        try { return n298(value, context); } catch {}
+        try { return n299(value, context); } catch {}
+        try { return n300(value, context); } catch {}
+        try { return n301(value, context); } catch {}
+        return invalid();
     }
 
     function n296(value, context) {
-        return n285(value, context);
-    }
-
-    function n297(value, context) {
-        return n280(value, context);
-    }
-
-    function n298(value, context) {
-        return n283(value, context);
-    }
-
-    function n299(value, context) {
-        try { return n300(value, context); } catch {}
-        try { return n301(value, context); } catch {}
-        try { return n302(value, context); } catch {}
-        try { return n303(value, context); } catch {}
-        return invalid();
-    }
-
-    function n300(value, context) {
-        return n289(value, context);
-    }
-
-    function n301(value, context) {
-        return n338(value, context);
-    }
-
-    function n302(value, context) {
         return n287(value, context);
     }
 
-    function n303(value, context) {
-        return n263(value, context);
+    function n297(value, context) {
+        return n284(value, context);
     }
 
-    function n304(value, context) {
-        try { return n305(value, context); } catch {}
-        try { return n306(value, context); } catch {}
-        try { return n307(value, context); } catch {}
+    function n298(value, context) {
+        return n282(value, context);
+    }
+
+    function n299(value, context) {
+        return n288(value, context);
+    }
+
+    function n300(value, context) {
+        return n283(value, context);
+    }
+
+    function n301(value, context) {
+        return n286(value, context);
+    }
+
+    function n302(value, context) {
         try { return n303(value, context); } catch {}
-        return invalid();
-    }
-
-    function n305(value, context) {
-        return n274(value, context);
-    }
-
-    function n306(value, context) {
-        return n277(value, context);
-    }
-
-    function n307(value, context) {
-        return n270(value, context);
-    }
-
-    function n308(value, context) {
+        try { return n304(value, context); } catch {}
         try { return n305(value, context); } catch {}
         try { return n306(value, context); } catch {}
         return invalid();
     }
 
-    function n309(value, context) {
-        return n268(value, context);
-    }
-
-    function n310(value, context) {
-        try { return n311(value, context); } catch {}
-        try { return n312(value, context); } catch {}
-        return invalid();
-    }
-
-    function n311(value, context) {
+    function n303(value, context) {
         return n292(value, context);
     }
 
-    function n312(value, context) {
-        return n299(value, context);
+    function n304(value, context) {
+        return n341(value, context);
     }
 
-    function n313(value, context) {
-        return n250(value, context);
+    function n305(value, context) {
+        return n290(value, context);
     }
 
-    function n314(value, context) {
-        try { return n315(value, context); } catch {}
-        try { return n316(value, context); } catch {}
+    function n306(value, context) {
+        return n266(value, context);
+    }
+
+    function n307(value, context) {
+        try { return n308(value, context); } catch {}
+        try { return n309(value, context); } catch {}
+        try { return n310(value, context); } catch {}
+        try { return n306(value, context); } catch {}
         return invalid();
     }
 
+    function n308(value, context) {
+        return n277(value, context);
+    }
+
+    function n309(value, context) {
+        return n280(value, context);
+    }
+
+    function n310(value, context) {
+        return n273(value, context);
+    }
+
+    function n311(value, context) {
+        try { return n308(value, context); } catch {}
+        try { return n309(value, context); } catch {}
+        return invalid();
+    }
+
+    function n312(value, context) {
+        return n271(value, context);
+    }
+
+    function n313(value, context) {
+        try { return n314(value, context); } catch {}
+        try { return n315(value, context); } catch {}
+        return invalid();
+    }
+
+    function n314(value, context) {
+        return n295(value, context);
+    }
+
     function n315(value, context) {
-        return n304(value, context);
+        return n302(value, context);
     }
 
     function n316(value, context) {
-        return n308(value, context);
+        return n253(value, context);
     }
 
     function n317(value, context) {
-        if (value !== 4) { invalid(); } return value;
+        try { return n318(value, context); } catch {}
+        try { return n319(value, context); } catch {}
+        return invalid();
     }
 
     function n318(value, context) {
+        return n307(value, context);
+    }
+
+    function n319(value, context) {
+        return n311(value, context);
+    }
+
+    function n320(value, context) {
+        if (value !== 4) { invalid(); } return value;
+    }
+
+    function n321(value, context) {
         record(value, ["status"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "status", n241(read(value, "status"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n319(value, context) {
-        if (!wholeNumber(value) || value < -9223372036854776000 || value > 9223372036854776000) { invalid(); } return value;
-    }
-
-    function n320(value, context) {
-        try { return n321(value, context); } catch {}
-        try { return n152(value, context); } catch {}
-        return invalid();
-    }
-
-    function n321(value, context) {
-        record(value, ["applied"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "applied", n151(read(value, "applied"), context));
+            put(result, "status", n244(read(value, "status"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n322(value, context) {
+        if (!wholeNumber(value) || value < -9223372036854776000 || value > 9223372036854776000) { invalid(); } return value;
+    }
+
+    function n323(value, context) {
+        try { return n324(value, context); } catch {}
+        try { return n155(value, context); } catch {}
+        return invalid();
+    }
+
+    function n324(value, context) {
+        record(value, ["applied"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "applied", n154(read(value, "applied"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n325(value, context) {
         record(value, ["host","configurationKey"], []);
         const previous = enter(value, context);
         try {
@@ -2600,98 +2623,98 @@
         } finally { context.path = previous; }
     }
 
-    function n323(value, context) {
+    function n326(value, context) {
         record(value, ["tabId","frameId","documentSession"], ["documentId"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "tabId", n12(read(value, "tabId"), context));
-            put(result, "frameId", n324(read(value, "frameId"), context));
+            put(result, "frameId", n327(read(value, "frameId"), context));
             put(result, "documentSession", n56(read(value, "documentSession"), context));
-            if (descriptor(value, "documentId")) { put(result, "documentId", n325(read(value, "documentId"), context)); }
-            return freeze(result);
-        } finally { context.path = previous; }
-    }
-
-    function n324(value, context) {
-        if (value !== 0) { invalid(); } return value;
-    }
-
-    function n325(value, context) {
-        if (typeof value !== "string" || value.length < 1 || value.length > 128) { invalid(); } return value;
-    }
-
-    function n326(value, context) {
-        record(value, ["source","privateBrowsing","site","document"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "source", n327(read(value, "source"), context));
-            put(result, "privateBrowsing", n111(read(value, "privateBrowsing"), context));
-            put(result, "site", n328(read(value, "site"), context));
-            put(result, "document", n329(read(value, "document"), context));
+            if (descriptor(value, "documentId")) { put(result, "documentId", n328(read(value, "documentId"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n327(value, context) {
-        if (value !== "site") { invalid(); } return value;
+        if (value !== 0) { invalid(); } return value;
     }
 
     function n328(value, context) {
-        return n322(value, context);
+        if (typeof value !== "string" || value.length < 1 || value.length > 128) { invalid(); } return value;
     }
 
     function n329(value, context) {
-        return n323(value, context);
+        record(value, ["source","privateBrowsing","site","document"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "source", n330(read(value, "source"), context));
+            put(result, "privateBrowsing", n114(read(value, "privateBrowsing"), context));
+            put(result, "site", n331(read(value, "site"), context));
+            put(result, "document", n332(read(value, "document"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
     }
 
     function n330(value, context) {
-        record(value, ["source","privateBrowsing"], []);
-        const previous = enter(value, context);
-        try {
-            const result = create(null);
-            put(result, "source", n331(read(value, "source"), context));
-            put(result, "privateBrowsing", n111(read(value, "privateBrowsing"), context));
-            return freeze(result);
-        } finally { context.path = previous; }
+        if (value !== "site") { invalid(); } return value;
     }
 
     function n331(value, context) {
-        if (value !== "popup") { invalid(); } return value;
+        return n325(value, context);
     }
 
     function n332(value, context) {
+        return n326(value, context);
+    }
+
+    function n333(value, context) {
         record(value, ["source","privateBrowsing"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
-            put(result, "source", n333(read(value, "source"), context));
-            put(result, "privateBrowsing", n111(read(value, "privateBrowsing"), context));
+            put(result, "source", n334(read(value, "source"), context));
+            put(result, "privateBrowsing", n114(read(value, "privateBrowsing"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n333(value, context) {
-        if (value !== "worker") { invalid(); } return value;
-    }
-
     function n334(value, context) {
-        try { return n335(value, context); } catch {}
-        try { return n291(value, context); } catch {}
-        try { return n336(value, context); } catch {}
-        return invalid();
+        if (value !== "popup") { invalid(); } return value;
     }
 
     function n335(value, context) {
-        return n326(value, context);
+        record(value, ["source","privateBrowsing"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "source", n336(read(value, "source"), context));
+            put(result, "privateBrowsing", n114(read(value, "privateBrowsing"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
     }
 
     function n336(value, context) {
-        return n332(value, context);
+        if (value !== "worker") { invalid(); } return value;
     }
 
     function n337(value, context) {
+        try { return n338(value, context); } catch {}
+        try { return n294(value, context); } catch {}
+        try { return n339(value, context); } catch {}
+        return invalid();
+    }
+
+    function n338(value, context) {
+        return n329(value, context);
+    }
+
+    function n339(value, context) {
+        return n335(value, context);
+    }
+
+    function n340(value, context) {
         record(value, ["tabId","configurationKey"], []);
         const previous = enter(value, context);
         try {
@@ -2702,73 +2725,73 @@
         } finally { context.path = previous; }
     }
 
-    function n338(value, context) {
+    function n341(value, context) {
         record(value, ["workflowVersion","subject","target","__bwContext"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
             put(result, "subject", n53(read(value, "subject"), context));
-            put(result, "target", n339(read(value, "target"), context));
-            put(result, "__bwContext", n291(read(value, "__bwContext"), context));
+            put(result, "target", n342(read(value, "target"), context));
+            put(result, "__bwContext", n294(read(value, "__bwContext"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n339(value, context) {
-        return n337(value, context);
+    function n342(value, context) {
+        return n340(value, context);
     }
 
-    function n340(value, context) {
-        try { return n341(value, context); } catch {}
-        try { return n345(value, context); } catch {}
+    function n343(value, context) {
+        try { return n344(value, context); } catch {}
+        try { return n348(value, context); } catch {}
         return invalid();
     }
 
-    function n341(value, context) {
+    function n344(value, context) {
         record(value, ["id","workflowVersion","nativeAdmissionRejected","reason","code","dispatched"], ["retryAfterMilliseconds"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "nativeAdmissionRejected", n151(read(value, "nativeAdmissionRejected"), context));
-            put(result, "reason", n342(read(value, "reason"), context));
-            put(result, "code", n343(read(value, "code"), context));
-            put(result, "dispatched", n183(read(value, "dispatched"), context));
-            if (descriptor(value, "retryAfterMilliseconds")) { put(result, "retryAfterMilliseconds", n344(read(value, "retryAfterMilliseconds"), context)); }
+            put(result, "nativeAdmissionRejected", n154(read(value, "nativeAdmissionRejected"), context));
+            put(result, "reason", n345(read(value, "reason"), context));
+            put(result, "code", n346(read(value, "code"), context));
+            put(result, "dispatched", n186(read(value, "dispatched"), context));
+            if (descriptor(value, "retryAfterMilliseconds")) { put(result, "retryAfterMilliseconds", n347(read(value, "retryAfterMilliseconds"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n342(value, context) {
+    function n345(value, context) {
         if (value !== "busy") { invalid(); } return value;
     }
 
-    function n343(value, context) {
+    function n346(value, context) {
         if (value !== -32005) { invalid(); } return value;
     }
 
-    function n344(value, context) {
+    function n347(value, context) {
         if (value !== 500) { invalid(); } return value;
     }
 
-    function n345(value, context) {
+    function n348(value, context) {
         record(value, ["id","workflowVersion","nativeAdmissionRejected","reason","code","dispatched"], []);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "id", n43(read(value, "id"), context));
             put(result, "workflowVersion", n44(read(value, "workflowVersion"), context));
-            put(result, "nativeAdmissionRejected", n151(read(value, "nativeAdmissionRejected"), context));
-            put(result, "reason", n346(read(value, "reason"), context));
-            put(result, "code", n343(read(value, "code"), context));
-            put(result, "dispatched", n183(read(value, "dispatched"), context));
+            put(result, "nativeAdmissionRejected", n154(read(value, "nativeAdmissionRejected"), context));
+            put(result, "reason", n349(read(value, "reason"), context));
+            put(result, "code", n346(read(value, "code"), context));
+            put(result, "dispatched", n186(read(value, "dispatched"), context));
             return freeze(result);
         } finally { context.path = previous; }
     }
 
-    function n346(value, context) {
+    function n349(value, context) {
         if (value !== "request_too_large" && value !== "request_too_complex") { invalid(); } return value;
     }
 
@@ -2802,7 +2825,8 @@
     /** @typedef {({provider: "ethereum", results: Array<string>, chainId: string}|{provider: "solana", publicKey: string})} ManualProviderConfiguration */
     /** @typedef {{latestConfigurations?: Array<ManualProviderConfiguration>}} ManualRequestBody */
     /** @typedef {({id: RequestID, provider: "ethereum", name: ("signTransaction"|"signPersonalMessage"|"signTypedMessage"|"ecRecover"|"requestAccounts"|"addEthereumChain"|"switchEthereumChain"), body: EthereumRequestBody}|{id: RequestID, provider: "solana", name: ("connect"|"signMessage"|"signTransaction"|"signAllTransactions"|"signAndSendTransaction"), body: SolanaRequestBody})} ProviderRequest */
-    /** @typedef {({id: RequestID, workflowVersion: WorkflowVersion, host: string, configurationKey: string, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, authority: AuthorityVersion, provider: "ethereum", name: ("signTransaction"|"signPersonalMessage"|"signTypedMessage"|"ecRecover"|"requestAccounts"|"addEthereumChain"|"switchEthereumChain"), body: EthereumRequestBody, replayOnly?: boolean}|{id: RequestID, workflowVersion: WorkflowVersion, host: string, configurationKey: string, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, authority: AuthorityVersion, provider: "solana", name: ("connect"|"signMessage"|"signTransaction"|"signAllTransactions"|"signAndSendTransaction"), body: SolanaRequestBody, replayOnly?: boolean}|{id: RequestID, workflowVersion: WorkflowVersion, host: string, configurationKey: string, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, authority: AuthorityVersion, provider: "unknown", name: ("switchAccount"), body: ManualRequestBody, replayOnly?: boolean})} DappRequest */
+    /** @typedef {{deadline: PositiveInteger, remaining: number}} ApprovalWindow */
+    /** @typedef {({id: RequestID, workflowVersion: WorkflowVersion, host: string, configurationKey: string, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, authority: AuthorityVersion, provider: "ethereum", name: ("signTransaction"|"signPersonalMessage"|"signTypedMessage"|"ecRecover"|"requestAccounts"|"addEthereumChain"|"switchEthereumChain"), body: EthereumRequestBody, approvalWindow?: ApprovalWindow, replayOnly?: boolean}|{id: RequestID, workflowVersion: WorkflowVersion, host: string, configurationKey: string, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, authority: AuthorityVersion, provider: "solana", name: ("connect"|"signMessage"|"signTransaction"|"signAllTransactions"|"signAndSendTransaction"), body: SolanaRequestBody, approvalWindow?: ApprovalWindow, replayOnly?: boolean}|{id: RequestID, workflowVersion: WorkflowVersion, host: string, configurationKey: string, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, authority: AuthorityVersion, provider: "unknown", name: ("switchAccount"), body: ManualRequestBody, replayOnly?: boolean})} DappRequest */
     /** @typedef {{code: ErrorCode, message: string, data?: ProtocolJSONValue}} ProviderError */
     /** @typedef {(null|string|Array<string>|{publicKey: string})} NativeResult */
     /** @typedef {({id: RequestID, name: string, provider: Provider, approvalCommitted: boolean, kind: "result", result: NativeResult}|{id: RequestID, name: string, provider: Provider, approvalCommitted: boolean, kind: "error", error: ProviderError, authorizationFailure: boolean}|{id: RequestID, name: "switchAccount", provider: "multiple", approvalCommitted: boolean, kind: "result", result: null}|{id: RequestID, name: "switchAccount", provider: "multiple", approvalCommitted: boolean, kind: "error", error: {code: ErrorCode, message: string, data?: ProtocolJSONValue}, authorizationFailure: boolean})} NativeResponse */
@@ -2846,7 +2870,7 @@
     /** @typedef {{workflowVersion: WorkflowVersion, subject: "manualSwitchIntent", configurationKey: string}} ManualSwitchIntent */
     /** @typedef {{workflowVersion: WorkflowVersion, subject: "manualSwitchIntent", documentSession: PrivateToken}} RuntimeManualSwitchIntent */
     /** @typedef {{workflowVersion: WorkflowVersion, subject: "getLatestConfiguration", documentSession: PrivateToken}} RuntimeConfigurationRequest */
-    /** @typedef {{workflowVersion: WorkflowVersion, subject: "message-to-wallet", message: ProviderRequest, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, authority: AuthorityVersion, documentSession: PrivateToken}} RuntimeDappRequest */
+    /** @typedef {{workflowVersion: WorkflowVersion, subject: "message-to-wallet", message: ProviderRequest, enqueueAttempt: PrivateToken, admissionDeadline: PositiveInteger, approvalWindow: ApprovalWindow, authority: AuthorityVersion, documentSession: PrivateToken, replayOnly?: true}} RuntimeDappRequest */
     /** @typedef {{workflowVersion: WorkflowVersion, subject: "disconnect", id: RequestID, provider: Provider, attempt: PrivateToken, authority: AuthorityVersion, documentSession: PrivateToken}} RuntimeDisconnect */
     /** @typedef {{workflowVersion: WorkflowVersion, subject: "rpc", id: RequestID, body: string, chainId: EthereumChainID, documentSession: PrivateToken}} RuntimeRPC */
     /** @typedef {{workflowVersion: WorkflowVersion, subject: "getResponse", id: RequestID, requestToken: RequestToken, documentSession: PrivateToken}} RuntimeResponseRequest */
@@ -2873,7 +2897,7 @@
     /** @typedef {{tabId: NonnegativeInteger, configurationKey: string}} PopupTabTarget */
     /** @typedef {{workflowVersion: WorkflowVersion, subject: "getLatestConfiguration", target: PopupTabTarget, __bwContext: NativePopupContext}} RuntimePopupConfigurationRequest */
     /** @typedef {({id: RequestID, workflowVersion: WorkflowVersion, nativeAdmissionRejected: true, reason: "busy", code: -32005, dispatched: false, retryAfterMilliseconds?: 500}|{id: RequestID, workflowVersion: WorkflowVersion, nativeAdmissionRejected: true, reason: ("request_too_large"|"request_too_complex"), code: -32005, dispatched: false})} NativeAdmissionRejection */
-    /** @typedef {"RequestID"|"NonnegativeInteger"|"PositiveInteger"|"PrivateToken"|"RequestToken"|"EthereumChainID"|"SolanaPublicKey"|"AuthorityContext"|"Provider"|"RequestProvider"|"SolanaCluster"|"Revisions"|"ProviderRevisions"|"AuthorityVersion"|"EthereumConfiguration"|"SolanaConfiguration"|"ConfigurationSnapshot"|"SelectedAccount"|"ApprovalPayload"|"TransactionSpeedPayload"|"TransactionEditsPayload"|"NativeCommand"|"EthereumRequestBody"|"SolanaRequestObject"|"SolanaRequestBody"|"ManualProviderConfiguration"|"ManualRequestBody"|"ProviderRequest"|"DappRequest"|"ProviderError"|"NativeResult"|"NativeResponse"|"PageResponse"|"NativeEnqueueAcknowledgement"|"NativeAdmission"|"NativeDelivery"|"NativeResponsePollReply"|"NativeStatus"|"NativeConfigurationReply"|"NativeDisconnectReply"|"NativeAcknowledgementReply"|"NativeOpenReply"|"RecoveryRequest"|"NativeRecoveryReply"|"RPCResponse"|"PopupDisplayAccount"|"PopupSelectableAccount"|"PopupNetworkOption"|"PopupClusterOption"|"PopupTransactionSlider"|"PopupTransactionEditor"|"PopupTransactionNotice"|"PopupReview"|"PopupApprovalState"|"PopupPendingRequest"|"PopupCompletedResponse"|"PopupQueue"|"PopupCommandResult"|"PopupResponse"|"PageDisconnect"|"PageRPC"|"PageToContent"|"ContentToPage"|"ResponseReady"|"PendingRequestAvailable"|"ConfigurationInvalidated"|"ManualSwitchAcknowledgement"|"WorkflowProbe"|"WorkflowProbeReply"|"ManualSwitchIntent"|"RuntimeManualSwitchIntent"|"RuntimeConfigurationRequest"|"RuntimeDappRequest"|"RuntimeDisconnect"|"RuntimeRPC"|"RuntimeResponseRequest"|"RuntimeBadgeUpdate"|"RuntimeApplyCompletedResponse"|"ContentToWorker"|"PopupToWorker"|"WorkerToContent"|"PopupToContent"|"WorkerToPopup"|"WorkerRequest"|"PageToContentMessage"|"ContentMessage"|"WorkflowVersion"|"PopupQueueUnavailable"|"ErrorCode"|"RuntimeApplyCompletedReply"|"TransportSiteIdentity"|"TransportDocumentIdentity"|"NativeSiteContext"|"NativePopupContext"|"NativeWorkerContext"|"NativeTransportContext"|"PopupTabTarget"|"RuntimePopupConfigurationRequest"|"NativeAdmissionRejection"} ProtocolTypeName */
+    /** @typedef {"RequestID"|"NonnegativeInteger"|"PositiveInteger"|"PrivateToken"|"RequestToken"|"EthereumChainID"|"SolanaPublicKey"|"AuthorityContext"|"Provider"|"RequestProvider"|"SolanaCluster"|"Revisions"|"ProviderRevisions"|"AuthorityVersion"|"EthereumConfiguration"|"SolanaConfiguration"|"ConfigurationSnapshot"|"SelectedAccount"|"ApprovalPayload"|"TransactionSpeedPayload"|"TransactionEditsPayload"|"NativeCommand"|"EthereumRequestBody"|"SolanaRequestObject"|"SolanaRequestBody"|"ManualProviderConfiguration"|"ManualRequestBody"|"ProviderRequest"|"ApprovalWindow"|"DappRequest"|"ProviderError"|"NativeResult"|"NativeResponse"|"PageResponse"|"NativeEnqueueAcknowledgement"|"NativeAdmission"|"NativeDelivery"|"NativeResponsePollReply"|"NativeStatus"|"NativeConfigurationReply"|"NativeDisconnectReply"|"NativeAcknowledgementReply"|"NativeOpenReply"|"RecoveryRequest"|"NativeRecoveryReply"|"RPCResponse"|"PopupDisplayAccount"|"PopupSelectableAccount"|"PopupNetworkOption"|"PopupClusterOption"|"PopupTransactionSlider"|"PopupTransactionEditor"|"PopupTransactionNotice"|"PopupReview"|"PopupApprovalState"|"PopupPendingRequest"|"PopupCompletedResponse"|"PopupQueue"|"PopupCommandResult"|"PopupResponse"|"PageDisconnect"|"PageRPC"|"PageToContent"|"ContentToPage"|"ResponseReady"|"PendingRequestAvailable"|"ConfigurationInvalidated"|"ManualSwitchAcknowledgement"|"WorkflowProbe"|"WorkflowProbeReply"|"ManualSwitchIntent"|"RuntimeManualSwitchIntent"|"RuntimeConfigurationRequest"|"RuntimeDappRequest"|"RuntimeDisconnect"|"RuntimeRPC"|"RuntimeResponseRequest"|"RuntimeBadgeUpdate"|"RuntimeApplyCompletedResponse"|"ContentToWorker"|"PopupToWorker"|"WorkerToContent"|"PopupToContent"|"WorkerToPopup"|"WorkerRequest"|"PageToContentMessage"|"ContentMessage"|"WorkflowVersion"|"PopupQueueUnavailable"|"ErrorCode"|"RuntimeApplyCompletedReply"|"TransportSiteIdentity"|"TransportDocumentIdentity"|"NativeSiteContext"|"NativePopupContext"|"NativeWorkerContext"|"NativeTransportContext"|"PopupTabTarget"|"RuntimePopupConfigurationRequest"|"NativeAdmissionRejection"} ProtocolTypeName */
 
     /**
      * @param {ProtocolTypeName} typeName
@@ -2912,77 +2936,78 @@
             case "ManualProviderConfiguration": return n92(value, context);
             case "ManualRequestBody": return n98(value, context);
             case "ProviderRequest": return n101(value, context);
-            case "DappRequest": return n108(value, context);
-            case "ProviderError": return n117(value, context);
-            case "NativeResult": return n119(value, context);
-            case "NativeResponse": return n121(value, context);
-            case "PageResponse": return n134(value, context);
-            case "NativeEnqueueAcknowledgement": return n143(value, context);
-            case "NativeAdmission": return n145(value, context);
-            case "NativeDelivery": return n146(value, context);
-            case "NativeResponsePollReply": return n148(value, context);
-            case "NativeStatus": return n154(value, context);
-            case "NativeConfigurationReply": return n156(value, context);
-            case "NativeDisconnectReply": return n158(value, context);
-            case "NativeAcknowledgementReply": return n161(value, context);
-            case "NativeOpenReply": return n163(value, context);
-            case "RecoveryRequest": return n166(value, context);
-            case "NativeRecoveryReply": return n168(value, context);
-            case "RPCResponse": return n172(value, context);
-            case "PopupDisplayAccount": return n176(value, context);
-            case "PopupSelectableAccount": return n177(value, context);
-            case "PopupNetworkOption": return n178(value, context);
-            case "PopupClusterOption": return n179(value, context);
-            case "PopupTransactionSlider": return n180(value, context);
-            case "PopupTransactionEditor": return n181(value, context);
-            case "PopupTransactionNotice": return n185(value, context);
-            case "PopupReview": return n186(value, context);
-            case "PopupApprovalState": return n211(value, context);
-            case "PopupPendingRequest": return n223(value, context);
-            case "PopupCompletedResponse": return n225(value, context);
-            case "PopupQueue": return n226(value, context);
-            case "PopupCommandResult": return n233(value, context);
-            case "PopupResponse": return n242(value, context);
-            case "PageDisconnect": return n246(value, context);
-            case "PageRPC": return n249(value, context);
-            case "PageToContent": return n250(value, context);
-            case "ContentToPage": return n259(value, context);
-            case "ResponseReady": return n263(value, context);
-            case "PendingRequestAvailable": return n268(value, context);
-            case "ConfigurationInvalidated": return n270(value, context);
-            case "ManualSwitchAcknowledgement": return n272(value, context);
-            case "WorkflowProbe": return n274(value, context);
-            case "WorkflowProbeReply": return n276(value, context);
-            case "ManualSwitchIntent": return n277(value, context);
-            case "RuntimeManualSwitchIntent": return n279(value, context);
-            case "RuntimeConfigurationRequest": return n280(value, context);
-            case "RuntimeDappRequest": return n281(value, context);
-            case "RuntimeDisconnect": return n283(value, context);
-            case "RuntimeRPC": return n284(value, context);
-            case "RuntimeResponseRequest": return n285(value, context);
-            case "RuntimeBadgeUpdate": return n287(value, context);
-            case "RuntimeApplyCompletedResponse": return n289(value, context);
-            case "ContentToWorker": return n292(value, context);
-            case "PopupToWorker": return n299(value, context);
-            case "WorkerToContent": return n304(value, context);
-            case "PopupToContent": return n308(value, context);
-            case "WorkerToPopup": return n309(value, context);
-            case "WorkerRequest": return n310(value, context);
-            case "PageToContentMessage": return n313(value, context);
-            case "ContentMessage": return n314(value, context);
-            case "WorkflowVersion": return n317(value, context);
-            case "PopupQueueUnavailable": return n318(value, context);
-            case "ErrorCode": return n319(value, context);
-            case "RuntimeApplyCompletedReply": return n320(value, context);
-            case "TransportSiteIdentity": return n322(value, context);
-            case "TransportDocumentIdentity": return n323(value, context);
-            case "NativeSiteContext": return n326(value, context);
-            case "NativePopupContext": return n330(value, context);
-            case "NativeWorkerContext": return n332(value, context);
-            case "NativeTransportContext": return n334(value, context);
-            case "PopupTabTarget": return n337(value, context);
-            case "RuntimePopupConfigurationRequest": return n338(value, context);
-            case "NativeAdmissionRejection": return n340(value, context);
+            case "ApprovalWindow": return n108(value, context);
+            case "DappRequest": return n111(value, context);
+            case "ProviderError": return n120(value, context);
+            case "NativeResult": return n122(value, context);
+            case "NativeResponse": return n124(value, context);
+            case "PageResponse": return n137(value, context);
+            case "NativeEnqueueAcknowledgement": return n146(value, context);
+            case "NativeAdmission": return n148(value, context);
+            case "NativeDelivery": return n149(value, context);
+            case "NativeResponsePollReply": return n151(value, context);
+            case "NativeStatus": return n157(value, context);
+            case "NativeConfigurationReply": return n159(value, context);
+            case "NativeDisconnectReply": return n161(value, context);
+            case "NativeAcknowledgementReply": return n164(value, context);
+            case "NativeOpenReply": return n166(value, context);
+            case "RecoveryRequest": return n169(value, context);
+            case "NativeRecoveryReply": return n171(value, context);
+            case "RPCResponse": return n175(value, context);
+            case "PopupDisplayAccount": return n179(value, context);
+            case "PopupSelectableAccount": return n180(value, context);
+            case "PopupNetworkOption": return n181(value, context);
+            case "PopupClusterOption": return n182(value, context);
+            case "PopupTransactionSlider": return n183(value, context);
+            case "PopupTransactionEditor": return n184(value, context);
+            case "PopupTransactionNotice": return n188(value, context);
+            case "PopupReview": return n189(value, context);
+            case "PopupApprovalState": return n214(value, context);
+            case "PopupPendingRequest": return n226(value, context);
+            case "PopupCompletedResponse": return n228(value, context);
+            case "PopupQueue": return n229(value, context);
+            case "PopupCommandResult": return n236(value, context);
+            case "PopupResponse": return n245(value, context);
+            case "PageDisconnect": return n249(value, context);
+            case "PageRPC": return n252(value, context);
+            case "PageToContent": return n253(value, context);
+            case "ContentToPage": return n262(value, context);
+            case "ResponseReady": return n266(value, context);
+            case "PendingRequestAvailable": return n271(value, context);
+            case "ConfigurationInvalidated": return n273(value, context);
+            case "ManualSwitchAcknowledgement": return n275(value, context);
+            case "WorkflowProbe": return n277(value, context);
+            case "WorkflowProbeReply": return n279(value, context);
+            case "ManualSwitchIntent": return n280(value, context);
+            case "RuntimeManualSwitchIntent": return n282(value, context);
+            case "RuntimeConfigurationRequest": return n283(value, context);
+            case "RuntimeDappRequest": return n284(value, context);
+            case "RuntimeDisconnect": return n286(value, context);
+            case "RuntimeRPC": return n287(value, context);
+            case "RuntimeResponseRequest": return n288(value, context);
+            case "RuntimeBadgeUpdate": return n290(value, context);
+            case "RuntimeApplyCompletedResponse": return n292(value, context);
+            case "ContentToWorker": return n295(value, context);
+            case "PopupToWorker": return n302(value, context);
+            case "WorkerToContent": return n307(value, context);
+            case "PopupToContent": return n311(value, context);
+            case "WorkerToPopup": return n312(value, context);
+            case "WorkerRequest": return n313(value, context);
+            case "PageToContentMessage": return n316(value, context);
+            case "ContentMessage": return n317(value, context);
+            case "WorkflowVersion": return n320(value, context);
+            case "PopupQueueUnavailable": return n321(value, context);
+            case "ErrorCode": return n322(value, context);
+            case "RuntimeApplyCompletedReply": return n323(value, context);
+            case "TransportSiteIdentity": return n325(value, context);
+            case "TransportDocumentIdentity": return n326(value, context);
+            case "NativeSiteContext": return n329(value, context);
+            case "NativePopupContext": return n333(value, context);
+            case "NativeWorkerContext": return n335(value, context);
+            case "NativeTransportContext": return n337(value, context);
+            case "PopupTabTarget": return n340(value, context);
+            case "RuntimePopupConfigurationRequest": return n341(value, context);
+            case "NativeAdmissionRejection": return n343(value, context);
             default: return null;
             }
         } catch { return null; }
@@ -3021,77 +3046,78 @@
                 case "ManualProviderConfiguration": n92(value, context); return true;
                 case "ManualRequestBody": n98(value, context); return true;
                 case "ProviderRequest": n101(value, context); return true;
-                case "DappRequest": n108(value, context); return true;
-                case "ProviderError": n117(value, context); return true;
-                case "NativeResult": n119(value, context); return true;
-                case "NativeResponse": n121(value, context); return true;
-                case "PageResponse": n134(value, context); return true;
-                case "NativeEnqueueAcknowledgement": n143(value, context); return true;
-                case "NativeAdmission": n145(value, context); return true;
-                case "NativeDelivery": n146(value, context); return true;
-                case "NativeResponsePollReply": n148(value, context); return true;
-                case "NativeStatus": n154(value, context); return true;
-                case "NativeConfigurationReply": n156(value, context); return true;
-                case "NativeDisconnectReply": n158(value, context); return true;
-                case "NativeAcknowledgementReply": n161(value, context); return true;
-                case "NativeOpenReply": n163(value, context); return true;
-                case "RecoveryRequest": n166(value, context); return true;
-                case "NativeRecoveryReply": n168(value, context); return true;
-                case "RPCResponse": n172(value, context); return true;
-                case "PopupDisplayAccount": n176(value, context); return true;
-                case "PopupSelectableAccount": n177(value, context); return true;
-                case "PopupNetworkOption": n178(value, context); return true;
-                case "PopupClusterOption": n179(value, context); return true;
-                case "PopupTransactionSlider": n180(value, context); return true;
-                case "PopupTransactionEditor": n181(value, context); return true;
-                case "PopupTransactionNotice": n185(value, context); return true;
-                case "PopupReview": n186(value, context); return true;
-                case "PopupApprovalState": n211(value, context); return true;
-                case "PopupPendingRequest": n223(value, context); return true;
-                case "PopupCompletedResponse": n225(value, context); return true;
-                case "PopupQueue": n226(value, context); return true;
-                case "PopupCommandResult": n233(value, context); return true;
-                case "PopupResponse": n242(value, context); return true;
-                case "PageDisconnect": n246(value, context); return true;
-                case "PageRPC": n249(value, context); return true;
-                case "PageToContent": n250(value, context); return true;
-                case "ContentToPage": n259(value, context); return true;
-                case "ResponseReady": n263(value, context); return true;
-                case "PendingRequestAvailable": n268(value, context); return true;
-                case "ConfigurationInvalidated": n270(value, context); return true;
-                case "ManualSwitchAcknowledgement": n272(value, context); return true;
-                case "WorkflowProbe": n274(value, context); return true;
-                case "WorkflowProbeReply": n276(value, context); return true;
-                case "ManualSwitchIntent": n277(value, context); return true;
-                case "RuntimeManualSwitchIntent": n279(value, context); return true;
-                case "RuntimeConfigurationRequest": n280(value, context); return true;
-                case "RuntimeDappRequest": n281(value, context); return true;
-                case "RuntimeDisconnect": n283(value, context); return true;
-                case "RuntimeRPC": n284(value, context); return true;
-                case "RuntimeResponseRequest": n285(value, context); return true;
-                case "RuntimeBadgeUpdate": n287(value, context); return true;
-                case "RuntimeApplyCompletedResponse": n289(value, context); return true;
-                case "ContentToWorker": n292(value, context); return true;
-                case "PopupToWorker": n299(value, context); return true;
-                case "WorkerToContent": n304(value, context); return true;
-                case "PopupToContent": n308(value, context); return true;
-                case "WorkerToPopup": n309(value, context); return true;
-                case "WorkerRequest": n310(value, context); return true;
-                case "PageToContentMessage": n313(value, context); return true;
-                case "ContentMessage": n314(value, context); return true;
-                case "WorkflowVersion": n317(value, context); return true;
-                case "PopupQueueUnavailable": n318(value, context); return true;
-                case "ErrorCode": n319(value, context); return true;
-                case "RuntimeApplyCompletedReply": n320(value, context); return true;
-                case "TransportSiteIdentity": n322(value, context); return true;
-                case "TransportDocumentIdentity": n323(value, context); return true;
-                case "NativeSiteContext": n326(value, context); return true;
-                case "NativePopupContext": n330(value, context); return true;
-                case "NativeWorkerContext": n332(value, context); return true;
-                case "NativeTransportContext": n334(value, context); return true;
-                case "PopupTabTarget": n337(value, context); return true;
-                case "RuntimePopupConfigurationRequest": n338(value, context); return true;
-                case "NativeAdmissionRejection": n340(value, context); return true;
+                case "ApprovalWindow": n108(value, context); return true;
+                case "DappRequest": n111(value, context); return true;
+                case "ProviderError": n120(value, context); return true;
+                case "NativeResult": n122(value, context); return true;
+                case "NativeResponse": n124(value, context); return true;
+                case "PageResponse": n137(value, context); return true;
+                case "NativeEnqueueAcknowledgement": n146(value, context); return true;
+                case "NativeAdmission": n148(value, context); return true;
+                case "NativeDelivery": n149(value, context); return true;
+                case "NativeResponsePollReply": n151(value, context); return true;
+                case "NativeStatus": n157(value, context); return true;
+                case "NativeConfigurationReply": n159(value, context); return true;
+                case "NativeDisconnectReply": n161(value, context); return true;
+                case "NativeAcknowledgementReply": n164(value, context); return true;
+                case "NativeOpenReply": n166(value, context); return true;
+                case "RecoveryRequest": n169(value, context); return true;
+                case "NativeRecoveryReply": n171(value, context); return true;
+                case "RPCResponse": n175(value, context); return true;
+                case "PopupDisplayAccount": n179(value, context); return true;
+                case "PopupSelectableAccount": n180(value, context); return true;
+                case "PopupNetworkOption": n181(value, context); return true;
+                case "PopupClusterOption": n182(value, context); return true;
+                case "PopupTransactionSlider": n183(value, context); return true;
+                case "PopupTransactionEditor": n184(value, context); return true;
+                case "PopupTransactionNotice": n188(value, context); return true;
+                case "PopupReview": n189(value, context); return true;
+                case "PopupApprovalState": n214(value, context); return true;
+                case "PopupPendingRequest": n226(value, context); return true;
+                case "PopupCompletedResponse": n228(value, context); return true;
+                case "PopupQueue": n229(value, context); return true;
+                case "PopupCommandResult": n236(value, context); return true;
+                case "PopupResponse": n245(value, context); return true;
+                case "PageDisconnect": n249(value, context); return true;
+                case "PageRPC": n252(value, context); return true;
+                case "PageToContent": n253(value, context); return true;
+                case "ContentToPage": n262(value, context); return true;
+                case "ResponseReady": n266(value, context); return true;
+                case "PendingRequestAvailable": n271(value, context); return true;
+                case "ConfigurationInvalidated": n273(value, context); return true;
+                case "ManualSwitchAcknowledgement": n275(value, context); return true;
+                case "WorkflowProbe": n277(value, context); return true;
+                case "WorkflowProbeReply": n279(value, context); return true;
+                case "ManualSwitchIntent": n280(value, context); return true;
+                case "RuntimeManualSwitchIntent": n282(value, context); return true;
+                case "RuntimeConfigurationRequest": n283(value, context); return true;
+                case "RuntimeDappRequest": n284(value, context); return true;
+                case "RuntimeDisconnect": n286(value, context); return true;
+                case "RuntimeRPC": n287(value, context); return true;
+                case "RuntimeResponseRequest": n288(value, context); return true;
+                case "RuntimeBadgeUpdate": n290(value, context); return true;
+                case "RuntimeApplyCompletedResponse": n292(value, context); return true;
+                case "ContentToWorker": n295(value, context); return true;
+                case "PopupToWorker": n302(value, context); return true;
+                case "WorkerToContent": n307(value, context); return true;
+                case "PopupToContent": n311(value, context); return true;
+                case "WorkerToPopup": n312(value, context); return true;
+                case "WorkerRequest": n313(value, context); return true;
+                case "PageToContentMessage": n316(value, context); return true;
+                case "ContentMessage": n317(value, context); return true;
+                case "WorkflowVersion": n320(value, context); return true;
+                case "PopupQueueUnavailable": n321(value, context); return true;
+                case "ErrorCode": n322(value, context); return true;
+                case "RuntimeApplyCompletedReply": n323(value, context); return true;
+                case "TransportSiteIdentity": n325(value, context); return true;
+                case "TransportDocumentIdentity": n326(value, context); return true;
+                case "NativeSiteContext": n329(value, context); return true;
+                case "NativePopupContext": n333(value, context); return true;
+                case "NativeWorkerContext": n335(value, context); return true;
+                case "NativeTransportContext": n337(value, context); return true;
+                case "PopupTabTarget": n340(value, context); return true;
+                case "RuntimePopupConfigurationRequest": n341(value, context); return true;
+                case "NativeAdmissionRejection": n343(value, context); return true;
                 default: return false;
                 }
             } catch { return false; }

@@ -379,4 +379,3 @@ private func bwScryptROMixBlocksRange(_ inputWords: UnsafePointer<UInt32>,
                                       _ r: Int,
                                       _ blockStart: Int,
                                       _ blockCount: Int) -> Int32
-

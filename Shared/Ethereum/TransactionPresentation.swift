@@ -17,12 +17,12 @@ extension Transaction {
             return nil
         }
     }
-    
+
 
     var dataWithLabel: String {
         return "\(Strings.data): \(data)"
     }
-    
+
 
     func gasPriceWithLabel(chain: EthereumNetwork) -> String {
         let gwei: String
@@ -33,7 +33,7 @@ extension Transaction {
         }
         return "\(Strings.gasPrice): \(gwei)"
     }
-    
+
 
     func feeWithSymbol(
         network: ResolvedEthereumNetwork,
@@ -91,7 +91,7 @@ extension Transaction {
             ),
         ]
     }
-    
+
 
     func valueWithSymbol(network: ResolvedEthereumNetwork, price: Double?, withLabel: Bool) -> String? {
         guard let value,
@@ -133,7 +133,7 @@ extension Transaction {
             return ""
         }
     }
-    
+
 
     var diplayDataInterpretation: String? {
         let result = externalInterpretation?.appending("\n\n") ?? ""
@@ -146,5 +146,5 @@ extension Transaction {
             return externalInterpretation
         }
     }
-    
+
 }

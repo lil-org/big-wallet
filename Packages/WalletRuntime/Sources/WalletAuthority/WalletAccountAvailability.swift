@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import WalletDomain
+import WalletStorageSupport
 
 final class WalletAccountAvailabilityLease: Sendable {
     private let validate: @Sendable () -> Bool
@@ -32,6 +33,18 @@ final class WalletAccountAvailability: Sendable {
     enum AcquisitionError: Error { case busy }
 
     typealias Acquire = @Sendable (Set<WalletAccountDescriptor>) throws(AcquisitionError) -> WalletAccountAvailabilityLease?
+    typealias AcquireNetwork = @Sendable (EthereumNetwork) throws(AcquisitionError) -> WalletAccountAvailabilityLease?
+
+    static func acquireNetwork(_ reviewed: EthereumNetwork, lock: AuthorityFileLock,
+                               current: () -> EthereumNetwork?) throws(AcquisitionError) -> WalletAccountAvailabilityLease? {
+        guard let acquired = try? lock.tryAcquire() else { return nil }
+        guard acquired else { throw .busy }
+        guard current()?.hasSameRoute(as: reviewed) == true else {
+            lock.release()
+            return nil
+        }
+        return WalletAccountAvailabilityLease(validate: { lock.heldFileMetadata != nil }, release: lock.release)
+    }
 
     private let source = Mutex<Acquire?>(nil)
 

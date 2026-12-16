@@ -64,7 +64,7 @@ final class UserDefaultsPreferenceStorage: SharedPreferenceStorage, @unchecked S
 }
 
 struct SharedDefaults {
-    
+
 #if os(macOS)
     static let suiteName = "8DXC3N7E7P.group.org.lil.wallet"
 #else
@@ -77,7 +77,7 @@ struct SharedDefaults {
     static var containerURL: URL? {
         return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)
     }
-    
+
     static let customEthereumNetworksKey = "customEthereumNetworks"
     private static let customEthereumNetworkNodeKeyPrefix = "customEthereumNetworkNode_"
     private static let customNetworksStorageLock = Mutex(())
@@ -217,7 +217,7 @@ struct SharedDefaults {
         }
     }
 
-    
+
     static func insertNetwork(
         _ network: EthereumNetworkFromDapp
     ) -> CustomNetworkInsertionResult {
@@ -335,6 +335,22 @@ struct SharedDefaults {
         } ?? .busy
     }
 
+    static func acquireCustomNetwork(_ reviewed: EthereumNetwork) throws(WalletAccountAvailability.AcquisitionError) -> WalletAccountAvailabilityLease? {
+        guard let defaults else { return nil }
+        return try acquireCustomNetwork(reviewed, from: defaults, lock: customNetworksStorageFileLock)
+    }
+
+    static func acquireCustomNetwork(_ reviewed: EthereumNetwork, from defaults: any SharedPreferenceStorage,
+                                     lock: AuthorityFileLock) throws(WalletAccountAvailability.AcquisitionError) -> WalletAccountAvailabilityLease? {
+        try WalletAccountAvailability.acquireNetwork(reviewed, lock: lock) {
+            switch loadCustomNetworkSnapshotResult(from: defaults) {
+            case .loaded(let snapshot), .corrupt(let snapshot):
+                return snapshot.entriesByChainId[reviewed.chainId]?.resolvedNetwork.network
+            case .unavailable: return nil
+            }
+        }
+    }
+
     static func loadCustomNetworkSnapshot() -> CustomNetworkSnapshotLoadResult {
         guard let defaults else { return .unavailable }
         return loadCustomNetworkSnapshotResult(from: defaults, crossProcessLock: customNetworksStorageFileLock)
@@ -441,7 +457,7 @@ struct SharedDefaults {
     private static func withCustomNetworksStorageLock<T>(_ body: () throws -> T) rethrows -> T {
         try customNetworksStorageLock.withLock { _ in try body() }
     }
-    
+
 }
 
 final class CustomNetworkCache: Sendable {
@@ -605,4 +621,3 @@ private final class DarwinNotificationObserver: Sendable {
     }
 
 }
-

@@ -1227,6 +1227,42 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertFalse(host.didPerform(.export))
     }
 
+    func testAccountlessRecoveryReplacementRequiresReopeningTheBackupWarning() async throws {
+        let records = try accountlessRecoveryWalletRecords()
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let owner = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+        owner.approvalPeer = PeerMeta(title: "wallet.example")
+        let id = try XCTUnwrap(host.manager.wallets.first?.id)
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        host.reader.walletData[id] = records.original
+        await assertWalletReload(host.manager, succeeds: false)
+        let original = try XCTUnwrap(host.manager.walletsForDisplay.first)
+        XCTAssertTrue(original.accounts.isEmpty)
+        let table = host.controller.tableView
+        host.controller.didClickShowSecretWords(sender: try XCTUnwrap(table.rowView(atRow: 0, makeIfNecessary: true)))
+        let warning = try XCTUnwrap(host.window.attachedSheet)
+        let confirmation = try XCTUnwrap(warning.defaultButtonCell)
+        XCTAssertTrue(confirmation.isEnabled)
+
+        host.reader.walletData[id] = records.replacement
+        await assertWalletReload(host.manager, succeeds: false)
+
+        let replacement = try XCTUnwrap(host.manager.walletsForDisplay.first)
+        XCTAssertEqual(replacement.id, original.id)
+        XCTAssertTrue(replacement.accounts.isEmpty)
+        XCTAssertFalse(confirmation.isEnabled)
+        XCTAssertTrue(host.window.attachedSheet === warning)
+        host.window.endSheet(warning, returnCode: .cancel)
+        warning.orderOut(nil)
+        await expectEventually { host.window.attachedSheet == nil }
+        host.controller.didClickShowSecretWords(sender: try XCTUnwrap(table.rowView(atRow: 0, makeIfNecessary: true)))
+        let fresh = try XCTUnwrap(host.window.attachedSheet)
+        XCTAssertFalse(fresh === warning)
+        XCTAssertTrue(try XCTUnwrap(fresh.defaultButtonCell).isEnabled)
+    }
+
     func testOpenBackupWarningTracksTheSelectedWallet() async throws {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }

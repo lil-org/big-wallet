@@ -59,7 +59,10 @@ final class ConsumerServices {
         let metadata = metadata
         let fileStore = ExtensionRequestFileStore(containerURL: storage.root.appendingPathComponent("authority", isDirectory: true),
             dependencies: .init(messages: .testingEnglish,
-                accountAvailability: WalletAccountAvailability.keychain(storage.keychain), resolveImmediate: { resolution, request in
+                accountAvailability: WalletAccountAvailability.keychain(storage.keychain),
+                networkAvailability: { reviewed in
+                    WalletAccountAvailabilityLease(validate: { networks.network(chainId: reviewed.chainId)?.hasSameRoute(as: reviewed) == true })
+                }, resolveImmediate: { resolution, request in
                 resolution.response(for: request, networkResolver: networks.resolution)
             }))
         let bridge = ExtensionBridge(store: fileStore)

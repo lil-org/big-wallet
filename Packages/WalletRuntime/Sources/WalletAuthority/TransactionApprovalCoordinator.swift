@@ -909,4 +909,3 @@ public final class TransactionApprovalCoordinator {
         activeRequest?.cancel(attemptID: snapshot.attemptID)
     }
 }
-

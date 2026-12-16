@@ -403,7 +403,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let before = try Data(contentsOf: profileURL)
         let foreign = ExtensionBridge.Ingress(request: ingress.request, canonicalData: ingress.canonicalData,
             fingerprint: ingress.fingerprint, authority: ingress.authority, replayOnly: ingress.replayOnly,
-            responseOwner: .document(.init(tabID: 1, frameID: 0, documentID: nil, documentSession: String(repeating: "f", count: 32))))
+            responseOwner: .document(.init(tabID: 1, frameID: 0, documentID: nil, documentSession: String(repeating: "f", count: 32))),
+            approvalWindow: ingress.approvalWindow)
         guard case .rejected = store.enqueueWithoutNetworkLookupForTesting(ingress: foreign, profileIdentifier: nil) else { return XCTFail("Foreign replay must be rejected") }
         XCTAssertEqual(try Data(contentsOf: profileURL), before)
     }
@@ -447,7 +448,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             action: .selectAccount(.init(
                 coinType: .ethereum, selectedAccounts: [], initiallyConnectedProviders: [], network: network
             )),
-            decision: .accountSelection(.init(accounts: [account], ethereumChainID: "0x1")),
+            decision: .accountSelection(.init(accounts: [account], ethereumNetwork: AuthorityTestNetworks.ethereum)),
             accounts: [account.specificAccount]
         )
         XCTAssertTrue(permit.consumeExecution())

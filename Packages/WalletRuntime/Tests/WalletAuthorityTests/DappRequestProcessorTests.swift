@@ -58,7 +58,7 @@ final class DappRequestProcessorTests: XCTestCase {
         ) else { return XCTFail("Expected account review") }
         let review = ApprovalReview(intent: intent)
         let selection = DappApprovalDecision.AccountSelection(
-            accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumChainID: "0x1"
+            accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumNetwork: AuthorityTestNetworks.ethereum
         )
         let consent = try XCTUnwrap(review.acceptAccounts(selection: selection, approvedAt: fixture.now))
         XCTAssertNil(review.acceptAccounts(selection: selection, approvedAt: fixture.now))
@@ -100,7 +100,7 @@ final class DappRequestProcessorTests: XCTestCase {
         ) else { return XCTFail("Expected account review") }
         let review = ApprovalReview(intent: intent)
         let selection = DappApprovalDecision.AccountSelection(
-            accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumChainID: "0x1"
+            accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumNetwork: AuthorityTestNetworks.ethereum
         )
         let consent = try XCTUnwrap(review.acceptAccounts(selection: selection, approvedAt: fixture.now))
         guard case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle) else {
@@ -148,7 +148,7 @@ final class DappRequestProcessorTests: XCTestCase {
         ) else { return XCTFail("Expected account review") }
         let original = ApprovalReview(intent: intent)
         let selection = DappApprovalDecision.AccountSelection(
-            accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumChainID: "0x1"
+            accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumNetwork: AuthorityTestNetworks.ethereum
         )
         original.invalidate()
         let renewed = original.renewed()
@@ -359,7 +359,7 @@ final class DappRequestProcessorTests: XCTestCase {
             try XCTUnwrap(snapshot.requestBinding), catalog: processorCatalog(accounts: [account])
         ) else { return XCTFail("Expected account selection") }
         let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
-            selection: .init(accounts: [], ethereumChainID: "0x1"), approvedAt: fixture.now
+            selection: .init(accounts: [], ethereumNetwork: AuthorityTestNetworks.ethereum), approvedAt: fixture.now
         ))
         let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: {
             processorCatalog(accounts: [])
@@ -890,7 +890,7 @@ final class DappRequestProcessorTests: XCTestCase {
                     normalizedAddress: account.address.lowercased(),
                     derivationPath: path
                 )],
-                ethereumChainID: "0x1"
+                ethereumNetwork: AuthorityTestNetworks.ethereum
             ))
             let resolved = DappApprovalValidator.resolve(
                 action: intent.action,
@@ -1319,7 +1319,7 @@ final class DappRequestProcessorTests: XCTestCase {
                         coin: coin,
                         normalizedAddress: coin.normalizedAddress(address),
                         derivationPath: account.derivationPath
-                    )], ethereumChainID: nil),
+                    )], ethereumNetwork: nil),
                     accounts: catalog,
                     network: action.network
                 )
@@ -1362,7 +1362,7 @@ final class DappRequestProcessorTests: XCTestCase {
             let catalog = processorCatalog(accounts: accounts)
             guard case .failure(.invalidDecision) = DappApprovalValidator.resolve(
                 action: .selectAccount(action),
-                decision: .accountSelection(.init(accounts: identities, ethereumChainID: nil)),
+                decision: .accountSelection(.init(accounts: identities, ethereumNetwork: nil)),
                 context: .init(
                     accounts: catalog.orderedAccounts,
                     selectionNetwork: action.network
@@ -1382,17 +1382,17 @@ final class DappRequestProcessorTests: XCTestCase {
                     coinType: nil, selectedAccounts: [],
                     initiallyConnectedProviders: [.ethereum], network: fallback
                 )
-                for explicit in [nil, "0x1"] as [String?] {
+                for explicit in [nil, AuthorityTestNetworks.ethereum] {
                     let result = DappApprovalValidator.resolveSelection(
                         action: action,
-                        selection: .init(accounts: [identity], ethereumChainID: explicit),
+                        selection: .init(accounts: [identity], ethereumNetwork: explicit),
                         accounts: catalog,
                         network: nil
                     )
                     XCTAssertEqual(result != nil, coin == .solana)
                     XCTAssertNotNil(DappApprovalValidator.resolveSelection(
                         action: action,
-                        selection: .init(accounts: [], ethereumChainID: explicit),
+                        selection: .init(accounts: [], ethereumNetwork: explicit),
                         accounts: catalog,
                         network: nil
                     ))
@@ -1402,7 +1402,7 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertNil(DappApprovalValidator.resolveSelection(
             action: .init(coinType: nil, selectedAccounts: [],
                           initiallyConnectedProviders: [], network: nil),
-            selection: .init(accounts: [], ethereumChainID: nil),
+            selection: .init(accounts: [], ethereumNetwork: nil),
             accounts: [], network: nil
         ))
     }
@@ -1896,7 +1896,7 @@ final class DappRequestProcessorTests: XCTestCase {
             approval: try DappApprovalValidator.resolve(
                 action: .switchAccount(action),
                 decision: .accountSelection(.init(
-                    accounts: [], ethereumChainID: "0x7fffffffffffffff"
+                    accounts: [], ethereumNetwork: AuthorityTestNetworks.ethereum
                 )),
                 context: .init(
                     accounts: []
@@ -1938,7 +1938,7 @@ final class DappRequestProcessorTests: XCTestCase {
             action = request.provider == .unknown ? .switchAccount(selectionAction) : .selectAccount(selectionAction)
             decision = .accountSelection(.init(
                 accounts: selection.accounts.map { WalletAccountDescriptor(walletID: $0.walletId, account: $0.account) },
-                ethereumChainID: selection.network?.chainIdHexString
+                ethereumNetwork: selection.network
             ))
             accounts = selection.accounts
             for provider in selectionAction.initiallyConnectedProviders {
@@ -2747,7 +2747,7 @@ final class DappRequestProcessorTests: XCTestCase {
               case .selectAccount(let picker) = intent.action else { return XCTFail("Expected network picker") }
         XCTAssertNil(picker.network)
         let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
-            selection: .init(accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumChainID: "0x1"),
+            selection: .init(accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumNetwork: AuthorityTestNetworks.ethereum),
             approvedAt: fixture.now
         ))
         let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: { catalog })

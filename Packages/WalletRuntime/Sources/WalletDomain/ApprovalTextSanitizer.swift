@@ -64,4 +64,3 @@ public enum ApprovalTextSanitizer {
         return result
     }
 }
-

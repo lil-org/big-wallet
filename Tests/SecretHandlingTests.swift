@@ -86,7 +86,7 @@ final class SecretHandlingTests: XCTestCase {
     func testClipboardUsesLocalOnlyOptionsAndExpiresAfterThirtySeconds() {
         let fixture = ClipboardFixture()
 
-        fixture.clipboard.copy("secret")
+        XCTAssertTrue(fixture.clipboard.copy("secret"))
         XCTAssertEqual(fixture.scheduler.intervals.count, 1)
 
         XCTAssertEqual(fixture.pasteboard.value, "secret")
@@ -191,7 +191,7 @@ final class SecretHandlingTests: XCTestCase {
         fixture.clock.advance(by: 10_000_000_000)
         fixture.pasteboard.writeFailsBeforeReplacement = true
 
-        fixture.clipboard.copy("second secret")
+        XCTAssertFalse(fixture.clipboard.copy("second secret"))
 
         XCTAssertEqual(fixture.pasteboard.value, "first secret")
         XCTAssertEqual(fixture.scheduler.intervals, [30])
@@ -248,7 +248,7 @@ final class SecretHandlingTests: XCTestCase {
             schedule: { scheduler.schedule($0, callback: $1) }
         )
 
-        clipboard.copy("disposable secret")
+        XCTAssertTrue(clipboard.copy("disposable secret"))
 
         let item = try XCTUnwrap(pasteboard.pasteboardItems?.first)
         XCTAssertEqual(item.string(forType: .string), "disposable secret")
@@ -286,11 +286,8 @@ final class SecretHandlingTests: XCTestCase {
     func testClipboardUsesOwnershipReturnedByPrepareRatherThanLaterChangeCount() {
         let fixture = ClipboardFixture()
         fixture.pasteboard.replacementDuringWrite = "another application's text"
-        fixture.clipboard.copy("secret")
-        XCTAssertEqual(fixture.scheduler.intervals.count, 1)
-        fixture.clock.advance(by: 30_000_000_000)
-
-        fixture.scheduler.fire(0)
+        XCTAssertFalse(fixture.clipboard.copy("secret"))
+        XCTAssertTrue(fixture.scheduler.intervals.isEmpty)
         XCTAssertTrue(fixture.pasteboard.readCount > 0)
 
         XCTAssertEqual(fixture.pasteboard.value, "another application's text")
@@ -304,7 +301,7 @@ final class SecretHandlingTests: XCTestCase {
         fixture.pasteboard.writeSucceeds = false
         fixture.pasteboard.replacementDuringWrite = "replacement"
 
-        fixture.clipboard.copy("second secret")
+        XCTAssertFalse(fixture.clipboard.copy("second secret"))
         XCTAssertEqual(fixture.scheduler.cancellations, [true])
         fixture.clock.advance(by: 30_000_000_000)
         fixture.scheduler.fire(0, evenIfCancelled: true)
@@ -420,6 +417,7 @@ final class SecretHandlingTests: XCTestCase {
                 value = secret
                 deadline = expiresAt
                 writes += 1
+                return true
             },
             now: { clock.date },
             schedule: { _, _ in
@@ -447,16 +445,23 @@ final class SecretHandlingTests: XCTestCase {
     }
 
     #if !os(macOS)
+    func testUIKitReportsNoChangeWhenPasteboardWriteIsIgnored() {
+        let clipboard = SecretClipboard(pasteboard: .uiKit(changeCount: { 3 }) { _, _ in })
+        XCTAssertFalse(clipboard.copy("secret"))
+    }
+
     func testUIKitAdapterWritesLocalOnlySystemExpirationWithoutAdoptingReplacement() {
         let clock = TestClock(date: Date(timeIntervalSince1970: 1_000))
         let notifications = NotificationCenter()
         var items = [[String: Any]]()
         var options = [UIPasteboard.OptionsKey: Any]()
         var schedules = 0
+        var changes = 0
         let clipboard = SecretClipboard(
-            pasteboard: .uiKit { writtenItems, writtenOptions in
+            pasteboard: .uiKit(changeCount: { changes }) { writtenItems, writtenOptions in
                 items = writtenItems
                 options = writtenOptions
+                changes += 1
             },
             now: { clock.date },
             schedule: { _, _ in
@@ -466,7 +471,7 @@ final class SecretHandlingTests: XCTestCase {
             applicationNotifications: notifications
         )
 
-        clipboard.copy("secret")
+        XCTAssertTrue(clipboard.copy("secret"))
 
         XCTAssertEqual(items.first?[UIPasteboard.typeAutomatic] as? String, "secret")
         XCTAssertEqual(options[.localOnly] as? Bool, true)

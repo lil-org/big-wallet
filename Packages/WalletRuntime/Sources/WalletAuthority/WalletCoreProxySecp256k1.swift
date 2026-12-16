@@ -206,4 +206,3 @@ private func bwSecp256k1CombinePublicKeys(_ leftPublicKey: UnsafePointer<UInt8>,
 private func bwSecp256k1TweakAddPrivateKey(_ privateKey32: UnsafePointer<UInt8>,
                                            _ tweak32: UnsafePointer<UInt8>,
                                            _ privateKey32Out: UnsafeMutablePointer<UInt8>) -> Int32
-

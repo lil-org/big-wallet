@@ -67,16 +67,17 @@ public final class NativeApprovalCoordinator {
     }
 
     private enum ObservationMode {
+        case waiting
         case review
         case execution
     }
 
     private enum Completion {
-        case finished, interrupted, superseded
+        case finished, expired, interrupted, superseded
 
         var presentation: Presentation {
             switch self {
-            case .finished: .finished
+            case .finished, .expired: .finished
             case .interrupted: .interrupted
             case .superseded: .superseded
             }
@@ -182,7 +183,7 @@ public final class NativeApprovalCoordinator {
 
         var mayAttempt: Bool {
             isCurrent && environment.timing.uptime() < recoveryDeadline &&
-                owner.map { environment.timing.now() < $0.terminalDeadline } == true
+                environment.remainingAdmissionLifetime > 0
         }
 
         @discardableResult
@@ -201,7 +202,7 @@ public final class NativeApprovalCoordinator {
             guard mayAttempt else { return false }
             let remaining = min(
                 recoveryDeadline - environment.timing.uptime(),
-                owner.map { $0.terminalDeadline.timeIntervalSince(environment.timing.now()) } ?? 0
+                environment.remainingAdmissionLifetime
             )
             guard remaining > 0 else { return false }
             await environment.timing.wait(UInt64(
@@ -234,7 +235,6 @@ public final class NativeApprovalCoordinator {
     private var activeWork: ActiveWork?
     private var state = State.registered
     private var presentationRevision: UInt64 = 0
-    private var terminalDeadline: Date
     private var accessProgress = AccessProgress.unverified
     private var walletAccess: WalletAccessSession?
 
@@ -244,7 +244,12 @@ public final class NativeApprovalCoordinator {
     }
 
     public var isAwaitingAuthentication: Bool { phase == .awaitingAuthentication }
+    public var canResumeAuthentication: Bool { isAwaitingAuthentication && environment.remainingAdmissionLifetime > 0 }
     public var isFinished: Bool { phase == .finished }
+    public var expiredWhileWaiting: Bool {
+        if case .finished(.expired) = state { return true }
+        return false
+    }
     public var isPaused: Bool { phase == .paused }
     public var requiresExplicitReviewRetry: Bool {
         if case .paused(.prepareReview) = state { return hasAuthenticated }
@@ -256,7 +261,7 @@ public final class NativeApprovalCoordinator {
     }
     public var countsTowardUnverifiedLimit: Bool { !isFinished && !hasVerifiedReceipt }
     public var isExpiredDormant: Bool {
-        isPaused && environment.timing.now() >= terminalDeadline
+        isPaused && environment.remainingAdmissionLifetime <= 0
     }
 
     public init(authority: NativeApprovalAuthority) {
@@ -264,7 +269,6 @@ public final class NativeApprovalCoordinator {
         nativeDeliveryNonce = authority.nativeDeliveryNonce
         store = authority.deliveryStore
         environment = authority
-        terminalDeadline = authority.timing.now().addingTimeInterval(ExtensionBridge.requestTTL)
     }
 
     isolated deinit {
@@ -279,7 +283,10 @@ public final class NativeApprovalCoordinator {
     }
 
     public func resumeAfterAuthentication(authorization: WalletAccessSession) {
-        guard isAwaitingAuthentication, environment.acceptAccess(authorization) else { return }
+        guard isAwaitingAuthentication else { return }
+        guard environment.remainingAdmissionLifetime > 0 else { finish(.expired); return }
+        guard environment.acceptAccess(authorization), isAwaitingAuthentication else { return }
+        guard environment.remainingAdmissionLifetime > 0 else { finish(.expired); return }
         walletAccess = authorization
         accessProgress = .authenticated
         beginReviewPreparation()
@@ -287,8 +294,8 @@ public final class NativeApprovalCoordinator {
 
     public func retryRecovery() {
         guard case .paused(let intent) = state else { return }
-        guard environment.timing.now() < terminalDeadline else {
-            finish()
+        guard environment.remainingAdmissionLifetime > 0 else {
+            finish(.expired)
             return
         }
         switch intent {
@@ -301,7 +308,7 @@ public final class NativeApprovalCoordinator {
     }
 
     public func expireIfDormant() {
-        if isExpiredDormant { finish() }
+        if isExpiredDormant { finish(.expired) }
     }
 
     public func cancelBeforeAuthentication() {
@@ -344,6 +351,7 @@ public final class NativeApprovalCoordinator {
 
     private func canAccept(_ review: NativeApprovalReview) -> Bool {
         guard isCurrentPresentation(review) else { return false }
+        guard environment.remainingAdmissionLifetime > 0 else { finish(); return false }
         guard hasAuthenticated else {
             failAndReject()
             return false
@@ -472,11 +480,11 @@ public final class NativeApprovalCoordinator {
     }
 
     private func pause(for intent: RecoveryIntent) {
-        guard environment.timing.now() < terminalDeadline else {
-            finish()
+        guard environment.remainingAdmissionLifetime > 0 else {
+            finish(.expired)
             return
         }
-        transition(to: .paused(intent))
+        transition(to: .paused(intent), run: hasAuthenticated ? Self.observePending : nil)
     }
 
     private func recordVerifiedReceipt() {
@@ -484,20 +492,34 @@ public final class NativeApprovalCoordinator {
     }
 
     private func beginAuthenticationWait() {
-        transition(to: .awaitingAuthentication, run: Self.awaitAuthenticationExpiry)
+        guard environment.remainingAdmissionLifetime > 0 else { finish(.expired); return }
+        transition(to: .awaitingAuthentication, run: Self.observePending)
     }
 
-    private static func awaitAuthenticationExpiry(_ work: Work) async {
+    private static func observePending(_ work: Work) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await observe(work, mode: .waiting) }
+            group.addTask { await awaitAdmissionExpiry(work) }
+        }
+    }
+
+    private static func awaitAdmissionExpiry(_ work: Work) async {
+        let wait = work.environment.timing.waitForAuthenticationExpiry
         while work.isCurrent {
-            let remaining = work.update {
-                $0.terminalDeadline.timeIntervalSince(work.environment.timing.now())
-            } ?? 0
+            let changes = NotificationCenter.default.notifications(named: .NSSystemClockDidChange)
+            let remaining = work.environment.remainingAdmissionLifetime
             guard remaining > 0 else {
-                work.update { $0.finish() }
+                work.update { $0.finish(.expired) }
                 return
             }
-            do { try await work.environment.timing.waitForAuthenticationExpiry(remaining) }
-            catch { return }
+            do {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { try await wait(remaining) }
+                    group.addTask { for await _ in changes { return } }
+                    defer { group.cancelAll() }
+                    _ = try await group.next()
+                }
+            } catch { return }
         }
     }
 
@@ -542,7 +564,7 @@ public final class NativeApprovalCoordinator {
                 work.update { $0.finish(.superseded) }
                 return
             case .retryablePersistenceFailure:
-                guard work.update({ work.environment.timing.now() < $0.terminalDeadline }) == true else {
+                guard work.environment.remainingAdmissionLifetime > 0 else {
                     work.update { $0.finish(.interrupted) }
                     return
                 }
@@ -552,7 +574,29 @@ public final class NativeApprovalCoordinator {
     }
 
     private func finish(_ completion: Completion = .finished) {
-        transition(to: .finished(completion))
+        let expiredReview = completion == .finished && (phase == .loading || phase == .reviewing) &&
+            environment.remainingAdmissionLifetime <= 0
+        let outcome: Completion = expiredReview ? .expired : completion
+        if outcome == .expired, hasVerifiedReceipt, environment.needsExpiryPersistence, let runtime {
+            persistExpiredDelivery(for: runtime)
+        }
+        transition(to: .finished(outcome))
+    }
+
+    private func persistExpiredDelivery(for runtime: NativeDeliveryOwner) {
+        let timing = environment.timing
+        let deadline = timing.uptime() + NativeApprovalTiming.recoveryTimeout
+        let attempts = Int((NativeApprovalTiming.recoveryTimeout / NativeApprovalTiming.recoveryRetryInterval).rounded(.up))
+        Task { [store, handle, nativeDeliveryNonce] in
+            for attempt in 0..<attempts {
+                guard !Task.isCancelled, timing.uptime() < deadline else { return }
+                let result = await store.rejectNativeDelivery(handle: handle, nativeDeliveryNonce: nativeDeliveryNonce,
+                    runtimeInstanceIdentifier: runtime.runtimeInstanceIdentifier)
+                guard result == .retryablePersistenceFailure, attempt + 1 < attempts, !Task.isCancelled,
+                      timing.uptime() + NativeApprovalTiming.recoveryRetryInterval < deadline else { return }
+                await timing.wait(NativeApprovalTiming.recoveryRetryNanoseconds)
+            }
+        }
     }
 
     private func failAndReject() {
@@ -565,9 +609,7 @@ public final class NativeApprovalCoordinator {
         case .unavailable: return .unavailable
         case .found(let snapshot):
             guard snapshot.nativeDeliveryNonce == nativeDeliveryNonce else { return .superseded }
-            if let request = snapshot.request {
-                terminalDeadline = min(terminalDeadline, request.admissionDeadline)
-            }
+            environment.observeAdmission(snapshot)
             peer = snapshot.request?.peerMeta ?? PeerMeta(title: snapshot.host)
             order = Order(createdAt: snapshot.createdAt, sequence: snapshot.sequence)
             let ownership: ReceiptOwnership
@@ -802,7 +844,7 @@ public final class NativeApprovalCoordinator {
         case .executing:
             work.update { $0.beginInterruption() }
         case .responded, .missing:
-            work.update { $0.finish() }
+            work.update { $0.finish($0.phase == .loading ? .expired : .finished) }
         case .superseded, .pending(_, .foreign), .pending(_, .none):
             work.update { $0.finish(.superseded) }
         case .pending(_, .current), .unavailable:
@@ -816,8 +858,8 @@ public final class NativeApprovalCoordinator {
             guard let status = await work.load() else { return }
             switch status {
             case .pending(_, .current):
-                guard work.update({ work.environment.timing.now() < $0.terminalDeadline }) == true else {
-                    work.update { $0.finish() }
+                guard work.environment.remainingAdmissionLifetime > 0 else {
+                    work.update { $0.finish(.expired) }
                     return
                 }
                 let result = await operation.attempt()
@@ -841,7 +883,7 @@ public final class NativeApprovalCoordinator {
                     }
                 case .pending:
                     work.update {
-                        if work.environment.timing.now() < $0.terminalDeadline {
+                        if work.environment.remainingAdmissionLifetime > 0 {
                             $0.beginExecutionObservation()
                         } else {
                             $0.finish()
@@ -867,8 +909,19 @@ public final class NativeApprovalCoordinator {
     private static func observe(_ work: Work, mode: ObservationMode) async {
         var delay = NativeApprovalTiming.observationInitialDelayNanoseconds
         var outageDeadline: TimeInterval?
+        let timing = work.environment.timing
+        let wait = mode == .waiting ? timing.waitForPendingObservation : timing.wait
         while work.isCurrent {
-            await work.environment.timing.wait(delay)
+            if mode != .execution {
+                let remaining = work.environment.remainingAdmissionLifetime
+                guard remaining > 0 else { work.update { $0.finish(.expired) }; return }
+                delay = min(delay, UInt64((remaining * 1_000_000_000).rounded(.up)))
+            }
+            await wait(delay)
+            if mode != .execution, work.environment.remainingAdmissionLifetime <= 0 {
+                work.update { $0.finish(.expired) }
+                return
+            }
             if let outageDeadline, work.environment.timing.uptime() >= outageDeadline {
                 handleObservationOutage(work, mode: mode)
                 return
@@ -877,19 +930,23 @@ public final class NativeApprovalCoordinator {
             var unavailable = false
             switch status {
             case .executing:
+                if mode == .waiting {
+                    work.update { $0.finish(.expired) }
+                    return
+                }
                 guard case .execution = mode else {
                     work.update { $0.beginInterruption() }
                     return
                 }
             case .responded, .missing, .superseded,
                  .pending(_, .foreign), .pending(_, .none):
-                work.update { $0.finish() }
+                work.update { $0.finish(mode == .execution ? .finished : .expired) }
                 return
             case .unavailable:
-                unavailable = true
+                unavailable = mode != .waiting
             case .pending(_, .current):
                 if case .execution = mode {
-                    guard work.update({ work.environment.timing.now() < $0.terminalDeadline }) == true else {
+                    guard work.environment.remainingAdmissionLifetime > 0 else {
                         work.update { $0.finish() }
                         return
                     }
@@ -897,8 +954,8 @@ public final class NativeApprovalCoordinator {
                     return
                 }
             }
-            guard work.update({ work.environment.timing.now() < $0.terminalDeadline }) == true else {
-                work.update { $0.finish() }
+            guard work.environment.remainingAdmissionLifetime > 0 else {
+                work.update { $0.finish(mode == .execution ? .finished : .expired) }
                 return
             }
             if unavailable {
@@ -922,10 +979,10 @@ public final class NativeApprovalCoordinator {
     private static func handleObservationOutage(_ work: Work, mode: ObservationMode) {
         work.update { coordinator in
             switch mode {
+            case .waiting: break
             case .review: coordinator.pause(for: .prepareReview())
             case .execution: coordinator.beginInterruption()
             }
         }
     }
 }
-

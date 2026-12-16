@@ -30,19 +30,19 @@ struct Keychain: Sendable {
         self.update = update
         self.delete = delete
     }
-    
+
     private let accessGroup = "8DXC3N7E7P.org.lil.keychain"
-    
+
     private enum ItemKey {
         case password
         case wallet(id: String)
         case raw(key: String)
-        
+
         private static let commonPrefix = "org.lil.wallet."
         private static let walletPrefix = "wallet."
         private static let fullWalletPrefix = commonPrefix + walletPrefix
         private static let fullWalletPrefixCount = fullWalletPrefix.count
-        
+
         var stringValue: String {
             switch self {
             case .password:
@@ -53,14 +53,14 @@ struct Keychain: Sendable {
                 return key
             }
         }
-        
+
         static func walletId(key: String) -> String? {
             guard key.hasPrefix(fullWalletPrefix) else { return nil }
             return String(key.dropFirst(fullWalletPrefixCount))
         }
-        
+
     }
-    
+
     func readPasswordSecret() throws -> SecretBytes? {
         guard var data = try read(key: .password) else { return nil }
         defer { data.resetBytes(in: 0..<data.count) }
@@ -124,7 +124,7 @@ struct Keychain: Sendable {
             return left.id < right.id
         }.map(\.id)
     }
-    
+
     func getWalletData(id: String) -> Data? {
         return try? readWalletData(id: id)
     }
@@ -132,19 +132,19 @@ struct Keychain: Sendable {
     func readWalletData(id: String) throws -> Data? {
         return try read(key: .wallet(id: id))
     }
-    
+
     func saveWallet(id: String, data: Data) throws {
         try save(data: data, key: .wallet(id: id))
     }
-    
+
     func updateWallet(id: String, data: Data) throws {
         try update(data: data, key: .wallet(id: id))
     }
-    
+
     func removeWallet(id: String) throws {
         try removeData(forKey: .wallet(id: id))
     }
-    
+
     private func update(data: Data, key: ItemKey) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -158,7 +158,7 @@ struct Keychain: Sendable {
         let status = update(query as CFDictionary, attributes as CFDictionary)
         guard status == errSecSuccess else { throw WalletCredentialError.failedToUpdate }
     }
-    
+
     private func save(data: Data, key: ItemKey) throws {
         let query = saveQuery(data: data, key: key)
         let addStatus = add(query as CFDictionary, nil)
@@ -176,7 +176,7 @@ struct Keychain: Sendable {
             kSecUseDataProtectionKeychain as String: true
         ]
     }
-    
+
     private func allStoredItemAttributes() throws -> [[String: Any]] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -199,7 +199,7 @@ struct Keychain: Sendable {
         }
         return items
     }
-    
+
     private func removeData(forKey key: ItemKey) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -212,7 +212,7 @@ struct Keychain: Sendable {
             throw WalletCredentialError.failedToDelete(status)
         }
     }
-    
+
     private func read(key: ItemKey) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -234,7 +234,6 @@ struct Keychain: Sendable {
         }
         return data
     }
-    
-    
-}
 
+
+}

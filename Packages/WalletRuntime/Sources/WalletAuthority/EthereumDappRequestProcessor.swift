@@ -451,4 +451,3 @@ struct EthereumDappRequestProcessor {
         .failure(.init(messageKey: .somethingWentWrong))
     }
 }
-

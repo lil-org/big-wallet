@@ -292,4 +292,3 @@ private final class FeeMarketCapabilityCache: Sendable {
         values.withLock { $0.removeAll() }
     }
 }
-

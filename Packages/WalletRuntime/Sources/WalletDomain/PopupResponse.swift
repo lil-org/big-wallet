@@ -531,4 +531,3 @@ public struct PopupChainReview: Encodable, Sendable {
         self.currencyDecimals = currencyDecimals
     }
 }
-

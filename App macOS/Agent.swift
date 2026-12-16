@@ -187,16 +187,22 @@ class Agent: NSObject, WalletAccessObserver {
     private let credentialDependencies: StartupCredentialCoordinator.Dependencies
     private let access: WalletAccessController
     private let makeApprovalCoordinator: @MainActor (RequestHandle, NativeDeliveryNonce) -> NativeApprovalCoordinator
+    private var hasLiveApprovalAwaitingAccess: Bool {
+        approvalInbox.coordinators.contains(where: \.canResumeAuthentication)
+    }
+    private var needsStartupAccess: Bool {
+        pendingWalletOpenIntent.isPending || hasLiveApprovalAwaitingAccess
+    }
     private lazy var startupCredentials = StartupCredentialCoordinator(
-        dependencies: credentialDependencies
+        dependencies: credentialDependencies,
+        needsAccess: { [weak self] in self?.needsStartupAccess == true }
     ) { [weak self] event in
         guard let self else { return }
         switch event {
         case .unlockRequested:
             pendingWalletOpenIntent.record()
         case .authenticated:
-            guard access.validateCurrentAccess() else { return }
-            activateAwaitingApprovals()
+            guard activateAwaitingApprovals() else { return }
             if pendingWalletOpenIntent.consume() { showWallet() }
             else { closeLockedWindows() }
 #if BW_SAFARI_VM_TESTING
@@ -400,7 +406,7 @@ class Agent: NSObject, WalletAccessObserver {
                 case .presentationChanged:
                     if !self.access.validateCurrentAccess() || self.approvalInbox.active(for: key)?.isRetired == true {
                         if coordinator.currentPresentation?.presentation.isTerminal == true {
-                            self.approvalInbox.remove(key)
+                            self.removeApproval(key)
                         } else if self.approvalInbox.active(for: key)?.isRetired == true {
                             coordinator.reject()
                         }
@@ -408,7 +414,7 @@ class Agent: NSObject, WalletAccessObserver {
                     }
                     if self.approvalInbox.active(for: key) == nil {
                         if coordinator.currentPresentation?.presentation.isTerminal == true {
-                            self.approvalInbox.remove(key)
+                            self.removeApproval(key)
                         }
                         return
                     }
@@ -439,7 +445,10 @@ class Agent: NSObject, WalletAccessObserver {
         guard isReady else { return }
         access.validateCurrentAccess()
         startPendingApprovals()
-        guard pendingWalletOpenIntent.isPending || approvalInbox.hasAwaitingAuthentication else { return }
+        guard needsStartupAccess else {
+            startupCredentials.dismissUnneededAuthentication()
+            return
+        }
         guard !access.hasLocked || access.validateCurrentAccess() else { return }
         startupCredentials.requestAccess(openWallet: pendingWalletOpenIntent.isPending)
     }
@@ -458,7 +467,7 @@ class Agent: NSObject, WalletAccessObserver {
     private func handleReceiptOwnedApproval(_ key: ApprovalRouteKey) {
         access.validateCurrentAccess()
         guard let coordinator = approvalInbox.coordinator(for: key),
-              coordinator.isAwaitingAuthentication else { return }
+              coordinator.canResumeAuthentication else { return }
         if requiresExplicitUnlock {
             coordinator.reject()
             return
@@ -466,18 +475,28 @@ class Agent: NSObject, WalletAccessObserver {
         resumePendingWork()
     }
 
-    private func activateAwaitingApprovals() {
-        guard access.validateCurrentAccess() else { return }
-        guard let authorization = startupCredentials.accessSession else { return }
+    private func activateAwaitingApprovals() -> Bool {
+        guard access.validateCurrentAccess(), let authorization = startupCredentials.accessSession else { return false }
         for key in approvalInbox.awaitingAuthenticationKeys {
             activateApproval(key, authorization: authorization)
         }
+        guard access.validateCurrentAccess() else { return false }
+        if hasLiveApprovalAwaitingAccess {
+            startupCredentials.showUnavailable(openWallet: pendingWalletOpenIntent.isPending)
+            return false
+        }
+        return true
     }
 
     private func cancelPendingApprovals() {
         for coordinator in approvalInbox.coordinators {
             coordinator.cancelBeforeAuthentication()
         }
+    }
+
+    private func removeApproval(_ key: ApprovalRouteKey) {
+        approvalInbox.remove(key)
+        startupCredentials.dismissUnneededAuthentication()
     }
 
     func applicationDidBecomeActive() {
@@ -522,7 +541,7 @@ class Agent: NSObject, WalletAccessObserver {
         if let index = lockedApprovalWindows.firstIndex(where: { $0 === controller }) {
             lockedApprovalWindows.swapAt(index, lockedApprovalWindows.count - 1)
         }
-        if !approvalInbox.hasAwaitingAuthentication { pendingWalletOpenIntent.record() }
+        if !hasLiveApprovalAwaitingAccess { pendingWalletOpenIntent.record() }
         startupCredentials.requestAccess()
     }
 
@@ -587,7 +606,7 @@ class Agent: NSObject, WalletAccessObserver {
         guard let approval = activeApproval(for: handle, coordinator: coordinator) else { return }
         guard access.validateCurrentAccess(), !approval.isRetired else {
             if coordinator.currentPresentation?.presentation.isTerminal == true {
-                approvalInbox.remove(ApprovalRouteKey(handle: handle, nativeDeliveryNonce: coordinator.nativeDeliveryNonce))
+                removeApproval(ApprovalRouteKey(handle: handle, nativeDeliveryNonce: coordinator.nativeDeliveryNonce))
             } else {
                 coordinator.reject()
             }
@@ -596,14 +615,17 @@ class Agent: NSObject, WalletAccessObserver {
         guard let snapshot = approval.beginRenderingCurrentPresentation(
                   allowNewWaitingWindow: allowNewWaitingWindow
               ) else { return }
+        let preserveFocus = coordinator.expiredWhileWaiting &&
+            (!NSApp.isActive || approval.windowController?.window?.isKeyWindow != true)
         let finishedWindowAction = approval.present(snapshot.presentation)
         guard access.validateCurrentAccess(), !approval.isRetired || finishedWindowAction != nil else { return }
         if finishedWindowAction != nil {
-            approvalInbox.remove(ApprovalRouteKey(
+            removeApproval(ApprovalRouteKey(
                 handle: handle,
                 nativeDeliveryNonce: coordinator.nativeDeliveryNonce
             ))
         }
+        if preserveFocus { return }
         if case .rejecting = snapshot.presentation { return }
         if !activateOldestPresentedApproval(), finishedWindowAction == .closeAndActivate {
             Window.activateBrowser(specific: .safari)

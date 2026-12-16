@@ -29,7 +29,7 @@ public struct SafariRequest: Sendable {
     public var admissionDeadline: Date {
         Date(timeIntervalSince1970: TimeInterval(admissionDeadlineMilliseconds) / 1_000)
     }
-    
+
     public enum Body: Sendable {
         case unknown(Unknown)
         case ethereum(Ethereum)
@@ -76,7 +76,7 @@ public struct SafariRequest: Sendable {
         self.authority = authority
         self.authorizedAccount = authorizedAccount
     }
-    
+
     public init?(data: Data) {
         guard let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
             return nil
@@ -112,7 +112,7 @@ public struct SafariRequest: Sendable {
               let admissionDeadlineMilliseconds = json["admissionDeadline"] as? Int,
               let workflowVersion = json["workflowVersion"] as? Int
         else { return nil }
-        
+
         self.id = id
         self.name = name
         self.host = host
@@ -122,9 +122,9 @@ public struct SafariRequest: Sendable {
         self.workflowVersion = workflowVersion
         self.authority = authority
         authorizedAccount = nil
-        
+
         self.provider = provider
-        
+
         guard let body = Body(provider: provider, name: name, json: jsonBody) else { return nil }
         self.body = body
     }

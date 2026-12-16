@@ -496,4 +496,3 @@ enum SecureRandom {
         return Data(bytes)
     }
 }
-
