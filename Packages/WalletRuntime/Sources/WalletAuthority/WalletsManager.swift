@@ -689,7 +689,7 @@ public final class WalletsManager: NSObject {
             }
             metadata?.removeNames(forDeletedWalletID: wallet.id)
         } catch Error.lastAccountChanged {
-            await reloadAfterSourceChange(access: access)
+            await reloadAfterSourceChange()
             throw Error.lastAccountChanged
         }
     }
@@ -870,12 +870,8 @@ public final class WalletsManager: NSObject {
         return wallet
     }
 
-    private func reloadAfterSourceChange(access: WalletAccessSession? = nil) async {
+    private func reloadAfterSourceChange() async {
         validity.noteExternalChange()
-        if let access, !access.permitsAuthenticatedPresentation(for: authorityID) {
-            publishLocalChange()
-            return
-        }
         _ = await sharedReload()
     }
 
@@ -888,14 +884,14 @@ public final class WalletsManager: NSObject {
                     return
                 }
             case Error.unreadableBackup, Error.accountSourceChanged, WalletKeyStoreError.accountNotFound:
-                await reloadAfterSourceChange(access: access)
+                await reloadAfterSourceChange()
                 return
             default: break
             }
         }
         switch await repository.retireStalePreviews() {
         case .current: break
-        case .changed: await reloadAfterSourceChange(access: access)
+        case .changed: await reloadAfterSourceChange()
         case .inactive: publishLocalChange()
         }
     }

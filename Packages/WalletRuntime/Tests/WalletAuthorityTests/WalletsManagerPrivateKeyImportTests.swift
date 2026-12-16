@@ -2134,6 +2134,38 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         }
     }
 
+    func testConfirmedRemovalRefreshesInventoryAfterAccessExpires() async throws {
+        for deleting in [false, true] {
+            let fixture = try makeRemovalFixture()
+            let manager = fixture.manager { _ in XCTFail("A stale action revoked an account") }
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+            let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
+            let clock = TestClock()
+            let access = walletAccessForTesting(authorityID: manager.authorityID, clock: { clock.instant })
+            fixture.keychain.walletData[wallet.id] = nil
+            fixture.keychain.beforeWalletRead = { id in
+                if id == wallet.id { clock.advanceUptime(by: 900_000_000_000) }
+            }
+
+            do {
+                if deleting {
+                    try await manager.delete(wallet: wallet, access: access)
+                } else {
+                    try await manager.update(wallet: wallet, enabledAccounts: wallet.accounts + [fixture.ownedAccounts[2]], access: access)
+                }
+                XCTFail("A removed wallet was modified")
+            } catch WalletsManager.Error.lastAccountChanged where deleting {
+            } catch WalletsManager.Error.accountSourceChanged where !deleting {}
+
+            XCTAssertFalse(access.permitsAuthenticatedPresentation(for: manager.authorityID))
+            XCTAssertEqual(manager.walletsForDisplay.map(\.id), [sibling.id])
+            XCTAssertTrue(manager.canUsePublicAccount(sibling.accounts[0], wallet: sibling))
+            XCTAssertTrue(fixture.keychain.events.isEmpty)
+            XCTAssertEqual(fixture.mutationCount, 0)
+        }
+    }
+
     func testConfirmedSourceChangeBlocksCachedAddressesWhenRefreshFails() async throws {
         for deleting in [false, true] {
             let fixture = try makeRemovalFixture()
