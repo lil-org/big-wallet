@@ -116,14 +116,19 @@ export function createRuntimeVerifier(wanted, {config, state, buildRoot, develop
         });
     };
     const matches = image => matchesRuntimeImage(image, wanted);
+    const isCryptex = image => ['Cryptex Disk Image', 'Patchable Cryptex Disk Image'].includes(image.kind);
     const bound = image => Object.fromEntries(['identifier', 'kind', 'path', 'platformIdentifier', 'runtimeIdentifier', 'version', 'build', 'sizeBytes']
         .map(name => [name, image[name]]));
     const verify = image => {
-        const result = invoke(['runtime', 'verify', image.identifier], [0, 1]);
-        if (result.status === 0 && /^Signature verified, signature is valid\.$/m.test(result.stdout)) return {status: 'verified'};
-        check(result.status === 1 && /^Signature verification failed:.*-67054\b/m.test(result.stdout),
+        const {status, stdout} = invoke(['runtime', 'verify', image.identifier], [0, 1]);
+        const personalized = image.state === 'Ready' && isCryptex(image) &&
+            (stdout === 'Personalized' || stdout === 'Personalized: A personalization manifest is recorded for this runtime and is present.');
+        if (status === 0 && (stdout === 'Verified' || stdout === 'Signature verified, signature is valid.' || personalized)) {
+            return {status: 'verified'};
+        }
+        check(status === 1 && /^(?:Invalid Signature|Signature verification failed): \(?-67054(?:[ )].*)?$/.test(stdout),
             'Runtime signature verification was inconclusive; no repair is authorized.');
-        return {status: 'rejected', code: -67054, output: result.stdout.slice(0, 4096)};
+        return {status: 'rejected', code: -67054, output: stdout.slice(0, 4096)};
     };
     const profile = (image, waitForHandoff = false) => {
         const deadline = waitForHandoff ? performance.now() + 90000 : null;
@@ -139,16 +144,20 @@ export function createRuntimeVerifier(wanted, {config, state, buildRoot, develop
         let runtimes = read(), matching = exact(runtimes), selected = matching.filter(value => value.isAvailable === true);
         try {
             let scope;
-            while (waitForHandoff && selected.length === 0 && matching.length === 1 && matching[0].isAvailable === false) {
-                check(image.kind === 'Disk Image' && image.state === 'Ready' && image.signatureState === 'Verified' &&
-                    path.isAbsolute(image.mountPath) && image.runtimeBundlePath.startsWith(image.mountPath + '/'),
-                    'The owned Ready runtime scope changed during profile handoff.');
-                const file = fs.lstatSync(image.path), directory = fs.statSync(image.runtimeBundlePath);
-                check(file.isFile() && !file.isSymbolicLink() && file.size === image.sizeBytes && directory.isDirectory(),
-                    'The owned Ready runtime scope changed during profile handoff.');
-                const observed = [file.dev, file.ino, file.size, file.mtimeMs, directory.dev, directory.ino];
-                check(scope === undefined || same(scope, observed), 'The owned Ready runtime scope changed during profile handoff.');
+            const checkScope = () => {
+                const message = 'The owned Ready runtime scope changed during profile handoff.';
+                const cryptex = isCryptex(image);
+                check(image.state === 'Ready' && (cryptex || image.kind === 'Disk Image' && image.signatureState === 'Verified') &&
+                    path.isAbsolute(image.mountPath) && image.runtimeBundlePath.startsWith(image.mountPath + '/'), message);
+                const source = fs.lstatSync(image.path), bundle = fs.statSync(image.runtimeBundlePath);
+                check(!source.isSymbolicLink() && bundle.isDirectory() &&
+                    (source.isFile() && source.size === image.sizeBytes || cryptex && source.isDirectory()), message);
+                const observed = [source.dev, source.ino, source.size, source.mtimeMs, bundle.dev, bundle.ino];
+                check(scope === undefined || same(scope, observed), message);
                 scope = observed;
+            };
+            while (waitForHandoff && selected.length === 0 && matching.length === 1 && matching[0].isAvailable === false) {
+                checkScope();
                 const remaining = deadline - performance.now();
                 check(remaining > 0, 'The exact pinned runtime profile did not become available within 90 seconds.');
                 run('Wait for exact runtime profile handoff', '/bin/sleep', [String(Math.min(2000, remaining) / 1000)],
@@ -156,12 +165,7 @@ export function createRuntimeVerifier(wanted, {config, state, buildRoot, develop
                 check(performance.now() < deadline, 'The exact pinned runtime profile did not become available within 90 seconds.');
                 runtimes = read(); matching = exact(runtimes); selected = matching.filter(value => value.isAvailable === true);
             }
-            if (scope !== undefined) {
-                const file = fs.lstatSync(image.path), directory = fs.statSync(image.runtimeBundlePath);
-                check(file.isFile() && !file.isSymbolicLink() && directory.isDirectory() &&
-                    same(scope, [file.dev, file.ino, file.size, file.mtimeMs, directory.dev, directory.ino]),
-                    'The owned Ready runtime scope changed during profile handoff.');
-            }
+            if (scope !== undefined) checkScope();
             check(selected.length === 1 && path.isAbsolute(image.mountPath) && path.isAbsolute(image.runtimeBundlePath) &&
                 image.runtimeBundlePath.startsWith(image.mountPath + '/') && fs.statSync(image.runtimeBundlePath).isDirectory(),
                 'The verified pinned runtime profile is not mounted and available.');

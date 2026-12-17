@@ -41,7 +41,7 @@ export function runtimeRepairFixture({platform = 'iOS', healthy = false, sibling
     const bundlePath = `${mount}/Library/Developer/CoreSimulator/Profiles/Runtimes/${platform === 'iOS' ? 'iOS' : 'xrOS'} 27.0.simruntime`;
     const normal = id => ({...base, identifier: id, kind: 'Disk Image', signatureState: 'Verified',
         path: `/Library/Developer/CoreSimulator/Images/${id}.dmg`, mountPath: mount, runtimeBundlePath: bundlePath});
-    const broken = {...base, identifier: oldID, kind: 'Patchable Cryptex Disk Image',
+    const broken = {...base, identifier: oldID, kind: 'Patchable Cryptex Disk Image', mountPath: mount, runtimeBundlePath: bundlePath,
         path: `/System/Library/AssetsV2/${asset.replaceAll('.', '_')}/${'a'.repeat(40)}.asset/AssetData`};
     const inventory = new Map([[oldID, healthy ? normal(oldID) : broken]]);
     if (sibling) inventory.set(siblingID, {...broken, identifier: siblingID, state: 'Unusable', unusableErrorMessage: 'Cryptex Mount Preferred'});
@@ -50,6 +50,7 @@ export function runtimeRepairFixture({platform = 'iOS', healthy = false, sibling
     const descriptors = new Map();
     let pendingJournal;
     const physicalPath = filename => {
+        if (filename === broken.path) return exported;
         if (filename.startsWith('/Library/Developer/CoreSimulator/Images/Inbox/')) {
             throw Object.assign(new Error('Discarded native Inbox file'), {code: 'ENOENT'});
         }
@@ -147,18 +148,19 @@ export function runtimeRepairFixture({platform = 'iOS', healthy = false, sibling
             const image = inventory.get(command[2]);
             if (behavior.verifyTimeout) throw new Error('fixture native verify timeout');
             if (behavior.verifyUnknown) return response('verification unavailable', 1);
+            if (behavior.verifyResult) return response(behavior.verifyResult.stdout, behavior.verifyResult.status);
             if (image.kind === 'Patchable Cryptex Disk Image') {
-                if (behavior.anchorNowVerified) return response('Signature verified, signature is valid.');
+                if (behavior.anchorNowVerified) return response('Verified');
                 if (behavior.anchorVerificationUnknown) return response('Native verification unavailable', 1);
-                if (behavior.recreatedVerify === 'verified' && image.identifier !== oldID) return response('Signature verified, signature is valid.');
+                if (behavior.recreatedVerify === 'verified' && image.identifier !== oldID) return response('Verified');
                 if (behavior.recreatedVerify === 'unknown' && image.identifier !== oldID) return response('Native verification unavailable', 1);
                 if (behavior.afterFailedVerify) behavior.afterFailedVerify(inventory);
-                return response('Signature verification failed: (-67054 a sealed resource is missing or invalid', 1);
+                return response('Invalid Signature: (-67054 a sealed resource is missing or invalid)', 1);
             }
             if (behavior.interruptReadyProof && command[2] === probeID) {
                 behavior.interruptReadyProof = false; throw new Error('fixture Ready source verification interrupted');
             }
-            return response('Signature verified, signature is valid.');
+            return response('Verified');
         }
         if (command[1] === 'add') {
             assert.equal(command.length, 3);

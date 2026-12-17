@@ -36,14 +36,38 @@ test('explicit repair selection is scoped to this invocation and the selected pl
     }
 });
 
-test('explicit selection verifies a healthy runtime without starting repair', () => {
+test('explicit selection requires exact signature verification for ordinary disk images', () => {
     const fixture = runtimeRepairFixture({healthy: true});
     try {
         assert.equal(fixture.inspect(['ios']).isAvailable, true);
+        for (const [status, stdout] of [[1, 'Verified'], [0, 'Not Verified'], [0, 'Personalized'], [0, 'Verified\nVerification failed']]) {
+            fixture.behavior.verifyResult = {status, stdout};
+            assert.throws(() => fixture.inspect(['ios']), /inconclusive/);
+        }
         assert.deepEqual(mutations(fixture), []);
         assert.deepEqual(fixture.writes, []);
         assert.equal(existsSync(fixture.journalPath), false);
     } finally { fixture.close(); }
+});
+
+test('personalized cryptexes wait only for the exact mounted profile', () => {
+    for (const [platform, kind, stdout] of [['iOS', 'Cryptex Disk Image', 'Personalized'],
+        ['visionOS', 'Patchable Cryptex Disk Image', 'Personalized: A personalization manifest is recorded for this runtime and is present.']]) {
+        const fixture = runtimeRepairFixture({platform});
+        try {
+            fixture.inventory.get(fixture.oldID).kind = kind;
+            fixture.behavior.verifyResult = {stdout, status: 0};
+            fixture.behavior.availableAfterQueries = 2;
+            const imported = () => fixture.verifier.required({waitForHandoff: true});
+            assert.equal(imported().isAvailable, true);
+            assert.equal(fixture.inspect([platform.toLowerCase()]).isAvailable, true);
+            fixture.behavior.profileWrongPin = true;
+            assert.throws(imported, /profile is not mounted and available/);
+            assert.equal(fixture.sleeps.length, 1);
+            assert.deepEqual(mutations(fixture), []);
+            assert.deepEqual(fixture.writes, []);
+        } finally { fixture.close(); }
+    }
 });
 
 test('every interrupted repair phase blocks ordinary setup before a missing-runtime reinstall', () => {
@@ -98,8 +122,12 @@ test('completed repair verification retains source, native proof, exact binding 
 test('inconclusive native verification does not suggest or invoke repair', () => {
     const fixture = runtimeRepairFixture();
     try {
-        fixture.behavior.verifyUnknown = true;
-        assert.throws(() => fixture.inspect(['ios']), error => !(error instanceof RuntimeRepairRequired) && /inconclusive/.test(error.message));
+        for (const [status, stdout] of [[0, 'Not Applicable'], [1, 'Personalized'], [0, 'Personalized\nVerification failed'],
+            [1, 'verification unavailable'], [1, 'Invalid Signature'], [0, 'Invalid Signature: -67054'],
+            [1, 'Invalid Signature: -67068'], [1, 'Invalid Signature: -670540'], [1, 'Verified\nInvalid Signature: -67054']]) {
+            fixture.behavior.verifyResult = {status, stdout};
+            assert.throws(() => fixture.inspect(['ios']), /inconclusive/);
+        }
         assert.deepEqual(mutations(fixture), []);
         assert.equal(existsSync(fixture.journalPath), false);
     } finally { fixture.close(); }

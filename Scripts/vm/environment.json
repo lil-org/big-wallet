@@ -1,14 +1,14 @@
 {
   "version": 1,
   "xcode": {
-    "version": "27.2",
-    "buildVersion": "27B52"
+    "version": "27.3",
+    "buildVersion": "27C47"
   },
   "safariSynchronization": {
     "framework": {
       "bundleIdentifier": "com.apple.dt.XCUIAutomation",
-      "version": "25435",
-      "imageUUID": "D72F1DFD-42BF-322E-B421-BF71F1F18841"
+      "version": "25517",
+      "imageUUID": "09D2A106-E988-3136-9795-2626693BD753"
     }
   },
   "node": {
