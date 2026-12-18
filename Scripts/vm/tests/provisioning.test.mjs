@@ -7,7 +7,6 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as provisioning from '../provision_guest.mjs';
-import {matchesRuntimeImage} from '../runtime_verification.mjs';
 import {provisionerFixture} from './provisioning_fixture.mjs';
 
 const source = readFileSync(new URL('../provision_guest.sh', import.meta.url), 'utf8');
@@ -24,8 +23,6 @@ const boot = {DeviceIdentifier: 'disk0', Size: 68_719_476_736, Content: 'GUID_pa
 const blank = {DeviceIdentifier: 'disk1', Size: capacity};
 const details = {WholeDisk: true, TotalSize: capacity};
 const samples = () => [Buffer.alloc(1024 * 1024), Buffer.alloc(1024 * 1024)];
-const check = (condition, message) => { if (!condition) throw new Error(message); };
-const validateRetirementPins = provisioning.validateRetirementPins;
 
 test('local preparation requests only missing pinned archive and runtime images', () => {
     const matchesRuntime = provisioning.matchesRuntime;
@@ -1730,7 +1727,8 @@ function runtimeProvisioningFixture({platform = 'iOS', reused = false, dmgPath, 
         let output;
         if (action.join(' ') === 'runtime list --json') output = JSON.stringify(Object.fromEntries([...images].map(([identifier, {image}]) => [identifier, image])));
         else if (action[0] === 'runtime' && action[1] === 'verify') {
-            assert.ok(images.has(action[2])); events.push('verify'); output = 'Signature verified, signature is valid.';
+            assert.deepEqual(action.slice(0, -1), ['runtime', 'verify', '--strict']);
+            assert.ok(images.has(action[3])); events.push('verify'); output = 'Verified';
         } else if (action[0] === 'runtime' && action[1] === 'delete') {
             const record = images.get(action[2]); assert.ok(record);
             assert.ok(oldPins.some(pin => samePin(pin, record.pin)), 'Only an old exact pin may be deleted');
@@ -1760,7 +1758,7 @@ function runtimeProvisioningFixture({platform = 'iOS', reused = false, dmgPath, 
             devices[action[3]] = [{udid: uuid(), name: action[1], isAvailable: true, state: 'Shutdown'}];
             events.push('create'); output = '';
         } else assert.fail(`Unexpected fixture command: ${label}: ${command} ${args.join(' ')}`);
-        return options.returnStatus ? {status: 0, stdout: output, stderr: ''} : output;
+        return output;
     }
     const provisioner = provisionerFixture({config, staging, state, developer, fs, run: execute,
         console: {log(value) { if (value.startsWith('Verified retirement of ')) events.push('retirement-check'); }}});
@@ -1947,8 +1945,7 @@ test('cache command output is bounded and retained on failure without enabling s
 function runtimeRetirementFixture(t, {iosVersion = '27.2'} = {}) {
     const root = filesystem.realpathSync(mkdtempSync(path.join(tmpdir(), 'wallet-runtime-retirement-')));
     t.after(() => rmSync(root, {recursive: true, force: true}));
-    const buildRoot = path.join(root, 'build'), state = path.join(root, 'state');
-    const vmId = 'fixture-vm';
+    const buildRoot = path.join(root, 'build');
     const images = new Map(), devices = {}, mutations = [];
     const add = (platform, version, buildVersion) => {
         const pin = {platform, version, buildVersion};
@@ -1964,14 +1961,9 @@ function runtimeRetirementFixture(t, {iosVersion = '27.2'} = {}) {
             isAvailable: true, state: 'Shutdown'};
         (devices[runtimeIdentifier] ??= []).push(device);
         const download = path.join(buildRoot, 'RuntimeDownloads', key);
-        const repairSource = path.join(buildRoot, 'RuntimeRepairSources', key);
-        const receipt = path.join(state, 'RuntimeRepairs', key + '.json');
-        for (const directory of [download, repairSource, path.dirname(receipt)]) mkdirSync(directory, {recursive: true, mode: 0o700});
+        mkdirSync(download, {recursive: true, mode: 0o700});
         writeFileSync(path.join(download, 'runtime.dmg'), 'exported fixture');
-        const sourcePath = path.join(repairSource, 'runtime.dmg');
-        writeFileSync(sourcePath, 'preserved fixture');
-        writeFileSync(receipt, JSON.stringify({version: 1, vmId, pin, phase: 'complete', sourcePath}), {mode: 0o600});
-        return {pin, image, device, artifacts: [download, repairSource, receipt]};
+        return {pin, image, device, download};
     };
     const previous = [add('iOS', '27.0', '24A434'), add('visionOS', '27.0', '24M362')];
     const wanted = [add('iOS', iosVersion, '24B8117'), add('visionOS', '27.2', '24N120')];
@@ -2017,23 +2009,23 @@ function runtimeRetirementFixture(t, {iosVersion = '27.2'} = {}) {
         fsyncSync(descriptor) { filesystem.fsyncSync(descriptor); const directory = openDirectories.get(descriptor); synced.push(directory); behavior.onSync?.(directory); },
         closeSync(descriptor) { openDirectories.delete(descriptor); filesystem.closeSync(descriptor); },
         lstatSync(filename, options) {
-        const info = filesystem.lstatSync(filename, options);
-        if (info) info.uid = filename === behavior.assetOwnedPath ? 200 : 0;
-        if (info && filename === behavior.mount) info.dev++;
-        return info;
-    }};
-    const retire = provisionerFixture({run, fs, developer, state, config: {vmId}, process}).retireSupersededRuntimes;
+            const info = filesystem.lstatSync(filename, options);
+            if (info) info.uid = filename === behavior.assetOwnedPath ? 200 : 0;
+            if (info && filename === behavior.mount) info.dev++;
+            return info;
+        }};
+    const retire = provisionerFixture({run, fs, developer, process}).retireSupersededRuntimes;
     const setup = (from = previous, to = wanted, verifyOnly = false) =>
         retire(from.map(record => record.pin), to.map(record => record.pin), buildRoot, verifyOnly);
     const assertPresent = (record, present) => {
         assert.equal(images.has(record.image.identifier), present);
         assert.equal(Object.values(devices).flat().some(device => device.udid === record.device.udid), present);
-        for (const artifact of record.artifacts) assert.equal(filesystem.existsSync(artifact), present, artifact);
+        assert.equal(filesystem.existsSync(record.download), present, record.download);
     };
     return {previous, wanted, unrelated, behavior, images, devices, mutations, synced, setup, assertPresent};
 }
 
-test('superseded runtimes retire their images, devices, downloads and repair artifacts by exact pin', t => {
+test('superseded runtimes retire their images, devices and downloads by exact pin', t => {
     const fixture = runtimeRetirementFixture(t);
     fixture.setup();
     for (const record of fixture.previous) fixture.assertPresent(record, false);
@@ -2073,7 +2065,7 @@ test('superseded runtime retirement resumes after an exact device or image delet
     }
 });
 
-test('unchanged runtime pins preserve every registration, device and artifact', t => {
+test('unchanged runtime pins preserve every registration, device and download', t => {
     const fixture = runtimeRetirementFixture(t);
     fixture.setup(fixture.previous, [...fixture.previous].reverse());
     assert.deepEqual(fixture.mutations, []);
@@ -2124,14 +2116,14 @@ test('retirement rechecks the next simulator after the first device deletion', t
     }
 });
 
-test('retirement preserves an artifact replaced or mounted after registration removal', t => {
+test('retirement preserves a download replaced or mounted after registration removal', t => {
     for (const change of ['replacement', 'nested mount']) {
         const fixture = runtimeRetirementFixture(t);
-        const old = fixture.previous[0], [download, , receipt] = old.artifacts;
+        const {download, image} = fixture.previous[0];
         const nested = path.join(download, 'Restore');
         mkdirSync(nested);
         fixture.behavior.afterMutation = command => {
-            if (command.at(-1) !== old.image.identifier) return;
+            if (command.at(-1) !== image.identifier) return;
             if (change === 'replacement') {
                 filesystem.renameSync(download, download + '.saved');
                 mkdirSync(download);
@@ -2139,67 +2131,55 @@ test('retirement preserves an artifact replaced or mounted after registration re
         };
         assert.throws(() => fixture.setup());
         assert.ok(filesystem.existsSync(change === 'replacement' ? download : nested));
-        assert.ok(filesystem.existsSync(receipt));
+        assert.ok(filesystem.existsSync(path.join(change === 'replacement' ? download + '.saved' : download, 'runtime.dmg')));
         fixture.assertPresent(fixture.unrelated, true);
     }
 });
 
 test('a download path replaced during the removal walk cannot redirect it to foreign data', t => {
     const fixture = runtimeRetirementFixture(t);
-    const [download, , receipt] = fixture.previous[0].artifacts;
-    const foreign = fixture.unrelated.artifacts[0];
+    const {download} = fixture.previous[0];
+    const foreign = fixture.unrelated.download;
     fixture.behavior.beforeWalk = directory => {
         assert.equal(directory, download);
         filesystem.renameSync(download, download + '.saved');
         symlinkSync(foreign, download);
     };
-    assert.throws(() => fixture.setup(), /artifact was replaced/);
+    assert.throws(() => fixture.setup(), /download was replaced/);
     assert.ok(filesystem.lstatSync(download).isSymbolicLink());
     assert.equal(readFileSync(path.join(foreign, 'runtime.dmg'), 'utf8'), 'exported fixture');
-    assert.ok(filesystem.existsSync(receipt));
 });
 
-test('the repair receipt survives a failed sidecar flush and retry flushes the already absent source', t => {
+test('a failed directory flush is retried even after the superseded runtime download is gone', t => {
     const fixture = runtimeRetirementFixture(t);
-    const old = fixture.previous[0], [download, source, receipt] = old.artifacts;
+    const old = fixture.previous[0];
+    const parent = path.dirname(old.download);
     const retire = () => fixture.setup([old], [fixture.wanted[0]]);
-    fixture.behavior.onSync = directory => {
-        if (directory === path.dirname(source)) {
-            assert.ok(filesystem.existsSync(receipt));
-            throw new Error('fixture sidecar flush failure');
-        }
-    };
-    assert.throws(retire, /fixture sidecar flush failure/);
-    assert.ok(!filesystem.existsSync(source) && filesystem.existsSync(receipt));
-    assert.deepEqual(fixture.synced.splice(0), [path.dirname(download), path.dirname(source)]);
-    fixture.behavior.onSync = directory =>
-        assert.equal(filesystem.existsSync(receipt), directory !== path.dirname(receipt));
+    fixture.behavior.onSync = () => { throw new Error('fixture directory flush failure'); };
+    assert.throws(retire, /fixture directory flush failure/);
+    assert.ok(!filesystem.existsSync(old.download));
+    assert.deepEqual(fixture.synced, [parent]);
+    delete fixture.behavior.onSync;
     retire();
-    assert.deepEqual(fixture.synced, old.artifacts.map(file => path.dirname(file)));
+    assert.deepEqual(fixture.synced, [parent, parent]);
     fixture.assertPresent(old, false);
 });
 
-test('superseded runtime cleanup preserves foreign repair evidence and symlink targets', t => {
-    for (const conflict of ['foreign receipt', 'symlink']) {
-        const fixture = runtimeRetirementFixture(t);
-        const [download, , receipt] = fixture.previous[0].artifacts;
-        if (conflict === 'foreign receipt') {
-            const record = JSON.parse(readFileSync(receipt, 'utf8'));
-            writeFileSync(receipt, JSON.stringify({...record, vmId: 'another-guest'}));
-        } else {
-            symlinkSync(fixture.unrelated.artifacts[0], path.join(download, 'foreign-download'));
-        }
-        assert.throws(() => fixture.setup());
-        fixture.assertPresent(fixture.unrelated, true);
-        assert.equal(filesystem.existsSync(conflict === 'foreign receipt' ? receipt : download), true);
-    }
+test('superseded runtime cleanup preserves symlink targets and stops before retirement', t => {
+    const fixture = runtimeRetirementFixture(t);
+    const old = fixture.previous[0];
+    symlinkSync(fixture.unrelated.download, path.join(old.download, 'foreign-download'));
+    assert.throws(() => fixture.setup(), /Unsafe entry/);
+    assert.deepEqual(fixture.mutations, []);
+    fixture.assertPresent(fixture.unrelated, true);
+    fixture.assertPresent(old, true);
 });
 
 test('Apple export descendants can retain installer permissions only inside the protected download directory', t => {
     const fixture = runtimeRetirementFixture(t);
     const old = fixture.previous[0];
-    const [download, repair] = old.artifacts;
-    for (const protectedPath of [download, path.join(repair, 'runtime.dmg')]) {
+    const {download} = old;
+    for (const protectedPath of [download, path.dirname(download)]) {
         fixture.behavior.assetOwnedPath = protectedPath;
         assert.throws(() => fixture.setup());
         assert.deepEqual(fixture.mutations, []);
@@ -2217,15 +2197,20 @@ test('Apple export descendants can retain installer permissions only inside the 
     fixture.assertPresent(fixture.unrelated, true);
 });
 
-test('superseded runtime verification detects a reappearing old registration without deleting it', t => {
-    const fixture = runtimeRetirementFixture(t);
-    fixture.setup();
-    const old = fixture.previous[0].image;
-    fixture.images.set(old.identifier, old);
-    const before = fixture.mutations.length;
-    assert.throws(() => fixture.setup(fixture.previous, fixture.wanted, true));
-    assert.equal(fixture.mutations.length, before);
-    assert.ok(fixture.images.has(old.identifier));
+test('superseded runtime verification detects a returning registration or download without deleting it', t => {
+    for (const restored of ['image', 'download']) {
+        const fixture = runtimeRetirementFixture(t);
+        fixture.setup();
+        const {image, download} = fixture.previous[0];
+        if (restored === 'image') fixture.images.set(image.identifier, image);
+        else mkdirSync(download, {mode: 0o700});
+        const before = fixture.mutations.length;
+        assert.throws(() => fixture.setup(fixture.previous, fixture.wanted, true),
+            restored === 'image' ? /still registered/ : /download is still present/);
+        assert.equal(fixture.mutations.length, before);
+        assert.equal(fixture.images.has(image.identifier), restored === 'image');
+        assert.equal(filesystem.existsSync(download), restored === 'download');
+    }
 });
 
 test('Xcode provisioning requires a pinned archive rather than traversing a shared app bundle', () => {
@@ -2647,7 +2632,7 @@ test('importing the provisioning module has no process or filesystem effects', (
         const fail = () => { throw new Error('unexpected import side effect'); };
         const read = fs.default.readFileSync;
         const moduleURL = ${JSON.stringify(new URL('../provision_guest.mjs', import.meta.url).href)};
-        const modules = ['provision_guest.mjs', 'runtime_verification.mjs', 'runtime_repair.mjs']
+        const modules = ['provision_guest.mjs', 'runtime_verification.mjs']
             .flatMap(name => { const url = new URL(name, moduleURL); return [url.href, url.pathname]; });
         fs.default.readFileSync = (filename, ...args) => {
             if (modules.includes(String(filename))) return read(filename, ...args);

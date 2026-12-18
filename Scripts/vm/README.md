@@ -12,7 +12,6 @@ host playback. There is no microphone or other audio input stream.
 ```sh
 Scripts/test_vm.sh doctor
 Scripts/test_vm.sh setup
-Scripts/test_vm.sh setup --repair-runtime ios
 Scripts/test_vm.sh setup --interactive --safari-activation
 Scripts/test_vm.sh upgrade-xcode --check
 Scripts/test_vm.sh upgrade-xcode
@@ -585,27 +584,11 @@ and update their versions. Run `Scripts/test_vm.sh setup` to replace the old pin
 devices and runtimes in a candidate. Setup retains the previous baseline and its
 metadata. Run `Scripts/test_vm.sh run all` and require `fullSuiteVerified: true`.
 
-Setup imports Xcode's complete runtime export, verifies the pinned image and
-mounted profile, and prepares its shared cache. An eligible signature rejection
-or unfinished repair stops ordinary setup with a command for explicit repair:
-
-```sh
-Scripts/test_vm.sh setup --repair-runtime ios
-Scripts/test_vm.sh setup --repair-runtime ios --repair-runtime visionos
-```
-
-Repair runs only for selected pins in the owned candidate; a healthy selected
-runtime is a verified no-op. The option cannot be combined with `--stage-only` or
-`--safari-activation`. Selection applies only to the current invocation, including
-its automatic session restart, and is never stored in a pending provisioning
-package. Repeat the option to resume an interrupted repair. Plain setup will not
-reinstall over an unfinished repair, even when its runtime registration is absent.
-Completed repairs are verified without re-entering mutable repair phases, retaining
-the source, receipt, installed-image, signature, and mounted-profile checks.
-
-Repair requires a preserved official export. Keep the guest's
-`/Library/Application Support/BigWalletTestVM/RuntimeRepairs` receipts and
-`/Volumes/BigWalletBuild/RuntimeRepairSources` images for retries.
+Setup imports Xcode's complete runtime export and runs `simctl runtime verify --strict`.
+It accepts a verified signature or a personalized cryptex, checks the exact
+mounted profile and sealed read-only filesystem, then prepares the shared cache.
+Failed or inconclusive verification stops setup. The provisioning log records
+the native result. See
 [Apple's import guidance](https://developer.apple.com/documentation/Xcode-Release-Notes/xcode-26_4-release-notes)
 and [cache guidance](https://developer.apple.com/documentation/xcode-release-notes/xcode-26_1-release-notes).
 
@@ -1048,12 +1031,12 @@ invocations are rejected; submit jobs through `Scripts/test_vm.sh`.
 Changes to the installed bootstrap, its installer, or environment pins require
 setup again. Setup applies the update headlessly using the retained guest account
 access, then checks installed bootstrap hashes before tests and baseline promotion.
-The installer consists of `provision_guest.sh` and `provision_guest.mjs`. Both
-files travel in each provisioning upload and participate in setup source identity;
-the JavaScript module is not part of the permanently installed guest agent.
-The shell owns VM admission and tool bootstrap. The module exposes provisioning
-operations without performing I/O on import, so orchestration tests exercise the
-same operations with fixture filesystem and process dependencies.
+The installer includes `provision_guest.sh`, `provision_guest.mjs`, and
+`runtime_verification.mjs`. All three travel in each provisioning upload and
+participate in setup source identity. The guest agent runs independently of them.
+The shell checks the VM and installs the tools. The JavaScript modules perform
+no I/O on import, so orchestration tests can supply a fixture filesystem and
+process runner.
 Producers and consumers use the current job format together without accepting
 earlier development formats. Interrupted promotion resumes from its recorded
 state on the next setup attempt.

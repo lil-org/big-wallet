@@ -3,8 +3,7 @@ import path from 'node:path';
 import nativeCrypto from 'node:crypto';
 import {spawnSync as nativeSpawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {createRuntimeVerifier, matchesRuntimeImage, RuntimeRepairRequired} from './runtime_verification.mjs';
-import {repairPinnedRuntime} from './runtime_repair.mjs';
+import {matchesRuntimeImage, verifyRuntime} from './runtime_verification.mjs';
 
 function fail(message) { throw new Error(message); }
 
@@ -122,10 +121,7 @@ export function makeAgentConfiguration({library, agentLabel, environment, develo
 }
 
 export function createProvisioner(context, system = {}) {
-    const {config, staging, uid, gid, mode = '', repairPlatforms = []} = context;
-    check(Array.isArray(repairPlatforms) && new Set(repairPlatforms).size === repairPlatforms.length &&
-        repairPlatforms.every(platform => ['ios', 'visionos'].includes(platform)), 'Invalid runtime repair selection.');
-    check(mode !== '--prepare-storage' || repairPlatforms.length === 0, 'Storage preparation cannot repair runtimes.');
+    const {config, staging, uid, gid, mode = ''} = context;
     const {fs = nativeFS, spawnSync = nativeSpawnSync, crypto = nativeCrypto, execute,
         process = globalThis.process, performance = globalThis.performance,
         console = globalThis.console, setImmediate = globalThis.setImmediate} = system;
@@ -147,10 +143,6 @@ export function createProvisioner(context, system = {}) {
             stdio: options.inputFD === undefined ? undefined : [options.inputFD, 'pipe', 'pipe'],
             input: options.input, timeout: options.timeout ?? 3_600_000, killSignal: options.killSignal ?? 'SIGTERM', maxBuffer: maximumOutput});
         if (options.logStdout && !options.secret && result.stdout) process.stdout.write(result.stdout);
-        if (options.returnStatus) {
-            check(!result.error && !result.signal && Number.isInteger(result.status), `${label} did not complete normally.`);
-            return {status: result.status, stdout: (result.stdout ?? '').trim(), stderr: (result.stderr ?? '').trim()};
-        }
         if (result.error || result.signal || result.status !== 0) {
             if (!options.secret && result.stderr) process.stderr.write(result.stderr);
             fail(`${label} failed (${result.error?.code ?? result.signal ?? `exit ${result.status}`}).`);
@@ -383,42 +375,31 @@ export function createProvisioner(context, system = {}) {
                     'Affected simulators must have unambiguous identifiers and be shut down for runtime retirement.');
                 return {images: selected, profiles: runtimes.filter(oldProfile), devices: shared ? [] : affected};
             };
-            const downloads = path.join(buildRoot, 'RuntimeDownloads', key);
-            const sources = path.join(buildRoot, 'RuntimeRepairSources', key);
-            const receipt = path.join(state, 'RuntimeRepairs', key + '.json');
-            const ownedArtifact = filename => {
-                const parent = path.dirname(filename);
+            const parent = path.join(buildRoot, 'RuntimeDownloads');
+            const download = path.join(parent, key);
+            const inspectDownload = () => {
                 const directory = fs.lstatSync(parent, {throwIfNoEntry: false});
                 if (!directory) return null;
                 check(directory.isDirectory() && directory.uid === 0 && !(directory.mode & 0o022) &&
-                    fs.realpathSync(parent) === parent && directory.dev === fs.statSync(path.dirname(parent)).dev,
-                    'Superseded runtime artifacts must remain in a protected runner directory.');
-                const metadata = fs.lstatSync(filename, {throwIfNoEntry: false});
+                    fs.realpathSync(parent) === parent && directory.dev === fs.statSync(buildRoot).dev,
+                    'Superseded runtime downloads must remain in a protected runner directory.');
+                const metadata = fs.lstatSync(download, {throwIfNoEntry: false});
                 if (!metadata) return null;
+                check(metadata.isDirectory() && metadata.uid === 0 && !(metadata.mode & 0o022),
+                    'The superseded runtime download must be a protected directory.');
                 let entries = 0;
                 function inspect(file, item, depth) {
-                    const exportContent = filename === downloads && depth > 0;
-                    check(depth <= 24 && ++entries <= 16384 && (exportContent || item.uid === 0 && !(item.mode & 0o022)) &&
-                        item.dev === directory.dev && (item.isFile() || item.isDirectory()),
-                        `Unsafe entry in superseded runtime artifact ${file} (uid ${item.uid}, mode ${item.mode.toString(8)}).`);
+                    check(depth <= 24 && ++entries <= 16384 && item.dev === directory.dev && (item.isFile() || item.isDirectory()),
+                        `Unsafe entry in superseded runtime download ${file}.`);
                     if (item.isDirectory()) for (const child of fs.readdirSync(file)) {
                         const next = path.join(file, child);
                         inspect(next, fs.lstatSync(next), depth + 1);
                     }
                 }
-                inspect(filename, metadata, 0);
-                check(filename === receipt ? metadata.isFile() && !(metadata.mode & 0o077) && metadata.size <= 128 * 1024 :
-                    metadata.isDirectory(), 'Unexpected superseded runtime artifact type.');
+                inspect(download, metadata, 0);
                 return metadata;
             };
-            const artifacts = new Map([downloads, sources, receipt].map(filename => [filename, ownedArtifact(filename)]));
-            check(!artifacts.get(sources) || artifacts.get(receipt), 'Superseded repair source lacks its ownership receipt.');
-            if (artifacts.get(receipt)) {
-                const saved = JSON.parse(fs.readFileSync(receipt, 'utf8'));
-                check(saved.version === 1 && saved.vmId === config.vmId && saved.phase === 'complete' &&
-                    saved.pin?.platform === pin.platform && saved.pin.version === pin.version && saved.pin.buildVersion === pin.buildVersion &&
-                    saved.sourcePath === path.join(sources, 'runtime.dmg'), 'Invalid or incomplete superseded runtime repair receipt.');
-            }
+            const original = inspectDownload();
             let current = inventory();
             if (!verifyOnly) {
                 for (const device of current.devices) {
@@ -437,32 +418,26 @@ export function createProvisioner(context, system = {}) {
             }
             check(!current.images.length && !current.profiles.length && !current.devices.length,
                 `Superseded runtime ${key} is still registered in the guest.`);
-            for (const [filename, original] of artifacts) {
-                if (verifyOnly) {
-                    check(!original, 'Superseded runtime artifacts are still present.');
-                    continue;
-                }
-                const observed = ownedArtifact(filename);
+            if (verifyOnly) {
+                check(!original, 'The superseded runtime download is still present.');
+            } else {
+                const observed = inspectDownload();
                 check(original?.dev === observed?.dev && original?.ino === observed?.ino && original?.ctimeMs === observed?.ctimeMs,
-                    'Superseded runtime artifact changed before removal.');
+                    'Superseded runtime download changed before removal.');
                 if (observed) {
-                    if (filename === receipt) fs.unlinkSync(filename);
-                    else {
-                        const cwd = process.cwd();
-                        try {
-                            process.chdir(filename);
-                            const bound = fs.statSync('.');
-                            check(bound.dev === original.dev && bound.ino === original.ino, 'Superseded runtime artifact was replaced.');
-                            run('Remove superseded runtime files', '/usr/bin/find', ['.', '-xdev', '-mindepth', '1', '-delete']);
-                        } finally { process.chdir(cwd); }
-                        const root = fs.lstatSync(filename);
-                        check(root.dev === original.dev && root.ino === original.ino, 'Superseded runtime artifact was replaced.');
-                        fs.rmdirSync(filename);
-                    }
-                    check(!fs.lstatSync(filename, {throwIfNoEntry: false}), 'Superseded runtime artifact removal did not complete.');
+                    const cwd = process.cwd();
+                    try {
+                        process.chdir(download);
+                        const bound = fs.statSync('.');
+                        check(bound.dev === original.dev && bound.ino === original.ino, 'Superseded runtime download was replaced.');
+                        run('Remove superseded runtime files', '/usr/bin/find', ['.', '-xdev', '-mindepth', '1', '-delete']);
+                    } finally { process.chdir(cwd); }
+                    const root = fs.lstatSync(download);
+                    check(root.dev === original.dev && root.ino === original.ino, 'Superseded runtime download was replaced.');
+                    fs.rmdirSync(download);
+                    check(!fs.lstatSync(download, {throwIfNoEntry: false}), 'Superseded runtime download removal did not complete.');
                 }
-                const parent = path.dirname(filename);
-                syncDirectory(fs.lstatSync(parent, {throwIfNoEntry: false}) ? parent : path.dirname(parent));
+                syncDirectory(fs.lstatSync(parent, {throwIfNoEntry: false}) ? parent : buildRoot);
             }
             console.log(`Verified retirement of ${key}.`);
         }
@@ -1137,22 +1112,6 @@ export function createProvisioner(context, system = {}) {
         return previous;
     }
 
-    function runtimeDependencies(buildRoot) {
-        return {config, state, buildRoot, developer, fs, crypto, run, performance, console,
-            writeDurableJSON, syncDirectory, runtimeStorageCheckpoint, exportedRuntimeImage};
-    }
-
-    function inspectRuntime(wanted, buildRoot, retirement, {required = false, waitForHandoff = false} = {}) {
-        const dependencies = runtimeDependencies(buildRoot);
-        const verifier = createRuntimeVerifier(wanted, dependencies);
-        try {
-            return required ? verifier.required({waitForHandoff}) : verifier.existing({waitForHandoff});
-        } catch (error) {
-            if (!(error instanceof RuntimeRepairRequired) || !repairPlatforms.includes(error.details.platform)) throw error;
-            return repairPinnedRuntime(wanted, dependencies, retirement);
-        }
-    }
-
     function prepareRuntimes(buildRoot, previous) {
         let priorRuntimes = previous?.runtimes;
         const same = (a, b) => a.version === b.version && a.buildVersion === b.buildVersion;
@@ -1179,6 +1138,7 @@ export function createProvisioner(context, system = {}) {
             pending.delete(platform);
             return true;
         }
+        const tools = {developer, fs, run, performance, console};
         console.log('Verifying pinned guest simulator runtimes.');
         function installedRuntimes() {
             return JSON.parse(run('List guest runtimes', '/usr/bin/xcrun', ['simctl', 'list', 'runtimes', '--json'], {user: true})).runtimes;
@@ -1186,9 +1146,8 @@ export function createProvisioner(context, system = {}) {
         for (const wanted of config.runtimes) {
             if (pending.get(wanted.platform)?.version === wanted.version) retire(wanted.platform);
             const releaseSpace = pending.size ? () => retire(wanted.platform) || retire(pending.keys().next().value) : undefined;
-            const retirement = superseded.length ? {pins: superseded, release: releaseSpace} : undefined;
             const matches = runtime => matchesRuntime(runtime, wanted);
-            let runtime = inspectRuntime(wanted, buildRoot, retirement);
+            let runtime = verifyRuntime(wanted, tools, {allowMissing: true});
             if (!runtime) {
                 if (wanted.dmgPath) {
                     const image = staged(wanted.dmgPath, 'runtime.dmgPath');
@@ -1206,7 +1165,7 @@ export function createProvisioner(context, system = {}) {
                         run(`Import ${wanted.platform} runtime`, '/usr/bin/xcodebuild', ['-importPlatform', image]);
                     }
                 }
-                runtime = inspectRuntime(wanted, buildRoot, retirement, {required: true, waitForHandoff: true});
+                runtime = verifyRuntime(wanted, tools, {waitForHandoff: true});
             }
             reclaimRuntimePreparationSpace('/System/Volumes/Data', releaseSpace);
             prepareRuntimeCache(runtime, wanted);
@@ -1225,7 +1184,7 @@ export function createProvisioner(context, system = {}) {
             check(availableDevices().some(device => device.isAvailable && device.name === name), `No available ${name} simulator was created.`);
             retire(wanted.platform);
         }
-        for (const wanted of config.runtimes) createRuntimeVerifier(wanted, runtimeDependencies(buildRoot)).required();
+        for (const wanted of config.runtimes) verifyRuntime(wanted, tools);
         if (priorRuntimes) retireSupersededRuntimes(priorRuntimes, config.runtimes, buildRoot, true);
     }
 
@@ -1323,7 +1282,7 @@ export function createProvisioner(context, system = {}) {
         prepareStorage, run, configureUIAutomation,
         prepareGuestState, writeJSON, replaceGuestAgentInstallation, extractXcodeArchive,
         selectedUserSessionReady, automaticLoginEnabled, ensureAutomaticLogin, waitForSelectedSession,
-        retireSupersededRuntimes, runtimeDependencies, inspectRuntime,
+        retireSupersededRuntimes,
         prepareLocalProvisioningDirectory, prepareLocalExchange, removeLocalProvisioningInput, syncDirectory,
         writeDurableJSON, prepareBuildData, protectBuildVolumeRoot, setOwnershipIfNeeded,
         relocationIntentPath, requireIdleRelocationTree, relocateDirectory, ensureUserDeveloperDirectories,
@@ -1336,19 +1295,16 @@ export function main(argv = process.argv.slice(2)) {
     check(process.getuid() === 0, 'Provisioning requires root inside the guest.');
     const model = nativeSpawnSync('/usr/sbin/sysctl', ['-n', 'hw.model'], {encoding: 'utf8'});
     check(model.status === 0 && model.stdout.trim().startsWith('VirtualMac'), 'Refusing to provision outside a macOS virtual machine.');
-    check(argv.length >= 5 && argv.length <= 7, 'Expected configuration, staging directory, UID, GID, provisioning mode, and optional repair platforms.');
-    const [configPath, staging, uidText, gidText, mode, ...repairPlatforms] = argv;
+    check(argv.length === 5, 'Expected configuration, staging directory, UID, GID, and provisioning mode.');
+    const [configPath, staging, uidText, gidText, mode] = argv;
     const config = JSON.parse(nativeFS.readFileSync(configPath, 'utf8'));
-    createProvisioner({config, staging, uid: Number(uidText), gid: Number(gidText), mode, repairPlatforms}).provisionGuest();
+    createProvisioner({config, staging, uid: Number(uidText), gid: Number(gidText), mode}).provisionGuest();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
     try { main(); }
     catch (error) {
         console.error(`Big Wallet VM setup: ${error.message}`);
-        if (error instanceof RuntimeRepairRequired) {
-            console.error('BIG_WALLET_RUNTIME_REPAIR_REQUIRED=' + JSON.stringify(error.details));
-        }
         process.exitCode = 1;
     }
 }
