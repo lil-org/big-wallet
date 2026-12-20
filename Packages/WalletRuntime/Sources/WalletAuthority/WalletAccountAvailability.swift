@@ -75,11 +75,11 @@ final class WalletAccountAvailability: Sendable {
         }
     }
 
-    static func keychain(_ keychain: Keychain) -> Acquire {
+    static func keychain(_ keychain: Keychain, observing validity: WalletStoreValidity? = nil) -> Acquire {
         { accounts in
             WalletAccountAvailabilityLease(validate: {
                 for (walletID, selected) in Dictionary(grouping: accounts, by: \.walletID) {
-                    guard let data = try? keychain.readWalletData(id: walletID),
+                    guard let data = try? keychain.checkedRecord(walletID: walletID, expectedDigest: nil, observing: validity).data,
                           let wallet = WalletContainer(validating: walletID, data: data),
                           selected.allSatisfy({ descriptor in
                               wallet.accounts.contains { descriptor.matches(walletID: walletID, account: $0) }

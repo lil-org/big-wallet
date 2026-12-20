@@ -96,6 +96,7 @@ export function createPopupHarness(options = {}) {
     let randomValue = 0;
     let open = true;
     let document;
+    let hitTarget = null;
     function eventTarget() {
         const listeners = new Map;
         return {
@@ -106,6 +107,7 @@ export function createPopupHarness(options = {}) {
             removeEventListener(name, listener) { listeners.get(name)?.delete(listener); },
             emit(name, event = {}) {
                 const suppliedEvent = {target: this, preventDefault() {}, ...event};
+                if (name === "pointerup" || name === "click") { hitTarget = suppliedEvent.target; }
                 const results = [...(listeners.get(name) || [])].map(listener => listener(suppliedEvent));
                 return results.length === 1 ? results[0] : Promise.all(results);
             },
@@ -129,6 +131,7 @@ export function createPopupHarness(options = {}) {
             disabled: Object.hasOwn(attributes, "disabled"),
             inert: Object.hasOwn(attributes, "inert"),
             get isConnected() { return parent ? parent.isConnected : connected; },
+            contains(target) { return target === this || this.children.some(child => child.contains(target)); },
             open: Object.hasOwn(attributes, "open"),
             src: attributes.src || "",
             value: attributes.value || "",
@@ -185,6 +188,7 @@ export function createPopupHarness(options = {}) {
         activeElement: null,
         documentElement: element("document-element", {tag: "html", connected: true}),
         createElement: tag => element(`${tag}-${++nextElement}`, {tag}),
+        elementFromPoint: () => hitTarget,
         getElementById: id => elements.get(id) || null,
         querySelectorAll(selector) {
             assert.equal(selector, "[data-string]", `Unsupported popup selector: ${selector}`);

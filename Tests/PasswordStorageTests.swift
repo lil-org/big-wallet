@@ -216,6 +216,48 @@ final class PasswordStorageTests: XCTestCase {
         XCTAssertEqual(prompts, [.password(reason: nil), .unavailable, .unavailable])
     }
 
+    func testExportPasswordFallbackRequiresAPendingChallengeAfterBiometrics() async throws {
+        enum Reload: CaseIterable { case unchanged, rewritten, removed }
+        for reload in Reload.allCases {
+            let reader = KeychainCopyMatchingStub()
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            reader.walletData["wallet"] = WalletCoreProxyTestVectors.ownedMnemonicWalletJSON
+            reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
+            let keychain = Keychain(copyMatching: reader.copyMatching)
+            let manager = WalletsManager(keychain: keychain)
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.wallets.first)
+            let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+            var attempted = false
+            let credentials = WalletCredentials(
+                keychain: keychain, messages: .testingEnglish, authorityID: manager.authorityID,
+                vaultHost: SafariApprovalVaultHost(vault: SafariApprovalVault(fileURL: nil), sourceSnapshot: { nil }),
+                authentication: .init(canUseBiometrics: { true }, attemptBiometrics: { _ in
+                    attempted = true
+                    switch reload {
+                    case .unchanged: break
+                    case .rewritten: reader.walletData["wallet"]?.append(32)
+                    case .removed:
+                        reader.attributes = []
+                        reader.walletData = [:]
+                    }
+                    await assertWalletReload(manager)
+                    return reload == .unchanged ? .failed : .succeeded
+                })
+            )
+
+            var prompted = false
+            let grant = await LocalAuthentication.authorize(
+                reason: Strings.showSecretWords, presentPasswordAlertFrom: { prompted = true; return nil },
+                passwordReason: nil, challenge: challenge, credentials: credentials
+            )
+
+            XCTAssertTrue(attempted)
+            XCTAssertNil(grant)
+            XCTAssertEqual(prompted, reload == .unchanged, "\(reload)")
+        }
+    }
+
     func testPasswordAlertClearsInputAndWaitsForDismissalBeforeResolving() async throws {
         let presenter = UIViewController()
         var presented: UIAlertController?

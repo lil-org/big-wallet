@@ -83,172 +83,6 @@ private struct UnavailableWalletSourceMutator: WalletSourceMutating {
     }
 }
 
-final class WalletStoreValidity: Sendable {
-    struct RecoveryWallet: Equatable, Sendable {
-        let wallet: WalletSnapshot
-        let sourceDigest: Data
-    }
-
-    struct WalletCheck: Equatable, Sendable {
-        let wallet: WalletSnapshot
-        let sourceDigest: Data
-        let material: WalletRepository.MaterialIdentity
-        let result: WalletSnapshotValidation.Verification
-    }
-
-    enum LoadOutcome: Equatable, Sendable {
-        case valid
-        case unavailable
-        case corrupt(recoveryWallets: [RecoveryWallet])
-    }
-
-    enum Status: Equatable, Sendable {
-        case uninitialized
-        case loaded(LoadOutcome)
-    }
-
-    struct Snapshot: Sendable {
-        var checks = [String: WalletCheck]()
-        var lastSuccessfulLoadRevision: UInt64 = 0
-        var lastMutationRevision: UInt64 = 0
-        fileprivate var pendingMutation: WalletRepository.State?
-        var inventoryRevision: UInt64 { max(lastSuccessfulLoadRevision, lastMutationRevision) }
-        var lastFailureRevision: UInt64 = 0
-        var revision: UInt64 { max(inventoryRevision, lastFailureRevision) }
-        var lastCorruptionRevision: UInt64?
-        var epoch: UInt64 = 0
-        var externalChangeRevision: UInt64 = 0
-        var status = Status.uninitialized
-
-        var isValid: Bool { status == .loaded(.valid) }
-        var unavailableWalletIDs: Set<String> {
-            Set(checks.compactMap { $0.value.result == .verified ? nil : $0.key })
-        }
-        var recoveryWallets: [RecoveryWallet] {
-            guard case .loaded(.corrupt(let wallets)) = status else { return [] }
-            return wallets
-        }
-    }
-
-    struct Token: Sendable {
-        fileprivate enum Mode: Sendable {
-            case validStore
-            case recovery(sourceDigest: Data)
-        }
-
-        fileprivate let epoch: UInt64
-        let store: WalletStoreValidity
-        fileprivate let mode: Mode
-
-        var isCurrent: Bool { store.accepts(self) }
-
-        fileprivate var isRecovery: Bool {
-            if case .recovery = mode { return true }
-            return false
-        }
-
-        func acceptsExport(_ binding: WalletSecretExportBinding) -> Bool {
-            binding.storeEpoch == epoch && isCurrent
-        }
-    }
-
-    private let state = Mutex(Snapshot())
-    var snapshot: Snapshot { state.withLock { $0 } }
-
-    func recordLoad(_ outcome: LoadOutcome, revision: UInt64, observedExternalChange: UInt64) {
-        state.withLock {
-            guard revision >= $0.revision else { return }
-            let current: LoadOutcome
-            if case .corrupt = outcome, observedExternalChange != $0.externalChangeRevision {
-                current = .corrupt(recoveryWallets: [])
-            } else {
-                current = outcome
-            }
-            let status = Status.loaded(current)
-            if $0.status != status { $0.epoch &+= 1 }
-            switch current {
-            case .valid:
-                $0.lastSuccessfulLoadRevision = revision
-            case .unavailable, .corrupt:
-                $0.lastFailureRevision = revision
-                if case .corrupt = current { $0.lastCorruptionRevision = revision }
-            }
-            $0.status = status
-        }
-    }
-
-    func noteExternalChange() {
-        state.withLock {
-            $0.externalChangeRevision &+= 1
-            if !$0.recoveryWallets.isEmpty {
-                $0.status = .loaded(.corrupt(recoveryWallets: []))
-                $0.epoch &+= 1
-            }
-        }
-    }
-
-    @discardableResult
-    func updateChecks(_ checks: [String: WalletCheck]) -> Bool {
-        state.withLock {
-            guard $0.checks != checks else { return false }
-            $0.checks = checks
-            return true
-        }
-    }
-
-    func recordMutation(_ mutation: WalletRepository.State) {
-        state.withLock {
-            guard mutation.revision > $0.lastMutationRevision else { return }
-            $0.checks = [:]
-            $0.lastMutationRevision = mutation.revision
-            $0.pendingMutation = mutation
-        }
-    }
-
-    func takePendingMutation() -> WalletRepository.State? {
-        state.withLock { state in
-            defer { state.pendingMutation = nil }
-            return state.pendingMutation
-        }
-    }
-
-    func token() throws -> Token {
-        try state.withLock { state in
-            guard state.isValid else { throw WalletsManager.Error.keychainAccessFailure }
-            return Token(epoch: state.epoch, store: self, mode: .validStore)
-        }
-    }
-
-    func token(forExporting wallet: WalletSnapshot) throws -> Token {
-        try state.withLock { state in
-            guard wallet.encryptedMaterialDigest != nil else { throw WalletsManager.Error.keychainAccessFailure }
-            if state.isValid {
-                return Token(epoch: state.epoch, store: self, mode: .validStore)
-            }
-            guard let source = state.recoveryWallets.first(where: { $0.wallet.matchesDisplayedWallet(wallet) }) else {
-                throw WalletsManager.Error.keychainAccessFailure
-            }
-            return Token(epoch: state.epoch, store: self, mode: .recovery(sourceDigest: source.sourceDigest))
-        }
-    }
-
-    private func accepts(_ token: Token) -> Bool {
-        token.store === self && state.withLock { state in
-            guard state.epoch == token.epoch else { return false }
-            switch (token.mode, state.status) {
-            case (.validStore, .loaded(.valid)), (.recovery, .loaded(.corrupt)): return true
-            default: return false
-            }
-        }
-    }
-
-    func validate(_ token: Token) throws {
-        guard accepts(token) else {
-            throw WalletsManager.Error.keychainAccessFailure
-        }
-    }
-}
-
 @MainActor
 public final class WalletsManager: NSObject {
     public enum LoadFailure: Swift.Error, Equatable, Sendable {
@@ -387,7 +221,8 @@ public final class WalletsManager: NSObject {
             displayedWallets = wallets
         }
         let allowsPublicActions = published.store.map {
-            $0.revision >= current.lastMutationRevision && $0.externalChangeRevision == current.externalChangeRevision
+            $0.revision > current.obsoleteInventoryThrough && $0.revision >= current.lastMutationRevision &&
+                $0.externalChangeRevision == current.externalChangeRevision
         } ?? false
         return WalletPresentation(wallets: displayedWallets,
                                   isStoreReady: loadState == .ready && current.isValid,
@@ -396,10 +231,12 @@ public final class WalletsManager: NSObject {
     }
 
     private var validity: WalletStoreValidity { repository.validity }
-    private var hasCurrentPublishedSnapshot: Bool {
+    private var hasCurrentPublishedSnapshot: Bool { isPublished(validity.snapshot) }
+
+    private func isPublished(_ current: WalletStoreValidity.Snapshot) -> Bool {
         guard let store = published.store else { return false }
-        let current = validity.snapshot
-        return loadState == .ready && current.isValid && store.revision == current.revision &&
+        return loadState == .ready && current.isValid && store.revision > current.obsoleteInventoryThrough &&
+            store.revision == current.revision &&
             store.externalChangeRevision == current.externalChangeRevision
     }
     @MainActor
@@ -452,6 +289,7 @@ public final class WalletsManager: NSObject {
         self.authorityID = authorityID
         self.clock = clock
         super.init()
+        validity.manager = self
     }
 
     isolated deinit {
@@ -487,9 +325,13 @@ public final class WalletsManager: NSObject {
     }
 #endif
 
-    private func sharedReload() async -> ReloadResult {
-        if let reloadTask { return await reloadTask.value }
+    private func sharedReload(after retirement: Task<Void, Never>? = nil) async -> ReloadResult {
+        if let reloadTask {
+            await retirement?.value
+            return await reloadTask.value
+        }
         let task = Task { [weak self] in
+            await retirement?.value
             guard let self else { return ReloadResult(ready: false) }
             return await performReload()
         }
@@ -500,11 +342,20 @@ public final class WalletsManager: NSObject {
 
     private func performReload() async -> ReloadResult {
         while true {
-            let observed = validity.snapshot.externalChangeRevision
-            let result = await repository.load()
+#if os(iOS) || os(visionOS)
+            let publicationBeforeRead = approvalVaultHost?.publicationDigestForObservation()
+#endif
+            let load = await repository.load()
+#if os(iOS) || os(visionOS)
+            if !load.change.isEmpty {
+                let publicationAfterRead = approvalVaultHost?.publicationDigestForObservation()
+                await approvalVaultHost?.sourceDidChange(load.change, from: repository,
+                    originalEnvelopeDigest: publicationBeforeRead == publicationAfterRead ? publicationBeforeRead : nil)
+            }
+#endif
             let current = validity.snapshot
-            if !Task.isCancelled, observed != current.externalChangeRevision {
-                if case .failed = result { reconcileLoadPresentation(showLoading: false) }
+            if !Task.isCancelled, load.requiresRetry(in: current) {
+                if case .failed = load.result { reconcileLoadPresentation(showLoading: false) }
                 continue
             }
             reloadTask = nil
@@ -512,12 +363,12 @@ public final class WalletsManager: NSObject {
             let needsVaultReconciliation = current.lastFailureRevision > (published.store?.revision ?? 0)
 #endif
             let shouldPublish: Bool
-            switch result {
+            switch load.result {
             case .loaded(let state):
                 shouldPublish = state.revision >= validity.snapshot.inventoryRevision && apply(state)
             case .failed:
                 shouldPublish = false
-            case .cancelled:
+            case .cancelled, .superseded:
                 reconcileLoadPresentation()
                 return ReloadResult(ready: false)
             }
@@ -526,10 +377,10 @@ public final class WalletsManager: NSObject {
             if shouldPublish { publishLocalChange() }
             let outcome = ReloadResult(ready: isStoreReady)
 #if os(iOS) || os(visionOS)
-            if case .loaded(.corrupt) = current.status {
-                await approvalVaultHost?.retire(.corrupt)
-            } else if shouldPublish, hasCurrentPublishedSnapshot, !current.checks.isEmpty || wallets.allSatisfy({ $0.accounts.isEmpty }) {
-                await approvalVaultHost?.retire(.unreadable(current.unavailableWalletIDs))
+            if current.hasUnresolvedCorruption {
+                await approvalVaultHost?.retire(.corrupt, from: repository)
+            } else if shouldPublish, hasCurrentPublishedSnapshot, !current.checks.isEmpty {
+                await approvalVaultHost?.retire(.wallets(current.unavailableWalletIDs), from: repository)
             }
             if shouldPublish, hasCurrentPublishedSnapshot, let approvalVaultHost,
                needsVaultReconciliation || approvalVaultHost.needsRecovery {
@@ -569,7 +420,7 @@ public final class WalletsManager: NSObject {
         return try validity.token()
     }
 
-    private func exportToken(for wallet: WalletSnapshot) async throws -> WalletStoreValidity.Token {
+    private func exportToken(for wallet: WalletSnapshot) async throws -> WalletStoreValidity.ExportToken {
         if loadState == .idle { _ = await reloadFromStore() }
         try Task.checkCancellation()
         let presentation = walletPresentation
@@ -592,18 +443,34 @@ public final class WalletsManager: NSObject {
     }
 
     public func currentWallet(id: String) -> WalletSnapshot? {
-        wallets.first { $0.id == id }
+        published.store?.inventory.byID[id]?.wallet
     }
 
 #if os(iOS) || os(visionOS)
     nonisolated func makeSafariApprovalSourceReader() -> @Sendable () async throws -> SafariApprovalSourceSnapshot? {
         { [weak self, repository] in
-            do { return try await repository.safariApprovalSourceSnapshot() }
-            catch {
+            do {
+                let read = try await repository.readForSafari()
+                if read.state != nil || read.presentationChanged {
+                    await self?.publishVaultRead(read.state)
+                }
+                return try read.source.get()
+            } catch {
                 await self?.reconcileLoadPresentation()
                 throw error
             }
         }
+    }
+
+    private func publishVaultRead(_ state: WalletRepository.State?) {
+        if let state {
+            let current = validity.snapshot
+            guard current.isValid, state.revision == current.revision, state.revision > current.obsoleteInventoryThrough,
+                  state.externalChangeRevision == current.externalChangeRevision, apply(state) else { return }
+            metadata?.refresh()
+        }
+        reconcileLoadPresentation()
+        publishLocalChange()
     }
 #endif
 
@@ -612,18 +479,43 @@ public final class WalletsManager: NSObject {
     }
 
     public func createWallet(access: WalletAccessSession) async throws -> WalletSnapshot {
+        try await insertWallet(input: nil, inputPassword: nil, access: access)
+    }
+
+    public func addWallet(input: String, inputPassword: String?, access: WalletAccessSession) async throws -> WalletSnapshot {
+        try await insertWallet(input: input, inputPassword: inputPassword, access: access)
+    }
+
+    private func prepareInsertion(input: String?, inputPassword: String?, access: WalletAccessSession) async throws
+        -> (WalletRepository.PreparedCreation, WalletStoreValidity.Token) {
+        var refreshed = false
+        while true {
+            do {
+                return try await repository.prepareNewWallet(input: input, inputPassword: inputPassword)
+            } catch WalletRecordChange.credential {
+                guard !refreshed else { throw Error.keychainAccessFailure }
+                refreshed = true
+                await refreshAfterSourceChange(.credential)
+                try validateManagementAccess(access)
+            }
+        }
+    }
+
+    private func insertWallet(input: String?, inputPassword: String?, access: WalletAccessSession) async throws -> WalletSnapshot {
         try validateManagementAccess(access)
-        let token = try await requireValidStore()
-        let prepared = try await repository.prepareNewWallet(input: nil, inputPassword: nil)
-        let wallet = try await commit(access: access, validityToken: token) { [repository] willMutate, validate in
+        if loadState == .idle { _ = await reloadFromStore() }
+        try Task.checkCancellation()
+        let (prepared, token) = try await prepareInsertion(input: input, inputPassword: inputPassword, access: access)
+        let created = try await commit(access: access, validityToken: token) { [repository] willMutate, validate in
             try await repository.saveNewWallet(prepared, willMutateSource: willMutate, validateAccess: validate)
         }
-        if !Task.isCancelled, let encryptedMaterialDigest = wallet.encryptedMaterialDigest {
-            let binding = WalletSecretExportBinding(
-                walletID: prepared.walletID, account: nil, kind: .mnemonic,
-                sourceDigest: Data(SHA256.hash(data: prepared.data)),
-                credentialDigest: prepared.credentialDigest, storeEpoch: token.epoch
-            )
+        let wallet = created.wallet
+        guard input == nil else { return wallet }
+        access.bindCreationCredential(token)
+        let backup = WalletStoreValidity.ExportToken(store: validity, epoch: token.epoch, record: created, isRecovery: false)
+        if !Task.isCancelled, backup.isCurrent, let encryptedMaterialDigest = wallet.encryptedMaterialDigest {
+            let binding = WalletSecretExportBinding(account: nil, kind: .mnemonic,
+                credentialDigest: prepared.credentialDigest, validity: backup)
             initialBackupBindings[wallet.id] = InitialBackupAuthorization(
                 encryptedMaterialDigest: encryptedMaterialDigest,
                 binding: binding,
@@ -637,22 +529,17 @@ public final class WalletsManager: NSObject {
         return wallet
     }
 
-    public func addWallet(input: String, inputPassword: String?, access: WalletAccessSession) async throws -> WalletSnapshot {
-        try validateManagementAccess(access)
-        let token = try await requireValidStore()
-        let prepared = try await repository.prepareNewWallet(input: input, inputPassword: inputPassword)
-        return try await commit(access: access, validityToken: token) { [repository] willMutate, validate in
-            try await repository.saveNewWallet(prepared, willMutateSource: willMutate, validateAccess: validate)
-        }
-    }
-
     func rename(_ wallet: WalletSnapshot, account: WalletAccount?, to name: String, access: WalletAccessSession) async throws {
         try validateManagementAccess(access)
         guard let metadata else { throw Error.keychainAccessFailure }
-        try await metadata.rename(wallet, account: account, to: name) { [authorityID, repository] in
-            try repository.validateRenameTarget(wallet: wallet, account: account)
-            try Task.checkCancellation()
-            guard access.validateCredentials(for: authorityID) else { throw WalletCredentialError.authorizationUnavailable }
+        do {
+            try await metadata.rename(wallet, account: account, to: name) { [authorityID, repository] in
+                try repository.validateRenameTarget(wallet: wallet, account: account)
+                try Task.checkCancellation()
+                guard access.validateCredentials(for: authorityID) else { throw WalletCredentialError.authorizationUnavailable }
+            }
+        } catch let failure as WalletRecordFailure {
+            try await rejectRecord(failure)
         }
     }
 
@@ -663,6 +550,11 @@ public final class WalletsManager: NSObject {
         do {
             additions = try await repository.prepareAccountAdditions(wallet: wallet, enabledAccounts: enabledAccounts)
         } catch {
+            if let failure = error as? WalletRecordFailure {
+                await recoverAfterRecordChange(failure.change, walletID: failure.walletID)
+                try Task.checkCancellation()
+                throw failure.reason
+            }
             await recoverAfterFailure(error, wallet: wallet, access: access)
             try Task.checkCancellation()
             throw error
@@ -688,9 +580,14 @@ public final class WalletsManager: NSObject {
                 try await repository.delete(prepared, requiringSoleAccount: account, willMutateSource: willMutate, validateAccess: validate)
             }
             metadata?.removeNames(forDeletedWalletID: wallet.id)
+        } catch let failure as WalletRecordFailure {
+            try await rejectRecord(failure)
         } catch Error.lastAccountChanged {
-            await reloadAfterSourceChange()
+            await refreshAfterSourceChange(.wallets([wallet.id]))
             throw Error.lastAccountChanged
+        } catch {
+            if isStoreReady, !validity.snapshot.inventory.hasCurrentVersions { _ = await sharedReload() }
+            throw error
         }
     }
 
@@ -700,11 +597,11 @@ public final class WalletsManager: NSObject {
         let token = try await requireValidStore()
         let session: WalletPreviewSession
         do {
-            session = try await repository.previewSession(wallet: wallet, access: access, authorityID: authorityID) { [weak self] in
-                await self?.recoverAfterFailure(Error.accountSourceChanged, wallet: wallet, access: access)
+            session = try await repository.previewSession(wallet: wallet, access: access, authorityID: authorityID) { [weak self] change in
+                await self?.recoverAfterRecordChange(change, walletID: wallet.id)
             }
-        } catch Error.accountSourceChanged {
-            await recoverAfterFailure(Error.accountSourceChanged, wallet: wallet, access: access)
+        } catch let change as WalletRecordChange {
+            await recoverAfterRecordChange(change, walletID: wallet.id)
             throw Error.accountSourceChanged
         }
         do {
@@ -722,39 +619,51 @@ public final class WalletsManager: NSObject {
         account: WalletAccount? = nil,
         kind: WalletSecretExport
     ) async throws -> WalletAuthenticationChallenge {
-        let token = try await exportToken(for: wallet)
-        let binding: WalletSecretExportBinding
-        do {
-            binding = try await repository.exportBinding(wallet: wallet, account: account, kind: kind, token: token)
-        } catch {
-            switch error {
-            case Error.keychainAccessFailure, WalletKeyStoreError.accountNotFound:
-                if token.isCurrent, walletPresentation.contains(wallet), account.map(wallet.hasAccountMatching) != false {
-                    await reloadAfterSourceChange()
-                }
-            default: break
+        var token = try await exportToken(for: wallet)
+        var retried = false
+        while true {
+            do {
+                let binding = try await repository.exportBinding(wallet: wallet, account: account, kind: kind, token: token)
+                try Task.checkCancellation()
+                try binding.validity.validate()
+                return WalletAuthenticationChallenge(
+                    authorityID: authorityID, purpose: .secretExport(binding),
+                    deadline: clock() + WalletAuthenticationChallenge.standaloneLifetime, clock: clock
+                )
+            } catch WalletRecordChange.replacement(let digest) {
+                await recoverAfterRecordChange(.replacement(digest), walletID: wallet.id)
+                guard !retried else { throw Error.keychainAccessFailure }
+                retried = true
+                let refreshed = try await exportToken(for: wallet)
+                guard refreshed.epoch == token.epoch, refreshed.record.sourceDigest == digest else { throw Error.keychainAccessFailure }
+                token = refreshed
+            } catch let failure as WalletRecordFailure {
+                try await rejectRecord(failure, token: token)
             }
-            throw error
         }
-        try validity.validate(token)
-        try Task.checkCancellation()
-        return WalletAuthenticationChallenge(
-            authorityID: authorityID, purpose: .secretExport(binding),
-            deadline: clock() + WalletAuthenticationChallenge.standaloneLifetime, clock: clock
-        )
     }
 
-    public func takeInitialBackupAuthorization(wallet: WalletSnapshot) -> WalletAuthenticationGrant? {
+    public func takeInitialBackupAuthorization(wallet: WalletSnapshot) async -> WalletAuthenticationGrant? {
         guard isStoreReady, walletPresentation.contains(wallet),
               let initial = initialBackupBindings.removeValue(forKey: wallet.id),
               initial.encryptedMaterialDigest == wallet.encryptedMaterialDigest,
-              initial.binding.storeEpoch == validity.snapshot.epoch else { return nil }
-        let binding = initial.binding
-        let repository = repository
-        let authorityID = authorityID
-        return initial.challenge.issueGrant(for: authorityID, credentialIdentity: .init(status: {
-            initial.access.validateCredentials(for: authorityID) && (try? repository.sourceMatches(binding)) == true ? .current : .changed
-        }))
+              initial.challenge.isPending(for: authorityID) else { return nil }
+        let token = initial.binding.validity
+        switch await repository.validateExportSource(initial.binding) {
+        case .success(true):
+            guard !Task.isCancelled, token.isCurrent, isStoreReady, walletPresentation.contains(wallet) else { return nil }
+            return initial.challenge.issueGrant(for: authorityID, credentialIdentity: .init(status: { [access = initial.access, authorityID] in
+                access.credentialStatus(for: authorityID)
+            }))
+        case .success(false):
+            initial.access.invalidate()
+        case .failure(let error):
+            _ = initial.access.validateCredentials(for: authorityID)
+            if let failure = error as? WalletRecordFailure {
+                await recoverAfterRecordChange(failure.change, walletID: wallet.id, token: token)
+            }
+        }
+        return nil
     }
 
     public func exportPrivateKey(
@@ -762,28 +671,81 @@ public final class WalletsManager: NSObject {
         account: WalletAccount? = nil,
         authorization: WalletAuthenticationGrant
     ) async throws -> WalletExportedSecret {
-        let token = try await exportToken(for: wallet)
-        let descriptor = account.map { WalletAccountDescriptor(walletID: wallet.id, account: $0) }
-        guard let binding = try authorization.consumeExport(
-            authorityID: authorityID, walletID: wallet.id, account: descriptor, kind: .privateKey, validating: token.acceptsExport
-        ) else { throw Error.keychainAccessFailure }
-        let secret = try await repository.exportPrivateKey(wallet: wallet, account: account, binding: .init(source: binding, validity: token))
-        return try validateExport(secret, validityToken: token)
+        try await export(wallet: wallet, account: account, kind: .privateKey, authorization: authorization)
     }
 
     public func exportMnemonic(wallet: WalletSnapshot, authorization: WalletAuthenticationGrant) async throws -> WalletExportedSecret {
+        try await export(wallet: wallet, account: nil, kind: .mnemonic, authorization: authorization)
+    }
+
+    private func export(wallet: WalletSnapshot, account: WalletAccount?, kind: WalletSecretExport,
+                        authorization: WalletAuthenticationGrant) async throws -> WalletExportedSecret {
         let token = try await exportToken(for: wallet)
-        guard let binding = try authorization.consumeExport(
-            authorityID: authorityID, walletID: wallet.id, account: nil, kind: .mnemonic, validating: token.acceptsExport
-        ) else { throw Error.keychainAccessFailure }
-        let secret = try await repository.exportMnemonic(wallet: wallet, binding: .init(source: binding, validity: token))
+        let descriptor = account.map { WalletAccountDescriptor(walletID: wallet.id, account: $0) }
+        let secret: WalletExportedSecret
+        do {
+            guard let source = try authorization.consumeExport(
+                authorityID: authorityID, walletID: wallet.id, account: descriptor, kind: kind, validating: { $0.validity == token }
+            ) else { throw Error.keychainAccessFailure }
+            secret = try await repository.exportSecret(wallet: wallet, account: account, binding: source)
+        } catch let failure as WalletAuthenticationGrant.ExportCredentialFailure {
+            let check = await repository.checkRecord(walletID: wallet.id, expectedDigest: failure.sourceDigest)
+            if case .changed(let observed) = check {
+                await recoverAfterRecordChange(observed, walletID: wallet.id, token: token)
+            }
+            throw failure.reason
+        } catch let failure as WalletRecordFailure {
+            try await rejectRecord(failure, token: token)
+        }
         return try validateExport(secret, validityToken: token)
     }
 
-    private func validateExport(_ secret: WalletExportedSecret, validityToken: WalletStoreValidity.Token) throws -> WalletExportedSecret {
+    private func rejectRecord(_ failure: WalletRecordFailure, token: WalletStoreValidity.ExportToken? = nil) async throws -> Never {
+        await recoverAfterRecordChange(failure.change, walletID: failure.walletID, token: token)
+        throw failure.reason
+    }
+
+    func exportCredentialDidChange() {
+        initialBackupBindings = initialBackupBindings.filter { $0.value.challenge.isPending(for: authorityID) }
+        publishLocalChange()
+    }
+
+    func inventoryDidChange() async {
+        guard reloadTask == nil else { return }
+        let current = validity.snapshot
+        if current.isValid {
+            if !hasCurrentPublishedSnapshot { _ = await sharedReload() }
+        } else {
+            reconcileLoadPresentation()
+            publishLocalChange()
+        }
+    }
+
+    private func recoverAfterRecordChange(_ change: WalletRecordChange, walletID: String,
+                                          token: WalletStoreValidity.ExportToken? = nil) async {
+        while true {
+            let current = validity.snapshot
+            let record = current.exportRecord(for: walletID)
+            if case .loaded(.corrupt) = current.status, token != nil {
+                if record == nil { return }
+            } else if !isPublished(current) { break }
+            if change.matches(record) { return }
+            guard let token, let record else { break }
+            let superseded = !token.isCurrent
+            guard superseded || (token.isRecovery && change == .corrupt) else { break }
+            let check = await repository.checkRecord(walletID: walletID, expectedDigest: record.sourceDigest)
+            guard validity.snapshot.exportRecord(for: walletID) === record else { continue }
+            if case .current = check { return }
+            if case .unavailable = check, superseded { return }
+            break
+        }
+        await refreshAfterSourceChange(change.affectedSource(walletID: walletID))
+    }
+
+    private func validateExport(_ secret: WalletExportedSecret, validityToken: WalletStoreValidity.ExportToken) throws -> WalletExportedSecret {
         do {
             try Task.checkCancellation()
-            try validity.validate(validityToken)
+            try validityToken.validate()
             return secret
         } catch {
             secret.invalidate()
@@ -791,35 +753,46 @@ public final class WalletsManager: NSObject {
         }
     }
 
-    public func validateCurrentExport(_ secret: WalletExportedSecret, forCopy: Bool = false) async throws -> Bool {
-        let initial = validity.snapshot
+    public func validateCurrentExport(_ secret: WalletExportedSecret) async throws -> Bool {
         guard canExportWallets, let binding = secret.activeBinding(in: validity) else { return false }
-        var checked = initial
-        while true {
-            let result = await awaitBackgroundOperation { [repository] in
-                Result { try repository.sourceMatches(binding, reportMissingPassword: forCopy) }
+        var checked = validity.snapshot
+        while !Task.isCancelled {
+            let result = await repository.validateExportSource(binding, reportMissingPassword: true)
+            if case .failure(WalletsManager.Error.unreadableBackup) = result {
+                secret.invalidate()
+                throw Error.unreadableBackup
             }
-            guard let result, !Task.isCancelled, canExportWallets, secret.activeBinding(in: validity) != nil else { return false }
-            if case .success(false) = result { return false }
+            if case .failure(let failure as WalletRecordFailure) = result {
+                secret.invalidate()
+                await recoverAfterRecordChange(failure.change, walletID: binding.walletID, token: binding.validity)
+                if case .corrupt = failure.change, !Task.isCancelled { throw failure.reason }
+                return false
+            }
+            guard !Task.isCancelled, canExportWallets else { return false }
+            if case .success(false) = result { secret.invalidate(); return false }
+            guard secret.activeBinding(in: validity) != nil else {
+                if !hasCurrentPublishedSnapshot, isStoreReady { _ = await sharedReload() }
+                return false
+            }
             let current = validity.snapshot
-            guard current.epoch == initial.epoch else { return false }
             if current.revision == checked.revision && current.externalChangeRevision == checked.externalChangeRevision {
                 return try result.get()
             }
             checked = current
         }
+        return false
     }
 
     nonisolated static func privateKeyImport(from input: String) -> PrivateKeyImport? {
         WalletKeyPreparation.privateKeyImport(from: input)
     }
 
-    private func commit(
+    private func commit<Output: Sendable>(
         access: WalletAccessSession,
         validityToken: WalletStoreValidity.Token? = nil,
         editing walletToEdit: WalletSnapshot? = nil,
-        _ operation: @Sendable (_ willMutateSource: @Sendable () throws -> Void, _ validateAccess: @Sendable () throws -> Void) async throws -> WalletSnapshot
-    ) async throws -> WalletSnapshot {
+        _ operation: @Sendable (_ willMutateSource: @Sendable () throws -> Void, _ validateAccess: @Sendable () throws -> Void) async throws -> Output
+    ) async throws -> Output {
         defer { reconcileLoadPresentation() }
         try validateManagementAccess(access)
         let authorityID = authorityID
@@ -846,17 +819,18 @@ public final class WalletsManager: NSObject {
 #endif
             guard access.validateCredentials(for: authorityID) else { throw WalletCredentialError.authorizationUnavailable }
         }
-        let wallet: WalletSnapshot
+        let result: Output
         do {
 #if os(iOS) || os(visionOS)
-            wallet = try await approvalVaultHost.performSourceMutation { willMutate in
+            result = try await approvalVaultHost.performSourceMutation(checking: repository) { willMutate in
                 try await operation(willMutate, validate)
             }
 #else
-            wallet = try await operation({}, validate)
+            result = try await operation({}, validate)
 #endif
         } catch {
             _ = access.validateCredentials(for: authorityID)
+            if let failure = error as? WalletRecordFailure { try await rejectRecord(failure) }
             if case Error.lastAccountChanged = error { throw error }
             await recoverAfterFailure(error, wallet: walletToEdit, access: access)
             throw error
@@ -864,35 +838,48 @@ public final class WalletsManager: NSObject {
         if let latest = validity.takePendingMutation() { apply(latest) }
         notifications.postMutation()
         let current = validity.snapshot
-        if current.isValid, published.store?.externalChangeRevision != current.externalChangeRevision {
+        if current.isValid, !hasCurrentPublishedSnapshot {
             _ = await sharedReload()
         }
-        return wallet
+        return result
     }
 
-    private func reloadAfterSourceChange() async {
+    private func refreshAfterSourceChange(_ change: WalletSourceChange) async {
         validity.noteExternalChange()
+#if os(iOS) || os(visionOS)
+        if let approvalVaultHost {
+            let retirement = Task { [repository] in
+                await approvalVaultHost.sourceDidChange(change, from: repository)
+            }
+            let result = await sharedReload(after: retirement)
+            if result.ready { await result.reconcileVault(approvalVaultHost) }
+            return
+        }
+#endif
         _ = await sharedReload()
     }
 
     private func recoverAfterFailure(_ error: Swift.Error, wallet: WalletSnapshot?, access: WalletAccessSession) async {
-        if let wallet, isStoreReady, currentWallet(id: wallet.id)?.hasSameAccountSource(as: wallet) == true {
+        if let wallet, currentWallet(id: wallet.id)?.hasSameAccountSource(as: wallet) == true {
             switch error {
             case Error.unreadableBackup where verification(of: wallet) != .verified:
-                if !Task.isCancelled, access.permitsAuthenticatedPresentation(for: authorityID) {
+                if isStoreReady, !Task.isCancelled, access.permitsAuthenticatedPresentation(for: authorityID) {
                     _ = await sharedReload()
                     return
                 }
             case Error.unreadableBackup, Error.accountSourceChanged, WalletKeyStoreError.accountNotFound:
-                await reloadAfterSourceChange()
+                await refreshAfterSourceChange(.wallets([wallet.id]))
                 return
             default: break
             }
         }
-        switch await repository.retireStalePreviews() {
-        case .current: break
-        case .changed: await reloadAfterSourceChange()
-        case .inactive: publishLocalChange()
+        let observations = await repository.observationsAfterFailure()
+        if !observations.change.isEmpty {
+            await refreshAfterSourceChange(observations.change)
+        } else if isStoreReady, !validity.snapshot.inventory.hasCurrentVersions {
+            _ = await sharedReload()
+        } else if observations.becameUnavailable {
+            publishLocalChange()
         }
     }
 
@@ -905,9 +892,8 @@ public final class WalletsManager: NSObject {
     private func apply(_ state: WalletRepository.State) -> Bool {
         guard state.revision >= (published.store?.revision ?? 0) else { return false }
         published = PublishedSnapshot(store: state, load: published.load)
-        let currentWalletIDs = Set(wallets.map(\.id))
         initialBackupBindings = initialBackupBindings.filter {
-            currentWalletIDs.contains($0.key) && $0.value.challenge.isPending(for: authorityID)
+            state.inventory.byID[$0.key] != nil && $0.value.challenge.isPending(for: authorityID)
         }
         return true
     }
@@ -957,12 +943,28 @@ actor WalletRepository {
         case loaded(State)
         case failed
         case cancelled
+        case superseded
+    }
+
+    struct Load: Sendable {
+        let result: LoadResult
+        let change: WalletSourceChange
+        let observed: UInt64
+
+        func requiresRetry(in current: WalletStoreValidity.Snapshot) -> Bool {
+            switch result {
+            case .superseded: true
+            case .loaded(let state): observed != current.externalChangeRevision || state.revision <= current.obsoleteInventoryThrough
+            case .failed, .cancelled: observed != current.externalChangeRevision
+            }
+        }
     }
 
     struct State: Sendable {
         let revision: UInt64
         let externalChangeRevision: UInt64
-        let wallets: [WalletSnapshot]
+        let inventory: WalletInventory
+        var wallets: [WalletSnapshot] { inventory.wallets }
     }
 
     struct Source: Sendable {
@@ -979,6 +981,14 @@ actor WalletRepository {
                 credentialDigest: try password.sha256Digest())
         }
 
+        fileprivate init(verified binding: WalletSecretExportBinding, data: Data, password: SecretBytes) {
+            walletID = binding.walletID
+            self.data = data
+            self.password = password
+            identity = SourceIdentity(walletID: binding.walletID, sourceDigest: binding.sourceDigest,
+                                      credentialDigest: binding.credentialDigest)
+        }
+
         func invalidate() { password.invalidate() }
     }
 
@@ -986,11 +996,6 @@ actor WalletRepository {
         let walletID: String
         let sourceDigest: Data
         let credentialDigest: Data
-
-        func matches(_ binding: WalletSecretExportBinding) -> Bool {
-            walletID == binding.walletID && sourceDigest == binding.sourceDigest &&
-                credentialDigest == binding.credentialDigest
-        }
     }
 
     struct MaterialIdentity: Equatable, Sendable {
@@ -1039,9 +1044,7 @@ actor WalletRepository {
     }
 
     private struct PreparedSave {
-        let wallet: WalletSnapshot
-        let data: Data
-        let wallets: [WalletSnapshot]
+        let updated: WalletRecord
         let records: [WalletRecord]
         let credential: SecretBytes?
     }
@@ -1049,8 +1052,9 @@ actor WalletRepository {
     private nonisolated let keychain: Keychain
     private let walletSourceMutator: any WalletSourceMutating
     private let keyDerivation: SigningKeyDerivation
-    private var revision: UInt64 = 0
     nonisolated let validity = WalletStoreValidity()
+    private var lastInventory: WalletInventory { validity.snapshot.inventory }
+    private var pendingInventoryChanges = Set<String>()
     private struct PreviewReference {
         weak var session: WalletPreviewSession?
         let wallet: WalletSnapshot
@@ -1067,115 +1071,90 @@ actor WalletRepository {
         self.keyDerivation = keyDerivation
     }
 
-    func load() -> LoadResult {
-        do {
-            return .loaded(try reload())
-        } catch is CancellationError {
-            return .cancelled
-        } catch {
-            return .failed
+    func load() -> Load {
+        var read = WalletInventoryRead(baseline: validity.beginInventoryRead())
+        defer { validity.endInventoryRead() }
+        var failure: LoadResult?
+        do { try readValidWalletRecords(into: &read, checkReadability: true) }
+        catch { failure = error is CancellationError ? .cancelled : .failed }
+        let previews = revalidatePreviews(against: read.inventory)
+        var change = takeInventoryChanges().union(read.affectedWallets).union(previews.change)
+        let result: LoadResult
+        if failure == nil, case .loaded(let state) = validity.accept(read, native: true) {
+            result = .loaded(state)
+        } else {
+            change = change.union(.wallets(read.retiredWalletIDs))
+            result = validity.recoveryNeedsRetry(read) ? .superseded : failure ?? .superseded
         }
+        return Load(result: result, change: change, observed: read.observed)
     }
 
-    func reload() throws -> State {
-        let observed = validity.snapshot.externalChangeRevision
-        let loaded: [WalletSnapshot]
-        do {
-            loaded = try readValidWalletRecords(checkReadability: true).map { WalletSnapshot($0.wallet) }
-            try Task.checkCancellation()
-        } catch {
-            let status = validity.snapshot.status
-            if case .loaded(.corrupt(let recovery)) = status, !recovery.isEmpty {
-                revalidatePreviews(against: recovery.map(\.wallet))
-            } else if retireStalePreviews() == .changed, case .loaded(.unavailable) = status {
-                validity.noteExternalChange()
-            }
-            throw error
+    private func readMutationInventory() throws -> [WalletRecord] {
+        var read = WalletInventoryRead(baseline: validity.snapshot)
+        defer {
+            validity.observePreflight(read)
+            pendingInventoryChanges.formUnion(read.changedIDs)
         }
-        revalidatePreviews(against: loaded)
-        revision &+= 1
-        validity.recordLoad(.valid, revision: revision, observedExternalChange: observed)
-        return State(revision: revision, externalChangeRevision: observed, wallets: loaded)
+        try readValidWalletRecords(into: &read, checkReadability: false)
+        return read.records
     }
 
-    private typealias WalletRecord = (wallet: WalletContainer, data: Data)
+    private func takeInventoryChanges() -> WalletSourceChange {
+        defer { pendingInventoryChanges.removeAll() }
+        return .wallets(pendingInventoryChanges)
+    }
 
-    private func readValidWalletRecords(checkReadability: Bool = false) throws -> [WalletRecord] {
-        let observed = validity.snapshot.externalChangeRevision
-        var foundCorruption = false
-        let loaded: [WalletRecord]
+    private func readValidWalletRecords(into read: inout WalletInventoryRead, checkReadability: Bool) throws {
         do {
-            loaded = try readWalletRecords(foundCorruption: &foundCorruption)
+            try read.scan(keychain, invalidate: validity.invalidateCachedInventory,
+                          checkCancellation: Task.checkCancellation)
             try Task.checkCancellation()
 #if os(iOS) || os(visionOS)
             if checkReadability {
-                let password = loaded.isEmpty ? nil : try? keychain.readPasswordSecret()
+                let password = read.records.isEmpty && !read.foundCorruption ? nil : try? read.credential(from: keychain)
                 defer { password?.invalidate() }
-                try checkWallets(loaded, password: password, reusing: validity.snapshot.checks, checkCancellation: Task.checkCancellation)
+                read.verification = try checkWallets(read.records, password: password, version: read.credentialVersion,
+                                                     reusing: read.baseline.checks, checkCancellation: Task.checkCancellation)
             }
 #endif
-        } catch is CancellationError {
-            if foundCorruption {
-                revision &+= 1
-                validity.recordLoad(.corrupt(recoveryWallets: []), revision: revision, observedExternalChange: observed)
-            }
-            throw CancellationError()
         } catch {
-            revision &+= 1
-            let outcome: WalletStoreValidity.LoadOutcome = foundCorruption || error as? WalletsManager.LoadFailure == .corrupt
-                ? .corrupt(recoveryWallets: []) : .unavailable
-            validity.recordLoad(outcome, revision: revision, observedExternalChange: observed)
+            if read.foundCorruption || !(error is CancellationError) {
+                validity.fail(read, allowRecovery: false)
+            }
             throw error
         }
-        if foundCorruption {
-            let recoveryWallets = loaded.map {
-                WalletStoreValidity.RecoveryWallet(wallet: WalletSnapshot($0.wallet), sourceDigest: Data(SHA256.hash(data: $0.data)))
-            }
-            revision &+= 1
-            validity.recordLoad(.corrupt(recoveryWallets: recoveryWallets), revision: revision, observedExternalChange: observed)
+        if read.foundCorruption {
+            validity.fail(read)
             throw WalletsManager.LoadFailure.corrupt
         }
         try Task.checkCancellation()
-        return loaded
     }
 
-    private func readWalletRecords(foundCorruption: inout Bool) throws -> [WalletRecord] {
-        try Task.checkCancellation()
-        let walletIDs = try keychain.readAllWalletIDs()
-        guard Set(walletIDs).count == walletIDs.count else { throw WalletsManager.LoadFailure.corrupt }
-        var loaded = [WalletRecord]()
-        loaded.reserveCapacity(walletIDs.count)
-        for id in walletIDs {
-            try Task.checkCancellation()
-            let data: Data
-            do {
-                guard let stored = try keychain.readWalletData(id: id) else { throw WalletsManager.LoadFailure.unavailable }
-                data = stored
-            } catch WalletCredentialError.failedToRead(errSecDecode) {
-                foundCorruption = true
-                continue
-            }
-            guard let wallet = WalletContainer(validating: id, data: data) else {
-                foundCorruption = true
-                continue
-            }
-            loaded.append((wallet, data))
-        }
-        return loaded
+    private nonisolated func exportRecord(walletID: String, expectedDigest: Data?) throws -> (data: Data, digest: Data) {
+        try keychain.checkedRecord(walletID: walletID, expectedDigest: expectedDigest, observing: validity, refresh: .caller)
+    }
+
+    fileprivate func checkRecord(walletID: String, expectedDigest: Data) -> WalletRecordCheck {
+        do {
+            _ = try exportRecord(walletID: walletID, expectedDigest: expectedDigest)
+            return .current
+        } catch let failure as WalletRecordFailure {
+            return .changed(failure.change)
+        } catch { return .unavailable }
     }
 
     private func prepareSave(_ wallet: WalletContainer, data: Data) throws -> PreparedSave {
-        let current = try readValidWalletRecords()
-        lazy var existing = WalletAccountCatalog(wallets: current.map(\.wallet))
+        let current = try readMutationInventory()
+        lazy var existing = WalletAccountCatalog(snapshots: current.map(\.snapshot))
         var replacement = current
         let index = replacement.firstIndex { $0.wallet.id == wallet.id } ?? replacement.endIndex
+        let updated = WalletRecord(wallet, data, previous: index == current.endIndex ? nil : current[index].version)
         if index == replacement.endIndex {
-            replacement.append((wallet, data))
+            replacement.append(updated)
         } else {
-            replacement[index] = (wallet, data)
+            replacement[index] = updated
         }
-        let wallets = replacement.map { WalletSnapshot($0.wallet) }
-        let proposed = WalletAccountCatalog(snapshots: wallets)
+        let proposed = WalletAccountCatalog(snapshots: replacement.map(\.snapshot))
         guard proposed.isValid ||
               (proposed.hasValidAccounts && Set(proposed.accounts).isSubset(of: Set(existing.accounts)))
         else { throw WalletsManager.Error.invalidInput }
@@ -1183,7 +1162,7 @@ actor WalletRepository {
 #if os(iOS) || os(visionOS)
         guard let password = try keychain.readPasswordSecret() else { throw WalletsManager.Error.keychainAccessFailure }
         credential = password
-        func size(_ catalog: WalletAccountCatalog, _ records: [(wallet: WalletContainer, data: Data)]) throws -> SafariApprovalVault.PublicationSize {
+        func size(_ catalog: WalletAccountCatalog, _ records: [WalletRecord]) throws -> SafariApprovalVault.PublicationSize {
             try SafariApprovalVault.publicationSize(source: .init(
                 catalog: catalog, password: password,
                 wallets: approvalWalletRecords(records)
@@ -1199,24 +1178,29 @@ actor WalletRepository {
 #else
         credential = nil
 #endif
-        return PreparedSave(wallet: wallets[index], data: data, wallets: wallets, records: replacement, credential: credential)
+        return PreparedSave(updated: updated, records: replacement, credential: credential)
     }
 
-    func prepareNewWallet(input: String?, inputPassword: String?) async throws -> PreparedCreation {
-        guard let password = try keychain.readPasswordSecret() else {
+    func prepareNewWallet(input: String?, inputPassword: String?) async throws -> (PreparedCreation, WalletStoreValidity.Token) {
+        guard validity.snapshot.isValid, let password = try keychain.readPasswordSecret() else {
             throw WalletsManager.Error.keychainAccessFailure
         }
         defer { password.invalidate() }
-        return try await withTaskCancellationHandler {
-            do { return try await WalletKeyPreparation.prepareNewWallet(input: input, inputPassword: inputPassword, password: password) }
-            catch { try Task.checkCancellation(); throw error }
+        let digest = try password.sha256Digest()
+        let token = try validity.token(creatingWith: digest)
+        let prepared = try await withTaskCancellationHandler {
+            do {
+                return try await WalletKeyPreparation.prepareNewWallet(input: input, inputPassword: inputPassword,
+                                                                       password: password, credentialDigest: digest)
+            } catch { try Task.checkCancellation(); throw error }
         } onCancel: {
             password.invalidate()
         }
+        return (prepared, token)
     }
 
     func saveNewWallet(_ prepared: PreparedCreation, willMutateSource: @Sendable () throws -> Void,
-                      validateAccess: @Sendable () throws -> Void) throws -> WalletSnapshot {
+                      validateAccess: @Sendable () throws -> Void) throws -> WalletRecordVersion {
         let observed = validity.snapshot
         let saved = try walletSourceMutator.perform(preparing: {
             try Task.checkCancellation()
@@ -1234,20 +1218,12 @@ actor WalletRepository {
         }) { save in
             try Task.checkCancellation()
             try validateAccess()
-            try keychain.saveWallet(id: save.wallet.id, data: save.data)
-            recordMutation(orderedAfterInsertion(save.wallets), observedExternalChange: observed.externalChangeRevision)
+            try keychain.saveWallet(id: save.updated.wallet.id, data: save.updated.data)
+            recordMutation(save.records, afterInsertion: true, observedExternalChange: observed.externalChangeRevision)
             return save
         }
         checkCommittedWallets(saved.records, credential: saved.credential, previous: observed)
-        return saved.wallet
-    }
-
-    private func orderedAfterInsertion(_ wallets: [WalletSnapshot]) -> [WalletSnapshot] {
-        guard wallets.count > 1, let ids = try? keychain.readAllWalletIDs(),
-              ids.count == wallets.count, !ids.elementsEqual(wallets.lazy.map(\.id)) else { return wallets }
-        var byID = Dictionary(uniqueKeysWithValues: wallets.map { ($0.id, $0) })
-        let ordered = ids.compactMap { byID.removeValue(forKey: $0) }
-        return byID.isEmpty ? ordered : wallets
+        return saved.updated.version
     }
 
     func prepareDeletion(wallet: WalletSnapshot) async throws -> PreparedDeletion {
@@ -1269,10 +1245,10 @@ actor WalletRepository {
             if let account, prepared.wallet.accounts.count != 1 || !prepared.wallet.hasAccountMatching(account) {
                 throw WalletsManager.Error.lastAccountChanged
             }
-            let records = try readValidWalletRecords()
+            let records = try readMutationInventory()
             let record = records.first { $0.wallet.id == prepared.wallet.id }
             guard let credential = try matchingCredential(prepared.sourceIdentity, walletData: record?.data) else {
-                guard account == nil, let record, prepared.wallet.matchesDisplayedWallet(WalletSnapshot(record.wallet)) else {
+                guard account == nil, let record, prepared.wallet.matchesDisplayedWallet(record.snapshot) else {
                     throw WalletsManager.Error.lastAccountChanged
                 }
                 throw WalletsManager.Error.keychainAccessFailure
@@ -1286,7 +1262,7 @@ actor WalletRepository {
             try Task.checkCancellation()
             try validateAccess()
             try keychain.removeWallet(id: prepared.wallet.id)
-            recordMutation(inventory.0.map { WalletSnapshot($0.wallet) }, observedExternalChange: observed.externalChangeRevision)
+            recordMutation(inventory.0, observedExternalChange: observed.externalChangeRevision)
             return inventory
         }
         checkCommittedWallets(retained, credential: credential, previous: observed)
@@ -1371,7 +1347,7 @@ actor WalletRepository {
 #endif
         let saved = try walletSourceMutator.perform(preparing: {
             try Task.checkCancellation()
-            guard let data = try keychain.readWalletData(id: wallet.id) else { throw WalletsManager.Error.accountSourceChanged }
+            let data = try keychain.requiredWalletData(id: wallet.id, missing: WalletsManager.Error.accountSourceChanged, observing: validity)
             guard let current = walletContainer(id: wallet.id, data: data) else {
                 throw WalletKeyStoreError.accountNotFound
             }
@@ -1401,94 +1377,112 @@ actor WalletRepository {
         }) { prepared in
             try Task.checkCancellation()
             try validateAccess()
-            try keychain.updateWallet(id: prepared.wallet.id, data: prepared.data)
-            recordMutation(prepared.wallets, observedExternalChange: observed.externalChangeRevision)
+            try keychain.updateWallet(id: prepared.updated.wallet.id, data: prepared.updated.data)
+            recordMutation(prepared.records, observedExternalChange: observed.externalChangeRevision)
             return prepared
         }
         checkCommittedWallets(saved.records, credential: saved.credential, previous: observed)
-        return saved.wallet
+        return saved.updated.snapshot
     }
 
     nonisolated func validateRenameTarget(wallet: WalletSnapshot, account: WalletAccount?) throws {
-        guard let data = try keychain.readWalletData(id: wallet.id),
-              let current = WalletContainer(validating: wallet.id, data: data),
-              current.isMnemonic == wallet.isMnemonic,
-              account.map({ current.hasAccountMatching($0) }) != false else { throw WalletKeyStoreError.accountNotFound }
+        let data = try keychain.requiredWalletData(id: wallet.id, missing: WalletKeyStoreError.accountNotFound,
+                                                  observing: validity, refresh: .automatic)
+        guard let current = WalletContainer(validating: wallet.id, data: data) else {
+            throw WalletRecordFailure(wallet.id, .corrupt, reason: WalletKeyStoreError.accountNotFound)
+        }
+        guard current.isMnemonic == wallet.isMnemonic,
+              account.map({ current.hasAccountMatching($0) }) != false else {
+            throw WalletRecordFailure(wallet.id, .replacement(Data(SHA256.hash(data: data))), reason: WalletKeyStoreError.accountNotFound)
+        }
     }
 
-    func exportBinding(wallet: WalletSnapshot, account: WalletAccount?, kind: WalletSecretExport, token: WalletStoreValidity.Token) throws -> WalletSecretExportBinding {
+    func exportBinding(wallet: WalletSnapshot, account: WalletAccount?, kind: WalletSecretExport, token: WalletStoreValidity.ExportToken) throws -> WalletSecretExportBinding {
         guard kind != .mnemonic || account == nil else { throw WalletsManager.Error.invalidInput }
-        guard let data = try keychain.readWalletData(id: wallet.id) else { throw WalletsManager.Error.keychainAccessFailure }
-        let sourceDigest = Data(SHA256.hash(data: data))
-        if case .recovery(let digest) = token.mode, digest != sourceDigest {
-            throw WalletsManager.Error.keychainAccessFailure
+        if let account, !wallet.hasAccountMatching(account) { throw WalletKeyStoreError.accountNotFound }
+        let (data, sourceDigest) = try exportRecord(walletID: wallet.id, expectedDigest: nil)
+        if token.isRecovery, token.record.sourceDigest != sourceDigest {
+            throw WalletRecordFailure(wallet.id, .replacement(sourceDigest))
         }
-        guard let current = WalletContainer(validating: wallet.id, data: data),
-              current.key.accountCount > 0 || (token.isRecovery && current.isMnemonic && kind == .mnemonic) else {
-            try validity.validate(token)
+        guard let current = WalletContainer(validating: wallet.id, data: data) else {
+            throw WalletRecordFailure(wallet.id, .corrupt, reason: WalletsManager.Error.unreadableBackup)
+        }
+        guard current.key.accountCount > 0 || wallet.accounts.isEmpty else {
+            throw WalletRecordFailure(wallet.id, .replacement(sourceDigest), reason: WalletsManager.Error.unreadableBackup)
+        }
+        guard current.key.accountCount > 0 || (token.isRecovery && current.isMnemonic && kind == .mnemonic) else {
+            try token.validate()
             throw WalletsManager.Error.unreadableBackup
         }
-        try wallet.validateExportSource(current, account: account)
+        do { try wallet.validateExportSource(current, account: account) }
+        catch { throw WalletRecordFailure(wallet.id, .replacement(sourceDigest), reason: error) }
+        guard token.record.sourceDigest == sourceDigest else { throw WalletRecordChange.replacement(sourceDigest) }
         guard let password = try keychain.readPasswordSecret() else {
-            try validity.validate(token)
+            try token.validate()
+            token.credentialDidChange()
             throw WalletsManager.Error.unreadableBackup
         }
         defer { password.invalidate() }
+        let digest = try password.sha256Digest()
         return WalletSecretExportBinding(
-            walletID: wallet.id,
             account: account.map { WalletAccountDescriptor(walletID: wallet.id, account: $0) },
-            kind: kind,
-            sourceDigest: sourceDigest,
-            credentialDigest: try password.sha256Digest(), storeEpoch: token.epoch
+            kind: kind, credentialDigest: digest, validity: try token.binding(credential: digest)
         )
     }
 
-    nonisolated func sourceMatches(_ binding: WalletSecretExportBinding, reportMissingPassword: Bool = false) throws -> Bool {
-        try sourceIsCurrent(SourceIdentity(walletID: binding.walletID,
-            sourceDigest: binding.sourceDigest, credentialDigest: binding.credentialDigest),
-            walletData: keychain.readWalletData(id: binding.walletID), reportMissingPassword: reportMissingPassword)
+    private nonisolated func exportSource(matching binding: WalletSecretExportBinding, reportMissingPassword: Bool = false) throws -> Source? {
+        let data = try exportRecord(walletID: binding.walletID, expectedDigest: binding.sourceDigest).data
+        guard let password = try matchingCredential(digest: binding.credentialDigest, onChange: { missing in
+            binding.validity.credentialDidChange()
+            if missing && reportMissingPassword { throw WalletsManager.Error.unreadableBackup }
+        }) else { return nil }
+        return Source(verified: binding, data: data, password: password)
     }
 
-    private func rethrowExportFailure(_ error: any Swift.Error, binding: WalletExportedSecret.Binding) throws -> Never {
+    fileprivate nonisolated func sourceMatches(_ binding: WalletSecretExportBinding, reportMissingPassword: Bool = false) throws -> Bool {
+        guard let source = try exportSource(matching: binding, reportMissingPassword: reportMissingPassword) else { return false }
+        source.invalidate()
+        return true
+    }
+
+    @concurrent
+    nonisolated func validateExportSource(_ binding: WalletSecretExportBinding, reportMissingPassword: Bool = false) async -> Result<Bool, any Swift.Error> {
+        Result { try sourceMatches(binding, reportMissingPassword: reportMissingPassword) }
+    }
+
+    private func rethrowExportFailure(_ error: any Swift.Error, binding: WalletSecretExportBinding) throws -> Never {
         try Task.checkCancellation()
         guard error is WalletKeyStoreError, binding.validity.isCurrent else { throw error }
-        let matches = Result { try sourceMatches(binding.source) }
+        let matches = Result { try sourceMatches(binding) }
+        if case .failure(let failure as WalletRecordFailure) = matches { throw failure }
         try Task.checkCancellation()
         guard binding.validity.isCurrent, try matches.get() else { throw error }
         throw WalletsManager.Error.unreadableBackup
     }
 
-    func exportPrivateKey(wallet: WalletSnapshot, account: WalletAccount?, binding: WalletExportedSecret.Binding) async throws -> WalletExportedSecret {
-        try await exportSecret(walletID: wallet.id, binding: binding) { source in
-            try await WalletKeyPreparation.exportPrivateKey(source, expected: wallet, account: account, binding: binding)
+    func exportSecret(wallet: WalletSnapshot, account: WalletAccount?, binding: WalletSecretExportBinding) async throws -> WalletExportedSecret {
+        guard wallet.id == binding.walletID, let source = try exportSource(matching: binding) else {
+            throw WalletsManager.Error.keychainAccessFailure
         }
-    }
-
-    func exportMnemonic(wallet: WalletSnapshot, binding: WalletExportedSecret.Binding) async throws -> WalletExportedSecret {
-        try await exportSecret(walletID: wallet.id, binding: binding) { source in
-            try await WalletKeyPreparation.exportMnemonic(source, expected: wallet, binding: binding)
-        }
-    }
-
-    private func exportSecret(
-        walletID: String,
-        binding: WalletExportedSecret.Binding,
-        prepare: @Sendable (Source) async throws -> (value: WalletExportedSecret, identity: SourceIdentity)
-    ) async throws -> WalletExportedSecret {
-        let source = try source(walletID: walletID)
         defer { source.invalidate() }
         let result = try await withTaskCancellationHandler {
-            do { return try await prepare(source) }
-            catch { try rethrowExportFailure(error, binding: binding) }
+            do {
+                switch binding.kind {
+                case .privateKey:
+                    return try await WalletKeyPreparation.exportPrivateKey(source, expected: wallet, account: account, binding: binding)
+                case .mnemonic:
+                    return try await WalletKeyPreparation.exportMnemonic(source, expected: wallet, binding: binding)
+                }
+            } catch { try rethrowExportFailure(error, binding: binding) }
         } onCancel: {
             source.invalidate()
         }
         var transferred = false
-        defer { if !transferred { result.value.invalidate() } }
-        guard try sourceIsCurrent(result.identity) else { throw WalletsManager.Error.keychainAccessFailure }
+        defer { if !transferred { result.invalidate() } }
+        guard try sourceMatches(binding) else { throw WalletsManager.Error.keychainAccessFailure }
         try Task.checkCancellation()
         transferred = true
-        return result.value
+        return result
     }
 
     func sign(_ operation: ApprovedWalletSigningOperation) async -> SigningAttempt {
@@ -1539,29 +1533,23 @@ actor WalletRepository {
     }
 
     func previewSession(wallet: WalletSnapshot, access: WalletAccessSession, authorityID: UUID,
-                        onSourceChanged: @escaping @Sendable () async -> Void = {}) async throws -> WalletPreviewSession {
-        let source = try source(walletID: wallet.id, missingWalletError: .accountSourceChanged)
-        defer { source.invalidate() }
-        guard let current = WalletContainer(validating: wallet.id, data: source.data) else { throw WalletsManager.Error.accountSourceChanged }
-        let material = try wallet.validateAccountSource(WalletSnapshot(current))
+                        onSourceChanged: @escaping @Sendable (WalletRecordChange) async -> Void = { _ in }) async throws -> WalletPreviewSession {
+        let current = try keychain.readWallet(matchingMaterialOf: wallet, observing: validity)
         guard current.isMnemonic else { throw WalletsManager.Error.invalidInput }
-        let identity = MaterialIdentity(walletID: wallet.id, isMnemonic: true, encryptedMaterialDigest: material,
-            credentialDigest: source.identity.credentialDigest)
-        let result = try await withTaskCancellationHandler {
-            do { return try await WalletKeyPreparation.previewWallet(source) }
-            catch { try Task.checkCancellation(); throw error }
-        } onCancel: {
-            source.invalidate()
-        }
+        guard let password = try keychain.readPasswordSecret() else { throw WalletsManager.Error.keychainAccessFailure }
+        defer { password.invalidate() }
+        let credential = try password.sha256Digest()
+        let preview = try await WalletKeyPreparation.previewWallet(current, password: password)
         var transferred = false
-        defer { if !transferred { result.value.invalidate() } }
-        guard access.validateCredentials(for: authorityID) else { throw WalletCredentialError.authorizationUnavailable }
-        guard try sourceIsCurrent(identity) else { throw WalletsManager.Error.accountSourceChanged }
+        defer { if !transferred { preview.invalidate() } }
         try Task.checkCancellation()
-        let session = WalletPreviewSession(wallet: result.value, access: access, authorityID: authorityID,
-            isCurrent: { [repository = self] in
-                guard access.validateCredentials(for: authorityID) else { throw WalletCredentialError.authorizationUnavailable }
-                return try repository.sourceIsCurrent(identity)
+        guard access.validateCredentials(for: authorityID) else { throw WalletCredentialError.authorizationUnavailable }
+        try validatePreviewRecord(wallet, credential: credential)
+        try Task.checkCancellation()
+        let session = WalletPreviewSession(wallet: preview, access: access, authorityID: authorityID,
+            checkSource: { [repository = self] in
+                guard access.validateCredentials(for: authorityID) else { return .unavailable }
+                return repository.checkPreviewRecord(wallet, credential: credential)
             }, onSourceChanged: onSourceChanged)
         previewSessions = previewSessions.filter { $0.value.session?.isActive == true }
         previewSessions[UUID()] = PreviewReference(session: session, wallet: wallet)
@@ -1571,25 +1559,30 @@ actor WalletRepository {
 
     private func checkCommittedWallets(_ records: [WalletRecord], credential: SecretBytes?, previous: WalletStoreValidity.Snapshot) {
 #if os(iOS) || os(visionOS)
-        _ = try? checkWallets(records, password: credential, reusing: previous.checks)
+        if let verification = try? checkWallets(records, password: credential, reusing: previous.checks) {
+            validity.recordVerification(verification, observed: previous.externalChangeRevision)
+        }
 #endif
         credential?.invalidate()
         if !previewSessions.isEmpty {
-            revalidatePreviews(against: records.map { WalletSnapshot($0.wallet) })
+            revalidatePreviews(against: lastInventory)
         }
     }
 
 #if os(iOS) || os(visionOS)
-    @discardableResult
     private func checkWallets(_ records: [WalletRecord], password: SecretBytes?,
+                              version: WalletCredentialVersion? = nil,
                               reusing previous: [String: WalletStoreValidity.WalletCheck],
-                              checkCancellation: () throws -> Void = {}) throws -> Bool {
-        guard let password else { return validity.updateChecks([:]) }
-        let credential = try password.sha256Digest()
+                              checkCancellation: () throws -> Void = {}) throws -> WalletStoreValidity.Verification {
+        guard let password else { return .init(credential: version) }
+        let credential: Data
+        if case .present(let digest) = version { credential = digest }
+        else { credential = try password.sha256Digest() }
         var checks = [String: WalletStoreValidity.WalletCheck]()
-        for (wallet, data) in records where wallet.key.accountCount > 0 {
+        for record in records where record.wallet.key.accountCount > 0 {
             try checkCancellation()
-            let digest = Data(SHA256.hash(data: data))
+            let wallet = record.wallet
+            let digest = record.digest
             if let check = previous[wallet.id], check.sourceDigest == digest, check.material.credentialDigest == credential,
                check.result == .verified {
                 checks[wallet.id] = check
@@ -1599,74 +1592,202 @@ actor WalletRepository {
             let material = MaterialIdentity(walletID: wallet.id, isMnemonic: wallet.isMnemonic,
                 encryptedMaterialDigest: encrypted, credentialDigest: credential)
             let result = try WalletSnapshotValidation.visitOwnedAccountKeys(wallet, password: password, checkCancellation: checkCancellation)
-            checks[wallet.id] = .init(wallet: WalletSnapshot(wallet), sourceDigest: digest, material: material, result: result)
+            checks[wallet.id] = .init(wallet: record.snapshot, sourceDigest: digest, material: material, result: result)
         }
         try checkCancellation()
-        return validity.updateChecks(checks)
+        return .init(credential: .present(credential), checks: checks)
     }
 
-    private func approvalWalletRecords(_ records: [WalletRecord]) -> [SafariApprovalWalletRecord] {
+    private nonisolated func approvalWalletRecords(_ records: [WalletRecord]) -> [SafariApprovalWalletRecord] {
         records.compactMap { record in
             guard record.wallet.key.accountCount > 0 else { return nil }
             return SafariApprovalWalletRecord(walletID: record.wallet.id, storedKeyJSON: record.data)
         }
     }
 
-    func safariApprovalSourceSnapshot() throws -> SafariApprovalSourceSnapshot? {
-        try Task.checkCancellation()
-        guard let password = try keychain.readPasswordSecret() else {
-            if validity.updateChecks([:]) { WalletStoreSync.postLocalChange() }
-            return nil
+    struct VaultComparison: Sendable {
+        let change: WalletSourceChange
+        var source: SafariApprovalSourceSnapshot?
+    }
+
+    nonisolated func publicationSourceForComparison() -> VaultComparison {
+        var read = WalletInventoryRead(baseline: validity.snapshot)
+        defer { validity.observeComparison(read) }
+        do {
+            try read.scan(keychain, invalidate: validity.invalidateCachedInventory,
+                          checkCancellation: {})
+            let password = try read.credential(from: keychain)
+            guard !read.foundCorruption, let inventory = read.inventory, let password else {
+                password?.invalidate()
+                return VaultComparison(change: read.change)
+            }
+            return VaultComparison(change: read.change, source: SafariApprovalSourceSnapshot(
+                catalog: WalletAccountCatalog(snapshots: inventory.wallets), password: password,
+                wallets: approvalWalletRecords(read.records)))
+        } catch { return VaultComparison(change: read.change) }
+    }
+
+    struct VaultObservation: Sendable {
+        let repository: WalletRepository
+        let change: WalletSourceChange
+
+        func failure(_ reason: any Swift.Error) -> any Swift.Error {
+            change.isEmpty ? reason : InterruptedVaultRead(observation: self, reason: reason)
         }
-        var transferred = false
-        defer { if !transferred { password.invalidate() } }
-        let records = try readValidWalletRecords()
-        let catalog = WalletAccountCatalog(wallets: records.map(\.wallet))
-        try Task.checkCancellation()
-        guard catalog.fitsAccountLimit else { throw WalletsManager.Error.invalidInput }
-        let wallets = approvalWalletRecords(records)
-        if try checkWallets(records, password: password, reusing: validity.snapshot.checks, checkCancellation: Task.checkCancellation) {
-            WalletStoreSync.postLocalChange()
+    }
+
+    struct InterruptedVaultRead: Swift.Error {
+        let observation: VaultObservation
+        let reason: any Swift.Error
+    }
+
+    struct VaultRead: Sendable {
+        let source: Result<SafariApprovalSourceSnapshot?, any Swift.Error>
+        let state: State?
+        let presentationChanged: Bool
+    }
+
+    func readForSafari() throws -> VaultRead {
+        var rejected: WalletSourceChange?
+        while true {
+            let initial = validity.beginInventoryRead()
+            defer { validity.endInventoryRead() }
+            var change = rejected ?? .wallets([])
+            var read = WalletInventoryRead(baseline: initial)
+            do {
+                try Task.checkCancellation()
+                guard let password = try read.credential(from: keychain) else {
+                    read.verification = .init(credential: .missing)
+                    change = change.union(read.change)
+                    guard case .observed(let changed) = validity.accept(read, native: false) else {
+                        rejected = change.union(.wallets(read.retiredWalletIDs))
+                        continue
+                    }
+                    if rejected != nil { validity.fail(read) }
+                    let observation = VaultObservation(repository: self, change: change)
+                    return VaultRead(source: .failure(observation.failure(WalletCredentialError.failedToRead(errSecItemNotFound))),
+                                     state: nil, presentationChanged: changed)
+                }
+                var transferred = false
+                defer { if !transferred { password.invalidate() } }
+                try readValidWalletRecords(into: &read, checkReadability: false)
+                guard let inventory = read.inventory else { throw WalletsManager.LoadFailure.unavailable }
+                change = change.union(read.change)
+                if initial.isValid, read.hasObservation || !change.isEmpty {
+                    change = change.union(revalidatePreviews(against: inventory).change)
+                }
+                if read.observed == validity.snapshot.externalChangeRevision {
+                    read.verification = try checkWallets(read.records, password: password, version: read.credentialVersion,
+                                                         reusing: initial.checks, checkCancellation: Task.checkCancellation)
+                }
+                let state: State?
+                let presentationChanged: Bool
+                switch validity.accept(read, native: false) {
+                case .retry:
+                    rejected = change.union(.wallets(read.retiredWalletIDs))
+                    continue
+                case .loaded(let accepted): state = accepted; presentationChanged = true
+                case .observed(let changed): state = nil; presentationChanged = changed
+                }
+                let observation = VaultObservation(repository: self, change: change)
+                let catalog = WalletAccountCatalog(snapshots: inventory.wallets)
+                guard catalog.fitsAccountLimit else {
+                    return VaultRead(source: .failure(observation.failure(WalletsManager.Error.invalidInput)),
+                                     state: state, presentationChanged: presentationChanged)
+                }
+                let source = SafariApprovalSourceSnapshot(catalog: catalog, password: password,
+                    wallets: approvalWalletRecords(read.records), unavailableWalletIDs: validity.snapshot.unavailableWalletIDs,
+                    observation: observation)
+                transferred = true
+                return VaultRead(source: .success(source), state: state, presentationChanged: presentationChanged)
+            } catch {
+                change = change.union(read.change).union(.wallets(read.retiredWalletIDs))
+                if initial.isValid, validity.snapshot.revision == initial.revision,
+                   rejected != nil || !change.isEmpty {
+                    validity.fail(read, allowRecovery: false)
+                }
+                throw VaultObservation(repository: self, change: change).failure(error)
+            }
         }
-        transferred = true
-        return SafariApprovalSourceSnapshot(catalog: catalog, password: password, wallets: wallets,
-                                             unavailableWalletIDs: validity.snapshot.unavailableWalletIDs)
     }
 #endif
 
     private func source(walletID: String, account: WalletAccount? = nil,
                         missingWalletError: WalletsManager.Error = .keychainAccessFailure) throws -> Source {
-        guard let data = try keychain.readWalletData(id: walletID) else { throw missingWalletError }
-        if let account, walletContainer(id: walletID, data: data)?.hasAccountMatching(account) != true {
-            throw WalletKeyStoreError.accountNotFound
+        let data: Data
+        if let account {
+            data = try keychain.checkedRecord(walletID: walletID, expectedDigest: nil, observing: validity).data
+            guard let current = WalletContainer(validating: walletID, data: data) else {
+                throw WalletRecordFailure(walletID, .corrupt, reason: WalletKeyStoreError.accountNotFound)
+            }
+            guard current.hasAccountMatching(account) else {
+                throw WalletRecordFailure(walletID, .replacement(Data(SHA256.hash(data: data))), reason: WalletKeyStoreError.accountNotFound)
+            }
+        } else {
+            data = try keychain.requiredWalletData(id: walletID, missing: missingWalletError, observing: validity)
         }
         guard let password = try keychain.readPasswordSecret() else { throw WalletsManager.Error.keychainAccessFailure }
         return try Source(walletID: walletID, data: data, password: password)
     }
 
     nonisolated func sourceIsCurrent(_ identity: SourceIdentity) throws -> Bool {
-        try sourceIsCurrent(identity, walletData: keychain.readWalletData(id: identity.walletID))
+        do {
+            _ = try keychain.checkedRecord(walletID: identity.walletID, expectedDigest: identity.sourceDigest, observing: validity)
+            guard let password = try matchingCredential(digest: identity.credentialDigest) else { return false }
+            password.invalidate()
+            return true
+        } catch let failure as WalletRecordFailure {
+            if case .corrupt = failure.change { throw WalletCredentialError.failedToRead(errSecDecode) }
+            return false
+        }
     }
 
-    private nonisolated func sourceIsCurrent(_ identity: SourceIdentity, walletData: Data?, reportMissingPassword: Bool = false) throws -> Bool {
-        guard let password = try matchingCredential(identity, walletData: walletData, reportMissingPassword: reportMissingPassword) else { return false }
+    private nonisolated func sourceIsCurrent(_ identity: SourceIdentity, walletData: Data?) throws -> Bool {
+        guard let password = try matchingCredential(identity, walletData: walletData) else { return false }
         password.invalidate()
         return true
     }
 
-    private nonisolated func matchingCredential(_ identity: SourceIdentity, walletData: Data?, reportMissingPassword: Bool = false) throws -> SecretBytes? {
+    private nonisolated func matchingCredential(_ identity: SourceIdentity, walletData: Data?) throws -> SecretBytes? {
         guard let walletData, Data(SHA256.hash(data: walletData)) == identity.sourceDigest else { return nil }
+        return try matchingCredential(digest: identity.credentialDigest)
+    }
+
+    private nonisolated func matchingCredential(digest: Data, onChange: (_ missing: Bool) throws -> Void = { _ in }) throws -> SecretBytes? {
         guard let password = try keychain.readPasswordSecret() else {
-            if reportMissingPassword { throw WalletsManager.Error.unreadableBackup }
+            try onChange(true)
             return nil
         }
-        return try password.sha256Digest() == identity.credentialDigest ? password : nil
+        guard try password.sha256Digest() == digest else {
+            password.invalidate()
+            try onChange(false)
+            return nil
+        }
+        return password
     }
 
     nonisolated func sourceIsCurrent(_ identity: MaterialIdentity) throws -> Bool {
-        guard let data = try keychain.readWalletData(id: identity.walletID),
-              let wallet = WalletContainer(validating: identity.walletID, data: data) else { return false }
+        let data = try keychain.requiredWalletData(id: identity.walletID, missing: WalletsManager.Error.unreadableBackup,
+                                                  observing: validity)
+        guard let wallet = WalletContainer(validating: identity.walletID, data: data) else {
+            throw WalletRecordFailure(identity.walletID, .corrupt, reason: WalletsManager.Error.unreadableBackup)
+        }
         return try sourceIsCurrent(identity, wallet: wallet)
+    }
+
+    private nonisolated func validatePreviewRecord(_ wallet: WalletSnapshot, credential: Data) throws {
+        _ = try keychain.readWallet(matchingMaterialOf: wallet, observing: validity)
+        guard let password = try matchingCredential(digest: credential) else { throw WalletRecordChange.credential }
+        password.invalidate()
+    }
+
+    private nonisolated func checkPreviewRecord(_ wallet: WalletSnapshot, credential: Data) -> WalletRecordCheck {
+        do {
+            try validatePreviewRecord(wallet, credential: credential)
+            return .current
+        } catch let change as WalletRecordChange {
+            return .changed(change)
+        } catch { return .unavailable }
     }
 
     private nonisolated func sourceIsCurrent(_ identity: MaterialIdentity, wallet: WalletContainer) throws -> Bool {
@@ -1677,31 +1798,51 @@ actor WalletRepository {
         return try password.sha256Digest() == identity.credentialDigest
     }
 
-    private func recordMutation(_ wallets: [WalletSnapshot], observedExternalChange: UInt64) {
-        revision &+= 1
-        validity.recordMutation(State(revision: revision, externalChangeRevision: observedExternalChange, wallets: wallets))
+    private func recordMutation(_ records: [WalletRecord], afterInsertion: Bool = false, observedExternalChange: UInt64) {
+        let order = afterInsertion && records.count > 1 ? try? keychain.readAllWalletIDs() : nil
+        let inventory = WalletInventory(records, orderedIDs: order)
+        pendingInventoryChanges.removeAll()
+        validity.recordMutation(inventory, observed: observedExternalChange)
     }
 
-    private func revalidatePreviews(against inventory: [WalletSnapshot]) {
-        if retireStalePreviews(against: inventory) == .changed {
-            validity.noteExternalChange()
-        }
+    fileprivate struct SourceObservations: Sendable {
+        var change = WalletSourceChange.wallets([])
+        var becameUnavailable = false
+        var contradictsInventory = false
     }
 
-    fileprivate func retireStalePreviews(against inventory: [WalletSnapshot]? = nil) -> WalletPreviewSession.SourceCheck {
-        var result = WalletPreviewSession.SourceCheck.current
+    @discardableResult
+    private func revalidatePreviews(against inventory: WalletInventory?) -> SourceObservations {
+        let changes = retireStalePreviews(against: inventory)
+        if changes.contradictsInventory { validity.noteExternalChange() }
+        return changes
+    }
+
+    fileprivate func observationsAfterFailure() -> SourceObservations {
+        var observations = retireStalePreviews(against: nil)
+        observations.change = observations.change.union(takeInventoryChanges())
+        return observations
+    }
+
+    private func retireStalePreviews(against inventory: WalletInventory?) -> SourceObservations {
+        var changes = SourceObservations()
         previewSessions = previewSessions.filter { _, reference in
-            guard let session = reference.session, session.isActive else { return false }
-            if let inventory, !inventory.contains(where: { $0.hasSameAccountSource(as: reference.wallet) }) {
-                session.invalidate()
+            if let inventory, inventory.byID[reference.wallet.id]?.wallet.hasSameAccountSource(as: reference.wallet) != true {
+                reference.session?.invalidate()
+                changes.change = changes.change.union(.wallets([reference.wallet.id]))
                 return false
             }
-            let check = session.revalidateSource()
-            if check == .current { return true }
-            if result != .changed { result = check }
+            guard let session = reference.session, session.isActive else { return false }
+            switch session.revalidateSource() {
+            case .current: return session.isActive
+            case .unavailable: changes.becameUnavailable = true
+            case .changed(let change):
+                changes.change = changes.change.union(change.affectedSource(walletID: reference.wallet.id))
+                changes.contradictsInventory = true
+            }
             return false
         }
-        return result
+        return changes
     }
 
     private func walletContainer(id: String, data: Data) -> WalletContainer? {
@@ -1712,7 +1853,6 @@ actor WalletRepository {
 
 public actor WalletPreviewSession {
     public enum Status: Equatable, Sendable { case active, unavailable, invalidated }
-    fileprivate enum SourceCheck { case current, changed, inactive }
 
     private struct State {
         var wallet: WalletHDWallet?
@@ -1721,8 +1861,8 @@ public actor WalletPreviewSession {
 
     private nonisolated let state: Mutex<State>
     private let deriveAccounts: @Sendable (WalletHDWallet, Int) throws -> [WalletAccount]
-    private nonisolated let isCurrent: @Sendable () throws -> Bool
-    private let onSourceChanged: @Sendable () async -> Void
+    private nonisolated let checkSource: @Sendable () -> WalletRecordCheck
+    private let onSourceChanged: @Sendable (WalletRecordChange) async -> Void
     private nonisolated let access: WalletAccessSession?
     private nonisolated let invalidationObserver = Mutex<UUID?>(nil)
 
@@ -1730,15 +1870,15 @@ public actor WalletPreviewSession {
         wallet: WalletHDWallet,
         access: WalletAccessSession? = nil,
         authorityID: UUID? = nil,
-        isCurrent: @escaping @Sendable () throws -> Bool = { true },
-        onSourceChanged: @escaping @Sendable () async -> Void = {},
+        checkSource: @escaping @Sendable () -> WalletRecordCheck = { .current },
+        onSourceChanged: @escaping @Sendable (WalletRecordChange) async -> Void = { _ in },
         deriveAccounts: @escaping @Sendable (WalletHDWallet, Int) throws -> [WalletAccount] = {
             try WalletAccountDerivation.previewAccounts(hdWallet: $0, page: $1, coin: nil)
         }
     ) {
         state = Mutex(State(wallet: wallet))
         self.deriveAccounts = deriveAccounts
-        self.isCurrent = isCurrent
+        self.checkSource = checkSource
         self.onSourceChanged = onSourceChanged
         self.access = access
         if let access, let authorityID {
@@ -1757,10 +1897,14 @@ public actor WalletPreviewSession {
 
     private func checkPageSource() async throws {
         try Task.checkCancellation()
+        guard isActive else { throw CancellationError() }
         switch revalidateSource() {
-        case .current: return
-        case .changed: await onSourceChanged()
-        case .inactive: break
+        case .current:
+            guard isActive else { throw CancellationError() }
+            try Task.checkCancellation()
+            return
+        case .changed(let change): await onSourceChanged(change)
+        case .unavailable: break
         }
         throw CancellationError()
     }
@@ -1768,21 +1912,19 @@ public actor WalletPreviewSession {
     public nonisolated var status: Status { state.withLock { $0.status } }
     nonisolated var isActive: Bool { status == .active }
 
-    fileprivate nonisolated func revalidateSource() -> SourceCheck {
-        guard isActive else { return .inactive }
-        do {
-            guard try isCurrent() else { return retire(.invalidated) ? .changed : .inactive }
-            return isActive ? .current : .inactive
-        } catch {
-            retire(.unavailable)
-            return .inactive
+    fileprivate nonisolated func revalidateSource() -> WalletRecordCheck {
+        let observation = checkSource()
+        switch observation {
+        case .current: break
+        case .changed: retire(.invalidated)
+        case .unavailable: retire(.unavailable)
         }
+        return observation
     }
 
     public nonisolated func invalidate() { retire(.invalidated) }
 
-    @discardableResult
-    private nonisolated func retire(_ status: Status) -> Bool {
+    private nonisolated func retire(_ status: Status) {
         let retired = state.withLock { state in
             if state.wallet != nil { state.status = status }
             defer { state.wallet = nil }
@@ -1794,7 +1936,6 @@ public actor WalletPreviewSession {
             return observer
         }
         if let observer { access?.removeInvalidationObserver(observer) }
-        return retired != nil
     }
 
     deinit { invalidate() }
@@ -1820,7 +1961,8 @@ private enum WalletKeyPreparation {
     }
 
     @concurrent
-    static func prepareNewWallet(input: String?, inputPassword: String?, password: SecretBytes) async throws -> WalletRepository.PreparedCreation {
+    static func prepareNewWallet(input: String?, inputPassword: String?, password: SecretBytes,
+                                 credentialDigest: Data) async throws -> WalletRepository.PreparedCreation {
         try Task.checkCancellation()
         let wallet: WalletContainer
         if let input {
@@ -1841,8 +1983,7 @@ private enum WalletKeyPreparation {
         }
         guard let data = wallet.key.exportJSON() else { throw WalletKeyStoreError.invalidKey }
         try Task.checkCancellation()
-        return WalletRepository.PreparedCreation(walletID: wallet.id, data: data,
-            credentialDigest: try password.sha256Digest())
+        return WalletRepository.PreparedCreation(walletID: wallet.id, data: data, credentialDigest: credentialDigest)
     }
 
     @concurrent
@@ -1888,10 +2029,8 @@ private enum WalletKeyPreparation {
         _ source: WalletRepository.Source,
         expected: WalletSnapshot,
         account: WalletAccount?,
-        binding: WalletExportedSecret.Binding
-    ) async throws -> (value: WalletExportedSecret, identity: WalletRepository.SourceIdentity) {
-        let identity = source.identity
-        guard identity.matches(binding.source) else { throw WalletsManager.Error.keychainAccessFailure }
+        binding: WalletSecretExportBinding
+    ) async throws -> WalletExportedSecret {
         try Task.checkCancellation()
         let wallet = try wallet(source)
         try expected.validateExportSource(wallet, account: account)
@@ -1902,17 +2041,15 @@ private enum WalletKeyPreparation {
             throw WalletKeyStoreError.invalidKey
         }
         try Task.checkCancellation()
-        return (try WalletExportedSecret.privateKey(key, coin: account.coin, binding: binding), identity)
+        return try WalletExportedSecret.privateKey(key, coin: account.coin, binding: binding)
     }
 
     @concurrent
     static func exportMnemonic(
         _ source: WalletRepository.Source,
         expected: WalletSnapshot,
-        binding: WalletExportedSecret.Binding
-    ) async throws -> (value: WalletExportedSecret, identity: WalletRepository.SourceIdentity) {
-        let identity = source.identity
-        guard identity.matches(binding.source) else { throw WalletsManager.Error.keychainAccessFailure }
+        binding: WalletSecretExportBinding
+    ) async throws -> WalletExportedSecret {
         try Task.checkCancellation()
         let wallet = try wallet(source)
         try expected.validateExportSource(wallet, account: nil)
@@ -1935,7 +2072,7 @@ private enum WalletKeyPreparation {
         }
         try Task.checkCancellation()
         transferred = true
-        return (WalletExportedSecret(bytes: mnemonic, binding: binding), identity)
+        return WalletExportedSecret(bytes: mnemonic, binding: binding)
     }
 
     @concurrent
@@ -1950,13 +2087,17 @@ private enum WalletKeyPreparation {
     }
 
     @concurrent
-    static func previewWallet(_ source: WalletRepository.Source) async throws -> (value: WalletHDWallet, identity: WalletRepository.SourceIdentity) {
-        try Task.checkCancellation()
-        let wallet = try wallet(source)
-        guard let hdWallet = wallet.key.wallet(password: source.password) else { throw WalletsManager.Error.keychainAccessFailure }
-        do { try Task.checkCancellation() }
-        catch { hdWallet.invalidate(); throw error }
-        return (hdWallet, source.identity)
+    static func previewWallet(_ wallet: sending WalletContainer, password: SecretBytes) async throws -> WalletHDWallet {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            guard let preview = wallet.key.wallet(password: password) else {
+                try Task.checkCancellation()
+                throw WalletsManager.Error.keychainAccessFailure
+            }
+            return preview
+        } onCancel: {
+            password.invalidate()
+        }
     }
 
     private static func wallet(_ source: WalletRepository.Source, invalidRecord: any Error = WalletKeyStoreError.invalidKey) throws -> WalletContainer {
@@ -2225,10 +2366,6 @@ enum WalletAccountDerivation {
 }
 
 private extension WalletSnapshot {
-    func matchesDisplayedWallet(_ other: Self) -> Bool {
-        encryptedMaterialDigest != nil && hasSameAccountSource(as: other) && accounts == other.accounts
-    }
-
     func validateExportSource(_ current: WalletContainer, account: WalletAccount?) throws {
         guard let encryptedMaterialDigest, current.id == id, current.isMnemonic == isMnemonic,
               current.encryptedMaterialDigest == encryptedMaterialDigest else {

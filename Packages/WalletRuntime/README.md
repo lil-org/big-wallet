@@ -259,26 +259,44 @@ On iOS and visionOS, the approval vault encrypts each enabled account's private 
 
 The vault publishes a generation only after every account key is stored. If an account key later disappears, its account is hidden while the other accounts remain available; the app rebuilds the full generation during reconciliation. Metadata checks do not read protected key values or prompt for authentication. Generation changes and changes to the published envelope invalidate existing signing sessions.
 
-The mobile app and Safari use the same ownership check. Address actions require
-the wallet to derive the stored addresses. The app reuses successful checks
-only for the same record and credential. A check from Safari reconciliation
-applies to the displayed wallet only when its ID, kind, encrypted key material
-and complete list of accounts match. Edits recheck the material and credential before
-writing. A credential change ends the session.
+The mobile app and Safari share ownership checks for each stored wallet and
+credential. Address actions require a successful derivation of the saved
+addresses. An unreadable wallet or an ownership mismatch excludes all of that
+wallet's keys from Safari, including any keys staged during the failed check.
+Its accounts remain in the catalog to preserve site permissions. Restoring a
+readable source can restore those accounts. Importing another copy creates a
+new wallet ID and requires a new site connection.
 
-Safari keeps unavailable accounts in the catalog to preserve site permissions.
-During reconciliation, if a wallet cannot be decrypted or any of its addresses
-fails ownership verification, Safari excludes every key for that wallet.
-This includes keys staged before the mismatch was discovered. Other verified
-wallets and independently imported backups remain available. A new import
-gets its own wallet ID and needs a separate site connection. Structural catalog
-errors still block publication. A wallet reload retires stale signing keys
-even when iOS denies background execution or the vault integrity key is locked.
-If a separate reconciliation discovers an unavailable wallet after its
-background task expires, it requests one fresh read under a new lease. A
-denied or expired retry leaves recovery pending for the next wallet reload.
-If no wallets are readable, Safari offers setup guidance and the app offers
-backup import without deleting any records.
+Reconciliation obtains a complete inventory through the repository. It updates
+a ready native app even if Safari's account limit prevents publication. After a
+failed native load, it can remove contradicted recovery records, but a native
+retry is required to return to ready. A rejected scan carries forward wallet
+changes confirmed by previews, even when a later read fails or the background
+task expires. If the retry cannot read the password, the app offers a fresh
+load instead of keeping the rejected catalog ready.
+
+The host processes pending key retirement before asking for background time to
+publish. Retirement can continue under a fresh coordination lease while an
+expired source read remains suspended. A busy lease defers cleanup. A cleanup
+failure receives one delayed retry, independently of the publication retry.
+Keychain I/O and publication failures also receive one delayed retry. If both
+publication and cleanup fail temporarily after a credential change, the retry
+finishes cleanup before publishing the readable replacement. Further
+recovery waits for a successful native reload or protected data becoming
+available. If no wallets are readable, Safari offers setup guidance and the app
+offers backup import without deleting wallet records.
+
+Before acting on an old observation, retirement compares current records and
+credentials with the source authentication code and envelope digest in publication
+metadata. It preserves a newer matching publication only when its exclusions
+satisfy current ownership checks. Credential reports identify the publication
+seen when storage changed. A wallet-only report leaves that evidence intact.
+Missing or conflicting credential evidence requires cleanup.
+Recovery from corruption also needs a successful
+inventory read after that failure. A comparison can discover additional affected
+wallets. Those observations join the pending cleanup and invalidate stale native
+actions immediately. The native manager uses its shared reload to refresh a
+ready list, so comparison never waits for native UI publication under the lease.
 
 Safari vault envelopes and empty invalidation markers use the same durable replacement
 helper as request storage: full file synchronization, atomic replacement, directory
@@ -401,43 +419,38 @@ run only for the current, installed destination.
 
 ### Account editing
 
-Wallet loading publishes one immutable value containing the last complete catalog
-and its load presentation. Catalog revisions travel with that snapshot; readiness
-and approval reads also consult the repository's synchronous validity gate.
-Healthy wallet refreshes retain the ready presentation and do not revoke in-flight
-imports, exports, or previews. Repository-observed catalog failures invalidate
-operation tokens before UI publication. Recovery permits new operations without
-reviving pre-failure tokens. One shared reload task finishes independently of its
-callers. Cancelled callers discard its result; cancellation cannot suppress the
-current snapshot or an observed storage failure.
-Source, credential, and capacity validation still run at the operation boundary.
+`WalletStoreValidity` owns the inventory, ownership checks, load outcome and
+operation tokens. The repository submits complete reads through `accept`, failed
+reads through `fail`, and successful writes through `recordMutation`. The manager
+publishes the accepted snapshot and renders its load state. Both native and Safari
+reads use these transitions.
 
-After a successful write, the app publishes the full inventory read under the
-mutation lock with the committed change applied. This includes changes from
-other processes even if their notifications never arrived. The app tracks the
-last complete inventory and the last read failure separately. A failed refresh
-can disable editing and signing without bringing back a deleted wallet.
-When writes overlap, the first completion publishes the latest committed inventory.
-The app verifies changes after releasing the storage lock. Copy and explorer
-actions wait for a current inventory and a successful check.
-On iOS and visionOS, a successful reload also schedules Safari vault reconciliation
-if a read failed since the last published inventory, even while the reload was queued.
-Foreground callers share that request with wallet recovery and with other
-callers waiting on the same reload. A cancelled foreground caller leaves
-the shared reload and any required recovery running.
+A read records concurrent confirmations until it finishes. A Safari comparison
+keeps the enumerated IDs and each record it checked, even if a later record
+is unreadable. An older load retries when a concurrent check contradicts a
+record or the password used for verification, including during recovery. Duplicate
+IDs invalidate the entire enumeration and withdraw existing recovery records.
+A corrupt record still permits recovery of independently confirmed wallets.
+No failed result revives an earlier token. Repeated observations of the same
+failed inventory do not repeatedly restart the load.
 
-The vault tracks temporary failures independently of wallet inventory reads.
-After a Keychain I/O or availability error, or an unavailable publication
-store, it releases the coordination lease and schedules one delayed retry.
-This includes a wallet missing after enumeration or an approval key missing
-when the vault verifies a new publication.
-If that retry fails, the next successful wallet reload can request recovery
-again. A locked Keychain still waits for protected data to become available.
+The manager shares one reload among callers. A cancelled caller discards its
+result while the reload still publishes the current state or failure. Healthy
+refreshes preserve operations bound to unchanged records. External store
+notifications withhold the approval catalog until a read covers them. On macOS,
+they also clear displayed secrets pending validation. Storage observations do not
+depend on an editor or reveal remaining open.
 
-After creating or importing a wallet, the app reads Keychain metadata to order
-wallets by creation date, then by ID. Wallets without dates come last. If that
-read fails or the IDs disagree with the committed inventory, the new wallet
-stays at the end until the next successful refresh.
+Successful writes publish the full inventory read under the mutation lock, with
+the committed change applied. This captures concurrent external changes even if
+notifications were missed. Overlapping completions publish the latest committed
+inventory. A later read failure can disable editing without restoring a deleted
+wallet. On mobile, foreground callers share the resulting Safari reconciliation
+request, including recovery after an earlier failed read.
+
+After creation or import, metadata orders wallets by creation date and ID, with
+missing dates last. If the ordering read fails or disagrees with the committed
+IDs, the new wallet stays last until a successful refresh.
 
 When an enumerated wallet record is corrupt, the native account list offers
 authenticated backup of the other independently readable records. Each backup
@@ -453,9 +466,6 @@ the accountless wallet after authentication. It validates the mnemonic checksum,
 derives the first Ethereum address from the extended public key, and checks it
 against the corresponding private key before revealing the phrase. The recovery
 leaves the stored wallets untouched.
-An external store notification withholds the approval catalog until a full read
-covers that notification. On macOS it also clears any displayed secret while
-the wallet checks its source and issuing epoch again.
 
 Disabling an account retains its saved name for when it is enabled again.
 Names for deleted wallets are cleaned up asynchronously after successful deletion,
@@ -475,7 +485,9 @@ users to open and unlock the app before editing names until that migration finis
 The account editor merges external account changes into its open draft. Local additions and removals are reapplied to the latest wallet; untouched accounts follow that wallet's current state. An edit already satisfied externally becomes clean, so later external changes apply normally. Existing preview pages remain available, and only removal or replacement of the wallet closes the editor. Saving still merges against current storage and cannot remove the final account.
 
 The editor checks the wallet's encrypted key material before opening a
-preview, including its first page. An unavailable preview source disables
+preview, including its first page. A preview can stay open across account
+edits while its record checks keep the inventory and exports current.
+An unavailable preview source disables
 saving. Retry matches cached accounts by coin, derivation path and normalized
 address, even if additional accounts appear between them. A partial result
 keeps the draft available for retry. A conflicting address closes the editor
@@ -483,10 +495,30 @@ before a pending removal can apply to the replacement. A concurrent addition
 at the same path must match the coin and normalized address. Detecting a
 missing or replaced wallet while opening, paging or saving refreshes the
 catalog and closes the stale editor. A confirmed change disables cached
-address actions until the refresh succeeds. Backup also refreshes a changed
-wallet and requires a new selection.
-When preparing additions or writing a wallet change fails,
-the app rechecks active previews and notifies all affected editors. Each
+address actions until the refresh succeeds.
+
+Wallet reads distinguish missing, corrupt and temporarily unavailable records.
+Enumeration records removals, including records that disappear before their data
+is read. Duplicate IDs invalidate the catalog. Confirmed changes block outdated
+address actions and identify the Safari keys that need retirement, even when a
+later read fails. A temporary credential read error cannot establish a change
+to the last confirmed credential identity.
+
+A delayed Safari comparison can update ownership checks only for the inventory
+and password it started with. A failed enumeration leaves those checks in
+place. Direct wallet reads track the selected record independently of password
+changes, so an unrelated backup closing cannot hide a confirmed removal.
+If an open editor finds newer accounts while a sibling wallet is corrupt,
+the manager repeats the scan to offer the updated wallet for recovery.
+An unchanged recovery entry keeps its identity across retries. A wallet that
+leaves recovery and later returns gets a new identity even if its bytes match.
+Late observations from its earlier appearance cannot affect a later scan.
+
+If a write fails or is cancelled, changes to stored bytes observed before the
+write still end backups of the replaced records. The app rechecks active
+previews and notifies all affected editors. Confirmed
+changes retain their wallet IDs through recovery so Safari can retire those
+accounts even if another wallet prevents a complete inventory read. Each
 editor can retry a temporary failure without losing its draft.
 Before an edit adds accounts, Authority derives each new address from the
 wallet's mnemonic outside the storage lock. The transaction rechecks the
@@ -523,10 +555,53 @@ remains available.
 ### Password setup and secret exports
 
 Backup confirmation follows the selected wallet's encrypted key material,
-including during recovery when a wallet has no enabled accounts. Replacing
-that material requires a fresh selection and confirmation even if the wallet
-ID and visible accounts stay the same. Display name changes leave the
-selection intact.
+including an accountless mnemonic offered during recovery. Replacing that material
+requires a new selection and confirmation even when the ID and addresses match.
+Display name changes leave the selection intact.
+
+Creation and import bind the current password before preparing the wallet.
+On iOS and visionOS, replacing a known password triggers a fresh ownership
+check for existing wallets. An empty store can use the new password immediately,
+including when Safari publication is unavailable. The password prompt after
+biometrics appears only while the request is still pending.
+
+The backup challenge, grant and exported secret share a token for the same
+`WalletRecordVersion`, including for a newly created wallet. Reloads and saves
+that leave the bytes unchanged reuse the version. A direct read or Safari
+comparison can retire only the version it started against. Restoring old data
+cannot revive a pending challenge, grant or export. If the selected
+wallet still matches but its stored bytes changed before backup, the manager
+refreshes the inventory and retries the challenge once against the new version.
+A confirmed credential change or load failure also invalidates earlier
+authorizations. Opening a new backup and rechecking an existing one both
+dismiss older backups when the password changes or disappears. A temporary read error
+does not invalidate unrelated backups. Recovery exports retain the verified
+record digest and recovery token. Checks compare the current record and
+credential before returning secret text.
+
+Display and Copy use the same validator. A missing password invalidates the
+export and reports the backup failure. A removed or replaced wallet ends the
+reveal and refreshes the inventory when the change is not already reflected in
+the published state. Wallet decoding errors trigger recovery. If an independent
+read still matches the exact recovery record, the current selection remains
+available for failure feedback. A delayed failure from an earlier backup
+is checked against the current recovery entry before it can affect a newer
+presentation. An unsuccessful operation cannot return or copy a secret.
+
+The first Copy request captures the clipboard change count and owns the validation
+completion. It waits for an automatic check already in progress, then requires a
+fresh successful check before writing. Repeated Copy requests cannot replace that
+completion. A confirmed rejection is terminal for the reveal. Temporary read
+failures may be retried after a newer source notification. Locking, leaving the
+screen, or replacing the presentation cancels pending feedback.
+
+Creating the first wallet records the password used for creation before issuing
+the operation token, so initial backup is independent of Safari background work.
+Initial backup checks the new record and the original access session separately.
+A changed record is reconciled before the app offers retry help. A changed or
+missing credential ends the session even when a concurrent reload or Safari
+read discovers the change first. A temporary credential read failure permits a
+later explicit retry.
 
 On macOS, the wallet list pauses account editing, renaming, removal, and other
 exports while creating a wallet and presenting its first backup. Public address

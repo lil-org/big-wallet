@@ -82,7 +82,8 @@ struct LocalAuthentication {
                 },
                 verifyPassword: { try credentials.verify(password: $0, challenge: challenge) }
             ) { prompt in
-                switch prompt {
+                guard credentials.canAuthenticate(challenge) else { return nil }
+                return switch prompt {
                 case .password(let reason):
                     await AlertRequest().present(from: presenter, title: Strings.enterPassword, message: reason, requestsPassword: true)
                 case .unavailable:

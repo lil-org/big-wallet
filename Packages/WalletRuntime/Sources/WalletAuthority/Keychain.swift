@@ -125,12 +125,19 @@ struct Keychain: Sendable {
         }.map(\.id)
     }
 
-    func getWalletData(id: String) -> Data? {
-        return try? readWalletData(id: id)
+    func readWalletRecord(id: String) throws -> Data {
+        do {
+            guard let data = try read(key: .wallet(id: id)) else { throw WalletRecordChange.missing }
+            return data
+        } catch WalletCredentialError.failedToRead(errSecDecode) {
+            throw WalletRecordChange.corrupt
+        }
     }
 
     func readWalletData(id: String) throws -> Data? {
-        return try read(key: .wallet(id: id))
+        do { return try readWalletRecord(id: id) }
+        catch WalletRecordChange.missing { return nil }
+        catch WalletRecordChange.corrupt { throw WalletCredentialError.failedToRead(errSecDecode) }
     }
 
     func saveWallet(id: String, data: Data) throws {

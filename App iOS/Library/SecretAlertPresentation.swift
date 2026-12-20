@@ -17,9 +17,11 @@ final class SecretAlertPresentation {
     private var onEnd: (() -> Void)?
     private var isReportingFailure = false
 
+    var isFinishingFailedValidation: Bool { session.isFinishingFailedValidation || isReportingFailure }
+
     init(
         validateSource: @escaping () -> Bool,
-        validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool,
+        validateExport: @escaping @MainActor (WalletExportedSecret) async throws -> Bool,
         beginCopy: @escaping () -> Bool = { true },
         pasteboardChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
         copy: @escaping (String) -> Bool = { SecretClipboard.shared.copy($0) }
@@ -85,11 +87,11 @@ final class SecretAlertPresentation {
 
     func finish(_ token: Token, copying: Bool) {
         guard session.isCurrent(token), !isReportingFailure else { return }
-        guard copying, validate(token) else { invalidate(ifCurrent: token); return }
-        let changeCount = pasteboardChangeCount()
-        guard beginCopy() else { invalidate(ifCurrent: token); return }
-        alert?.message = nil
-        session.validate(token, forCopy: true) { [weak self] outcome in
+        guard copying else { invalidate(ifCurrent: token); return }
+        session.validateCopy(token, changeCount: pasteboardChangeCount, begin: {
+            alert?.message = nil
+            return validate(token) && beginCopy()
+        }) { [weak self] outcome, changeCount in
             guard let self, let export = handleValidation(outcome, for: token, copying: true) else { return }
             guard validate(token) else { invalidate(ifCurrent: token); return }
             var copied = false

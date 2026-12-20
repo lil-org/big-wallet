@@ -7,12 +7,13 @@ public enum WalletSecretExport: Equatable, Sendable {
 }
 
 struct WalletSecretExportBinding: Equatable, Sendable {
-    let walletID: String
     let account: WalletAccountDescriptor?
     let kind: WalletSecretExport
-    let sourceDigest: Data
     let credentialDigest: Data
-    let storeEpoch: UInt64
+    let validity: WalletStoreValidity.ExportToken
+
+    var walletID: String { validity.record.wallet.id }
+    var sourceDigest: Data { validity.record.sourceDigest }
 }
 
 struct TransactionAuthenticationBinding: Equatable, Sendable {
@@ -112,6 +113,10 @@ public final class WalletAuthenticationChallenge: Sendable {
     }
 
     private func lifetimeIsCurrent(state: inout State) -> Bool {
+        if case .secretExport(let binding) = purpose, !binding.validity.isCurrent {
+            state = .invalidated
+            return false
+        }
         guard withinDeadline() else {
             state = .invalidated
             return false
@@ -151,6 +156,11 @@ public final class WalletAuthenticationGrant: Sendable {
         return challenge.consume(self) ? status : nil
     }
 
+    struct ExportCredentialFailure: Error {
+        let sourceDigest: Data
+        let reason: WalletsManager.Error
+    }
+
     func consumeExport(
         authorityID: UUID,
         walletID: String,
@@ -164,8 +174,10 @@ public final class WalletAuthenticationGrant: Sendable {
               isCurrent(binding) else { return nil }
         switch status {
         case .current: return binding
-        case .changed: return nil
-        case .unavailable: throw WalletsManager.Error.unreadableBackup
+        case .changed:
+            binding.validity.credentialDidChange()
+            throw ExportCredentialFailure(sourceDigest: binding.sourceDigest, reason: .keychainAccessFailure)
+        case .unavailable: throw ExportCredentialFailure(sourceDigest: binding.sourceDigest, reason: .unreadableBackup)
         }
     }
 
@@ -190,7 +202,13 @@ public final class WalletAccessSession: Sendable {
     private let clock: @Sendable () -> ContinuousClock.Instant
     private struct State {
         var deadline: ContinuousClock.Instant?
+        var creationToken: WalletStoreValidity.Token?
         var invalidationObservers = [UUID: @Sendable () -> Void]()
+
+        func activeDeadline(at now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
+            guard let deadline, now < deadline, creationToken?.credentialIsCurrent != false else { return nil }
+            return deadline
+        }
     }
     private let state: Mutex<State>
 
@@ -206,10 +224,23 @@ public final class WalletAccessSession: Sendable {
     }
 
     func validateCredentials(for authorityID: UUID) -> Bool {
-        guard remainingLifetime(for: authorityID) != nil else { return false }
+        credentialStatus(for: authorityID) == .current
+    }
+
+    func bindCreationCredential(_ token: WalletStoreValidity.Token) {
+        state.withLock { state in
+            if state.deadline != nil, state.creationToken == nil { state.creationToken = token }
+        }
+    }
+
+    func credentialStatus(for authorityID: UUID) -> WalletCredentialIdentity.Status {
+        guard remainingLifetime(for: authorityID) != nil else { return .unavailable }
         let status = credentialIdentity.status()
-        if status == .changed { invalidate() }
-        return remainingLifetime(for: authorityID) != nil && status == .current
+        if status == .changed {
+            invalidate()
+            return .changed
+        }
+        return remainingLifetime(for: authorityID) != nil ? status : .unavailable
     }
 
     func permitsAuthenticatedPresentation(for authorityID: UUID) -> Bool {
@@ -220,7 +251,7 @@ public final class WalletAccessSession: Sendable {
         guard self.authorityID == authorityID else { return nil }
         let recorded = state.withLock { state in
             let now = clock()
-            guard let current = state.deadline, now < current else { return false }
+            guard state.activeDeadline(at: now) != nil else { return false }
             state.deadline = now + Self.inactivityLifetime
             return true
         }
@@ -236,7 +267,7 @@ public final class WalletAccessSession: Sendable {
     private func remainingLifetime() -> Duration? {
         let remaining = state.withLock { state -> Duration? in
             let now = clock()
-            guard let current = state.deadline, now < current else { return nil }
+            guard let current = state.activeDeadline(at: now) else { return nil }
             return now.duration(to: current)
         }
         if remaining == nil { invalidate() }
@@ -247,7 +278,7 @@ public final class WalletAccessSession: Sendable {
         guard self.authorityID == authorityID else { observer(); return nil }
         let identifier = UUID()
         let installed = state.withLock { state in
-            guard let deadline = state.deadline, clock() < deadline else { return false }
+            guard state.activeDeadline(at: clock()) != nil else { return false }
             state.invalidationObservers[identifier] = observer
             return true
         }
@@ -262,6 +293,7 @@ public final class WalletAccessSession: Sendable {
     public func invalidate() {
         let observers = state.withLock { state in
             state.deadline = nil
+            state.creationToken = nil
             let observers = Array(state.invalidationObservers.values)
             state.invalidationObservers.removeAll()
             return observers

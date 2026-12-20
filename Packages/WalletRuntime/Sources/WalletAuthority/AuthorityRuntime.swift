@@ -60,7 +60,7 @@ struct WalletManagementServices {
             authorityID: authorityID, vaultHost: vaultHost, authentication: dependencies.credentialAuthentication,
             accessClock: composition.dependencies.monotonicClock, postCreation: dependencies.notifications.postMutation)
 #else
-        composition.accountAvailability.bind(WalletAccountAvailability.keychain(keychain))
+        composition.accountAvailability.bind(WalletAccountAvailability.keychain(keychain, observing: wallets.repository.validity))
         credentials = WalletCredentials(keychain: keychain, messages: composition.configuration.messages,
             authorityID: authorityID, authentication: dependencies.credentialAuthentication,
             accessClock: composition.dependencies.monotonicClock, postCreation: dependencies.notifications.postMutation)

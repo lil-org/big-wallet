@@ -462,6 +462,7 @@ class PopupRequestController {
             lastStateJSON: null,
         };
         this.nativeState = null;
+        this.presentedDecision = null;
         this.interaction = {kind: "viewing"};
         this.command = null;
         this.read = {kind: "idle"};
@@ -745,10 +746,8 @@ class PopupRequestController {
         for (const id of ["accounts-list", "clusters"]) {
             for (const row of document.getElementById(id).children) { row.disabled = busy; }
         }
-        document.getElementById("button-reject").disabled = !this.allows("reject") ||
-            busy && this.command.kind === "approveRequest";
         this.syncEditor();
-        this.updateApproveEnabled(this.state);
+        this.updateDecisionButtons();
     }
 
     start() {
@@ -995,13 +994,20 @@ class PopupRequestController {
         }
     }
 
-    canApproveAccountSelection(state) {
-        const review = state.review;
-        if (!this.presentation.accounts?.length) {
-            return review.allowsEmptySelection === true;
+    approvalPayload(review) {
+        if (review?.kind === "accountSelection") {
+            const selectedAccounts = this.presentation.accounts ?? [];
+            if (!selectedAccounts.length && !review.allowsEmptySelection) { return null; }
+            if (!selectedAccounts.some(account => account.coin === "ethereum")) { return {selectedAccounts}; }
+            const {chainId} = this.presentation;
+            return isCanonicalEthereumChainId(chainId) ? {selectedAccounts, chainId} : null;
         }
-        const needsNetwork = this.presentation.accounts.some(account => account.coin === "ethereum");
-        return !needsNetwork || isCanonicalEthereumChainId(this.presentation.chainId);
+        if (review?.kind === "signMessage") {
+            const {cluster} = this.presentation;
+            if (cluster) { return {cluster}; }
+            if (review.requiresClusterSelection) { return null; }
+        }
+        return {};
     }
 
     primaryAction(state) {
@@ -1028,25 +1034,25 @@ class PopupRequestController {
         return approve;
     }
 
-    updateApproveEnabled(state) {
-        const approve = document.getElementById("button-approve");
-        const action = this.primaryAction(state);
-        if (approve.textContent !== action.title) { approve.textContent = action.title; }
-        if (this.interaction.kind === "failed" || this.interaction.kind === "admissionRejected") {
-            approve.disabled = this.isSubmitting;
-        } else if (this.isSubmitting || this.interaction.kind !== "viewing") {
-            approve.disabled = true;
-        } else if (action.kind !== "approve") {
-            approve.disabled = false;
-        } else if (!hasApprovalAction(state, "approve")) {
-            approve.disabled = true;
-        } else if (state.review.kind === "accountSelection") {
-            approve.disabled = !this.canApproveAccountSelection(state);
-        } else if (state.review.kind === "signMessage") {
-            approve.disabled = state.review.requiresClusterSelection === true && this.presentation.cluster === null;
-        } else {
-            approve.disabled = false;
+    updateDecisionButtons() {
+        const {kind, title} = this.primaryAction(this.state);
+        const review = this.state?.review;
+        const payload = kind === "approve" ? this.approvalPayload(review) : null;
+        const canAct = ["viewing", "failed", "admissionRejected"].includes(this.interaction.kind);
+        const primaryEnabled = !this.isSubmitting && canAct &&
+            (kind !== "approve" || hasApprovalAction(this.state, "approve") && payload !== null);
+        const rejectEnabled = this.allows("reject") && this.command?.kind !== "approveRequest";
+        const reviewToken = review?.reviewToken;
+        const {accounts, chainId, cluster} = this.presentation;
+        const identity = canonicalJSONString({kind, reviewToken, primaryEnabled, rejectEnabled, accounts, chainId, cluster});
+        if (identity !== this.presentedDecision?.identity) {
+            this.presentedDecision = {identity, kind, reviewToken, payload, primaryEnabled};
         }
+
+        const approve = document.getElementById("button-approve");
+        if (approve.textContent !== title) { approve.textContent = title; }
+        approve.disabled = !primaryEnabled;
+        document.getElementById("button-reject").disabled = !rejectEnabled;
     }
 
     renderSignMessage(state) {
@@ -1161,8 +1167,8 @@ class PopupRequestController {
     }
 
     async approveCurrent() {
-        if (!this.isActive || this.isSubmitting || !["viewing", "failed", "admissionRejected"].includes(this.interaction.kind)) { return; }
-        const action = this.primaryAction(this.state);
+        const action = this.presentedDecision;
+        if (!this.isActive || !action?.primaryEnabled || action.reviewToken !== this.state?.review?.reviewToken) { return; }
         if (action.kind === "observe") {
             await this.observeAfterRejection();
             return;
@@ -1188,17 +1194,7 @@ class PopupRequestController {
             await this.readState();
             return;
         }
-        const payload = {};
-        if (this.state.review?.kind === "accountSelection") {
-            if (!this.canApproveAccountSelection(this.state)) { return; }
-            payload.selectedAccounts = this.presentation.accounts ?? [];
-            if (payload.selectedAccounts.some(account => account.coin === "ethereum")) {
-                payload.chainId = this.presentation.chainId;
-            }
-        } else if (this.state.review?.kind === "signMessage" && this.presentation.cluster) {
-            payload.cluster = this.presentation.cluster;
-        }
-        await this.approve(payload);
+        if (action.kind === "approve") { await this.approve(action.payload); }
     }
 
     async rejectCurrent() {
@@ -1748,6 +1744,66 @@ async function applyCompletedResponse(request) {
     return "failure";
 }
 
+function bindDecisionButton(id, decide) {
+    const button = document.getElementById(id);
+    const pointerPresses = new Map;
+    let spaceDecision = null;
+    const currentDecision = () => {
+        const controller = popupQueue.currentRequest;
+        return controller?.isActive && !button.disabled ? controller.presentedDecision : null;
+    };
+    const hitsButton = event => button.contains(event.target) &&
+        button.contains(document.elementFromPoint(event.clientX, event.clientY));
+    button.addEventListener("pointerdown", event => {
+        if (event.isPrimary === false || (event.button ?? 0) !== 0) { return; }
+        for (const [id, press] of pointerPresses) {
+            if (event.pointerType !== undefined && press.type === event.pointerType) { pointerPresses.delete(id); }
+        }
+        pointerPresses.set(event.pointerId, {type: event.pointerType, decision: currentDecision(), released: false});
+    });
+    document.addEventListener("pointercancel", event => pointerPresses.delete(event.pointerId), true);
+    document.addEventListener("pointerup", event => {
+        const press = pointerPresses.get(event.pointerId);
+        if (!press) { return; }
+        if (!button.disabled && hitsButton(event)) { press.released = true; }
+        else { pointerPresses.delete(event.pointerId); }
+    }, true);
+    const takePointerDecision = event => {
+        const {pointerId = -1, pointerType} = event;
+        if (pointerId !== -1) {
+            const press = pointerPresses.get(pointerId);
+            if (!press?.released) { return null; }
+            pointerPresses.delete(pointerId);
+            return press.decision;
+        }
+        if (!hitsButton(event)) { return null; }
+        const candidates = [];
+        for (const [id, press] of pointerPresses) {
+            if (!press.released || (pointerType && press.type !== pointerType)) { continue; }
+            pointerPresses.delete(id);
+            candidates.push(press.decision);
+        }
+        return candidates.length === 1 ? candidates[0] : null;
+    };
+    button.addEventListener("keydown", event => {
+        if (event.key !== " " && event.key !== "Enter") { return; }
+        if (event.repeat) { event.preventDefault(); return; }
+        if (event.key === " ") { spaceDecision = currentDecision(); }
+    });
+    button.addEventListener("blur", () => { spaceDecision = null; });
+    button.addEventListener("keyup", event => {
+        if (event.key !== " ") { return; }
+        const started = spaceDecision;
+        spaceDecision = null;
+        if (!started || started !== currentDecision()) { event.preventDefault(); }
+    });
+    button.addEventListener("click", event => {
+        const decision = currentDecision();
+        if ((event.pointerType || event.detail > 0) && takePointerDecision(event) !== decision) { return; }
+        if (decision) { return decide(popupQueue.currentRequest); }
+    });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     popupQueue = new PopupQueueController();
     browser.runtime.onMessage.addListener((request, sender) => {
@@ -1758,8 +1814,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (isPendingRequestAvailable(request)) { popupQueue.invalidate(); }
         return false;
     });
-    document.getElementById("button-approve").addEventListener("click", () => popupQueue.currentRequest?.approveCurrent());
-    document.getElementById("button-reject").addEventListener("click", () => popupQueue.currentRequest?.rejectCurrent());
+    bindDecisionButton("button-approve", controller => controller.approveCurrent());
+    bindDecisionButton("button-reject", controller => controller.rejectCurrent());
     document.getElementById("accounts-previous").addEventListener("click", () => popupQueue.currentRequest?.changeAccountPage(-1));
     document.getElementById("accounts-next").addEventListener("click", () => popupQueue.currentRequest?.changeAccountPage(1));
     document.getElementById("networks-previous").addEventListener("click", () => popupQueue.currentRequest?.changeNetworkPage(-1));
@@ -1781,7 +1837,7 @@ document.addEventListener("DOMContentLoaded", () => {
             controller.presentation.selectedNetwork = network;
             controller.presentation.selectedNetworkPage = controller.state.review.networkPage;
             controller.renderNetworkSelection(controller.state.review);
-            controller.updateApproveEnabled(controller.state);
+            controller.updateDecisionButtons();
         }
     });
     document.getElementById("tx-editor-summary").addEventListener("click", event => {

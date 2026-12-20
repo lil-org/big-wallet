@@ -1,6 +1,7 @@
 import WalletDomain
 @testable import WalletAuthority
 import Foundation
+import Security
 import XCTest
 @testable import Big_Wallet
 
@@ -13,7 +14,7 @@ import UIKit
 @MainActor
 final class SecretHandlingTests: XCTestCase {
     func testInvalidationRejectsLateSecretResultsAndCallbacks() async {
-        let session = SecretPresentationSession(validateExport: { _, _ in true })
+        let session = SecretPresentationSession(validateExport: { _ in true })
         let token = session.begin()
         XCTAssertTrue(session.store(WalletExportedSecret(text: "secret"), for: token))
         let copyValue = { await session.textForTesting(for: token) }
@@ -31,7 +32,7 @@ final class SecretHandlingTests: XCTestCase {
     }
 
     func testNewPresentationClearsOldSecretAndRejectsOldTokens() async {
-        let session = SecretPresentationSession(validateExport: { _, _ in true })
+        let session = SecretPresentationSession(validateExport: { _ in true })
         let first = session.begin()
         XCTAssertTrue(session.store(WalletExportedSecret(text: "first secret"), for: first))
 
@@ -50,7 +51,7 @@ final class SecretHandlingTests: XCTestCase {
     func testSourceChangeRetriesAnUnreadableValidationBeforeDiscardingSecret() async {
         var pending: CheckedContinuation<Void, Never>?
         var attempts = 0
-        let session = SecretPresentationSession(validateExport: { _, _ in
+        let session = SecretPresentationSession(validateExport: { _ in
             attempts += 1
             if attempts == 1 {
                 await withCheckedContinuation { pending = $0 }
@@ -81,6 +82,175 @@ final class SecretHandlingTests: XCTestCase {
         await fulfillment(of: [validated], timeout: 2)
         XCTAssertEqual(attempts, 2)
         XCTAssertTrue(secret.withText { XCTAssertEqual($0, "secret") })
+    }
+
+    func testCopyWaitsForAnAutomaticCheckAndOwnsTheResult() async {
+        enum Result: CaseIterable { case current, unreadable, stale, staleDuringReload, transientDuringReload, dismissed }
+        for result in Result.allCases {
+            var pending: CheckedContinuation<Void, Never>?
+            var checks = 0
+            var finished = false
+            let session = SecretPresentationSession(validateExport: { secret in
+                checks += 1
+                if checks > 1 {
+                    XCTAssertTrue(finished)
+                    return true
+                }
+                await withCheckedContinuation { pending = $0 }
+                finished = true
+                switch result {
+                case .current, .dismissed: return true
+                case .unreadable:
+                    secret.invalidate()
+                    throw WalletsManager.Error.unreadableBackup
+                case .stale, .staleDuringReload: return false
+                case .transientDuringReload: throw WalletCredentialError.failedToRead(errSecInteractionNotAllowed)
+                }
+            })
+            defer { pending?.resume(); session.invalidate() }
+            let token = session.begin()
+            let secret = WalletExportedSecret(text: "secret")
+            XCTAssertTrue(session.store(secret, for: token))
+            session.sourceDidChange { _, _ in XCTFail("Passive validation replaced Copy") }
+            guard await expectEventually({ pending != nil }) else { return }
+            var completions = 0
+            session.validateCopy(token, changeCount: { 12 }, begin: { true }) { outcome, count in
+                completions += 1
+                XCTAssertEqual(count, 12)
+                switch (result, outcome) {
+                case (.current, .valid(let current)), (.transientDuringReload, .valid(let current)):
+                    XCTAssertTrue(current === secret)
+                case (.unreadable, .unreadable): XCTAssertTrue(secret.isInvalidated)
+                case (.stale, .stale), (.staleDuringReload, .stale): XCTAssertTrue(secret.isInvalidated)
+                default: XCTFail("Unexpected Copy result")
+                }
+            }
+            if result == .dismissed { session.invalidate() }
+            if result == .staleDuringReload || result == .transientDuringReload {
+                session.sourceDidChange { _, _ in XCTFail("Reload replaced the pending Copy") }
+            }
+            pending?.resume()
+            pending = nil
+            await expectEventually { finished && (result == .dismissed || completions > 0) }
+            XCTAssertEqual(completions, result == .dismissed ? 0 : 1)
+            XCTAssertEqual(checks, result == .current || result == .transientDuringReload ? 2 : 1)
+        }
+    }
+
+    func testSourceChangeCannotReviveARejectedRevealOrCopy() async {
+        for copying in [false, true] {
+            let entered = expectation(description: "Validation started")
+            let finished = expectation(description: "Rejected validation finished")
+            let release = TestGate<Void>()
+            var checks = 0
+            let session = SecretPresentationSession(validateExport: { _ in
+                checks += 1
+                guard checks == 1 else { return true }
+                entered.fulfill()
+                await release.wait()
+                return false
+            })
+            defer { release.resolve(()); session.invalidate() }
+            let token = session.begin()
+            let secret = WalletExportedSecret(text: "secret")
+            XCTAssertTrue(session.store(secret, for: token))
+            let complete: @MainActor (SecretPresentationSession.ValidationOutcome) -> Void = { outcome in
+                if case .valid = outcome { XCTFail("A reload revived a rejected export") }
+                if case .unreadable = outcome { XCTFail("A rejected export was reported as unreadable") }
+                finished.fulfill()
+            }
+            if copying {
+                session.validateCopy(token, changeCount: { 0 }, begin: { true }) { outcome, _ in complete(outcome) }
+            } else {
+                session.validate(token, then: complete)
+            }
+            await fulfillment(of: [entered], timeout: 2)
+            session.sourceDidChange { _, _ in XCTFail("Reload replaced the pending validation") }
+            release.resolve(())
+            await fulfillment(of: [finished], timeout: 2)
+            XCTAssertEqual(checks, 1)
+            XCTAssertTrue(secret.isInvalidated)
+        }
+    }
+
+    func testCopyKeepsTheFirstRequestAcrossReentryAndSourceChanges() async {
+        var pending: CheckedContinuation<Void, Never>?
+        var checks = 0
+        let session = SecretPresentationSession(validateExport: { _ in
+            checks += 1
+            if checks == 1 { await withCheckedContinuation { pending = $0 } }
+            return true
+        })
+        defer { pending?.resume(); session.invalidate() }
+        let token = session.begin()
+        let secret = WalletExportedSecret(text: "secret")
+        XCTAssertTrue(session.store(secret, for: token))
+        var starts = 0
+        var reads = 0
+        var completions = [Int]()
+        func copy() {
+            session.validateCopy(token, changeCount: { reads += 1; return reads }, begin: {
+                starts += 1
+                if starts == 1 { copy() }
+                return true
+            }) { outcome, count in
+                guard case .valid(let value) = outcome else { return XCTFail("Expected a current export") }
+                XCTAssertTrue(value === secret)
+                completions.append(count)
+            }
+        }
+
+        copy()
+        guard await expectEventually({ pending != nil }) else { return }
+        copy()
+        session.sourceDidChange { _, _ in XCTFail("Lost the pending copy") }
+        pending?.resume()
+        pending = nil
+        await expectEventually { !completions.isEmpty }
+        copy()
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(checks, 2)
+        XCTAssertEqual(completions, [1])
+    }
+
+    func testCopyFailureSurvivesReloadOnlyForTheOriginalPresentation() async {
+        for replace in [false, true] {
+            var pending: CheckedContinuation<Void, Never>?
+            var finished = false
+            var attempts = 0
+            let session = SecretPresentationSession(validateExport: { secret in
+                attempts += 1
+                secret.invalidate()
+                if attempts == 1 { await withCheckedContinuation { pending = $0 } }
+                finished = true
+                throw WalletsManager.Error.unreadableBackup
+            })
+            let token = session.begin()
+            let secret = WalletExportedSecret(text: "secret")
+            XCTAssertTrue(session.store(secret, for: token))
+            var failures = 0
+            session.validateCopy(token, changeCount: { 10 }, begin: { true }) { outcome, _ in
+                guard case .unreadable = outcome else { return XCTFail("Lost the copy error") }
+                failures += 1
+            }
+            defer { pending?.resume(); session.invalidate() }
+            guard await expectEventually({ pending != nil }) else { return }
+            XCTAssertTrue(session.isFinishingFailedValidation)
+            XCTAssertFalse(secret.withText { _ in XCTFail("The copy still had readable bytes") })
+            session.sourceDidChange { _, _ in XCTFail("Reload replaced the in-flight copy") }
+            session.validateCopy(token, changeCount: { XCTFail("Duplicate copy recaptured the clipboard"); return 11 },
+                                 begin: { XCTFail("Duplicate copy renewed access"); return true }) { _, _ in
+                XCTFail("Duplicate copy replaced the first error")
+            }
+            if replace { _ = session.begin() }
+            pending?.resume()
+            pending = nil
+            await expectEventually { finished && !session.isFinishingFailedValidation }
+            XCTAssertFalse(session.isFinishingFailedValidation)
+            XCTAssertEqual(failures, replace ? 0 : 1)
+            XCTAssertEqual(attempts, 1)
+        }
     }
 
     func testClipboardUsesLocalOnlyOptionsAndExpiresAfterThirtySeconds() {
@@ -387,7 +557,7 @@ final class SecretHandlingTests: XCTestCase {
 
     func testPresentationInvalidationDoesNotCancelClipboardExpiration() async {
         let fixture = ClipboardFixture()
-        let session = SecretPresentationSession(validateExport: { _, _ in true })
+        let session = SecretPresentationSession(validateExport: { _ in true })
         let token = session.begin()
         session.store(WalletExportedSecret(text: "secret"), for: token)
         let value = await session.textForTesting(for: token)

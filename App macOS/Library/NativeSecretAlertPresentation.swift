@@ -66,7 +66,7 @@ final class NativeSecretAlertPresentation {
             alert.addButton(withTitle: Strings.ok)
             let copyButton = alert.addButton(withTitle: Strings.copy)
             copyButton.target = self
-            copyButton.action = #selector(copyButtonClicked)
+            copyButton.action = #selector(copyButtonClicked(_:))
         }
 
         func present(for window: NSWindow) {
@@ -77,7 +77,8 @@ final class NativeSecretAlertPresentation {
             }
         }
 
-        @objc private func copyButtonClicked() {
+        @objc private func copyButtonClicked(_ sender: NSButton) {
+            sender.isEnabled = false
             finish(self, .alertSecondButtonReturn)
         }
 
@@ -103,11 +104,12 @@ final class NativeSecretAlertPresentation {
     private var observers = [NSObjectProtocol]()
 
     var isActive: Bool { active != nil }
+    var isFinishingFailedValidation: Bool { session.isFinishingFailedValidation }
     var alert: NSAlert? { active?.sheet?.alert }
 
     init(
         validateSource: @escaping (NSWindow) -> Bool,
-        validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool,
+        validateExport: @escaping @MainActor (WalletExportedSecret) async throws -> Bool,
         beginCopy: @escaping () -> Bool = { true },
         pasteboardChangeCount: @escaping () -> Int = { NSPasteboard.general.changeCount },
         copy: @escaping (String) -> Bool = { SecretClipboard.shared.copy($0) },
@@ -286,11 +288,11 @@ final class NativeSecretAlertPresentation {
 
     private func finish(_ response: NSApplication.ModalResponse, for token: Token, sheet: Sheet) {
         guard let reveal = active, reveal.token == token, reveal.sheet === sheet else { return }
-        guard response == .alertSecondButtonReturn, validatePresentation(reveal) else { invalidate(ifCurrent: token); return }
-        let changeCount = pasteboardChangeCount()
-        guard beginCopy() else { invalidate(ifCurrent: token); return }
-        sheet.secretField.stringValue = ""
-        session.validate(token, forCopy: true) { [weak self, weak reveal] outcome in
+        guard response == .alertSecondButtonReturn else { invalidate(ifCurrent: token); return }
+        session.validateCopy(token, changeCount: pasteboardChangeCount, begin: {
+            sheet.secretField.stringValue = ""
+            return validatePresentation(reveal) && beginCopy()
+        }) { [weak self, weak reveal] outcome, changeCount in
             guard let self, let export = handleValidation(outcome, for: token, copying: true) else { return }
             guard let reveal, let window = reveal.window, validatePresentation(reveal) else { invalidate(ifCurrent: token); return }
             var copied = false

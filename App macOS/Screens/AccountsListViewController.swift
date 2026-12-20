@@ -139,7 +139,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 guard let self else { return false }
                 return validateExportActions() && viewIfLoaded?.window === window && window.contentViewController === self
             },
-            validateExport: { [weak self] secret, forCopy in try await self?.walletsManager.validateCurrentExport(secret, forCopy: forCopy) == true },
+            validateExport: { [weak self] secret in try await self?.walletsManager.validateCurrentExport(secret) == true },
             beginCopy: { [weak self] in self?.walletAccess.beginAction() == true }
         )
         (tableView.enclosingScrollView?.verticalScroller as? WalletActivityScroller)?.accessibilityInteraction = { [weak self] in
@@ -462,8 +462,12 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
                 guard let self, !Task.isCancelled, validateManagementActions() else { return }
                 newWalletId = created.id
                 blinkNewWalletCellIfNeeded()
-                let authorization = walletsManager.takeInitialBackupAuthorization(wallet: created)
-                guard let secretPresentation else { authorization?.invalidate(); return }
+                let authorization = await walletsManager.takeInitialBackupAuthorization(wallet: created)
+                guard !Task.isCancelled, validateManagementActions(), let secretPresentation else {
+                    authorization?.invalidate()
+                    self.secretPresentation?.invalidate(ifCurrent: token)
+                    return
+                }
                 secretPresentation.reveal(for: token, authorization: authorization,
                     canExport: { [walletsManager] in walletsManager.canExport(created) },
                     export: secretExport(wallet: created, specificAccount: nil))
@@ -682,7 +686,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     @objc private func walletLoadStateChanged() {
         guard validateManagementActions() else { return }
         if !walletsManager.isStoreReady {
-            secretPresentation?.invalidate()
+            if secretPresentation?.isFinishingFailedValidation != true { secretPresentation?.invalidate() }
             deletionAuthenticationTask?.cancel()
             deletionAuthenticationTask = nil
             cancelMenuTracking()

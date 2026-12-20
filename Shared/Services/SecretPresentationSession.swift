@@ -26,11 +26,13 @@ final class SecretPresentationSession {
 
     private var token: Token?
     private var secret: WalletExportedSecret?
-    private let validateExport: @MainActor (WalletExportedSecret, Bool) async throws -> Bool
+    private let validateExport: @MainActor (WalletExportedSecret) async throws -> Bool
     private var validationTask: Task<Void, Never>?
+    private var onValidation: (@MainActor (ValidationOutcome) -> Void)?
+    private var copyRequested = false
     private var sourceRevision: UInt64 = 0
 
-    init(validateExport: @escaping @MainActor (WalletExportedSecret, Bool) async throws -> Bool) {
+    init(validateExport: @escaping @MainActor (WalletExportedSecret) async throws -> Bool) {
         self.validateExport = validateExport
     }
 
@@ -45,38 +47,67 @@ final class SecretPresentationSession {
         self.token == token
     }
 
+    var isFinishingFailedValidation: Bool {
+        validationTask != nil && secret?.isInvalidated == true
+    }
+
     @discardableResult
     func store(_ secret: WalletExportedSecret, for token: Token) -> Bool {
-        guard isCurrent(token) else {
-            secret.invalidate()
+        guard isCurrent(token), !copyRequested else {
+            if self.secret !== secret { secret.invalidate() }
             return false
         }
-        self.secret?.invalidate()
+        if let previous = self.secret, previous !== secret {
+            cancelValidation()
+            previous.invalidate()
+        }
         self.secret = secret
         return true
     }
 
-    func validate(_ token: Token, forCopy: Bool = false,
-                  then completion: @escaping @MainActor (ValidationOutcome) -> Void) {
+    func validateCopy(_ token: Token, changeCount: () -> Int, begin: () -> Bool,
+                      then completion: @escaping @MainActor (ValidationOutcome, Int) -> Void) {
+        guard isCurrent(token), !copyRequested else { return }
+        copyRequested = true
+        let originalCount = changeCount()
+        guard isCurrent(token), begin(), isCurrent(token) else {
+            completion(.stale, originalCount)
+            return
+        }
+        startValidation(token) { completion($0, originalCount) }
+    }
+
+    func validate(_ token: Token, then completion: @escaping @MainActor (ValidationOutcome) -> Void) {
+        guard !copyRequested else { return }
+        startValidation(token, then: completion)
+    }
+
+    private func startValidation(_ token: Token, then completion: @escaping @MainActor (ValidationOutcome) -> Void) {
         guard isCurrent(token), let secret else { completion(.stale); return }
-        validationTask?.cancel()
+        onValidation = completion
+        guard validationTask == nil else { return }
         validationTask = Task { [weak self, validateExport] in
-            while !Task.isCancelled, let revision = self?.sourceRevision {
+            while !Task.isCancelled, let revision = self?.sourceRevision, let checkingCopy = self?.copyRequested {
                 let outcome: ValidationOutcome
                 do {
-                    let valid = try await validateExport(secret, forCopy)
-                    outcome = valid ? .valid(secret) : .stale
+                    let valid = try await validateExport(secret)
+                    outcome = valid && !secret.isInvalidated ? .valid(secret) : .stale
                 } catch {
                     outcome = isUnreadableWalletBackup(error) ? .unreadable : .stale
                 }
-                guard !Task.isCancelled, let self, isCurrent(token), self.secret === secret else { return }
-                guard revision == sourceRevision else { continue }
-                validationTask = nil
-                if case .unreadable = outcome {
+                guard !Task.isCancelled, let self, isCurrent(token), self.secret === secret, let finish = onValidation else { return }
+                switch outcome {
+                case .valid:
+                    if checkingCopy != copyRequested || revision != sourceRevision { continue }
+                case .unreadable where !secret.isInvalidated && revision != sourceRevision:
+                    continue
+                case .stale, .unreadable:
                     secret.invalidate()
                     self.secret = nil
                 }
-                completion(outcome)
+                validationTask = nil
+                onValidation = nil
+                finish(outcome)
                 return
             }
         }
@@ -88,13 +119,19 @@ final class SecretPresentationSession {
         validate(token) { completion(token, $0) }
     }
 
-    func invalidate() {
-        token = nil
+    private func cancelValidation() {
         validationTask?.cancel()
         validationTask = nil
+        onValidation = nil
+    }
+
+    func invalidate() {
+        token = nil
+        copyRequested = false
+        cancelValidation()
         secret?.invalidate()
         secret = nil
     }
 
-    isolated deinit { secret?.invalidate() }
+    isolated deinit { invalidate() }
 }

@@ -323,8 +323,7 @@ final class WalletAuthenticationTests: XCTestCase {
         let signingPurpose = WalletAuthenticationChallenge.Purpose.message(review: UUID(), cluster: nil)
         let signingChallenge = makeChallenge(authorityID: authorityID, purpose: signingPurpose)
         let signing = try XCTUnwrap(credentials.verify(password: "password", challenge: signingChallenge))
-        let binding = WalletSecretExportBinding(walletID: "wallet", account: nil, kind: .mnemonic,
-            sourceDigest: Data(repeating: 1, count: 32), credentialDigest: Data(repeating: 2, count: 32), storeEpoch: 1)
+        let binding = try makeExportBinding(account: nil, kind: .mnemonic)
         let exportChallenge = makeChallenge(authorityID: authorityID, purpose: .secretExport(binding))
         let export = try XCTUnwrap(credentials.verify(password: "password", challenge: exportChallenge))
 
@@ -342,7 +341,10 @@ final class WalletAuthenticationTests: XCTestCase {
         do {
             _ = try consume(export)
             XCTFail("An unavailable export credential should report a backup failure")
-        } catch WalletsManager.Error.unreadableBackup {}
+        } catch let failure as WalletAuthenticationGrant.ExportCredentialFailure {
+            XCTAssertEqual(failure.reason, .unreadableBackup)
+            XCTAssertEqual(failure.sourceDigest, binding.sourceDigest)
+        }
         XCTAssertNil(try consume(export))
         XCTAssertThrowsError(try credentials.verify(password: "password", challenge: credentials.makeWalletAccessChallenge()))
 
@@ -382,8 +384,7 @@ final class WalletAuthenticationTests: XCTestCase {
         let authorityID = UUID()
         let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
             normalizedAddress: "0x1111111111111111111111111111111111111111", derivationPath: "m/44'/60'/0'/0/0")
-        let binding = WalletSecretExportBinding(walletID: "wallet", account: account, kind: .privateKey,
-            sourceDigest: Data(repeating: 1, count: 32), credentialDigest: Data(repeating: 2, count: 32), storeEpoch: 1)
+        let binding = try makeExportBinding(account: account, kind: .privateKey)
         let challenge = makeChallenge(authorityID: authorityID, purpose: .secretExport(binding))
         let grant = try XCTUnwrap(challenge.issueGrant(for: authorityID, credentialIdentity: .init(status: { .current })))
         func consume(_ grant: WalletAuthenticationGrant, walletID: String = "wallet",
@@ -679,6 +680,18 @@ final class WalletAuthenticationTests: XCTestCase {
         let challenge = credentials.makeWalletAccessChallenge()
         let grant = try XCTUnwrap(credentials.verify(password: "password", challenge: challenge))
         return try XCTUnwrap(credentials.accessSession(authorization: grant))
+    }
+
+    private func makeExportBinding(account: WalletAccountDescriptor?, kind: WalletSecretExport) throws -> WalletSecretExportBinding {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = [reader.walletAttributes(id: "wallet")]
+        reader.walletData["wallet"] = WalletCoreProxyTestVectors.ownedMnemonicWalletJSON
+        let store = WalletStoreValidity()
+        var read = WalletInventoryRead(baseline: store.snapshot)
+        try read.scan(Keychain(copyMatching: reader.copyMatching), invalidate: store.invalidateCachedInventory, checkCancellation: {})
+        guard case .loaded(let state) = store.accept(read, native: true) else { throw WalletsManager.Error.keychainAccessFailure }
+        let token = try store.token(forExporting: XCTUnwrap(state.wallets.first))
+        return WalletSecretExportBinding(account: account, kind: kind, credentialDigest: Data(repeating: 2, count: 32), validity: token)
     }
 
     private func makeChallenge(authorityID: UUID, purpose: WalletAuthenticationChallenge.Purpose) -> WalletAuthenticationChallenge {

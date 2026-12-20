@@ -138,6 +138,24 @@ RPC forwarding has separate capacity from approvals and transaction execution. L
 
 ## Account snapshots and response delivery
 
+If the request, review token, action, or approval choices change while a user
+holds a decision button, the popup ignores the release and waits for a new
+press. This includes switching accounts, disconnecting, and choosing an
+Ethereum network or Solana cluster, even if the original choice is restored.
+The popup tracks incomplete choices too, so changing accounts before picking
+a network cancels a held rejection.
+Balance and name updates that preserve the decision allow the press to finish.
+Each pointer and the keyboard have independent presses. The popup checks the
+release coordinates even when pointer capture directs the event to the pressed
+button. Canceling a touch or releasing outside a button leaves other presses
+intact. The popup matches signed pointer IDs exactly, even when Safari labels
+a touch click as a mouse click. If the ID is missing or `-1`, a physical
+click must land on the button and match exactly one release, taking the
+pointer type into account when available.
+Releasing Space requires a matching press with uninterrupted focus
+on that button. Enter and direct accessibility clicks can activate the current
+decision independently of a held Space or an unfinished pointer press.
+
 Catalog-backed review reads await the metadata service's background name refresh before returning the review. Concurrent requests share the pending read; wallet changes and name notifications arriving during that read queue one more pass. A failed read preserves cached names and can be retried by the next request. Ordinary name reads do not scan Keychain or clean up deleted-wallet names. Account selection and message reviews need no extra name-refresh request. Transaction reviews use their existing refresh loop.
 
 The popup pages accounts and networks independently, with at most 32 accounts and 64 networks per response. Network labels are limited to 256 Unicode scalars for display; stored names remain unchanged. It preserves account and network choices while paging within the same review. A network-catalog revision invalidates off-page choices when the catalog changes. A replacement review token clears account choices and requires a new account selection. When an empty selection is allowed, the primary button explicitly offers Disconnect, including when no accounts remain available.

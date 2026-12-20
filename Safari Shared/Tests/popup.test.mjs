@@ -3310,6 +3310,408 @@ test("transaction primary actions follow native capabilities without approving a
     }
 });
 
+async function releaseSpace(button) {
+    let cancelled = false;
+    await button.emit("keyup", {key: " ", preventDefault() { cancelled = true; }});
+    if (!cancelled) { await button.click({detail: 0, pointerType: "", pointerId: -1}); }
+}
+
+test("a held approval requires another press after a late interpretation changes the review", async () => {
+    for (const keyboard of [false, true]) {
+        const harness = await reviewedPopup(transactionState);
+        const primary = harness.get("button-approve");
+        const press = () => keyboard ? primary.emit("keydown", {key: " "}) : primary.emit("pointerdown", {pointerId: 1});
+        const release = async () => {
+            if (keyboard) { return releaseSpace(primary); }
+            await harness.document.emit("pointerup", {target: primary, pointerId: 1});
+            await primary.click({detail: 1});
+        };
+        primary.focus();
+        await press();
+        const {request} = harness.controller;
+        harness.setState(request, transactionState(request, {
+            reviewToken: requestToken(102), dataInterpretation: "Late interpretation",
+        }));
+        await harness.fire(harness.followUpTimerId());
+        assert.equal(harness.get("tx-data").textContent, "Late interpretation");
+        assert.equal(primary.disabled, false);
+        if (keyboard) { await primary.emit("keydown", {key: " ", repeat: true}); }
+        await release();
+        assert.equal(approvalMessages(harness).length, 0);
+
+        await press();
+        await release();
+        assert.deepEqual(approvalMessages(harness).map(message => message.reviewToken), [requestToken(102)]);
+    }
+});
+
+test("returning focus cannot revive a Space press even when the review is unchanged", async () => {
+    for (const [id, subject] of [["button-approve", "approveRequest"], ["button-reject", "rejectRequest"]]) {
+        const harness = await reviewedPopup(transactionState);
+        const button = harness.get(id);
+        button.focus();
+        for (const changeReview of [false, true]) {
+            await button.emit("keydown", {key: " "});
+            await button.emit("blur");
+            harness.get(id === "button-approve" ? "button-reject" : "button-approve").focus();
+            if (changeReview) {
+                const {request} = harness.controller;
+                harness.setState(request, transactionState(request, {reviewToken: requestToken(102)}));
+                await harness.fire(harness.followUpTimerId());
+                harness.clearMessages();
+            }
+            button.focus();
+            if (changeReview) { await button.emit("keydown", {key: " ", repeat: true}); }
+            await releaseSpace(button);
+            assert.deepEqual(harness.nativeMessages, []);
+        }
+
+        await button.emit("keydown", {key: " "});
+        await releaseSpace(button);
+        assert.deepEqual(harness.nativeMessages.map(message => message.subject), [subject]);
+    }
+});
+
+test("a Space release stays cancelled when approval is disabled and enabled again", async () => {
+    const harness = await reviewedPopup(request => selectionState(request));
+    const primary = harness.get("button-approve");
+    primary.focus();
+    await primary.emit("keydown", {key: " "});
+    const rows = harness.get("accounts-list");
+    await rows.children[0].click();
+    assert.equal(primary.disabled, true);
+    await rows.children[0].click();
+    assert.equal(primary.disabled, false);
+    primary.focus();
+    await releaseSpace(primary);
+    assert.deepEqual(approvalMessages(harness), []);
+});
+
+test("a held Space cannot consume Enter or direct activation of the current review", async () => {
+    for (const enter of [false, true]) {
+        const harness = await reviewedPopup(transactionState);
+        const primary = harness.get("button-approve");
+        primary.focus();
+        await primary.emit("keydown", {key: " "});
+        const {request} = harness.controller;
+        harness.setState(request, transactionState(request, {reviewToken: requestToken(102)}));
+        await harness.fire(harness.followUpTimerId());
+        if (enter) { await primary.emit("keydown", {key: "Enter"}); }
+        await primary.click({detail: 0});
+        if (enter) { await primary.emit("keyup", {key: "Enter"}); }
+        assert.deepEqual(approvalMessages(harness).map(message => message.reviewToken), [requestToken(102)]);
+        await releaseSpace(primary);
+        assert.equal(approvalMessages(harness).length, 1);
+    }
+});
+
+test("a decision press cannot move to a different request with the same review token", async () => {
+    for (const [id, subject] of [["button-approve", "approveRequest"], ["button-reject", "rejectRequest"]]) {
+        const harness = await reviewedPopup();
+        const button = harness.get(id);
+        await button.emit("pointerdown");
+        const replacement = pendingRequest(7, 2);
+        harness.setState(replacement, messageState(replacement));
+        await harness.show([replacement]);
+        harness.clearMessages();
+        await harness.document.emit("pointerup", {target: button});
+        await button.click({detail: 1});
+        assert.equal(harness.nativeMessages.length, 0);
+        await button.click();
+        assert.equal(harness.nativeMessages[0].subject, subject);
+        assert.equal(harness.nativeMessages[0].requestToken, replacement.requestToken);
+    }
+});
+
+async function assertChoiceRequiresNewPress(harness, change, expectedPayload) {
+    const primary = harness.get("button-approve");
+    const {reviewToken} = harness.controller.state.review;
+    assert.equal(primary.disabled, false);
+    await primary.emit("pointerdown");
+    await change();
+    assert.equal(harness.controller.state.review.reviewToken, reviewToken);
+    assert.equal(primary.disabled, false);
+    await harness.document.emit("pointerup", {target: primary});
+    await primary.click({detail: 1});
+    assert.deepEqual(approvalMessages(harness), []);
+
+    await primary.emit("pointerdown");
+    await harness.document.emit("pointerup", {target: primary});
+    await primary.click({detail: 1});
+    assert.deepEqual(approvalMessages(harness).map(message => message.payload), [expectedPayload]);
+}
+
+test("a held account decision cannot switch between OK and Disconnect", async () => {
+    for (const initiallySelected of [true, false]) {
+        const account = {...selectionState().review.accounts[0], isSelected: initiallySelected};
+        const harness = await reviewedPopup(request => selectionState(request, {
+            accounts: [account], allowsEmptySelection: true,
+        }));
+        await assertChoiceRequiresNewPress(harness, async () => {
+            await harness.get("accounts-list").children[0].click();
+            assert.equal(harness.get("button-approve").textContent, initiallySelected ? "Disconnect" : "OK");
+        }, {selectedAccounts: initiallySelected ? [] : [selectedIdentity(account)]});
+    }
+});
+
+test("switching accounts during a press requires a new press even after switching back", async () => {
+    const first = selectionState().review.accounts[0];
+    const second = {...first, walletId: "second-wallet", name: "Second", isSelected: false};
+    for (const restore of [false, true]) {
+        const harness = await reviewedPopup(request => selectionState(request, {accounts: [first, second]}));
+        await assertChoiceRequiresNewPress(harness, async () => {
+            const rows = harness.get("accounts-list");
+            await rows.children[1].click();
+            if (restore) { await rows.children[0].click(); }
+        }, {selectedAccounts: [selectedIdentity(restore ? first : second)]});
+    }
+});
+
+test("a held approval cannot move to a different Ethereum network", async () => {
+    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
+        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const networks = [{chainId: "0x1", name: "Ethereum", isSelected: true},
+        {chainId: "0xa", name: "Optimism", isSelected: false}];
+    const harness = await reviewedPopup(request => selectionState(request, {accounts: [account], canSelectNetwork: true, networks}));
+    await assertChoiceRequiresNewPress(harness, async () => {
+        const select = harness.get("network-select");
+        select.value = "0xa";
+        await select.emit("change");
+    }, {chainId: "0xa", selectedAccounts: [selectedIdentity(account)]});
+});
+
+test("switching accounts while a network is missing cancels a held rejection", async () => {
+    const first = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
+        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const second = {...first, walletId: "second-wallet", name: "Second", isSelected: false};
+    const harness = await reviewedPopup(request => selectionState(request, {
+        accounts: [first, second], canSelectNetwork: true, networks: [],
+    }));
+    const reject = harness.get("button-reject");
+    assert.equal(harness.get("button-approve").disabled, true);
+    assert.equal(reject.disabled, false);
+    await reject.emit("pointerdown", {pointerId: 1});
+    await harness.get("accounts-list").children[1].click();
+    assert.equal(harness.get("button-approve").disabled, true);
+    await harness.document.emit("pointerup", {target: reject, pointerId: 1});
+    await reject.click({detail: 1, pointerId: 1});
+    assert.deepEqual(harness.nativeMessages, []);
+    await reject.click({detail: 0});
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["rejectRequest"]);
+});
+
+test("a held approval cannot move to a different Solana cluster", async () => {
+    const clusters = [{value: "mainnetBeta", label: "Mainnet", isSelected: true},
+        {value: "devnet", label: "Devnet", isSelected: false}];
+    const harness = await reviewedPopup(request => messageState(request, {clusters, requiresClusterSelection: false}));
+    await assertChoiceRequiresNewPress(harness, () => harness.get("clusters").children[1].click(), {cluster: "devnet"});
+});
+
+test("a press on Retry cannot become approval, and balance updates preserve an unchanged approval", async () => {
+    const harness = await reviewedPopup(request => transactionState(request, {}, {actions: ["reject", "retryTransaction"]}));
+    const primary = harness.get("button-approve");
+    const {request} = harness.controller;
+    await primary.emit("pointerdown");
+    harness.setState(request, transactionState(request));
+    await harness.fire(harness.followUpTimerId());
+    await harness.document.emit("pointerup", {target: primary});
+    await primary.click({detail: 1});
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getApprovalState"]);
+
+    await primary.emit("pointerdown");
+    harness.setState(request, transactionState(request, {balance: "2 ETH"}));
+    await harness.fire(harness.followUpTimerId());
+    await harness.document.emit("pointerup", {target: primary});
+    await primary.click({detail: 1});
+    assert.equal(approvalMessages(harness).length, 1);
+});
+
+test("cancelled decision presses leave click-only activation available", async () => {
+    for (const [id, subject] of [["button-approve", "approveRequest"], ["button-reject", "rejectRequest"]]) {
+        for (const end of ["pointercancel", "pointerup", "blur", "outsideDocument"]) {
+            const harness = await reviewedPopup(transactionState);
+            const button = harness.get(id);
+            if (end === "blur") {
+                await button.emit("keydown", {key: " "});
+                await button.emit("blur");
+            } else {
+                await button.emit("pointerdown", {pointerId: 1});
+                if (end !== "outsideDocument") {
+                    await harness.document.emit(end, {target: harness.get("tx-data"), pointerId: 1});
+                }
+            }
+            const {request} = harness.controller;
+            harness.setState(request, transactionState(request, {reviewToken: requestToken(102)}));
+            await harness.fire(harness.followUpTimerId());
+            harness.clearMessages();
+            await button.click({detail: 0});
+            assert.deepEqual(harness.nativeMessages.map(message => message.subject), [subject], end);
+            if (subject === "approveRequest") {
+                assert.equal(harness.nativeMessages[0].reviewToken, requestToken(102));
+            }
+        }
+    }
+});
+
+test("a release elsewhere clears only that pointer's decision", async () => {
+    for (const pointerId of [1, 2]) {
+        const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: true}));
+        const primary = harness.get("button-approve");
+        await primary.emit("pointerdown", {pointerId: 1});
+        await harness.document.emit("pointerup", {target: harness.get("tx-data"), pointerId});
+        await harness.get("accounts-list").children[0].click();
+        if (pointerId === 2) { await harness.document.emit("pointerup", {target: primary, pointerId: 1}); }
+        await primary.click({detail: pointerId === 1 ? 0 : 1});
+        assert.equal(approvalMessages(harness).length, pointerId === 1 ? 1 : 0);
+    }
+});
+
+test("captured decision presses must end over the button or a child", async () => {
+    for (const [id, subject] of [["button-approve", "approveRequest"], ["button-reject", "rejectRequest"]]) {
+        const harness = await reviewedPopup(transactionState);
+        const button = harness.get(id);
+        const label = button.appendChild(harness.document.createElement("span"));
+        harness.document.elementFromPoint = (x, y) => {
+            if (y < 0) { return null; }
+            return x === 5 && y === 10 ? label : harness.get("tx-data");
+        };
+        const press = {target: button, pointerId: 2, pointerType: "touch", clientX: 5, clientY: 10};
+        for (const release of [{...press, clientX: 4}, {...press, clientY: -1}]) {
+            await button.emit("pointerdown", press);
+            await harness.document.emit("pointerup", release);
+            await button.click({...release, detail: 1});
+            assert.deepEqual(harness.nativeMessages, []);
+        }
+
+        await button.emit("pointerdown", press);
+        await harness.document.emit("pointerup", press);
+        await button.click({...press, detail: 1});
+        assert.deepEqual(harness.nativeMessages.map(message => message.subject), [subject]);
+    }
+});
+
+test("ending a captured pen press outside preserves the mouse decision for an ID-less click", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const button = harness.get("button-approve");
+    harness.document.elementFromPoint = (x, y) => x === 5 && y === 10 ? button : harness.get("tx-data");
+    const inside = {target: button, clientX: 5, clientY: 10};
+    const outside = {...inside, clientX: 4};
+    const mouse = {pointerType: "mouse", pointerId: 1};
+    const pen = {pointerType: "pen", pointerId: 2};
+    await button.emit("pointerdown", {...mouse, ...inside});
+    await button.emit("pointerdown", {...pen, ...inside});
+    await harness.document.emit("pointerup", {...mouse, ...inside});
+    await harness.document.emit("pointerup", {...pen, ...outside});
+    await button.click({...outside, detail: 1});
+    await button.click({...inside, pointerType: "pen", pointerId: -1, detail: 1});
+    assert.deepEqual(approvalMessages(harness), []);
+    await button.click({...inside, detail: 1});
+    assert.equal(approvalMessages(harness).length, 1);
+});
+
+test("a keyboard activation does not consume an overlapping pointer press", async () => {
+    const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: true}));
+    const primary = harness.get("button-approve");
+    await primary.emit("pointerdown", {pointerId: 1});
+    await harness.get("accounts-list").children[0].click();
+    await primary.emit("keydown", {key: "Enter"});
+    await primary.click({detail: 0});
+    assert.equal(approvalMessages(harness).length, 1);
+    await harness.document.emit("pointerup", {target: primary, pointerId: 1});
+    await primary.click({detail: 1});
+    assert.equal(approvalMessages(harness).length, 1);
+});
+
+async function pressAndCancelOtherTouch(harness, pointer) {
+    const touch = {target: pointer.target, pointerType: "touch", pointerId: 2, isPrimary: pointer.pointerType !== "touch"};
+    await pointer.target.emit("pointerdown", pointer);
+    await pointer.target.emit("pointerdown", touch);
+    await harness.document.emit("pointercancel", touch);
+}
+
+test("cancelling a secondary touch preserves the primary touch on an unchanged decision", async () => {
+    const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: true}));
+    const primary = harness.get("button-approve");
+    const touch = {target: primary, pointerType: "touch", pointerId: 1, isPrimary: true};
+    await pressAndCancelOtherTouch(harness, touch);
+    await harness.get("accounts-list").children[0].click();
+    await harness.document.emit("pointerup", touch);
+    await primary.click({...touch, detail: 1});
+    assert.deepEqual(approvalMessages(harness), []);
+
+    await pressAndCancelOtherTouch(harness, touch);
+    await harness.document.emit("pointerup", touch);
+    await primary.click({...touch, detail: 1});
+    assert.deepEqual(approvalMessages(harness).map(message => message.payload), [{selectedAccounts: []}]);
+});
+
+test("cancelling a primary touch cannot discard a held primary mouse decision", async () => {
+    for (const click of [{pointerId: 1, pointerType: "mouse", detail: 1}, {detail: 1}]) {
+        const harness = await reviewedPopup(transactionState);
+        const primary = harness.get("button-approve");
+        const mouse = {isPrimary: true, pointerType: "mouse", pointerId: 1, target: primary};
+        await pressAndCancelOtherTouch(harness, mouse);
+        const {request} = harness.controller;
+        harness.setState(request, transactionState(request, {reviewToken: requestToken(102)}));
+        await harness.fire(harness.followUpTimerId());
+        await harness.document.emit("pointerup", mouse);
+        await primary.click(click);
+        assert.deepEqual(approvalMessages(harness), []);
+
+        await pressAndCancelOtherTouch(harness, mouse);
+        await harness.document.emit("pointerup", mouse);
+        await primary.click(click);
+        assert.deepEqual(approvalMessages(harness).map(message => message.reviewToken), [requestToken(102)]);
+    }
+});
+
+test("a signed pointer ID matches only its own release even when the click changes type", async () => {
+    for (const [id, subject] of [["button-approve", "approveRequest"], ["button-reject", "rejectRequest"]]) {
+        const harness = await reviewedPopup(transactionState);
+        const button = harness.get(id);
+        const touch = {target: button, pointerType: "touch", pointerId: -42};
+        await button.emit("pointerdown", touch);
+        await harness.document.emit("pointerup", touch);
+        await button.click({...touch, pointerId: -43, detail: 1});
+        assert.deepEqual(harness.nativeMessages, []);
+        await button.click({...touch, pointerType: "mouse", detail: 1});
+        assert.deepEqual(harness.nativeMessages.map(message => message.subject), [subject]);
+    }
+});
+
+test("an ID-less click needs a unique release when primary pointers overlap", async () => {
+    for (const ambiguous of [false, true]) {
+        const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: true}));
+        const primary = harness.get("button-approve");
+        const mouse = {pointerType: "mouse", pointerId: 1, target: primary};
+        const touch = {pointerType: "touch", pointerId: 2, target: primary};
+        await primary.emit("pointerdown", mouse);
+        await primary.click({detail: 1});
+        assert.deepEqual(approvalMessages(harness), []);
+        await harness.get("accounts-list").children[0].click();
+        await primary.emit("pointerdown", touch);
+        if (ambiguous) { await harness.document.emit("pointerup", mouse); }
+        await harness.document.emit("pointerup", touch);
+        await primary.click({detail: 1});
+        assert.equal(approvalMessages(harness).length, ambiguous ? 0 : 1);
+        if (!ambiguous) { await harness.document.emit("pointerup", mouse); }
+        await primary.click({detail: 1});
+        assert.equal(approvalMessages(harness).length, ambiguous ? 0 : 1);
+    }
+});
+
+test("a new primary pointer of the same type retires a release that never clicked", async () => {
+    const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: true}));
+    const primary = harness.get("button-approve");
+    for (const pointerId of [1, 2]) {
+        await primary.emit("pointerdown", {pointerId, pointerType: "touch"});
+        await harness.document.emit("pointerup", {pointerId, target: primary});
+        if (pointerId === 1) { await harness.get("accounts-list").children[0].click(); }
+    }
+    await primary.click({detail: 1});
+    assert.deepEqual(approvalMessages(harness).map(message => message.payload), [{selectedAccounts: []}]);
+});
+
 test("transaction Retry sends one payload-free command bound to the visible review", async () => {
     const harness = await reviewedPopup(request => transactionState(request, {
         notice: {title: "Fees unavailable", message: "Try fetching the estimate again"},

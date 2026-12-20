@@ -302,11 +302,14 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         await assertWalletReload(manager)
         let wallet = try await manager.createWallet(access: manager.accessForTesting())
         let copy = WalletSnapshot(id: wallet.id, isMnemonic: wallet.isMnemonic, accounts: wallet.accounts)
-        XCTAssertNil(manager.takeInitialBackupAuthorization(wallet: copy))
+        let unbound = await manager.takeInitialBackupAuthorization(wallet: copy)
+        XCTAssertNil(unbound)
         clock.setDate(.distantFuture)
         clock.advanceUptime(by: 149_000_000_000)
-        let authorization = try XCTUnwrap(manager.takeInitialBackupAuthorization(wallet: wallet))
-        XCTAssertNil(manager.takeInitialBackupAuthorization(wallet: wallet))
+        let first = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        let authorization = try XCTUnwrap(first)
+        let second = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        XCTAssertNil(second)
         clock.setDate(.distantPast)
         let secret = try await manager.exportMnemonic(wallet: wallet, authorization: authorization)
         defer { secret.invalidate() }
@@ -317,12 +320,367 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         } catch WalletsManager.Error.keychainAccessFailure {}
     }
 
+#if os(iOS) || os(visionOS)
+    func testFirstWalletBackupAfterPasswordSetupDoesNotRequireSafariPublication() async throws {
+        let fixture = try makeRemovalFixture()
+        fixture.keychain.walletData = [:]
+        fixture.keychain.passwordData = nil
+        let manager = fixture.manager { _ in XCTFail("Creation must not revoke authority") }
+        let keys = WalletRemovalFixtureVaultKeys(onRemove: {})
+        let vault = SafariApprovalVault(fileURL: fixture.directory.appendingPathComponent("vault"), keyStore: keys)
+        let host = SafariApprovalVaultHost(vault: vault, defaults: MetadataPreferenceStorage(), integrityKeyStore: keys,
+            notificationCenter: NotificationCenter(), sourceSnapshot: manager.makeSafariApprovalSourceReader())
+        manager.approvalVaultHost = host
+        await assertWalletReload(manager)
+        let backgroundRequests = LockedTestValue(0)
+        await host.start(backgroundTask: { _ in
+            guard backgroundRequests.increment() == 1 else { return nil }
+            return {}
+        }, protectedDataDidBecomeAvailable: Notification.Name("unlocked"))
+        await host.waitForReconciliation()
+        XCTAssertEqual(manager.repository.validity.snapshot.verification.credential, .missing)
+
+        let keychain = Keychain(copyMatching: fixture.keychain.copyMatching, add: { query, _ in
+            let attributes = query as NSDictionary
+            guard attributes[kSecAttrAccount as String] as? String == "org.lil.wallet.password",
+                  let password = attributes[kSecValueData as String] as? Data else { return errSecParam }
+            fixture.keychain.passwordData = password
+            return errSecSuccess
+        })
+        let credentials = WalletCredentials(keychain: keychain, messages: .testingEnglish,
+            authorityID: manager.authorityID, vaultHost: host)
+        let created = try await credentials.createPasswordIfMissing("first password")
+        XCTAssertEqual(created, .created)
+        await host.waitForReconciliation()
+        XCTAssertGreaterThan(backgroundRequests.value, 1)
+        let grant = try XCTUnwrap(credentials.verify(password: "first password", challenge: credentials.makeWalletAccessChallenge()))
+        let access = try XCTUnwrap(credentials.accessSession(authorization: grant))
+        defer { access.invalidate() }
+        let wallet = try await manager.createWallet(access: access)
+        await host.waitForReconciliation()
+        XCTAssertEqual(manager.wallets.map(\.id), [wallet.id])
+        try await assertSingleUseInitialBackup(for: wallet, in: manager)
+    }
+
+    func testAdditionalWalletBackupAfterPasswordRestorationDoesNotRequireReload() async throws {
+        let fixture = try makeRemovalFixture()
+        fixture.keychain.walletData[fixture.siblingID] = nil
+        let password = try XCTUnwrap(fixture.keychain.passwordData)
+        fixture.keychain.passwordData = nil
+        let manager = fixture.manager { _ in XCTFail("Creation must not revoke authority") }
+        await assertWalletReload(manager)
+        let existing = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        XCTAssertTrue(manager.needsWalletCheck(existing))
+        XCTAssertEqual(manager.repository.validity.snapshot.verification.credential, .missing)
+
+        fixture.keychain.passwordData = password
+        let credentials = fixture.credentials(for: manager)
+        let grant = try XCTUnwrap(credentials.verify(password: String(decoding: password, as: UTF8.self),
+            challenge: credentials.makeWalletAccessChallenge()))
+        let access = try XCTUnwrap(credentials.accessSession(authorization: grant))
+        defer { access.invalidate() }
+        let wallet = try await manager.createWallet(access: access)
+        XCTAssertEqual(Set(manager.wallets.map(\.id)), [existing.id, wallet.id])
+        XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(existing.accounts.first), wallet: existing))
+        try await assertSingleUseInitialBackup(for: wallet, in: manager)
+    }
+
+    func testFailedImportAfterPasswordReplacementRefreshesExistingWallets() async throws {
+        let fixture = try makeRemovalFixture()
+        let password = try XCTUnwrap(fixture.keychain.passwordData)
+        fixture.keychain.passwordData = Data("previous password".utf8)
+        let manager = fixture.manager { _ in XCTFail("Failed import must not revoke authority") }
+        await assertWalletReload(manager)
+        let existing = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        let account = try XCTUnwrap(existing.accounts.first)
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: existing))
+
+        fixture.keychain.passwordData = password
+        let credentials = fixture.credentials(for: manager)
+        let grant = try XCTUnwrap(credentials.verify(password: String(decoding: password, as: UTF8.self),
+            challenge: credentials.makeWalletAccessChallenge()))
+        let access = try XCTUnwrap(credentials.accessSession(authorization: grant))
+        defer { access.invalidate() }
+        do {
+            _ = try await manager.addWallet(input: "invalid", inputPassword: nil, access: access)
+            XCTFail("Invalid input was imported")
+        } catch WalletsManager.Error.invalidInput {}
+
+        XCTAssertEqual(fixture.mutationCount, 0)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: existing))
+        XCTAssertFalse(manager.needsWalletCheck(existing))
+    }
+#endif
+
+    func testCreationAndImportAfterLastWalletDeletionAndPasswordReplacementWithoutSafariPublication() async throws {
+        for creating in [true, false] {
+            let fixture = try makeRemovalFixture()
+            fixture.keychain.walletData[fixture.siblingID] = nil
+            let manager = fixture.manager { _ in }
+            await assertWalletReload(manager)
+            let last = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+            try await manager.delete(wallet: last, access: manager.accessForTesting())
+            XCTAssertTrue(manager.wallets.isEmpty)
+
+            let password = "replacement password"
+            fixture.keychain.passwordData = Data(password.utf8)
+            let credentials = fixture.credentials(for: manager)
+            let grant = try XCTUnwrap(credentials.verify(password: password, challenge: credentials.makeWalletAccessChallenge()))
+            let access = try XCTUnwrap(credentials.accessSession(authorization: grant))
+            defer { access.invalidate() }
+
+            let wallet: WalletSnapshot
+            if creating {
+                wallet = try await manager.createWallet(access: access)
+                try await assertSingleUseInitialBackup(for: wallet, in: manager)
+            } else {
+                let input = WalletCrypto.hexString(data: Vectors.onePrivateKey)
+                wallet = try await manager.addWallet(input: input, inputPassword: nil, access: access)
+                let exported = try await exportPrivateKeyForTesting(manager: manager, wallet: wallet)
+                XCTAssertEqual(exported, input)
+            }
+            XCTAssertEqual(manager.wallets.map(\.id), [wallet.id])
+            XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(wallet.accounts.first), wallet: wallet))
+        }
+    }
+
+    private func assertSingleUseInitialBackup(for wallet: WalletSnapshot, in manager: WalletsManager) async throws {
+        let initial = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        let authorization = try XCTUnwrap(initial)
+        let repeated = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        XCTAssertNil(repeated)
+        let secret = try await manager.exportMnemonic(wallet: wallet, authorization: authorization)
+        defer { secret.invalidate() }
+        XCTAssertTrue(secret.withText { XCTAssertTrue(WalletCrypto.isValidMnemonic(mnemonic: $0)) })
+        do {
+            _ = try await manager.exportMnemonic(wallet: wallet, authorization: authorization)
+            XCTFail("The initial backup grant must be consumed once")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+    }
+
+    func testInitialBackupDecodeFailureRetiresTheDisplayedWallet() async throws {
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in XCTFail("Creation must not revoke authority") }
+        await assertWalletReload(manager)
+        let wallet = try await manager.createWallet(access: manager.accessForTesting())
+        let account = try XCTUnwrap(wallet.accounts.first)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+        fixture.keychain.walletReadStatus = errSecDecode
+        let grant = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        XCTAssertNil(grant)
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertEqual(manager.loadState, .failed(.corrupt))
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+    }
+
+    func testInitialBackupResolvesWalletChangesBeforeOfferingRetry() async throws {
+        enum Change: CaseIterable { case removed, replaced, removedWithFailedReload }
+        for change in Change.allCases {
+            let fixture = try makeRemovalFixture()
+            let manager = fixture.manager { _ in XCTFail("Creation must not revoke authority") }
+            await assertWalletReload(manager)
+            let wallet = try await manager.createWallet(access: manager.accessForTesting())
+            let account = try XCTUnwrap(wallet.accounts.first)
+            XCTAssertTrue(manager.canExport(wallet))
+            if change == .replaced {
+                fixture.keychain.walletData[wallet.id] = try XCTUnwrap(fixture.keychain.walletData[fixture.siblingID])
+            } else {
+                fixture.keychain.walletData[wallet.id] = nil
+            }
+            if change == .removedWithFailedReload {
+                fixture.keychain.beforeWalletRead = { [weak fixture] id in
+                    fixture?.keychain.walletReadStatus = id == wallet.id ? errSecSuccess : errSecIO
+                }
+            }
+
+            let grant = await manager.takeInitialBackupAuthorization(wallet: wallet)
+
+            XCTAssertNil(grant)
+            XCTAssertFalse(manager.canExport(wallet), "\(change)")
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet), "\(change)")
+            switch change {
+            case .removed:
+                XCTAssertTrue(manager.isStoreReady)
+                XCTAssertNil(manager.currentWallet(id: wallet.id))
+            case .replaced:
+                let replacement = try XCTUnwrap(manager.currentWallet(id: wallet.id))
+                XCTAssertFalse(replacement.hasSameAccountSource(as: wallet))
+                XCTAssertTrue(manager.canExport(replacement))
+            case .removedWithFailedReload:
+                XCTAssertEqual(manager.loadState, .failed(.unavailable))
+            }
+        }
+    }
+
+#if os(iOS) || os(visionOS)
+    func testInitialBackupDistinguishesPasswordLossFromInventoryFailureBeforeCollection() async throws {
+        enum Observation: CaseIterable { case missingDuringSafariRead, replacedDuringReload, corruptSibling }
+        for observation in Observation.allCases {
+            let fixture = try makeRemovalFixture()
+            let manager = fixture.manager { _ in XCTFail("Unexpected revocation") }
+            await assertWalletReload(manager)
+            let credentials = fixture.credentials(for: manager)
+            let password = String(decoding: try XCTUnwrap(fixture.keychain.passwordData), as: UTF8.self)
+            let grant = try XCTUnwrap(credentials.verify(password: password, challenge: credentials.makeWalletAccessChallenge()))
+            let access = try XCTUnwrap(credentials.accessSession(authorization: grant))
+            defer { access.invalidate() }
+            let wallet = try await manager.createWallet(access: access)
+
+            switch observation {
+            case .missingDuringSafariRead:
+                fixture.keychain.passwordData = nil
+                do {
+                    _ = try await manager.makeSafariApprovalSourceReader()()
+                    XCTFail("Missing password should stop publication")
+                } catch let failure as WalletRepository.InterruptedVaultRead {
+                    XCTAssertTrue(failure.observation.change.credentialChanged)
+                }
+            case .replacedDuringReload:
+                fixture.keychain.passwordData = Data("new password".utf8)
+                await assertWalletReload(manager)
+            case .corruptSibling:
+                fixture.keychain.walletData[fixture.siblingID] = Data()
+                await assertWalletReload(manager, succeeds: false)
+            }
+            XCTAssertEqual(credentials.permitsAuthenticatedPresentation(access), observation == .corruptSibling)
+            let initial = await manager.takeInitialBackupAuthorization(wallet: wallet)
+            XCTAssertNil(initial)
+        }
+    }
+#endif
+
+    func testInitialBackupChecksCredentialAndWalletChangesIndependently() async throws {
+        enum PasswordChange: CaseIterable { case changed, missing, unavailable }
+        for change in PasswordChange.allCases {
+            for removed in [false, true] {
+                let scenario = "Password \(change), wallet removed \(removed)"
+                let fixture = try makeRemovalFixture()
+                let original = try XCTUnwrap(fixture.keychain.passwordData)
+                let unavailable = LockedTestValue(false)
+                let read: Keychain.CopyMatching = { query, result in
+                    if unavailable.value, (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.password" {
+                        return errSecInteractionNotAllowed
+                    }
+                    return fixture.keychain.copyMatching(query, result)
+                }
+                let manager = fixture.transactionManager(WalletSourceMutationStub { _ in XCTFail("Unexpected revocation") }, copyMatching: read)
+                await assertWalletReload(manager)
+                let credentials = fixture.credentials(for: manager, copyMatching: read)
+                let grant = try XCTUnwrap(credentials.verify(password: String(decoding: original, as: UTF8.self),
+                    challenge: credentials.makeWalletAccessChallenge()))
+                let access = try XCTUnwrap(credentials.accessSession(authorization: grant))
+                defer { access.invalidate() }
+                let wallet = try await manager.createWallet(access: access)
+                let account = try XCTUnwrap(wallet.accounts.first)
+                let revision = manager.repository.validity.snapshot.externalChangeRevision
+                if removed { fixture.keychain.walletData[wallet.id] = nil }
+                switch change {
+                case .changed: fixture.keychain.passwordData = Data("different".utf8)
+                case .missing: fixture.keychain.passwordData = nil
+                case .unavailable: unavailable.value = true
+                }
+
+                let initial = await manager.takeInitialBackupAuthorization(wallet: wallet)
+                XCTAssertNil(initial, scenario)
+                XCTAssertEqual(credentials.permitsAuthenticatedPresentation(access), change == .unavailable, scenario)
+                if removed {
+                    XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet), scenario)
+                    XCTAssertNil(manager.currentWallet(id: wallet.id), scenario)
+                } else {
+                    XCTAssertEqual(manager.repository.validity.snapshot.externalChangeRevision, revision, scenario)
+                }
+                unavailable.value = false
+                fixture.keychain.passwordData = original
+                XCTAssertEqual(credentials.validateAccess(access), change == .unavailable, scenario)
+                let retry = await manager.takeInitialBackupAuthorization(wallet: wallet)
+                XCTAssertNil(retry, scenario)
+            }
+        }
+    }
+
+    func testCopyRetiresRemovedWalletWhenFailedReloadOvertakesValidation() async throws {
+        for (removedBeforeReload, cancelled) in [(false, false), (false, true), (true, false), (true, true)] {
+            let fixture = try makeRemovalFixture()
+            let manager = fixture.manager { _ in XCTFail("Unexpected revocation") }
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+            let account = try XCTUnwrap(wallet.accounts.first)
+#if os(iOS) || os(visionOS)
+            let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+                records: [wallet.id: try XCTUnwrap(fixture.keychain.walletData[wallet.id])])
+#endif
+            let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+            let password = try XCTUnwrap(fixture.keychain.passwordData)
+            let grant = try XCTUnwrap(fixture.credentials(for: manager).verify(password: String(decoding: password, as: UTF8.self),
+                challenge: challenge))
+            let secret = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
+            defer { secret.invalidate() }
+
+            let entered = expectation(description: "Copy started its wallet read")
+            let release = DispatchSemaphore(value: 0)
+            let armed = Mutex(true)
+            defer { release.signal(); fixture.keychain.beforeWalletRead = nil }
+            fixture.keychain.beforeWalletRead = { [weak fixture] id in
+                if id == wallet.id, armed.withLock({ value in defer { value = false }; return value }) {
+                    entered.fulfill()
+                    XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+                }
+                fixture?.keychain.walletReadStatus = id == wallet.id ? errSecSuccess : errSecIO
+            }
+            let validation = Task { try await manager.validateCurrentExport(secret) }
+            await fulfillment(of: [entered], timeout: 5)
+            if removedBeforeReload { fixture.keychain.walletData[wallet.id] = nil }
+            await assertWalletReload(manager, succeeds: false)
+            XCTAssertEqual(manager.loadState, .failed(.unavailable))
+            XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), !removedBeforeReload)
+#if os(iOS) || os(visionOS)
+            XCTAssertEqual(vault.reviewCatalog() == nil, removedBeforeReload)
+            XCTAssertEqual(keys.keys.isEmpty, removedBeforeReload)
+#endif
+            if !removedBeforeReload { fixture.keychain.walletData[wallet.id] = nil }
+            if cancelled {
+                validation.cancel()
+                secret.invalidate()
+            }
+            release.signal()
+            do {
+                let valid = try await validation.value
+                XCTAssertFalse(valid)
+            } catch is CancellationError where cancelled {}
+
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            XCTAssertFalse(manager.canExport(wallet))
+#if os(iOS) || os(visionOS)
+            XCTAssertNil(vault.reviewCatalog())
+            XCTAssertTrue(keys.keys.isEmpty)
+#endif
+        }
+    }
+
+    func testInitialBackupRefreshesOnceForRemovalAfterAuthorization() async throws {
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in XCTFail("Creation must not revoke authority") }
+        await assertWalletReload(manager)
+        let wallet = try await manager.createWallet(access: manager.accessForTesting())
+        let initial = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        let grant = try XCTUnwrap(initial)
+        let revision = manager.repository.validity.snapshot.externalChangeRevision
+        fixture.keychain.walletData[wallet.id] = nil
+        do {
+            _ = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
+            XCTFail("Initial backup accepted a removed wallet")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+        XCTAssertNil(manager.currentWallet(id: wallet.id))
+        XCTAssertEqual(manager.repository.validity.snapshot.externalChangeRevision, revision + 1)
+    }
+
     func testCatalogFailureAndRecoveryRequireFreshExportAuthorization() async throws {
         let fixture = try makeRemovalFixture()
         let manager = fixture.manager { _ in }
         await assertWalletReload(manager)
         let wallet = try await manager.createWallet(access: manager.accessForTesting())
-        let initial = try XCTUnwrap(manager.takeInitialBackupAuthorization(wallet: wallet))
+        let issued = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        let initial = try XCTUnwrap(issued)
         let pendingBackup = try await manager.createWallet(access: manager.accessForTesting())
         func grant() async throws -> WalletAuthenticationGrant {
             let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
@@ -336,7 +694,8 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         fixture.keychain.walletData[fixture.siblingID] = sibling
         await assertWalletReload(manager)
 
-        XCTAssertNil(manager.takeInitialBackupAuthorization(wallet: pendingBackup))
+        let expired = await manager.takeInitialBackupAuthorization(wallet: pendingBackup)
+        XCTAssertNil(expired)
         for stale in [initial, healthy, recovery] {
             do {
                 _ = try await manager.exportMnemonic(wallet: wallet, authorization: stale)
@@ -349,6 +708,66 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         secret.invalidate()
     }
 
+    func testRestoringWalletBytesAfterHealthyReloadRequiresFreshExportAuthorization() async throws {
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in XCTFail("Creation must not revoke authority") }
+        await assertWalletReload(manager)
+        let wallet = try await manager.createWallet(access: manager.accessForTesting())
+        let pendingBackup = try await manager.createWallet(access: manager.accessForTesting())
+        let backup = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        let initial = try XCTUnwrap(backup)
+        let identity = WalletCredentialIdentity(status: { .current })
+        let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let issued = try XCTUnwrap(challenge.issueGrant(for: manager.authorityID, credentialIdentity: identity))
+        let pending = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+
+        let original = fixture.keychain.walletData
+        for id in [wallet.id, pendingBackup.id] {
+            fixture.keychain.walletData[id] = try XCTUnwrap(original[id]) + Data([32])
+        }
+        await assertWalletReload(manager)
+        fixture.keychain.walletData = original
+        await assertWalletReload(manager)
+
+        XCTAssertNil(pending.issueGrant(for: manager.authorityID, credentialIdentity: identity))
+        let restoredBackup = await manager.takeInitialBackupAuthorization(wallet: pendingBackup)
+        XCTAssertNil(restoredBackup)
+        for stale in [initial, issued] {
+            do {
+                _ = try await manager.exportMnemonic(wallet: wallet, authorization: stale)
+                XCTFail("Restoring wallet bytes revived an old export grant")
+            } catch WalletsManager.Error.keychainAccessFailure {}
+        }
+        let fresh = try await exportMnemonicForTesting(manager: manager, wallet: wallet)
+        XCTAssertTrue(WalletCrypto.isValidMnemonic(mnemonic: fresh))
+    }
+
+    func testReplayingAccountRemovalPreservesActiveAndPendingExportsWhenBytesAreUnchanged() async throws {
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in }
+        await assertWalletReload(manager)
+        let original = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        try await RemovalOperation.accounts.apply(manager: manager, wallet: original)
+        let saved = try XCTUnwrap(fixture.keychain.walletData[original.id])
+        let wallet = try XCTUnwrap(manager.currentWallet(id: original.id))
+        let identity = WalletCredentialIdentity(status: { .current })
+        let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: manager.authorityID, credentialIdentity: identity))
+        let active = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
+        defer { active.invalidate() }
+        let pending = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+
+        try await RemovalOperation.accounts.apply(manager: manager, wallet: original)
+
+        XCTAssertEqual(fixture.keychain.walletData[wallet.id], saved)
+        let current = try await manager.validateCurrentExport(active)
+        XCTAssertTrue(current)
+        let authorized = try XCTUnwrap(pending.issueGrant(for: manager.authorityID, credentialIdentity: identity))
+        let exported = try await manager.exportMnemonic(wallet: wallet, authorization: authorized)
+        defer { exported.invalidate() }
+        XCTAssertTrue(exported.withText { XCTAssertEqual($0, Vectors.walletCoreJSONMnemonic) })
+    }
+
     func testTakingInitialBackupNearExpiryDoesNotRenewItsDeadline() async throws {
         let fixture = try makeRemovalFixture()
         let clock = TestClock()
@@ -356,14 +775,16 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         await assertWalletReload(manager)
         let wallet = try await manager.createWallet(access: manager.accessForTesting())
         clock.advanceUptime(by: 149_000_000_000)
-        let authorization = try XCTUnwrap(manager.takeInitialBackupAuthorization(wallet: wallet))
+        let initial = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        let authorization = try XCTUnwrap(initial)
         clock.setDate(.distantPast)
         clock.advanceUptime(by: 1_000_000_000)
         do {
             _ = try await manager.exportMnemonic(wallet: wallet, authorization: authorization)
             XCTFail("Taking a grant must retain the backup's original deadline")
         } catch WalletsManager.Error.keychainAccessFailure {}
-        XCTAssertNil(manager.takeInitialBackupAuthorization(wallet: wallet))
+        let retry = await manager.takeInitialBackupAuthorization(wallet: wallet)
+        XCTAssertNil(retry)
     }
 
     func testInitialBackupExpiresBeforeTakingWithOrWithoutReloadPruning() async throws {
@@ -376,8 +797,10 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             clock.advanceUptime(by: 150_000_000_000)
             clock.setDate(.distantPast)
             if reload { await assertWalletReload(manager) }
-            XCTAssertNil(manager.takeInitialBackupAuthorization(wallet: wallet))
-            XCTAssertNil(manager.takeInitialBackupAuthorization(wallet: wallet))
+            for _ in 0..<2 {
+                let expired = await manager.takeInitialBackupAuthorization(wallet: wallet)
+                XCTAssertNil(expired)
+            }
         }
     }
 
@@ -773,14 +1196,14 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let refresh = Task.detached { [repository = manager.repository] in
             defer { refreshFinished.signal() }
             if supersededRead {
-                guard case .loaded = await repository.load() else {
+                guard case .loaded = await repository.load().result else {
                     XCTFail("Expected a successful read before the external change")
                     return WalletRepository.LoadResult.failed
                 }
                 repository.validity.noteExternalChange()
             }
             fixture.keychain.walletReadStatus = errSecIO
-            return await repository.load()
+            return await repository.load().result
         }
         release.signal()
         XCTAssertEqual(refreshFinished.wait(timeout: .now() + 5), .success)
@@ -1159,8 +1582,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             ))
             await assertWalletReload(manager)
             let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
-            let credentials = WalletCredentials(keychain: Keychain(copyMatching: fixture.keychain.copyMatching),
-                messages: .testingEnglish, authorityID: manager.authorityID, vaultHost: manager.approvalVaultHost)
+            let credentials = fixture.credentials(for: manager)
             let grant = try XCTUnwrap(credentials.verify(password: String(decoding: originalPassword, as: UTF8.self),
                 challenge: credentials.makeWalletAccessChallenge()))
             let session = try XCTUnwrap(credentials.accessSession(authorization: grant))
@@ -1456,6 +1878,30 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             XCTAssertEqual(fixture.vaultInvalidationCount, 2)
         }
     }
+
+    func testSafariAccountLimitDoesNotPreventPublishingANativeInventoryChange() async throws {
+        let fixture = try makeRemovalFixture()
+        fixture.keychain.walletData[fixture.siblingID] = try fixture.walletData(accountCount: 16_384)
+        let manager = fixture.manager { _ in }
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        let account = try XCTUnwrap(wallet.accounts.first)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+
+        fixture.keychain.walletData[fixture.siblingID] = try fixture.walletData(accountCount: 16_383)
+        do {
+            _ = try await manager.makeSafariApprovalSourceReader()()
+            XCTFail("Safari accepted a catalog with 16,385 accounts")
+        } catch {
+            let reason = (error as? WalletRepository.InterruptedVaultRead)?.reason ?? error
+            guard case WalletsManager.Error.invalidInput = reason else { throw error }
+        }
+
+        XCTAssertEqual(manager.loadState, .ready)
+        XCTAssertEqual(manager.currentWallet(id: fixture.siblingID)?.accounts.count, 16_383)
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertNil(manager.reviewCatalog())
+    }
 #endif
 
     func testOversizedStoredCatalogAllowsExportAndRemovalButNotAdditions() async throws {
@@ -1747,13 +2193,37 @@ final class WalletRemovalIntegrationTests: XCTestCase {
     }
 
     func testCorruptExistingCatalogAtMutationEntryInvalidatesStoreWithoutWriting() async throws {
+        try await assertCorruptCatalogAtMutationEntry(thenUnavailable: false)
+    }
+
+    func testUnavailableReloadBeforeMutationFailureReturnsDoesNotMaskCorruption() async throws {
+        try await assertCorruptCatalogAtMutationEntry(thenUnavailable: true)
+    }
+
+    private func assertCorruptCatalogAtMutationEntry(thenUnavailable: Bool) async throws {
         for deleting in [false, true] {
             let fixture = try makeRemovalFixture()
+            let reload = LockedTestValue<(@Sendable () -> Void)?>(nil)
             let manager = fixture.transactionManager(ObservedWalletSourceMutator(
                 base: WalletSourceMutationStub(onRevoke: { _ in XCTFail("Corrupt catalog must not revoke authority") }),
-                beforePreparation: { fixture.keychain.walletData[fixture.siblingID] = Data("corrupt".utf8) }
+                beforePreparation: { fixture.keychain.walletData[fixture.siblingID] = Data("corrupt".utf8) },
+                afterTransaction: { reload.value?() }
             ))
             await assertWalletReload(manager)
+            if thenUnavailable {
+                reload.value = { [weak repository = manager.repository] in
+                    guard let repository, case .loaded(.corrupt) = repository.validity.snapshot.status else {
+                        return XCTFail("The mutation must observe corruption before the failed reload")
+                    }
+                    fixture.keychain.walletReadStatus = errSecInteractionNotAllowed
+                    repository.assumeIsolated { repository in
+                        guard case .failed = repository.load().result else { return XCTFail("Expected the later read to fail") }
+                    }
+                }
+            }
+#if os(iOS) || os(visionOS)
+            let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager)
+#endif
             let original = manager.wallets
             let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
             let token = try manager.repository.validity.token()
@@ -1765,11 +2235,20 @@ final class WalletRemovalIntegrationTests: XCTestCase {
                 }
                 XCTFail("Corrupt catalog accepted a mutation")
             } catch WalletsManager.LoadFailure.corrupt {}
-            XCTAssertEqual(manager.loadState, .failed(.corrupt))
+            XCTAssertEqual(manager.loadState, .failed(thenUnavailable ? .unavailable : .corrupt))
+            if thenUnavailable {
+                let current = manager.repository.validity.snapshot
+                XCTAssertGreaterThan(current.lastFailureRevision, try XCTUnwrap(current.lastCorruptionRevision))
+                XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+            }
             XCTAssertFalse(manager.isStoreReady)
             XCTAssertThrowsError(try manager.repository.validity.validate(token))
             XCTAssertEqual(manager.wallets, original)
             XCTAssertTrue(fixture.keychain.events.isEmpty)
+#if os(iOS) || os(visionOS)
+            XCTAssertNil(vault.reviewCatalog())
+            XCTAssertTrue(keys.keys.isEmpty)
+#endif
         }
     }
 
@@ -1803,6 +2282,50 @@ final class WalletRemovalIntegrationTests: XCTestCase {
                 XCTAssertEqual(manager.wallets, originalWallets)
                 XCTAssertEqual(fixture.mutationCount, 0)
             }
+        }
+    }
+
+    func testFailedImportRetiresOnlyBackupsOfWalletReformattedDuringPreflight() async throws {
+        for cancel in [false, true] {
+            let fixture = try makeRemovalFixture()
+            let original = try XCTUnwrap(fixture.keychain.walletData[fixture.walletID])
+            let manager = fixture.transactionManager(InvalidatingWalletSourceMutator {
+                fixture.keychain.walletData[fixture.walletID] = original
+                if cancel { withUnsafeCurrentTask { $0?.cancel() } }
+            })
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+            let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
+            let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+            let grant = try XCTUnwrap(challenge.issueGrant(for: manager.authorityID, credentialIdentity: .init(status: { .current })))
+            let active = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
+            defer { active.invalidate() }
+            let pending = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+            let unrelated = try await manager.makeExportChallenge(wallet: sibling, kind: .mnemonic)
+            defer { pending.invalidate(); unrelated.invalidate() }
+
+            fixture.keychain.walletData[wallet.id] = original + Data([32])
+            fixture.keychain.addStatus = errSecIO
+            let operation = Task {
+                try await manager.addWallet(input: WalletCrypto.hexString(data: Vectors.onePrivateKey),
+                                            inputPassword: nil, access: manager.accessForTesting())
+            }
+            do {
+                _ = try await operation.value
+                XCTFail("Import unexpectedly succeeded")
+            } catch is CancellationError where cancel {
+            } catch WalletCredentialError.failedToSave(errSecIO) where !cancel {}
+
+            XCTAssertEqual(fixture.keychain.events, cancel ? [] : ["add"])
+            XCTAssertEqual(fixture.keychain.walletData[wallet.id], original)
+            XCTAssertEqual(fixture.mutationCount, 0)
+            XCTAssertTrue(active.isInvalidated)
+            await expectEventually { manager.isStoreReady && manager.reviewCatalog() != nil }
+            XCTAssertFalse(pending.isPending(for: manager.authorityID))
+            XCTAssertTrue(unrelated.isPending(for: manager.authorityID))
+            let fresh = try await exportMnemonicForTesting(manager: manager, wallet: wallet)
+            XCTAssertEqual(fresh, Vectors.walletCoreJSONMnemonic)
+            XCTAssertTrue(active.isInvalidated)
         }
     }
 
@@ -2108,6 +2631,67 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         }
     }
 
+    func testMutationPreflightDistinguishesWalletAndCredentialDecodeFailures() async throws {
+        enum Operation: CaseIterable { case addAccount, removeAccount, deleteWallet }
+        enum Record: CaseIterable { case wallet, password }
+        for operation in Operation.allCases {
+            for record in Record.allCases {
+#if os(macOS)
+                if operation == .removeAccount && record == .password { continue }
+#endif
+                let scenario = "\(operation), \(record)"
+                let fixture = try makeRemovalFixture()
+                let key = record == .wallet ? "org.lil.wallet.wallet.\(fixture.walletID)" : "org.lil.wallet.password"
+                let failing = Mutex(false)
+                let manager = fixture.transactionManager(WalletSourceMutationStub { _ in XCTFail("Unexpected revocation") },
+                    copyMatching: { [keychain = fixture.keychain] query, result in
+                        if failing.withLock({ $0 }), (query as NSDictionary)[kSecAttrAccount as String] as? String == key {
+                            return errSecDecode
+                        }
+                        return keychain.copyMatching(query, result)
+                    })
+                await assertWalletReload(manager)
+                let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+                let account = try XCTUnwrap(wallet.accounts.first)
+                let access = manager.accessForTesting()
+                XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+#if os(iOS) || os(visionOS)
+                let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+                    records: [wallet.id: try XCTUnwrap(fixture.keychain.walletData[wallet.id])])
+                let publication = try XCTUnwrap(vault.reviewCatalog())
+                let originalKeys = keys.keys
+#endif
+                failing.withLock { $0 = true }
+                do {
+                    switch operation {
+                    case .addAccount:
+                        try await manager.update(wallet: wallet, enabledAccounts: wallet.accounts + [fixture.ownedAccounts[2]], access: access)
+                    case .removeAccount:
+                        try await manager.update(wallet: wallet, removeAccounts: [account], access: access)
+                    case .deleteWallet:
+                        try await manager.delete(wallet: wallet, access: access)
+                    }
+                    XCTFail("Committed after failed read: \(scenario)")
+                } catch WalletCredentialError.failedToRead(errSecDecode) {}
+
+                XCTAssertTrue(fixture.keychain.events.isEmpty, scenario)
+                XCTAssertEqual(fixture.mutationCount, 0, scenario)
+                XCTAssertEqual(manager.loadState, record == .wallet ? .failed(.corrupt) : .ready, scenario)
+                XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), record == .password, scenario)
+#if os(iOS) || os(visionOS)
+                await manager.approvalVaultHost.waitForReconciliation()
+                if record == .wallet {
+                    XCTAssertNil(vault.reviewCatalog(), scenario)
+                    XCTAssertTrue(keys.keys.isEmpty, scenario)
+                } else {
+                    XCTAssertEqual(vault.reviewCatalog()?.identity, publication.identity, scenario)
+                    XCTAssertEqual(keys.keys, originalKeys, scenario)
+                }
+#endif
+            }
+        }
+    }
+
     func testReadAndDecryptionFailuresDoNotRefreshTheInventoryDuringPreflight() async throws {
         let fixture = try makeRemovalFixture()
         let manager = fixture.manager { _ in XCTFail("Failed preparation revoked an account") }
@@ -2212,6 +2796,37 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             XCTAssertNotEqual(manager.currentWallet(id: confirmed.id)?.accounts, confirmed.accounts)
             XCTAssertEqual(fixture.mutationCount, 0)
         }
+    }
+
+    func testFailedDeletionRetiresBackupsWhenOnlyPreparationSawReformattedBytes() async throws {
+        let fixture = try makeRemovalFixture()
+        let original = try XCTUnwrap(fixture.keychain.walletData[fixture.walletID])
+        let manager = fixture.transactionManager(ObservedWalletSourceMutator(
+            base: WalletSourceMutationStub { _ in XCTFail("Stale deletion revoked authority") },
+            beforeTransaction: { fixture.keychain.walletData[fixture.walletID] = original }
+        ))
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: manager.authorityID, credentialIdentity: .init(status: { .current })))
+        let active = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
+        let pending = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+        defer { active.invalidate(); pending.invalidate() }
+
+        fixture.keychain.walletData[wallet.id] = original + Data([32])
+        do {
+            try await manager.delete(wallet: wallet, access: manager.accessForTesting())
+            XCTFail("Stale deletion unexpectedly succeeded")
+        } catch WalletsManager.Error.keychainAccessFailure {}
+
+        XCTAssertEqual(fixture.keychain.walletData[wallet.id], original)
+        XCTAssertTrue(fixture.keychain.events.isEmpty)
+        XCTAssertEqual(fixture.mutationCount, 0)
+        XCTAssertTrue(active.isInvalidated)
+        XCTAssertFalse(pending.isPending(for: manager.authorityID))
+        await expectEventually { manager.isStoreReady && manager.reviewCatalog() != nil }
+        let fresh = try await exportMnemonicForTesting(manager: manager, wallet: wallet)
+        XCTAssertEqual(fresh, Vectors.walletCoreJSONMnemonic)
     }
 
     func testDeletionRefreshesAReplacementDiscoveredDuringCommit() async throws {
@@ -2461,6 +3076,9 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             let access = manager.accessForTesting()
             let peer = confirmedByPreview ? try await manager.previewSession(wallet: wallet, access: access) : nil
             defer { peer?.invalidate() }
+#if os(iOS) || os(visionOS)
+            let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager)
+#endif
             XCTAssertTrue(manager.canUsePublicAccount(wallet.accounts[0], wallet: wallet))
             fixture.keychain.walletData[wallet.id] = nil
             let first = Mutex(true)
@@ -2479,10 +3097,374 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             if let peer { XCTAssertEqual(peer.status, .invalidated) }
             XCTAssertEqual(manager.loadState, .failed(.unavailable))
             XCTAssertFalse(manager.canUsePublicAccount(wallet.accounts[0], wallet: wallet))
+#if os(iOS) || os(visionOS)
+            XCTAssertNil(vault.reviewCatalog())
+            XCTAssertTrue(keys.keys.isEmpty)
+#endif
             XCTAssertTrue(fixture.keychain.events.isEmpty)
             XCTAssertEqual(fixture.mutationCount, 0)
         }
     }
+
+    func testFailedMutationRetainsObservedInventoryChangesEvenAfterCancellation() async throws {
+        enum Change: CaseIterable, Sendable { case removed, replaced }
+        let replacement = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.abandonMnemonic,
+            name: "", password: Vectors.walletCoreJSONMnemonicPassword, coin: .ethereum)?.exportJSON())
+        for change in Change.allCases {
+            for (deleting, cancel) in [(false, false), (false, true), (true, false), (true, true)] {
+                let scenario = "\(change), deleting \(deleting), cancel \(cancel)"
+                let fixture = try makeRemovalFixture()
+                let ids = fixture.keychain.walletData.keys.sorted()
+                let changedID = try XCTUnwrap(ids.first)
+                let failingID = try XCTUnwrap(ids.last)
+                let readChanged = Mutex(false)
+                let failed = Mutex(false)
+                let manager = fixture.transactionManager(ObservedWalletSourceMutator(
+                    base: WalletSourceMutationStub { _ in XCTFail("Failed transaction revoked an account") },
+                    beforePreparation: { [keychain = fixture.keychain] in
+                        keychain.walletData[changedID] = change == .removed ? nil : replacement
+                        keychain.beforeWalletRead = { [weak keychain] id in
+                            if id == changedID { readChanged.withLock { $0 = true } }
+                            if id == failingID, failed.withLock({ value in defer { value = true }; return !value }) {
+                                XCTAssertEqual(readChanged.withLock { $0 }, change == .replaced, scenario)
+                                if cancel { withUnsafeCurrentTask { $0?.cancel() } }
+                            }
+                            keychain?.walletReadStatus = id == failingID ? errSecIO : errSecSuccess
+                        }
+                    }
+                ))
+                defer { fixture.keychain.beforeWalletRead = nil }
+                await assertWalletReload(manager)
+                let wallet = try XCTUnwrap(manager.currentWallet(id: changedID))
+                let sibling = try XCTUnwrap(manager.currentWallet(id: failingID))
+                let account = try XCTUnwrap(wallet.accounts.first)
+                XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+#if os(iOS) || os(visionOS)
+                let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+                    records: [wallet.id: try XCTUnwrap(fixture.keychain.walletData[wallet.id])])
+#endif
+                let mutation = Task {
+                    let access = manager.accessForTesting()
+                    if deleting {
+                        try await manager.delete(wallet: sibling, access: access)
+                    } else {
+                        _ = try await manager.addWallet(input: WalletCrypto.hexString(data: Vectors.onePrivateKey),
+                                                        inputPassword: nil, access: access)
+                    }
+                }
+                do {
+                    try await mutation.value
+                    XCTFail("Transaction committed after an incomplete inventory read (\(scenario))")
+                } catch WalletCredentialError.failedToRead(errSecIO) {
+                } catch is CancellationError where cancel {}
+
+                XCTAssertTrue(failed.withLock { $0 }, scenario)
+                XCTAssertEqual(mutation.isCancelled, cancel, scenario)
+                XCTAssertEqual(manager.loadState, .failed(.unavailable), scenario)
+                let cached = try XCTUnwrap(manager.currentWallet(id: changedID))
+                XCTAssertTrue(cached.hasSameAccountSource(as: wallet), scenario)
+                XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet), scenario)
+                XCTAssertTrue(fixture.keychain.events.isEmpty, scenario)
+                XCTAssertEqual(fixture.mutationCount, 0, scenario)
+#if os(iOS) || os(visionOS)
+                XCTAssertNil(vault.reviewCatalog(), scenario)
+                XCTAssertTrue(keys.keys.isEmpty, scenario)
+#endif
+            }
+        }
+    }
+
+    func testFailedInventoryKeepsChangesObservedBeforeASiblingReadFails() async throws {
+        enum Change: CaseIterable, Sendable { case unchanged, removed, replaced }
+        enum Preview: CaseIterable, Sendable { case absent, alreadyClosed, closeDuringFirstRead, closeDuringSiblingRead, open }
+        let replacement = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.abandonMnemonic,
+            name: "", password: Vectors.walletCoreJSONMnemonicPassword, coin: .ethereum)?.exportJSON())
+        for change in Change.allCases {
+            for lifetime in Preview.allCases where change != .removed || lifetime != .closeDuringFirstRead {
+                let scenario = "\(change), \(lifetime)"
+                let fixture = try makeRemovalFixture()
+                let manager = fixture.manager { _ in XCTFail("Unexpected mutation") }
+                await assertWalletReload(manager)
+                let wallet = try XCTUnwrap(manager.wallets.first)
+                let sibling = try XCTUnwrap(manager.wallets.last)
+                XCTAssertNotEqual(wallet.id, sibling.id)
+                let account = try XCTUnwrap(wallet.accounts.first)
+                XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+#if os(iOS) || os(visionOS)
+                let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+                    records: [wallet.id: try XCTUnwrap(fixture.keychain.walletData[wallet.id])])
+                let original = try XCTUnwrap(vault.reviewCatalog())
+                let originalKeys = keys.keys
+#endif
+                let preview: WalletPreviewSession? = lifetime == .absent ? nil
+                    : try await manager.previewSession(wallet: wallet, access: manager.accessForTesting())
+                if lifetime == .alreadyClosed { preview?.invalidate() }
+                switch change {
+                case .unchanged: break
+                case .removed: fixture.keychain.walletData[wallet.id] = nil
+                case .replaced:
+                    let newWallet = try XCTUnwrap(WalletContainer(validating: wallet.id, data: replacement))
+                    XCTAssertFalse(wallet.hasSameAccountSource(as: WalletSnapshot(newWallet)))
+                    fixture.keychain.walletData[wallet.id] = replacement
+                }
+
+                let firstRead = Mutex(false)
+                let siblingFailed = Mutex(false)
+                defer { fixture.keychain.beforeWalletRead = nil; preview?.invalidate() }
+                fixture.keychain.beforeWalletRead = { [weak fixture] id in
+                    if id == wallet.id {
+                        if lifetime == .closeDuringFirstRead { preview?.invalidate() }
+                        firstRead.withLock { $0 = true }
+                        fixture?.keychain.walletReadStatus = errSecSuccess
+                    } else {
+                        if !siblingFailed.withLock({ $0 }) {
+                            XCTAssertEqual(firstRead.withLock { $0 }, change != .removed, scenario)
+                        }
+                        if lifetime == .closeDuringSiblingRead { preview?.invalidate() }
+                        siblingFailed.withLock { $0 = true }
+                        fixture?.keychain.walletReadStatus = errSecIO
+                    }
+                }
+
+                await assertWalletReload(manager, succeeds: false)
+
+                XCTAssertTrue(siblingFailed.withLock { $0 }, scenario)
+                XCTAssertEqual(manager.loadState, .failed(.unavailable), scenario)
+                let cached = try XCTUnwrap(manager.currentWallet(id: wallet.id))
+                XCTAssertTrue(cached.hasSameAccountSource(as: wallet), scenario)
+                XCTAssertEqual(cached.accounts, wallet.accounts, scenario)
+                XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), change == .unchanged, scenario)
+                if let preview {
+                    XCTAssertEqual(preview.status, lifetime == .open && change == .unchanged ? .active : .invalidated, scenario)
+                }
+#if os(iOS) || os(visionOS)
+                if change == .unchanged {
+                    XCTAssertEqual(vault.reviewCatalog()?.identity, original.identity, scenario)
+                    XCTAssertEqual(keys.keys, originalKeys, scenario)
+                } else {
+                    XCTAssertNil(vault.reviewCatalog(), scenario)
+                    XCTAssertTrue(keys.keys.isEmpty, scenario)
+                }
+#endif
+            }
+        }
+    }
+
+    func testClosingPreviewDuringReadCannotHideRemovalFromReloadOrEdit() async throws {
+        enum Operation: CaseIterable, Sendable { case reload, failedReload, failedEdit }
+        for operation in Operation.allCases {
+            let fixture = try makeRemovalFixture()
+            let manager = fixture.manager { _ in XCTFail("Unexpected mutation") }
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+            let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
+            let account = try XCTUnwrap(wallet.accounts.first)
+#if os(iOS) || os(visionOS)
+            let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+                records: [wallet.id: try XCTUnwrap(fixture.keychain.walletData[wallet.id])])
+#endif
+            let access = manager.accessForTesting()
+            let preview = try await manager.previewSession(wallet: wallet, access: access)
+            let entered = expectation(description: "Inventory or preview check started during \(operation)")
+            let release = DispatchSemaphore(value: 0)
+            let armed = Mutex(true)
+            defer { release.signal(); fixture.keychain.beforeWalletRead = nil; preview.invalidate() }
+            fixture.keychain.walletData[wallet.id] = nil
+            let heldID = operation == .reload ? sibling.id : wallet.id
+            fixture.keychain.beforeWalletRead = { [weak fixture] id in
+                if id == heldID, armed.withLock({ value in defer { value = false }; return value }) {
+                    entered.fulfill()
+                    XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+                }
+                fixture?.keychain.walletReadStatus = operation == .reload || id == wallet.id ? errSecSuccess : errSecIO
+            }
+            let task = Task {
+                if operation == .failedEdit {
+                    do {
+                        try await manager.update(wallet: sibling, enabledAccounts: sibling.accounts + [fixture.ownedAccounts[2]], access: access)
+                        XCTFail("The failed read accepted an edit")
+                    } catch WalletCredentialError.failedToRead(errSecIO) {}
+                } else {
+                    await assertWalletReload(manager, succeeds: operation == .reload)
+                }
+            }
+            await fulfillment(of: [entered], timeout: 5)
+            preview.invalidate()
+            release.signal()
+            try await task.value
+
+            XCTAssertEqual(preview.status, .invalidated)
+            XCTAssertEqual(manager.loadState, operation == .reload ? .ready : .failed(.unavailable))
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            XCTAssertTrue(fixture.keychain.events.isEmpty)
+#if os(iOS) || os(visionOS)
+            XCTAssertNil(vault.reviewCatalog())
+            XCTAssertTrue(keys.keys.isEmpty)
+#endif
+        }
+    }
+
+#if os(iOS) || os(visionOS)
+    func testFailedVaultComparisonDoesNotRestartTheReloadThatRequestedIt() async throws {
+        final class IntegrityKey: SafariApprovalIntegrityKeyStoring {
+            func loadOrCreate() throws -> SecretBytes { SecretBytes(copying: Data(repeating: 0xa5, count: 32)) }
+        }
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in XCTFail("Unexpected mutation") }
+        let keys = MemoryApprovalKeyStore()
+        let vault = SafariApprovalVault(fileURL: fixture.directory.appendingPathComponent("vault"), keyStore: keys)
+        let metadata = MetadataPreferenceStorage()
+        let host = SafariApprovalVaultHost(vault: vault, defaults: metadata, integrityKeyStore: IntegrityKey(),
+            notificationCenter: NotificationCenter(), sourceSnapshot: manager.makeSafariApprovalSourceReader())
+        manager.approvalVaultHost = host
+        await assertWalletReload(manager)
+        await host.start(backgroundTask: { _ in {} }, protectedDataDidBecomeAvailable: Notification.Name("unlocked"))
+        await host.waitForReconciliation()
+        XCTAssertFalse(metadata.dictionaryRepresentation().isEmpty)
+        XCTAssertFalse(keys.keys.isEmpty)
+        XCTAssertNotNil(vault.reviewCatalog())
+
+        fixture.keychain.walletData[fixture.walletID] = nil
+        let reads = LockedTestValue(0)
+        defer { fixture.keychain.beforeWalletRead = nil }
+        fixture.keychain.beforeWalletRead = { [weak fixture] _ in
+            fixture?.keychain.walletReadStatus = reads.increment() <= 6 ? errSecInteractionNotAllowed : errSecSuccess
+        }
+        await assertWalletReload(manager, succeeds: false)
+        await host.waitForReconciliation()
+
+        XCTAssertEqual(manager.loadState, .failed(.unavailable))
+        XCTAssertLessThanOrEqual(reads.value, 2, "Only the reload and its verification should read the locked sibling")
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertTrue(keys.keys.isEmpty)
+    }
+
+    func testReloadRetiresRemovedOrReplacedWalletWithoutAnyPreview() async throws {
+        for replace in [false, true] {
+            let fixture = try makeRemovalFixture()
+            let manager = fixture.manager { _ in XCTFail("Unexpected mutation") }
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+            let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
+            let account = try XCTUnwrap(wallet.accounts.first)
+            let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+                records: [wallet.id: try XCTUnwrap(fixture.keychain.walletData[wallet.id])])
+            let publication = try XCTUnwrap(vault.reviewCatalog())
+            let originalKeys = keys.keys
+            await assertWalletReload(manager)
+            XCTAssertEqual(vault.reviewCatalog()?.identity, publication.identity)
+            XCTAssertEqual(keys.keys, originalKeys)
+
+            if replace {
+                fixture.keychain.walletData[wallet.id] = try XCTUnwrap(WalletStoredKey.importHDWallet(
+                    mnemonic: Vectors.abandonMnemonic, name: "", password: Vectors.walletCoreJSONMnemonicPassword,
+                    coin: .ethereum)?.exportJSON())
+            } else {
+                fixture.keychain.walletData[wallet.id] = nil
+            }
+            await assertWalletReload(manager)
+            await manager.approvalVaultHost.waitForReconciliation()
+
+            XCTAssertEqual(manager.walletsForDisplay.map(\.id), fixture.keychain.walletData.keys.sorted())
+            let catalog = try XCTUnwrap(manager.reviewCatalog())
+            XCTAssertFalse(catalog.knownAccounts.contains(WalletAccountDescriptor(walletID: wallet.id, account: account)))
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(sibling.accounts.first), wallet: sibling))
+            if replace {
+                let replacement = try XCTUnwrap(manager.currentWallet(id: wallet.id))
+                XCTAssertFalse(replacement.hasSameAccountSource(as: wallet))
+                XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(replacement.accounts.first), wallet: replacement))
+            }
+            XCTAssertNil(vault.reviewCatalog())
+            XCTAssertTrue(keys.keys.isEmpty)
+        }
+    }
+
+    func testForegroundReloadRetiresRemovedWalletWhilePreviewIsOpening() async throws {
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in XCTFail("Unexpected mutation") }
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
+        let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+            records: [wallet.id: try XCTUnwrap(fixture.keychain.walletData[wallet.id])])
+        let access = manager.accessForTesting()
+        let readingSibling = expectation(description: "Reload enumerated the remaining wallet")
+        let opening = expectation(description: "Preview started with the old selection")
+        let readingPreview = expectation(description: "Preview read the removed wallet")
+        let releaseReload = DispatchSemaphore(value: 0)
+        let releasePreview = DispatchSemaphore(value: 0)
+        let holdReload = Mutex(true)
+        let holdPreview = Mutex(true)
+        defer { releaseReload.signal(); releasePreview.signal(); fixture.keychain.beforeWalletRead = nil }
+        fixture.keychain.walletData[wallet.id] = nil
+        fixture.keychain.beforeWalletRead = { id in
+            if id == sibling.id, holdReload.withLock({ value in defer { value = false }; return value }) {
+                readingSibling.fulfill()
+                XCTAssertEqual(releaseReload.wait(timeout: .now() + 10), .success)
+            }
+            if id == wallet.id, holdPreview.withLock({ value in defer { value = false }; return value }) {
+                readingPreview.fulfill()
+                XCTAssertEqual(releasePreview.wait(timeout: .now() + 10), .success)
+            }
+        }
+
+        let reload = Task { await manager.reloadForForeground() }
+        await fulfillment(of: [readingSibling], timeout: 5)
+        let preview = Task {
+            let selected = try XCTUnwrap(manager.currentWallet(id: wallet.id))
+            opening.fulfill()
+            return try await manager.previewSession(wallet: selected, access: access)
+        }
+        await fulfillment(of: [opening], timeout: 5)
+        releaseReload.signal()
+        await fulfillment(of: [readingPreview], timeout: 5)
+        await reload.value
+        XCTAssertEqual(manager.walletsForDisplay.map(\.id), [sibling.id])
+        XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(sibling.accounts.first), wallet: sibling))
+        releasePreview.signal()
+        do {
+            let unexpected = try await preview.value
+            unexpected.invalidate()
+            XCTFail("The removed wallet returned a preview")
+        } catch WalletsManager.Error.accountSourceChanged {}
+        await manager.approvalVaultHost.waitForReconciliation()
+
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertTrue(keys.keys.isEmpty)
+    }
+
+    func testFailedEditRetiresTheRemovedSiblingIdentifiedByAnotherPreview() async throws {
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in XCTFail("A failed edit revoked an account") }
+        await assertWalletReload(manager)
+        let edited = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        let sibling = try XCTUnwrap(manager.currentWallet(id: fixture.siblingID))
+        let (vault, keys) = try fixture.publishVaultWithoutBackgroundWork(for: manager,
+            records: [sibling.id: try XCTUnwrap(fixture.keychain.walletData[sibling.id])])
+        let access = manager.accessForTesting()
+        let unavailable = try await manager.previewSession(wallet: edited, access: access)
+        let removed = try await manager.previewSession(wallet: sibling, access: access)
+        defer { unavailable.invalidate(); removed.invalidate() }
+        fixture.keychain.walletData[sibling.id] = nil
+        fixture.keychain.beforeWalletRead = { [weak fixture] id in
+            fixture?.keychain.walletReadStatus = id == edited.id ? errSecIO : errSecSuccess
+        }
+
+        do {
+            try await manager.update(wallet: edited, enabledAccounts: edited.accounts + [fixture.ownedAccounts[2]], access: access)
+            XCTFail("A failed wallet read accepted an edit")
+        } catch WalletCredentialError.failedToRead(errSecIO) {}
+
+        XCTAssertEqual(unavailable.status, .unavailable)
+        XCTAssertEqual(removed.status, .invalidated)
+        XCTAssertEqual(manager.loadState, .failed(.unavailable))
+        XCTAssertNil(vault.reviewCatalog())
+        XCTAssertTrue(keys.keys.isEmpty)
+        XCTAssertTrue(fixture.keychain.events.isEmpty)
+        XCTAssertEqual(fixture.mutationCount, 0)
+    }
+#endif
 
     func testAccountAdditionsVerifyNewAddressesBeforeRemovingExistingAccounts() async throws {
         let fixture = try makeRemovalFixture()
@@ -2916,6 +3898,17 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         }
 
         @MainActor
+        func credentials(for manager: WalletsManager, copyMatching: Keychain.CopyMatching? = nil) -> WalletCredentials {
+            let store = Keychain(copyMatching: copyMatching ?? keychain.copyMatching)
+#if os(iOS) || os(visionOS)
+            return WalletCredentials(keychain: store, messages: .testingEnglish, authorityID: manager.authorityID,
+                                     vaultHost: manager.approvalVaultHost)
+#else
+            return WalletCredentials(keychain: store, messages: .testingEnglish, authorityID: manager.authorityID)
+#endif
+        }
+
+        @MainActor
         func transactionManager(_ mutator: any WalletSourceMutating, metadata: WalletsMetadataService? = nil,
                                 copyMatching: Keychain.CopyMatching? = nil,
                                 clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) -> WalletsManager {
@@ -2985,6 +3978,25 @@ final class WalletRemovalIntegrationTests: XCTestCase {
                 wallets: try wallets.map { SafariApprovalWalletRecord(walletID: $0.id, storedKeyJSON: try XCTUnwrap(records[$0.id])) }
             )
         }
+
+#if os(iOS) || os(visionOS)
+        @MainActor
+        func publishVaultWithoutBackgroundWork(for manager: WalletsManager, records: [String: Data]? = nil) throws -> (SafariApprovalVault, MemoryApprovalKeyStore) {
+            let keys = MemoryApprovalKeyStore()
+            let vault = SafariApprovalVault(fileURL: vaultDirectory.appendingPathComponent(UUID().uuidString), keyStore: keys)
+            let records = records ?? keychain.walletData
+            var source = try publicationSource(records: records)
+            defer { source.resetSecrets() }
+            try vault.publish(source: source, integrityKey: Data(repeating: 0xa5, count: 32))
+            let catalog = try XCTUnwrap(vault.reviewCatalog())
+            XCTAssertEqual(Set(catalog.orderedAccounts.map(\.walletId)), Set(records.keys))
+            let host = SafariApprovalVaultHost(vault: vault, defaults: MetadataPreferenceStorage(),
+                integrityKeyStore: WalletRemovalFixtureVaultKeys(onRemove: {}), sourceSnapshot: manager.makeSafariApprovalSourceReader())
+            vaultHosts.withLock { $0.append(host) }
+            manager.approvalVaultHost = host
+            return (vault, keys)
+        }
+#endif
 
         func syntheticAccount(index: Int) -> WalletAccount {
             WalletAccount(
@@ -3722,7 +4734,10 @@ final class WalletSigningScopeTests: XCTestCase {
             sourceCheck.release()
 
             assertUnavailable(await signing.value)
-            XCTAssertGreaterThan(reader.walletReadCount, initialWalletReads)
+            // The inventory still lists the missing record, so its independent refresh must finish first.
+            await expectEventually { manager.loadState == .failed(.unavailable) }
+            XCTAssertEqual(reader.walletReadCount, initialWalletReads + walletRead + 1)
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: try XCTUnwrap(manager.wallets.first)))
             XCTAssertEqual(reader.passwordReadCount > initialPasswordReads, walletRead == 3)
             XCTAssertEqual(derivations.withLock { $0 }, walletRead == 1 ? 0 : 1)
             let completedReads = reader.walletReadCount

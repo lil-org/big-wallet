@@ -70,7 +70,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     private weak var secretScene: UIWindowScene?
     private(set) lazy var secretPresentation = SecretAlertPresentation(
         validateSource: { [weak self] in self?.validateSecretPresentation() == true },
-        validateExport: { [weak self] secret, forCopy in try await self?.walletsManager.validateCurrentExport(secret, forCopy: forCopy) == true },
+        validateExport: { [weak self] secret in try await self?.walletsManager.validateCurrentExport(secret) == true },
         beginCopy: { [weak self] in self?.beginWalletAction() == true }
     )
 
@@ -345,7 +345,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
 
     @objc private func walletLoadStateChanged() {
         guard validateCurrentAccess() else { return }
-        if !walletsManager.isStoreReady {
+        if !walletsManager.isStoreReady && !secretPresentation.isFinishingFailedValidation {
             cancelAuthenticationAndSecretPresentation()
         }
         reloadData()
@@ -994,16 +994,22 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
                     if let revealToken { secretPresentation.invalidate(ifCurrent: revealToken) }
                     return
                 }
-                setWalletMutationActive(false)
                 reloadData()
                 if let revealToken {
                     guard let created, secretPresentation.validate(revealToken) else {
                         secretPresentation.invalidate(ifCurrent: revealToken)
                         return
                     }
-                    guard let authorization = walletsManager.takeInitialBackupAuthorization(wallet: created) else {
+                    let authorization = await walletsManager.takeInitialBackupAuthorization(wallet: created)
+                    guard !Task.isCancelled, validateCurrentAccess(), secretPresentation.validate(revealToken),
+                          walletsManager.canExport(created) else {
+                        authorization?.invalidate()
+                        secretPresentation.invalidate(ifCurrent: revealToken)
+                        return
+                    }
+                    guard let authorization else {
                         secretPresentation.finish(revealToken, copying: false)
-                        if walletsManager.canExport(created) { showBackupFailure(initial: true) }
+                        showBackupFailure(initial: true)
                         return
                     }
                     showKey(wallet: created, specificAccount: nil, authorization: authorization, initialBackupToken: revealToken)

@@ -159,6 +159,40 @@ final class NativeSecretAlertPresentationTests: XCTestCase {
         try assertBackupFailure(in: fixture.window, message: Strings.copyFailed)
     }
 
+    func testDeactivationCancelsPendingCopyEvenAfterAnotherClick() async throws {
+        var starts = 0
+        let fixture = PresentationFixture(beginCopy: { starts += 1; return true })
+        defer { fixture.close() }
+        let secret = WalletExportedSecret(text: "private-key")
+        let alert = try await fixture.show(secret)
+        let checking = expectation(description: "Copy validation started")
+        let returned = expectation(description: "Copy validation returned")
+        let release = TestGate<Void>()
+        defer { release.resolve(()) }
+        fixture.checkExport = {
+            checking.fulfill()
+            await release.wait()
+            XCTAssertTrue(Task.isCancelled)
+            returned.fulfill()
+            throw WalletsManager.Error.unreadableBackup
+        }
+
+        let button = alert.buttons[1]
+        button.performClick(nil)
+        await fulfillment(of: [checking], timeout: 2)
+        XCTAssertFalse(button.isEnabled)
+        button.performClick(nil)
+        fixture.notifications.post(name: NSApplication.willResignActiveNotification, object: nil)
+        release.resolve(())
+        await fulfillment(of: [returned], timeout: 2)
+
+        XCTAssertEqual(starts, 1)
+        XCTAssertTrue(secret.isInvalidated)
+        XCTAssertTrue(fixture.copies.isEmpty)
+        XCTAssertNil(fixture.presentation?.alert)
+        XCTAssertNil(fixture.window.attachedSheet)
+    }
+
     func testRejectedClipboardWriteShowsCopyFailureAfterClearingTheSecret() async throws {
         let fixture = PresentationFixture()
         defer { fixture.close() }
@@ -520,7 +554,7 @@ private final class PresentationFixture {
                 guard let self, sourceIsCurrent else { return false }
                 return checkSource?() ?? true
             },
-            validateExport: { [weak self] _, _ in
+            validateExport: { [weak self] _ in
                 if let check = self?.checkExport { return try await check() }
                 return self?.exportIsCurrent == true
             },

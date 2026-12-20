@@ -2,11 +2,446 @@ import Foundation
 import Security
 import Synchronization
 import WalletDomain
+import WalletRuntimeTestSupport
 import XCTest
 @testable import WalletAuthority
 
 @MainActor
 final class WalletAccountAvailabilityTests: XCTestCase {
+    func testObservedReplacementPermanentlyRetiresAnExportBeforeReload() async throws {
+        let reader = KeychainCopyMatchingStub()
+        let original = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture
+        reader.attributes = [reader.walletAttributes(id: "wallet")]
+        reader.walletData = ["wallet": original]
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        let keychain = Keychain(copyMatching: reader.copyMatching)
+        let manager = WalletsManager(keychain: keychain)
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let challenge = try await manager.makeExportChallenge(wallet: wallet, account: account, kind: .privateKey)
+        let grant = try XCTUnwrap(challenge.issueGrant(for: manager.authorityID,
+            credentialIdentity: .init(status: { .current })))
+        let secret = try await manager.exportPrivateKey(wallet: wallet, account: account, authorization: grant)
+        defer { secret.invalidate() }
+        XCTAssertTrue(secret.withText { _ in })
+
+        reader.walletData[wallet.id] = WalletCoreProxyTestVectors.ownedMnemonicWalletJSON
+        let acquire = WalletAccountAvailability.keychain(keychain, observing: manager.repository.validity)
+        let lease = try XCTUnwrap(try acquire([WalletAccountDescriptor(walletID: wallet.id, account: account)]))
+        defer { lease.release() }
+        XCTAssertFalse(lease.isValid)
+        XCTAssertTrue(secret.isInvalidated)
+        XCTAssertFalse(secret.withText { _ in })
+
+        reader.walletData[wallet.id] = original
+        await assertWalletReload(manager)
+        XCTAssertTrue(secret.isInvalidated)
+        XCTAssertFalse(secret.withText { _ in })
+    }
+
+    func testReloadReplacesARevokedRecordVersionAfterSourceRestoration() async throws {
+        let reader = KeychainCopyMatchingStub()
+        let original = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture
+        reader.attributes = [reader.walletAttributes(id: "a"), reader.walletAttributes(id: "z")]
+        reader.walletData = ["a": original, "z": original]
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        let scans = Mutex(0)
+        let pause = Mutex(false)
+        let entered = expectation(description: "Reload captured the old record version")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let keychain = Keychain(copyMatching: { query, output in
+            let status = reader.copyMatching(query, output)
+            let attributes = query as NSDictionary
+            if attributes[kSecReturnAttributes as String] as? Bool == true { scans.withLock { $0 += 1 } }
+            if attributes[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.z",
+               pause.withLock({ armed in defer { armed = false }; return armed }) {
+                entered.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+            }
+            return status
+        })
+        let manager = WalletsManager(keychain: keychain)
+        await assertWalletReload(manager)
+        let wallet = try XCTUnwrap(manager.currentWallet(id: "a"))
+        scans.withLock { $0 = 0 }
+        pause.withLock { $0 = true }
+        let reload = Task { await manager.reloadFromStore() }
+        await fulfillment(of: [entered], timeout: 5)
+
+        reader.walletData[wallet.id] = WalletCoreProxyTestVectors.ownedMnemonicWalletJSON
+        _ = try keychain.checkedRecord(walletID: wallet.id, expectedDigest: nil, observing: manager.repository.validity)
+        reader.walletData[wallet.id] = original
+        _ = try keychain.checkedRecord(walletID: wallet.id, expectedDigest: nil, observing: manager.repository.validity)
+        release.signal()
+
+        let loaded = await reload.value
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(scans.withLock { $0 }, 2)
+        XCTAssertTrue(try XCTUnwrap(manager.currentWallet(id: wallet.id)).hasSameAccountSource(as: wallet))
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let challenge = try await manager.makeExportChallenge(wallet: wallet, account: account, kind: .privateKey)
+        XCTAssertTrue(challenge.isPending(for: manager.authorityID))
+    }
+
+    func testLateAvailabilityAndSigningChecksPreserveTheNewExportAndPublishedCatalog() async throws {
+        try await assertLateSourceChecks(reloadFails: false)
+    }
+
+    func testLateRemovalDisablesTheCachedAccountAfterAnUnavailableReload() async throws {
+        try await assertLateSourceChecks(reloadFails: true)
+    }
+
+    func testAvailabilityRemovalSurvivesCredentialInvalidationForAnotherWallet() async throws {
+        let reader = KeychainCopyMatchingStub()
+        let data = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture
+        reader.attributes = [reader.walletAttributes(id: "removed"), reader.walletAttributes(id: "other")]
+        reader.walletData = ["removed": data, "other": data]
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager)
+        let removed = try XCTUnwrap(manager.currentWallet(id: "removed"))
+        let account = try XCTUnwrap(removed.accounts.first)
+        let other = try XCTUnwrap(manager.currentWallet(id: "other"))
+        let validity = manager.repository.validity
+        let backup = try validity.token(forExporting: other)
+        let keychain = Keychain(copyMatching: { query, result in
+            let status = reader.copyMatching(query, result)
+            backup.credentialDidChange()
+            return status
+        })
+        let acquire = WalletAccountAvailability.keychain(keychain, observing: validity)
+        let lease = try XCTUnwrap(try acquire([WalletAccountDescriptor(walletID: removed.id, account: account)]))
+        defer { lease.release() }
+        XCTAssertTrue(manager.canUsePublicAccount(account, wallet: removed))
+        XCTAssertNotNil(manager.reviewCatalog())
+
+        reader.walletData[removed.id] = nil
+        reader.attributes = [reader.walletAttributes(id: other.id)]
+        XCTAssertFalse(lease.isValid)
+        XCTAssertFalse(backup.isCurrent)
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: removed))
+        XCTAssertNil(manager.reviewCatalog())
+        await expectEventually { manager.wallets.map(\.id) == [other.id] && manager.reviewCatalog() != nil }
+    }
+
+    private func makeRecoveryFixture(gate: WalletSigningSourceCheckGate? = nil) async throws
+        -> (KeychainCopyMatchingStub, WalletsManager, WalletSnapshot) {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = [reader.walletAttributes(id: "wallet"), reader.walletAttributes(id: "broken")]
+        reader.walletData = ["wallet": WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture, "broken": Data()]
+        reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword
+        let manager = WalletsManager(keychain: Keychain(copyMatching: { query, result in
+            let status = reader.copyMatching(query, result)
+            if let gate, (query as NSDictionary)[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet" {
+                XCTAssertTrue(gate.check())
+            }
+            return status
+        }))
+        await assertWalletReload(manager, succeeds: false)
+        return (reader, manager, try XCTUnwrap(manager.walletsForDisplay.first))
+    }
+
+    func testRemovalCanPruneAnUnchangedRecoveryRecordAfterRetry() async throws {
+        let (reader, manager, wallet) = try await makeRecoveryFixture()
+        let record = manager.repository.validity.beginRecordRead(wallet.id)
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertTrue(manager.canExport(wallet))
+
+        reader.walletData[wallet.id] = nil
+        record.confirm(.missing, refresh: .automatic)
+
+        XCTAssertFalse(manager.canExport(wallet))
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+    }
+
+    func testLateRemovalCannotPruneARestoredRecoveryWalletWithIdenticalBytes() async throws {
+        try await assertLateRemovalAfterRestoration()
+    }
+
+    func testLateRemovalCannotInterruptBackupDuringAnotherRecoveryRetry() async throws {
+        try await assertLateRemovalAfterRestoration(pausingAt: expectation(description: "Retry captured the restored wallet"))
+    }
+
+    private func assertLateRemovalAfterRestoration(pausingAt captured: XCTestExpectation? = nil) async throws {
+        let gate = captured.map { WalletSigningSourceCheckGate(started: $0) }
+        defer { gate?.release() }
+        let (reader, manager, wallet) = try await makeRecoveryFixture(gate: gate)
+        let validity = manager.repository.validity
+        let earlier = validity.beginRecordRead(wallet.id)
+        let original = try XCTUnwrap(reader.walletData.removeValue(forKey: wallet.id))
+        reader.attributes = [reader.walletAttributes(id: "broken")]
+        await assertWalletReload(manager, succeeds: false)
+        XCTAssertTrue(manager.walletsForDisplay.isEmpty)
+
+        reader.walletData[wallet.id] = original
+        reader.attributes.append(reader.walletAttributes(id: wallet.id))
+        await assertWalletReload(manager, succeeds: false)
+        let restored = try XCTUnwrap(manager.walletsForDisplay.first)
+        let backup = try validity.token(forExporting: restored)
+
+        if let gate, let captured {
+            gate.arm(check: 1)
+            let retry = Task { await manager.reloadFromStore() }
+            await fulfillment(of: [captured], timeout: 3)
+            earlier.confirm(.missing, refresh: .automatic)
+            gate.release()
+            let loaded = await retry.value
+            XCTAssertFalse(loaded)
+        } else {
+            earlier.confirm(.missing, refresh: .automatic)
+        }
+
+        XCTAssertTrue(manager.canExport(restored))
+        XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(restored.accounts.first), wallet: restored))
+        XCTAssertTrue(backup.isCurrent)
+    }
+
+    private func assertLateSourceChecks(reloadFails: Bool) async throws {
+        typealias Vectors = WalletCoreProxyTestVectors
+        for signing in [false, true] {
+            let reader = KeychainCopyMatchingStub()
+            let original = Vectors.ownedMnemonicWalletJSON
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            reader.walletData["wallet"] = original
+            reader.passwordData = Vectors.walletCoreJSONMnemonicPassword
+            let captured = expectation(description: "Source check captured the wallet read result")
+            let gate = WalletSigningSourceCheckGate(started: captured)
+            defer { gate.release() }
+            let scans = LockedTestValue(0)
+            let keychain = Keychain(copyMatching: { query, output in
+                let status = reader.copyMatching(query, output)
+                let attributes = query as NSDictionary
+                if attributes[kSecReturnAttributes as String] as? Bool == true { scans.increment() }
+                if attributes[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet" {
+                    XCTAssertTrue(gate.check())
+                }
+                return status
+            })
+            let manager = WalletsManager(keychain: keychain)
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.wallets.first)
+            let account = try XCTUnwrap(wallet.accounts.first)
+            let repository = manager.repository
+            let source = WalletRepository.Source(walletID: wallet.id, data: original, password: Vectors.walletCoreJSONMnemonicPassword)
+            defer { source.invalidate() }
+            let acquire = WalletAccountAvailability.keychain(keychain, observing: repository.validity)
+            let lease = try XCTUnwrap(try acquire([WalletAccountDescriptor(walletID: wallet.id, account: account)]))
+            defer { lease.release() }
+
+            if reloadFails { reader.walletData[wallet.id] = nil }
+            gate.arm(check: 1)
+            let pending = Task.detached { signing ? try repository.sourceIsCurrent(source.identity) : lease.isValid }
+            await fulfillment(of: [captured], timeout: 3)
+            if reloadFails {
+                reader.attributesStatus = errSecIO
+                await assertWalletReload(manager, succeeds: false)
+                XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+                gate.release()
+                let valid = try await pending.value
+                XCTAssertFalse(valid)
+                XCTAssertEqual(manager.loadState, .failed(.unavailable))
+                XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+                continue
+            }
+
+            reader.walletData[wallet.id] = original + Data([32])
+            await assertWalletReload(manager)
+            let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
+            let grant = try XCTUnwrap(challenge.issueGrant(for: manager.authorityID, credentialIdentity: .init(status: { .current })))
+            let fresh = try await manager.exportMnemonic(wallet: wallet, authorization: grant)
+            defer { fresh.invalidate() }
+            gate.release()
+            _ = try await pending.value
+
+            XCTAssertTrue(fresh.withText { _ in })
+            let current = try await manager.validateCurrentExport(fresh)
+            XCTAssertTrue(current)
+            XCTAssertNotNil(manager.reviewCatalog())
+            XCTAssertEqual(scans.value, 2)
+        }
+    }
+
+    func testAvailabilityAndSigningChecksFenceRemovedWalletUntilItIsPublished() async throws {
+        typealias Vectors = WalletCoreProxyTestVectors
+        for (signing, unavailable) in [(true, true), (true, false), (false, true), (false, false)] {
+            let reader = KeychainCopyMatchingStub()
+            let data = Vectors.walletCoreJSONPrivateKeyFixture
+            reader.walletData["wallet"] = data
+            reader.passwordData = Vectors.walletCoreJSONPrivateKeyPassword
+            reader.attributes = [reader.walletAttributes(id: "wallet")]
+            let keychain = Keychain(copyMatching: reader.copyMatching)
+            let manager = WalletsManager(keychain: keychain)
+            await assertWalletReload(manager)
+            let wallet = try XCTUnwrap(manager.wallets.first)
+            let account = try XCTUnwrap(wallet.accounts.first)
+            if unavailable {
+                reader.attributesStatus = errSecIO
+                await assertWalletReload(manager, succeeds: false)
+            }
+            XCTAssertTrue(manager.canUsePublicAccount(account, wallet: wallet))
+            let reads = reader.passwordReadCount
+            reader.walletData = [:]
+            reader.attributes = []
+            if signing {
+                let source = WalletRepository.Source(walletID: wallet.id, data: data, password: Vectors.walletCoreJSONPrivateKeyPassword)
+                defer { source.invalidate() }
+                XCTAssertFalse(try manager.repository.sourceIsCurrent(source.identity))
+            } else {
+                let acquire = WalletAccountAvailability.keychain(keychain, observing: manager.repository.validity)
+                let lease = try XCTUnwrap(try acquire([WalletAccountDescriptor(walletID: wallet.id, account: account)]))
+                defer { lease.release() }
+                XCTAssertFalse(lease.isValid)
+            }
+            XCTAssertEqual(reader.passwordReadCount, reads)
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            if unavailable {
+                XCTAssertEqual(manager.loadState, .failed(.unavailable))
+                reader.attributesStatus = errSecSuccess
+                await assertWalletReload(manager)
+            }
+            await expectEventually { manager.wallets.isEmpty && manager.reviewCatalog() != nil }
+        }
+    }
+
+    func testAvailabilityObservationDuringRetrySupersedesOnlyContradictedReads() async throws {
+        for failure in [WalletsManager.LoadFailure.unavailable, .corrupt] {
+            try await assertReload(.unchanged, after: failure)
+            try await assertReload(.removed, after: failure)
+        }
+    }
+
+    func testSuccessfulSourceChecksSupersedeAnOlderReplacement() async throws {
+        try await assertReload(.restoredBeforeAvailability)
+        try await assertReload(.restoredBeforeSigning)
+    }
+
+    func testRemovalDuringColdStartRetryCannotPublishTheTransientWallet() async throws {
+        try await assertReload(.removed, after: .unavailable, coldStart: true)
+    }
+
+    func testRemovalDuringColdStartRetryCannotEnterRecovery() async throws {
+        try await assertReload(.removed, after: .unavailable, coldStart: true, corruptSibling: true)
+    }
+
+    func testRemovalDuringRetryPreservesOtherRecoveryWallets() async throws {
+        try await assertReload(.removed, after: .unavailable, corruptSibling: true)
+    }
+
+    private enum Observation { case unchanged, removed, restoredBeforeAvailability, restoredBeforeSigning }
+
+    private func assertReload(_ observation: Observation, after failure: WalletsManager.LoadFailure? = nil,
+                              coldStart: Bool = false, corruptSibling: Bool = false) async throws {
+        typealias Vectors = WalletCoreProxyTestVectors
+        let scenario = "\(observation), previous failure = \(String(describing: failure)), coldStart = \(coldStart)"
+        let removed = observation == .removed
+        let reader = KeychainCopyMatchingStub()
+        reader.attributes = [reader.walletAttributes(id: "wallet")]
+        reader.walletData["wallet"] = Vectors.walletCoreJSONPrivateKeyFixture
+        reader.passwordData = Vectors.walletCoreJSONPrivateKeyPassword
+        let scans = LockedTestValue(0)
+        let hold = Mutex(false)
+        let captured = expectation(description: "Inventory captured the wallet before the source check")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let keychain = Keychain(copyMatching: { query, result in
+            let status = reader.copyMatching(query, result)
+            let attributes = query as NSDictionary
+            if attributes[kSecReturnAttributes as String] as? Bool == true { scans.increment() }
+            if attributes[kSecAttrAccount as String] as? String == "org.lil.wallet.wallet.wallet",
+               hold.withLock({ value in defer { value = false }; return value }) {
+                captured.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+            }
+            return status
+        })
+        var publishedIDs = [[String]]()
+        weak var observed: WalletsManager?
+        let manager = WalletsManager(keychain: keychain, publishLocalChange: {
+            publishedIDs.append(observed?.wallets.map(\.id) ?? [])
+        })
+        observed = manager
+        let wallet: WalletSnapshot
+        if coldStart {
+            wallet = WalletSnapshot(try XCTUnwrap(WalletContainer(validating: "wallet", data: Vectors.walletCoreJSONPrivateKeyFixture)))
+        } else {
+            await assertWalletReload(manager)
+            wallet = try XCTUnwrap(manager.wallets.first)
+        }
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let acquire = WalletAccountAvailability.keychain(keychain, observing: manager.repository.validity)
+        let lease = try XCTUnwrap(try acquire([WalletAccountDescriptor(walletID: wallet.id, account: account)]))
+        defer { lease.release() }
+        if let failure {
+            switch failure {
+            case .unavailable: reader.attributesStatus = errSecIO
+            case .corrupt:
+                reader.attributes.append(reader.walletAttributes(id: "broken"))
+                reader.walletData["broken"] = Data()
+            }
+            await assertWalletReload(manager, succeeds: false)
+            XCTAssertEqual(manager.loadState, .failed(failure))
+            XCTAssertEqual(manager.hasLoadedSnapshot, !coldStart)
+            XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), !coldStart)
+            reader.attributesStatus = errSecSuccess
+            reader.attributes = [reader.walletAttributes(id: wallet.id)]
+            reader.walletData["broken"] = nil
+        } else {
+            reader.walletData[wallet.id] = Vectors.ownedMnemonicWalletJSON
+        }
+        if corruptSibling {
+            reader.attributes.append(reader.walletAttributes(id: "broken"))
+            reader.walletData["broken"] = Data()
+            reader.attributes.append(reader.walletAttributes(id: "other"))
+            reader.walletData["other"] = Vectors.walletCoreJSONPrivateKeyFixture
+        }
+        scans.value = 0
+        hold.withLock { $0 = true }
+        let retry = Task { await manager.reloadFromStore() }
+        await fulfillment(of: [captured], timeout: 3)
+        switch observation {
+        case .removed:
+            reader.walletData[wallet.id] = nil
+            reader.attributes = reader.walletData.keys.map { reader.walletAttributes(id: $0) }
+        case .restoredBeforeSigning, .restoredBeforeAvailability:
+            reader.walletData[wallet.id] = Vectors.walletCoreJSONPrivateKeyFixture
+        case .unchanged: break
+        }
+        if observation == .restoredBeforeSigning {
+            let source = WalletRepository.Source(walletID: wallet.id, data: Vectors.walletCoreJSONPrivateKeyFixture,
+                                                 password: Vectors.walletCoreJSONPrivateKeyPassword)
+            defer { source.invalidate() }
+            XCTAssertTrue(try manager.repository.sourceIsCurrent(source.identity))
+        } else {
+            XCTAssertEqual(lease.isValid, !removed, scenario)
+        }
+        XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), !removed && !coldStart, scenario)
+        release.signal()
+
+        let loaded = await retry.value
+        if corruptSibling {
+            XCTAssertFalse(loaded)
+            XCTAssertEqual(manager.loadState, .failed(.corrupt))
+            XCTAssertEqual(manager.walletsForDisplay.map(\.id), ["other"], scenario)
+            let other = try XCTUnwrap(manager.walletsForDisplay.first)
+            XCTAssertTrue(manager.canExport(other), scenario)
+            XCTAssertTrue(manager.canUsePublicAccount(try XCTUnwrap(other.accounts.first), wallet: other), scenario)
+            XCTAssertFalse(manager.canExport(wallet))
+            XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+            return
+        }
+        XCTAssertTrue(loaded, scenario)
+        XCTAssertEqual(manager.canUsePublicAccount(account, wallet: wallet), !removed, scenario)
+        XCTAssertEqual(manager.wallets.map(\.id), removed ? [] : [wallet.id], scenario)
+        XCTAssertNotNil(manager.reviewCatalog(), scenario)
+        if coldStart { XCTAssertFalse(publishedIDs.contains([wallet.id])) }
+        if !removed {
+            XCTAssertTrue(try XCTUnwrap(manager.currentWallet(id: wallet.id)).hasSameAccountSource(as: wallet), scenario)
+        }
+        XCTAssertEqual(scans.value, observation == .unchanged ? 1 : 2, scenario)
+    }
+
     func testNativeAvailabilityUsesCurrentSelectedWalletWithoutReadingPassword() throws {
         let data = WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyFixture
         let wallet = try XCTUnwrap(WalletContainer(validating: "wallet", data: data))

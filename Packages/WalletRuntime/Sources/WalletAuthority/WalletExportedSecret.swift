@@ -2,25 +2,22 @@ import Foundation
 import WalletDomain
 
 public final class WalletExportedSecret: Sendable {
-    struct Binding: Sendable {
-        let source: WalletSecretExportBinding
-        let validity: WalletStoreValidity.Token
-    }
-
     private let bytes: SecretBytes
-    private let binding: Binding?
+    private let binding: WalletSecretExportBinding?
+
+    public var isInvalidated: Bool { !bytes.isAvailable || binding?.validity.isCurrent == false }
 
     func activeBinding(in store: WalletStoreValidity) -> WalletSecretExportBinding? {
-        guard let binding, binding.validity.store === store, binding.validity.isCurrent, bytes.isAvailable else { return nil }
-        return binding.source
+        guard let binding, binding.validity.store === store, !isInvalidated else { return nil }
+        return binding
     }
 
-    init(bytes: SecretBytes, binding: Binding?) {
+    init(bytes: SecretBytes, binding: WalletSecretExportBinding?) {
         self.bytes = bytes
         self.binding = binding
     }
 
-    static func privateKey(_ key: WalletPrivateKey, coin: WalletCoin, binding: Binding?) throws -> WalletExportedSecret {
+    static func privateKey(_ key: WalletPrivateKey, coin: WalletCoin, binding: WalletSecretExportBinding?) throws -> WalletExportedSecret {
         let encoded = try key.withUnsafeBytes { privateBytes in
             switch coin {
             case .ethereum:
@@ -78,7 +75,7 @@ public final class WalletExportedSecret: Sendable {
 
     @discardableResult
     public func withText(_ consume: (String) -> Void) -> Bool {
-        guard binding?.validity.isCurrent != false else { return false }
+        guard !isInvalidated else { return false }
         do {
             try bytes.withUTF8String(consume)
             return true

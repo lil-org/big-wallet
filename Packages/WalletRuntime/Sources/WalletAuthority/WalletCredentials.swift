@@ -81,8 +81,12 @@ public struct WalletCredentials: Sendable {
         )
     }
 
+    public func canAuthenticate(_ challenge: WalletAuthenticationChallenge) -> Bool {
+        challenge.isPending(for: authorityID)
+    }
+
     public func verify(password: String, challenge: WalletAuthenticationChallenge) throws -> WalletAuthenticationGrant? {
-        guard !Task.isCancelled, challenge.isPending(for: authorityID) else {
+        guard !Task.isCancelled, canAuthenticate(challenge) else {
             challenge.invalidate()
             throw WalletCredentialError.authorizationUnavailable
         }
@@ -90,7 +94,7 @@ public struct WalletCredentials: Sendable {
             throw WalletCredentialError.failedToRead(errSecItemNotFound)
         }
         defer { credential.invalidate() }
-        guard !Task.isCancelled, challenge.isPending(for: authorityID) else {
+        guard !Task.isCancelled, canAuthenticate(challenge) else {
             challenge.invalidate()
             throw WalletCredentialError.authorizationUnavailable
         }
@@ -131,10 +135,10 @@ public struct WalletCredentials: Sendable {
     @MainActor
     public func attemptBiometrics(reason: String, challenge: WalletAuthenticationChallenge) async -> WalletAuthenticationResult {
         guard !Task.isCancelled else { return .cancelled }
-        guard challenge.isPending(for: authorityID) else { return .failed }
+        guard canAuthenticate(challenge) else { return .failed }
         let outcome = await authentication.attemptBiometrics(reason)
         guard !Task.isCancelled else { return .cancelled }
-        guard challenge.isPending(for: authorityID) else { return .failed }
+        guard canAuthenticate(challenge) else { return .failed }
         switch outcome {
         case .succeeded:
             guard let grant = try? issueGrant(for: challenge) else { return .failed }

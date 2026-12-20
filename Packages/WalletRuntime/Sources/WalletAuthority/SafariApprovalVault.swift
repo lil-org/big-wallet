@@ -105,6 +105,9 @@ struct SafariApprovalSourceSnapshot: Sendable {
     var password: SecretBytes
     var wallets: [SafariApprovalWalletRecord]
     var unavailableWalletIDs = Set<String>()
+#if os(iOS) || os(visionOS)
+    var observation: WalletRepository.VaultObservation?
+#endif
 
     mutating func resetSecrets() {
         password.invalidate()
@@ -1072,12 +1075,14 @@ final class SafariApprovalVault: Sendable {
         }
         return publicationStatus(
             catalogData: catalogData,
+            unavailableWalletIDs: source.unavailableWalletIDs,
             expectedGeneration: expectedGeneration, expectedEnvelopeDigest: expectedEnvelopeDigest
         )
     }
 
     fileprivate func publicationStatus(
         catalogData: Data,
+        unavailableWalletIDs: Set<String>,
         expectedGeneration: UUID, expectedEnvelopeDigest: Data
     ) -> PublicationStatus {
         return withLock {
@@ -1085,6 +1090,7 @@ final class SafariApprovalVault: Sendable {
             let envelope = record.envelope
             guard envelope.generation == expectedGeneration,
                   envelope.catalog == catalogData,
+                  Set(envelope.excludedWalletIDs) == unavailableWalletIDs,
                   Self.digest(record.data) == expectedEnvelopeDigest else {
                 return .stale
             }
@@ -1238,10 +1244,14 @@ final class SafariApprovalVault: Sendable {
         }
     }
 
-    enum Retirement: Sendable {
+    fileprivate enum Retirement {
+        struct VerifiedPublication {
+            let envelopeDigest: Data
+            let unresolvedWalletIDs: Set<String>
+        }
+
         case stale(verifiedDigest: Data?)
-        case unreadable(Set<String>)
-        case corrupt
+        case affected(WalletSourceChange, verified: VerifiedPublication? = nil)
     }
 
     fileprivate func retire(_ reason: Retirement, coordinationLease: CoordinationLease) throws -> Bool {
@@ -1250,10 +1260,21 @@ final class SafariApprovalVault: Sendable {
                 guard let fileURL else { throw Error.unavailable }
                 switch fileIO.readSnapshot(fileURL, Self.maximumEnvelopeBytes) {
                 case .data(let data) where !data.isEmpty:
-                    if case .stale(let digest?) = reason, digest == Self.digest(data) { return false }
-                    if case .unreadable(let walletIDs) = reason, let record = decodeEnvelopeRecord(data),
-                       !record.envelope.accounts.contains(where: { walletIDs.contains($0.account.walletID) }) {
-                        return false
+                    switch reason {
+                    case .stale(let digest):
+                        if let digest, digest == Self.digest(data) { return false }
+                    case .affected(let change, let verified):
+                        let affected: WalletSourceChange
+                        if let verified, verified.envelopeDigest == Self.digest(data) {
+                            affected = .wallets(verified.unresolvedWalletIDs)
+                        } else {
+                            affected = change
+                        }
+                        if affected.isEmpty { return false }
+                        if !affected.affectsAllWallets, let record = decodeEnvelopeRecord(data),
+                           !record.envelope.accounts.contains(where: { affected.walletIDs.contains($0.account.walletID) }) {
+                            return false
+                        }
                     }
                 case .missing, .data:
                     if case .stale = reason { return false }
@@ -1557,8 +1578,12 @@ private final class VaultProtectedDataObservation: Sendable {
 
 #if os(iOS) || os(visionOS)
 actor SafariApprovalVaultHost {
+    private enum Work: Comparable {
+        case retire, retryPublication, publish
+    }
+
     private enum ReconciliationResult {
-        case complete, deferred, retryableFailure
+        case complete, deferred, retryableFailure, retirementPending
 
         static func failure(_ error: any Error) -> Self {
             switch error {
@@ -1620,13 +1645,81 @@ actor SafariApprovalVaultHost {
     private let protectedDataObservation = Mutex<VaultProtectedDataObservation?>(nil)
     private var backgroundTask: BackgroundTask?
     private var reconciliationTask: Task<Void, Never>?
-    private var reconciliationRetry: Task<Void, Never>?
+    private var reconciliationRetry: (work: Work, task: Task<Void, Never>)?
     private var isPublishing = false
-    private var reconciliationRequested = false
-    private var canRetryFailure = false
+    private var requestedWork: Work?
+    private var retirementRetryAvailable = true
     private let retryOnReload = Mutex(false)
     nonisolated var needsRecovery: Bool { retryOnReload.withLock { $0 } }
-    private var pendingRetirement: SafariApprovalVault.Retirement?
+
+    private enum CredentialChange {
+        case none
+        case observed(at: Data?)
+
+        init(_ change: WalletSourceChange, originalEnvelopeDigest: Data? = nil) {
+            self = change.credentialChanged ? .observed(at: originalEnvelopeDigest) : .none
+        }
+
+        func union(_ other: Self) -> Self {
+            switch (self, other) {
+            case (.none, _): other
+            case (_, .none): self
+            case let (.observed(first), .observed(second)): .observed(at: first == second ? first : nil)
+            }
+        }
+    }
+
+    private struct PendingRetirement {
+        let repository: WalletRepository?
+        var reported = WalletSourceChange.wallets([])
+        var required = WalletSourceChange.wallets([])
+        var credentialChange = CredentialChange.none
+
+        var affected: WalletSourceChange { required.union(reported) }
+
+        func union(_ other: Self) -> Self {
+            Self(
+                repository: repository === other.repository ? repository : nil,
+                reported: reported.union(other.reported),
+                required: required.union(other.required),
+                credentialChange: credentialChange.union(other.credentialChange)
+            )
+        }
+
+        static func from(_ observation: WalletRepository.VaultObservation?,
+                         excluding unreadable: Set<String> = [], originalEnvelopeDigest: Data? = nil) -> Self {
+            let change = observation?.change ?? .wallets([])
+            let credentialChange = CredentialChange(change, originalEnvelopeDigest: originalEnvelopeDigest)
+            if change.foundCorruption {
+                return Self(repository: observation?.repository, required: .corrupt, credentialChange: credentialChange)
+            }
+            return Self(repository: observation?.repository, reported: change, required: .wallets(unreadable),
+                        credentialChange: credentialChange)
+        }
+
+        func unresolvedWalletIDs(in source: SafariApprovalSourceSnapshot, verifiedBy status: WalletStoreValidity.Snapshot) -> Set<String>? {
+            var unresolved: Set<String>
+            if required.foundCorruption {
+                guard let corruptRevision = status.lastCorruptionRevision,
+                      status.lastSuccessfulLoadRevision > corruptRevision else { return nil }
+                unresolved = Set(source.wallets.map(\.walletID))
+            } else {
+                guard !required.credentialChanged else { return nil }
+                unresolved = required.walletIDs
+            }
+            guard !unresolved.isEmpty else { return [] }
+            guard let credential = try? source.password.sha256Digest() else { return nil }
+            for record in source.wallets where unresolved.contains(record.walletID) {
+                guard let check = status.checks[record.walletID], check.result == .verified,
+                      check.material.credentialDigest == credential,
+                      check.sourceDigest == Data(SHA256.hash(data: record.storedKeyJSON)) else { continue }
+                unresolved.remove(record.walletID)
+            }
+            return unresolved
+        }
+    }
+
+    private var pendingRetirement: PendingRetirement?
     private let waitToReconcile: @Sendable () async -> Void
 
     init(
@@ -1650,7 +1743,7 @@ actor SafariApprovalVaultHost {
         self.sourceSnapshot = sourceSnapshot
     }
 
-    deinit { reconciliationRetry?.cancel() }
+    deinit { reconciliationRetry?.task.cancel() }
 
     func start(backgroundTask: @escaping BackgroundTask, protectedDataDidBecomeAvailable: Notification.Name) async {
         guard self.backgroundTask == nil else { return }
@@ -1666,46 +1759,97 @@ actor SafariApprovalVaultHost {
     }
 
     func reconcile() {
-        canRetryFailure = true
-        enqueueReconciliation()
+        retirementRetryAvailable = true
+        enqueue(.publish)
     }
 
-    func retire(_ reason: SafariApprovalVault.Retirement) {
-        if case .unreadable(let ids) = reason, ids.isEmpty {
-            pendingRetirement = nil
-            return
+    nonisolated func publicationDigestForObservation() -> Data? { publicationMetadata()?.envelopeDigest }
+
+    func sourceDidChange(_ change: WalletSourceChange, from repository: WalletRepository,
+                         originalEnvelopeDigest: Data? = nil) {
+        guard !change.isEmpty else { return }
+        retryOnReload.withLock { $0 = true }
+        let credentialChange = CredentialChange(change, originalEnvelopeDigest: originalEnvelopeDigest)
+        queueRetirement(.init(repository: repository, reported: change, credentialChange: credentialChange))
+    }
+
+    func retire(_ change: WalletSourceChange, from repository: WalletRepository? = nil) {
+        guard !change.isEmpty else { return }
+        queueRetirement(.init(repository: repository, required: change, credentialChange: .init(change)))
+    }
+
+    private func rememberRetirement(_ request: PendingRetirement) {
+        if let pending = pendingRetirement {
+            pendingRetirement = pending.union(request)
+        } else {
+            retirementRetryAvailable = true
+            pendingRetirement = request
         }
-        pendingRetirement = reason
-        canRetryFailure = true
-        _ = retirePendingWallets()
     }
 
-    private func retirePendingWallets() -> Bool {
-        guard let reason = pendingRetirement else { return true }
+    private func queueRetirement(_ request: PendingRetirement, using lease: SafariApprovalVault.CoordinationLease? = nil) {
+        rememberRetirement(request)
+        _ = retirePendingWallets(using: lease, for: .retire)
+    }
+
+    private func verifiedPublication(for request: inout PendingRetirement) -> SafariApprovalVault.Retirement.VerifiedPublication? {
+        guard let repository = request.repository else { return nil }
+        let status = repository.validity.snapshot
+        if request.required.foundCorruption, status.hasUnresolvedCorruption { return nil }
+        if request.reported.isEmpty, !request.required.affectsAllWallets,
+           !request.required.walletIDs.contains(where: { status.checks[$0]?.result == .verified }) { return nil }
+        guard let published = publicationMetadata() else { return nil }
+        let comparison = repository.publicationSourceForComparison()
+        request.reported = request.reported.union(comparison.change)
+        if comparison.change.credentialChanged {
+            request.credentialChange = request.credentialChange.union(.observed(at: published.envelopeDigest))
+        }
+        guard var source = comparison.source else { return nil }
+        defer { source.resetSecrets() }
+        if case .observed(let original) = request.credentialChange {
+            guard let original, original != published.envelopeDigest else { return nil }
+        }
+        guard source.catalog.isValid, let catalog = try? source.catalog.canonicalData(),
+              let key = try? integrityKeyStore.loadOrCreate() else { return nil }
+        defer { key.invalidate() }
+        guard key.count == 32,
+              (try? vault.sourceAuthenticationCode(source: source, catalogData: catalog, integrityKey: key)) == published.sourceMAC,
+              let unresolved = request.unresolvedWalletIDs(in: source, verifiedBy: status)
+        else { return nil }
+        return .init(envelopeDigest: published.envelopeDigest, unresolvedWalletIDs: unresolved)
+    }
+
+    private func retirePendingWallets(using heldLease: SafariApprovalVault.CoordinationLease? = nil, for work: Work) -> Bool {
+        guard var request = pendingRetirement else { return true }
         do {
-            guard let lease = try vault.tryAcquireCoordinationLease() else {
-                scheduleRetry()
+            guard let lease = try heldLease ?? vault.tryAcquireCoordinationLease() else {
+                retryOnReload.withLock { $0 = true }
+                scheduleRetry(work)
                 return false
             }
-            defer { lease.release() }
+            defer { if heldLease == nil { lease.release() } }
+            let verified = verifiedPublication(for: &request)
+            pendingRetirement = request
+            let reason = SafariApprovalVault.Retirement.affected(request.affected, verified: verified)
             if try vault.retire(reason, coordinationLease: lease) {
                 retryOnReload.withLock { $0 = true }
             }
             pendingRetirement = nil
+            if reconciliationRetry?.work == .retire { cancelReconciliationRetry() }
             return true
         } catch {
-            SafariApprovalDiagnostics.record("retire unreadable wallets", error: error)
+            SafariApprovalDiagnostics.record("retire stale approval keys", error: error)
             retryOnReload.withLock { $0 = true }
-            if canRetryFailure {
-                canRetryFailure = false
-                scheduleRetry()
+            if retirementRetryAvailable {
+                retirementRetryAvailable = false
+                scheduleRetry(work)
             }
             return false
         }
     }
 
-    private func enqueueReconciliation() {
-        reconciliationRequested = true
+    private func enqueue(_ work: Work) {
+        requestedWork = max(work, requestedWork ?? .retire)
         guard reconciliationTask == nil else { return }
         reconciliationTask = Task { [weak self] in
             guard let self else { return }
@@ -1717,13 +1861,14 @@ actor SafariApprovalVaultHost {
         while let reconciliationTask { await reconciliationTask.value }
     }
 
-
     private func runReconciliation() async {
         defer { reconciliationTask = nil }
-        while reconciliationRequested {
+        while requestedWork != nil {
             await waitToReconcile()
-            reconciliationRequested = false
-            await reconcileIfAvailable()
+            guard let work = requestedWork else { return }
+            requestedWork = nil
+            guard retirePendingWallets(for: work), work != .retire else { continue }
+            await reconcileIfAvailable(work)
         }
     }
 
@@ -1732,14 +1877,14 @@ actor SafariApprovalVaultHost {
         try await sourceSnapshot()
     }
 
-    private func reconcileIfAvailable() async {
-        guard retirePendingWallets(), let begin = backgroundTask,
+    private func reconcileIfAvailable(_ work: Work) async {
+        guard let begin = backgroundTask,
               let activity = SafariApprovalReconciliationActivity(begin: begin) else { return }
         defer { activity.finish() }
         let result: ReconciliationResult
         do {
             guard let coordinationLease = try activity.acquireLease(from: vault) else {
-                try activity.withActive { scheduleRetry() }
+                try activity.withActive { scheduleRetry(work) }
                 return
             }
             cancelReconciliationRetry()
@@ -1756,38 +1901,45 @@ actor SafariApprovalVaultHost {
 
         switch result {
         case .complete:
-            retryOnReload.withLock { $0 = false }
+            if pendingRetirement == nil { retryOnReload.withLock { $0 = false } }
         case .deferred:
             break
         case .retryableFailure:
             retryOnReload.withLock { $0 = true }
-            try? activity.withActive { scheduleFailureRetry() }
+            if work == .publish { try? activity.withActive { scheduleRetry(.retryPublication) } }
+        case .retirementPending:
+            retryOnReload.withLock { $0 = true }
+            if work == .publish { scheduleRetry(.retryPublication) }
+            else { enqueue(.retire) }
         }
     }
 
-    private func scheduleFailureRetry() {
-        guard canRetryFailure, !reconciliationRequested else { return }
-        canRetryFailure = false
-        scheduleRetry()
-    }
-
-    private func scheduleRetry() {
-        guard reconciliationRetry == nil else { return }
+    private func scheduleRetry(_ work: Work) {
+        if !isPublishing, let requestedWork, requestedWork >= work { return }
+        if let scheduled = reconciliationRetry {
+            reconciliationRetry?.work = max(work, scheduled.work)
+            return
+        }
         let waitForReconciliationRetry = waitForReconciliationRetry
-        reconciliationRetry = Task { [weak self] in
+        let task = Task<Void, Never> { [weak self] in
             let elapsed = (try? await waitForReconciliationRetry()) != nil
             await self?.finishRetryDelay(elapsed: elapsed)
         }
+        reconciliationRetry = (work, task)
     }
 
     private func finishRetryDelay(elapsed: Bool) {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, let scheduled = reconciliationRetry else { return }
         reconciliationRetry = nil
-        if elapsed { enqueueReconciliation() }
+        guard elapsed else { return }
+        if isPublishing {
+            guard retirePendingWallets(for: scheduled.work), scheduled.work != .retire else { return }
+        }
+        enqueue(scheduled.work)
     }
 
     private func cancelReconciliationRetry() {
-        reconciliationRetry?.cancel()
+        reconciliationRetry?.task.cancel()
         reconciliationRetry = nil
     }
 
@@ -1805,6 +1957,7 @@ actor SafariApprovalVaultHost {
     }
 
     func performSourceMutation<Result: Sendable>(
+        checking repository: WalletRepository? = nil,
         _ operation: @Sendable (_ willMutateSource: @escaping @Sendable () throws -> Void) async throws -> Result
     ) async throws -> Result {
         var remainingExecutionWait = Duration.nanoseconds(Int64(SafariApprovalVault.coordinationLockTimeoutNanoseconds))
@@ -1828,14 +1981,20 @@ actor SafariApprovalVaultHost {
             }
             try await Task.sleep(for: .milliseconds(10))
         }
+        let previousCorruption = repository?.validity.snapshot.lastCorruptionRevision
         let mutation = Mutex((active: true, attempted: false, invalidated: false))
         defer {
             let attempted = mutation.withLock { mutation in
                 mutation.active = false
                 return mutation.attempted
             }
+            let current = repository?.validity.snapshot
+            let detectedCorruption = current?.lastCorruptionRevision != previousCorruption
+            if detectedCorruption || current?.hasUnresolvedCorruption == true {
+                queueRetirement(.init(repository: repository, required: .corrupt), using: lease)
+            }
             lease.release()
-            if attempted {
+            if attempted || (detectedCorruption && current?.isValid == true) {
                 cancelReconciliationRetry()
                 reconcile()
             }
@@ -1862,9 +2021,37 @@ actor SafariApprovalVaultHost {
         coordinationLease: SafariApprovalVault.CoordinationLease,
         activity: SafariApprovalReconciliationActivity
     ) async -> ReconciliationResult {
-        func clearAfterFailure(_ operation: String, _ error: any Error) -> ReconciliationResult {
+        let originalEnvelopeDigest = publicationMetadata()?.envelopeDigest
+        func deferPublication(_ retirement: PendingRetirement) -> ReconciliationResult {
+            guard !retirement.affected.isEmpty else { return .deferred }
+            do {
+                _ = try activity.withActive {
+                    try vault.retire(.affected(retirement.affected), coordinationLease: coordinationLease)
+                }
+                retryOnReload.withLock { $0 = true }
+            } catch {
+                if !(error is CancellationError) {
+                    SafariApprovalDiagnostics.record("retire interrupted publication", error: error)
+                }
+                rememberRetirement(retirement)
+                return .retirementPending
+            }
+            return .deferred
+        }
+
+        func clearAfterFailure(_ operation: String, _ error: any Error,
+                               retirement: PendingRetirement? = nil) -> ReconciliationResult {
             SafariApprovalDiagnostics.record(operation, error: error)
             let cleanup = clearVaultLocked(coordinationLease: coordinationLease, activity: activity)
+            if cleanup != .complete, let retirement, !retirement.affected.isEmpty {
+                rememberRetirement(retirement)
+                if cleanup == .retryableFailure, retirement.affected.credentialChanged, !retirement.affected.foundCorruption {
+                    retirementRetryAvailable = false
+                    scheduleRetry(.retire)
+                    return .failure(error)
+                }
+                return .retirementPending
+            }
             return ReconciliationResult.failure(error) == .retryableFailure ? .retryableFailure : cleanup
         }
 
@@ -1875,6 +2062,14 @@ actor SafariApprovalVaultHost {
                 return clearVaultLocked(coordinationLease: coordinationLease, activity: activity)
             }
             source = loaded
+        } catch let interrupted as WalletRepository.InterruptedVaultRead {
+            let request = PendingRetirement.from(interrupted.observation, originalEnvelopeDigest: originalEnvelopeDigest)
+            switch interrupted.reason {
+            case is CancellationError, WalletCredentialError.failedToRead(errSecInteractionNotAllowed):
+                return deferPublication(request)
+            default:
+                return clearAfterFailure("load source snapshot", interrupted.reason, retirement: request)
+            }
         } catch is CancellationError {
             return .deferred
         } catch WalletCredentialError.failedToRead(let status)
@@ -1885,30 +2080,28 @@ actor SafariApprovalVaultHost {
         }
         defer { source.resetSecrets() }
 
+        let retirement = PendingRetirement.from(source.observation, excluding: source.unavailableWalletIDs,
+                                                originalEnvelopeDigest: originalEnvelopeDigest)
         let integrityKey: SecretBytes
         do {
             if !source.unavailableWalletIDs.isEmpty {
                 let retired = try activity.withActive {
-                    try vault.retire(.unreadable(source.unavailableWalletIDs), coordinationLease: coordinationLease)
+                    try vault.retire(.affected(.wallets(source.unavailableWalletIDs)), coordinationLease: coordinationLease)
                 }
                 if retired { retryOnReload.withLock { $0 = true } }
             }
             integrityKey = try activity.withActive { try integrityKeyStore.loadOrCreate() }
         } catch is CancellationError {
-            if !source.unavailableWalletIDs.isEmpty {
-                retryOnReload.withLock { $0 = true }
-                scheduleFailureRetry()
-            }
-            return .deferred
+            return deferPublication(retirement)
         } catch SafariApprovalVault.Error.keychainFailure(let status)
             where status == errSecInteractionNotAllowed {
-            return .deferred
+            return deferPublication(retirement)
         } catch {
-            return clearAfterFailure("load integrity key", error)
+            return clearAfterFailure("load integrity key", error, retirement: retirement)
         }
         defer { integrityKey.invalidate() }
         guard integrityKey.count == 32 else {
-            return clearAfterFailure("validate integrity key", SafariApprovalVault.Error.invalidKey)
+            return clearAfterFailure("validate integrity key", SafariApprovalVault.Error.invalidKey, retirement: retirement)
         }
 
         do {
@@ -1916,7 +2109,8 @@ actor SafariApprovalVaultHost {
             let current = try vault.sourceAuthenticationCode(source: source, catalogData: catalogData, integrityKey: integrityKey)
             let existing = publicationMetadata().flatMap { $0.sourceMAC == current ? $0 : nil }
             if let existing {
-                switch vault.publicationStatus(catalogData: catalogData, expectedGeneration: existing.generation,
+                switch vault.publicationStatus(catalogData: catalogData, unavailableWalletIDs: source.unavailableWalletIDs,
+                                               expectedGeneration: existing.generation,
                                                expectedEnvelopeDigest: existing.envelopeDigest) {
                 case .current:
                     persistPublicationMetadata(existing, activity: activity)
@@ -1940,13 +2134,13 @@ actor SafariApprovalVaultHost {
             ), activity: activity)
             return .complete
         } catch is CancellationError {
-            return .deferred
+            return deferPublication(retirement)
         } catch {
-            return clearAfterFailure("publish approval vault", error)
+            return clearAfterFailure("publish approval vault", error, retirement: retirement)
         }
     }
 
-    private func publicationMetadata() -> PublicationMetadata? {
+    nonisolated private func publicationMetadata() -> PublicationMetadata? {
         guard let data = metadata.data(),
               let metadata = try? JSONDecoder().decode(
                   PublicationMetadata.self,
