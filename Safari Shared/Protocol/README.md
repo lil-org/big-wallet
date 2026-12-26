@@ -49,6 +49,8 @@ accounting is capped at 16 MiB ordinary and 512 KiB reserved, charging UTF-8 tex
 bytes plus 64 bytes per node; this is conservative resource accounting, not an
 exact heap measurement. Non-RPC dispatch allows eight ordinary operations per
 process, four per Safari profile, and two per document/origin or popup/worker role.
+Site configuration reads can occupy at most three of a profile's four ordinary
+slots. This limit applies across worker restarts until native work finishes.
 Separate capacity reserves one rejection, one revocation, and four completion
 operations, with completion limited to two per profile and scope. Ordinary work
 cannot borrow these reserves. Active scope/profile records are bounded and removed
@@ -245,11 +247,13 @@ tab query leaves the changes unconfirmed. A missing or failed confirmation
 leaves only that site's change unconfirmed. With no matching tabs, the next
 document boot reads the latest configuration directly.
 
-The worker runs up to three site configuration reads concurrently to leave
-room for other work in the four ordinary native slots per profile. Up to
+The worker dispatches up to three site configuration reads at once. Up to
 512 reads can wait for a slot. Waiting and reading share the document's
-five-second transport timeout. A timed-out read leaves the queue and
-the document can retry. Popup and toolbar actions bypass this queue.
+five-second deadline. Expired queued reads never dispatch. After dispatch,
+the worker holds the slot until the native reply arrives or ten seconds
+elapse, so a lost reply cannot block the queue indefinitely. Late replies
+cannot change the result sent to the document. Popup and toolbar actions
+bypass this queue.
 The worker reports successful tokens in groups of up to 16 with
 `acknowledgeConfigurationNotifications`.
 It retries an ambiguous acknowledgement once without sending to tabs again.

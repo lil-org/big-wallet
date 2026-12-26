@@ -21,6 +21,7 @@ public final class NativeIngressGate: Sendable {
         var reservedRetainedBytes = 524_288
         var ordinaryProcessSlots = 8
         var ordinaryProfileSlots = 4
+        var siteConfigurationProfileSlots = 3
         var ordinaryScopeSlots = 2
         var rejectionSlots = 1
         var revocationSlots = 1
@@ -132,6 +133,7 @@ public final class NativeIngressGate: Sendable {
         var chargedBytes = 0
         var lane: Lane?
         var scope: Scope?
+        var siteConfigurationRead = false
     }
 
     private struct State {
@@ -215,7 +217,7 @@ public final class NativeIngressGate: Sendable {
                     throw InspectionFailure.rejected(.requestTooLarge)
                 }
             }
-            guard reserveDispatch(lane: lane, context: ingress.context, lease: lease) else {
+            guard reserveDispatch(request: request, lane: lane, context: ingress.context, lease: lease) else {
                 throw InspectionFailure.rejected(.busy)
             }
             return Admission(request: request, context: ingress.context, lease: lease)
@@ -253,7 +255,7 @@ public final class NativeIngressGate: Sendable {
         }
     }
 
-    private func reserveDispatch(lane: Lane, context: NativeRequestContext, lease: Lease) -> Bool {
+    private func reserveDispatch(request: Request, lane: Lane, context: NativeRequestContext, lease: Lease) -> Bool {
         state.withLock { state in
             guard var record = state.records[lease.id] else { return false }
             if lane == .rpc {
@@ -266,11 +268,16 @@ public final class NativeIngressGate: Sendable {
             switch lane {
             case .ordinary, .completion:
                 let ordinary = lane == .ordinary
+                let inProfile = occupied.filter { $0.scope?.profile == scope.profile }
                 guard occupied.count < (ordinary ? limits.ordinaryProcessSlots : limits.completionProcessSlots),
-                      occupied.filter({ $0.scope?.profile == scope.profile }).count <
-                        (ordinary ? limits.ordinaryProfileSlots : limits.completionProfileSlots),
-                      occupied.filter({ $0.scope == scope }).count <
+                      inProfile.count < (ordinary ? limits.ordinaryProfileSlots : limits.completionProfileSlots),
+                      inProfile.filter({ $0.scope == scope }).count <
                         (ordinary ? limits.ordinaryScopeSlots : limits.completionScopeSlots) else { return false }
+                if case .site = context.source, case .command(let message) = request,
+                   case .page(.getLatestConfiguration) = message.command {
+                    guard inProfile.filter(\.siteConfigurationRead).count < limits.siteConfigurationProfileSlots else { return false }
+                    record.siteConfigurationRead = true
+                }
             case .rejection:
                 guard occupied.count < limits.rejectionSlots else { return false }
             case .revocation:

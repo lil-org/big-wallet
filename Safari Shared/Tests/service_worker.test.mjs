@@ -1337,6 +1337,46 @@ test("a worker restart cannot spend the last attempt on a site behind three unre
     assert.deepEqual(queue.acknowledged, [secondChange.token]);
 });
 
+for (const outcome of ["success", "failure"]) {
+    test(`a site read keeps its slot after the caller times out until native ${outcome}`, async () => {
+        let now = 0;
+        const reads = [];
+        const harness = makeHarness({monotonicNow: () => now, native: async message => {
+            if (message.__bwContext.source === "site") {
+                const gate = deferred();
+                reads.push(gate);
+                await gate.promise;
+            }
+            return {id: message.id, state: snapshot()};
+        }});
+        await settle();
+        const read = id => harness.dispatch(configurationRequest(), contentSender({id}));
+        const first = read(1);
+        now = 1000;
+        const second = read(2);
+        const third = read(3);
+        now = 4500;
+        const fourth = read(4);
+        now = 5000;
+        assert.equal(await harness.runTimer(5000), true);
+        assert.equal((await first).kind, "configurationError");
+        assert.equal(reads.length, 3);
+        assert.equal((await harness.dispatch(popupConfigurationRequest(), popupSender())).kind, "configuration");
+
+        now = 5200;
+        if (outcome === "failure") { reads[0].reject(new Error("Late failure")); }
+        else { reads[0].resolve(); }
+        await settle();
+        assert.equal(reads.length, 4);
+        assert.equal(harness.timerDelays.at(-1), 4300);
+        for (const gate of reads.slice(1)) { gate.resolve(); }
+        const results = await Promise.all([second, third, fourth]);
+        assert.ok(results.every(reply => reply.kind === "configuration"));
+        assert.equal(harness.runtimeDeliveries[0].replies.length, 1);
+        assert.equal(harness.read("activeSiteReads"), 0);
+    });
+}
+
 test("a queued configuration read expires without dispatching later or blocking interactive reads", async () => {
     const slow = deferred();
     let now = 0;
@@ -1349,13 +1389,41 @@ test("a queued configuration read expires without dispatching later or blocking 
     assert.equal(harness.nativeMessages.length, 3);
     assert.equal((await harness.dispatch(popupConfigurationRequest(), popupSender())).kind, "configuration");
     now = 5000;
-    assert.equal(await harness.runTimer(5000), true);
+    for (let i = 0; i < 4; i++) { assert.equal(await harness.runTimer(5000), true); }
     assert.equal((await queued).kind, "configurationError");
     slow.resolve();
     await Promise.all(active);
     assert.equal(harness.nativeMessages.length, 4);
     assert.equal((await harness.dispatch(configurationRequest())).kind, "configuration");
     assert.equal(harness.nativeMessages.length, 5);
+});
+
+test("lost native replies cannot stall the worker queue or free the same slot twice", async () => {
+    let now = 0;
+    const lost = deferred();
+    const harness = makeHarness({monotonicNow: () => now, native: async message => {
+        if (message.__bwContext.document.tabId <= 3) { await lost.promise; }
+        return {id: message.id, state: snapshot()};
+    }});
+    await settle();
+    const read = id => harness.dispatch(configurationRequest(), contentSender({id}));
+    const active = [1, 2, 3].map(read);
+    now = 5000;
+    for (const request of active) {
+        assert.equal(await harness.runTimer(5000), true);
+        assert.equal((await request).kind, "configurationError");
+    }
+    now = 6000;
+    const retry = read(4);
+    assert.equal(harness.nativeMessages.length, 3);
+    now = 10000;
+    for (let i = 0; i < 3; i++) { assert.equal(await harness.runTimer(10000), true); }
+    assert.equal((await retry).kind, "configuration");
+    assert.equal(harness.nativeMessages.length, 4);
+    lost.resolve();
+    await settle();
+    assert.equal(harness.read("activeSiteReads"), 0);
+    assert.ok(harness.runtimeDeliveries.every(delivery => delivery.replies.length === 1));
 });
 
 test("queued reads have the remaining transport time even after the notification deadline", async () => {

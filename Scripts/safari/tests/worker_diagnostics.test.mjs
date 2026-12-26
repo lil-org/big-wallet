@@ -193,7 +193,7 @@ test("pending reads and nonconfiguration requests preserve listener claims and c
     assertRecord(diagnostic.dump().records[0], {outcome: "pending", responseArgumentCount: null,
         responseType: null, responseKind: null});
     for (const instance of [original, diagnostic]) {
-        instance.calls.timers[0].callback();
+        instance.calls.timers.find(timer => timer.delay === 5000 && !timer.cancelled).callback();
         await settle();
     }
     assert.deepEqual(diagnostic.snapshot(), original.snapshot());

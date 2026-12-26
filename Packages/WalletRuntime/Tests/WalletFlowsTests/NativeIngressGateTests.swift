@@ -264,6 +264,34 @@ final class NativeIngressGateTests: XCTestCase {
         assertDrained(gate)
     }
 
+    func testSiteReadsLeaveRoomForInteractiveWorkUntilNativeCompletion() throws {
+        let gate = NativeIngressGate()
+        let reads = try (1...3).map { try gate.admit(normal(tab: $0), profileIdentifier: nil) }
+        defer { reads.forEach { $0.finish() } }
+        let full = gate.statistics
+        assertRejected(gate, normal(tab: 4), reason: .busy)
+        XCTAssertEqual(gate.statistics, full)
+
+        let other = try gate.admit(normal(tab: 4), profileIdentifier: UUID())
+        other.finish()
+        for source in ["popup", "worker"] {
+            let request = command("getLatestConfiguration", fields: ["configurationKey": Self.origin], source: source)
+            let interactive = try gate.admit(request, profileIdentifier: nil)
+            XCTAssertEqual(gate.statistics.ordinary, 4)
+            assertRejected(gate, dapp(object: [:]), reason: .busy)
+            interactive.finish()
+        }
+        let approval = try gate.admit(dapp(object: [:]), profileIdentifier: nil)
+        approval.finish()
+        assertRejected(gate, normal(tab: 4), reason: .busy)
+        reads[0].finish()
+        let replacement = try gate.admit(normal(tab: 4), profileIdentifier: nil)
+        XCTAssertEqual(gate.statistics.ordinary, 3)
+        replacement.finish()
+        reads.forEach { $0.finish() }
+        assertDrained(gate)
+    }
+
     func testOrdinaryRetainedByteBudgetAcceptsExactlyOneEnvelopeAndReleasesIt() throws {
         let charge = payloadTextBytes + contextTextBytes + 29 * 64
         var limits = NativeIngressGate.Limits()

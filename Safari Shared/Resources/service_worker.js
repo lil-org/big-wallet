@@ -10,6 +10,7 @@ const TRANSPORT_TIMEOUT = 5000;
 const TAB_QUERY_TIMEOUT = 1000;
 const TAB_NOTIFICATION_TIMEOUT = 1000;
 const MAX_CONCURRENT_SITE_READS = 3;
+const SITE_READ_SLOT_TIMEOUT = 2 * TRANSPORT_TIMEOUT;
 const NATIVE_APPROVAL_TRANSPORT_TIMEOUT = 15 * 1000;
 const NATIVE_OPERATION_TIMEOUT = 180 * 1000;
 const MANUAL_SWITCH_RECOVERY_ALARM = "manualSwitchRecovery";
@@ -106,17 +107,22 @@ async function readSiteConfiguration(nativeContext) {
         if (!admitted) { return null; }
         timeout -= performance.now() - queuedAt;
     }
-    try {
-        if (timeout <= 0) { return null; }
-        return await readNativeConfiguration(nativeContext.site.configurationKey, nativeContext, timeout);
-    } finally {
-        const next = waitingSiteReads.values().next().value;
-        if (next) {
-            waitingSiteReads.delete(next);
-            next();
-        } else {
-            activeSiteReads--;
-        }
+    if (timeout <= 0) {
+        releaseSiteRead();
+        return null;
+    }
+    // A caller timeout does not cancel native work. Native admission still applies if a reply is lost.
+    const read = readNativeConfiguration(nativeContext.site.configurationKey, nativeContext, SITE_READ_SLOT_TIMEOUT);
+    return WIRE.withTimeout(read.finally(releaseSiteRead), timeout);
+}
+
+function releaseSiteRead() {
+    const next = waitingSiteReads.values().next().value;
+    if (next) {
+        waitingSiteReads.delete(next);
+        next();
+    } else {
+        activeSiteReads--;
     }
 }
 
