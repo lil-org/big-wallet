@@ -2555,8 +2555,31 @@ final class SafariApprovalVaultTests: XCTestCase {
         }
     }
 
+    func testPublicationSizeMatchesEncodedCredentialIncludingEscapingAndPadding() throws {
+        struct Fingerprint: Encodable {
+            let catalog: Data
+            let password: Data
+            let wallets: [SafariApprovalWalletRecord]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let catalog = WalletAccountCatalog(accounts: [])
+        let records = [SafariApprovalWalletRecord(walletID: "one/two", storedKeyJSON: Data([0xff, 0xff, 0xff]))]
+        let inputs = (0...9).map { Data(repeating: 0xff, count: $0) } + [
+            Data("ASCII password".utf8), Data("café🧑🏽‍🚀".utf8), Data(UInt8.min...UInt8.max),
+        ]
+        for password in inputs {
+            var source = SafariApprovalSourceSnapshot(catalog: catalog, password: password, wallets: records)
+            defer { source.resetSecrets() }
+            let size = try SafariApprovalVault.publicationSize(source: source)
+            let actual = try encoder.encode(Fingerprint(catalog: catalog.canonicalData(), password: password, wallets: records))
+            XCTAssertEqual(size.sourceBytes, actual.count)
+            XCTAssertEqual(source.password.testData, password)
+        }
+    }
+
     func testPublicationSizeBoundsEncryptedFieldsWithoutChangingSource() throws {
-        var source = try fixture().source
+        var source = try accountCountFixture(3)
         defer { source.resetSecrets() }
         let originalRecords = source.wallets
         let originalPassword = try source.password.withUnsafeBytes { Data($0) }

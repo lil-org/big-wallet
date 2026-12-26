@@ -770,6 +770,23 @@ final class SafariApprovalVault: Sendable {
         )
     }
 
+    fileprivate struct AuthenticatedSource {
+        let snapshot: SafariApprovalSourceSnapshot
+        let catalogData: Data
+        let sourceMAC: Data
+
+        init(_ snapshot: SafariApprovalSourceSnapshot, integrityKey: SecretBytes) throws {
+            guard snapshot.catalog.isValid else { throw Error.invalidCatalog }
+            guard integrityKey.count == 32 else { throw Error.invalidKey }
+            self.snapshot = snapshot
+            let catalogData = try snapshot.catalog.canonicalData()
+            self.catalogData = catalogData
+            sourceMAC = try SafariApprovalVault.sourceAuthenticationCode(
+                source: snapshot, catalogData: catalogData, integrityKey: integrityKey
+            )
+        }
+    }
+
     @discardableResult
     func publish(
         source: SafariApprovalSourceSnapshot,
@@ -777,27 +794,32 @@ final class SafariApprovalVault: Sendable {
         coordinationLease: CoordinationLease? = nil,
         activity: SafariApprovalReconciliationActivity? = nil
     ) throws -> Publication {
+        try publish(coordinationLease: coordinationLease, activity: activity) {
+            try AuthenticatedSource(source, integrityKey: integrityKey)
+        }
+    }
+
+    fileprivate func publish(
+        coordinationLease: CoordinationLease?,
+        activity: SafariApprovalReconciliationActivity?,
+        preparing: () throws -> AuthenticatedSource
+    ) throws -> Publication {
         let publication = try withCoordination(coordinationLease) {
-            try publishCoordinated(
-                source: source,
-                integrityKey: integrityKey,
-                activity: activity
-            )
+            try activity?.checkCancellation()
+            return try publishCoordinated(preparing(), activity: activity)
         }
         hooks.event(.init(.vaultPublication, generation: publication.generation))
         return publication
     }
 
     private func publishCoordinated(
-        source: SafariApprovalSourceSnapshot,
-        integrityKey: SecretBytes,
+        _ prepared: AuthenticatedSource,
         activity: SafariApprovalReconciliationActivity?
     ) throws -> Publication {
         try activity?.checkCancellation()
-        guard source.catalog.isValid else { throw Error.invalidCatalog }
-        guard integrityKey.count == 32 else { throw Error.invalidKey }
+        let source = prepared.snapshot
+        let catalogData = prepared.catalogData
         let generation = UUID()
-        let catalogData = try source.catalog.canonicalData()
         guard try Self.maximumEncodedEnvelopeSize(catalog: source.catalog, catalogData: catalogData) <= Self.maximumEnvelopeBytes else {
             throw Error.payloadTooLarge
         }
@@ -807,11 +829,6 @@ final class SafariApprovalVault: Sendable {
         )
         let headerData = try Self.canonicalEncoder().encode(header)
         let catalogDigest = Self.digest(catalogData)
-        let sourceMAC = try sourceAuthenticationCode(
-            source: source,
-            catalogData: catalogData,
-            integrityKey: integrityKey
-        )
         guard !source.password.isEmpty,
               let wallets = WalletSnapshotValidation.wallets(
                   catalog: source.catalog,
@@ -900,7 +917,7 @@ final class SafariApprovalVault: Sendable {
             envelope: envelope,
             envelopeData: envelopeData,
             keys: keys,
-            sourceMAC: sourceMAC,
+            sourceMAC: prepared.sourceMAC,
             fileURL: fileURL,
             activity: activity
         )
@@ -1063,34 +1080,24 @@ final class SafariApprovalVault: Sendable {
         expectedSourceMAC: Data,
         integrityKey: SecretBytes
     ) -> PublicationStatus {
-        guard integrityKey.count == 32,
-              source.catalog.isValid,
-              let catalogData = try? source.catalog.canonicalData() else { return .stale }
-        guard (try? sourceAuthenticationCode(
-            source: source,
-            catalogData: catalogData,
-            integrityKey: integrityKey
-        )) == expectedSourceMAC else {
-            return .stale
-        }
+        guard let prepared = try? AuthenticatedSource(source, integrityKey: integrityKey),
+              prepared.sourceMAC == expectedSourceMAC else { return .stale }
         return publicationStatus(
-            catalogData: catalogData,
-            unavailableWalletIDs: source.unavailableWalletIDs,
+            prepared,
             expectedGeneration: expectedGeneration, expectedEnvelopeDigest: expectedEnvelopeDigest
         )
     }
 
     fileprivate func publicationStatus(
-        catalogData: Data,
-        unavailableWalletIDs: Set<String>,
+        _ prepared: AuthenticatedSource,
         expectedGeneration: UUID, expectedEnvelopeDigest: Data
     ) -> PublicationStatus {
         return withLock {
             guard let record = loadEnvelopeRecordLocked() else { return .stale }
             let envelope = record.envelope
             guard envelope.generation == expectedGeneration,
-                  envelope.catalog == catalogData,
-                  Set(envelope.excludedWalletIDs) == unavailableWalletIDs,
+                  envelope.catalog == prepared.catalogData,
+                  Set(envelope.excludedWalletIDs) == prepared.snapshot.unavailableWalletIDs,
                   Self.digest(record.data) == expectedEnvelopeDigest else {
                 return .stale
             }
@@ -1480,55 +1487,68 @@ final class SafariApprovalVault: Sendable {
         ))
     }
 
-    fileprivate func sourceAuthenticationCode(
+    fileprivate static func sourceAuthenticationCode(
         source: SafariApprovalSourceSnapshot,
         catalogData: Data,
         integrityKey: SecretBytes
     ) throws -> Data {
-        try Self.withEncodedSourceFingerprint(source: source, catalogData: catalogData) { data in
-            guard data.count <= Self.maximumEnvelopeBytes else { throw Error.payloadTooLarge }
-            return try Self.authenticationCode(for: data, key: integrityKey)
-        }
-    }
-
-    static func publicationSize(source: SafariApprovalSourceSnapshot) throws -> PublicationSize {
-        let catalogData = try source.catalog.canonicalData()
-        return try PublicationSize(
-            sourceBytes: withEncodedSourceFingerprint(source: source, catalogData: catalogData) { $0.count },
-            envelopeBytes: maximumEncodedEnvelopeSize(catalog: source.catalog, catalogData: catalogData)
-        )
-    }
-
-    private static func maximumEncodedEnvelopeSize(catalog: WalletAccountCatalog, catalogData: Data) throws -> Int {
-        let generation = UUID()
-        let header = Header(version: envelopeVersion, generation: generation)
-        // All-ones bytes maximize base64 slash escaping before the encrypted fields exist.
-        let nonce = Data(repeating: .max, count: 12)
-        let ciphertext = Data(repeating: .max, count: 32)
-        let tag = Data(repeating: .max, count: 16)
-        let envelope = Envelope(
-            version: envelopeVersion, generation: generation,
-            header: try canonicalEncoder().encode(header), catalog: catalogData,
-            excludedWalletIDs: [],
-            accounts: catalog.accounts.map {
-                EncryptedAccount(account: $0, nonce: nonce, ciphertext: ciphertext, tag: tag)
-            }
-        )
-        return try canonicalEncoder().encode(envelope).count
-    }
-
-    private static func withEncodedSourceFingerprint<Result>(
-        source: SafariApprovalSourceSnapshot,
-        catalogData: Data,
-        _ operation: (Data) throws -> Result
-    ) throws -> Result {
         try source.password.withTemporaryData { password in
             var fingerprint = SourceFingerprint(catalog: catalogData, password: password, wallets: source.wallets)
             defer { fingerprint.resetSecrets() }
             var data = try canonicalEncoder().encode(fingerprint)
             defer { data.resetBytes(in: 0..<data.count) }
-            return try operation(data)
+            guard data.count <= maximumEnvelopeBytes else { throw Error.payloadTooLarge }
+            return try authenticationCode(for: data, key: integrityKey)
         }
+    }
+
+    static func publicationSize(source: SafariApprovalSourceSnapshot) throws -> PublicationSize {
+        let catalogData = try source.catalog.canonicalData()
+        let sourceBytes: Int
+        do {
+            let projection = SourceFingerprint(catalog: catalogData, password: Data(), wallets: source.wallets)
+            var data = try canonicalEncoder().encode(projection)
+            defer { data.resetBytes(in: 0..<data.count) }
+            sourceBytes = try data.count + source.password.withUnsafeBytes(escapedBase64Length)
+        }
+        return try PublicationSize(
+            sourceBytes: sourceBytes,
+            envelopeBytes: maximumEncodedEnvelopeSize(catalog: source.catalog, catalogData: catalogData)
+        )
+    }
+
+    private static func escapedBase64Length(_ bytes: UnsafeRawBufferPointer) -> Int {
+        var length = (bytes.count + 2) / 3 * 4
+        // JSONEncoder escapes each Base64 slash. Count sextets equal to 63 without encoding the credential.
+        for index in stride(from: 0, to: bytes.count, by: 3) {
+            let first = Int(bytes[index])
+            let second = index + 1 < bytes.count ? Int(bytes[index + 1]) : 0
+            let third = index + 2 < bytes.count ? Int(bytes[index + 2]) : 0
+            let block = (first << 16) | (second << 8) | third
+            for shift in stride(from: 0, to: 24, by: 6) where ((block >> shift) & 63) == 63 {
+                length += 1
+            }
+        }
+        return length
+    }
+
+    private static func maximumEncodedEnvelopeSize(catalog: WalletAccountCatalog, catalogData: Data) throws -> Int {
+        let generation = UUID()
+        let header = Header(version: envelopeVersion, generation: generation)
+        let encoder = canonicalEncoder()
+        let envelope = Envelope(
+            version: envelopeVersion, generation: generation,
+            header: try encoder.encode(header), catalog: catalogData,
+            excludedWalletIDs: [], accounts: []
+        )
+        let emptySize = try encoder.encode(envelope).count
+        guard let first = catalog.accounts.first else { return emptySize }
+        // The catalog already encodes all descriptors with their separators. Each encrypted wrapper has fixed worst-case overhead.
+        let descriptors = catalogData.count - (try WalletAccountCatalog(accounts: []).canonicalData().count)
+        let sample = EncryptedAccount(account: first, nonce: Data(repeating: .max, count: 12),
+                                      ciphertext: Data(repeating: .max, count: 32), tag: Data(repeating: .max, count: 16))
+        let overhead = try encoder.encode(sample).count - encoder.encode(first).count
+        return emptySize + descriptors + catalog.accounts.count * overhead
     }
 
     fileprivate static func makeRandomKey() throws -> SecretBytes {
@@ -1813,7 +1833,7 @@ actor SafariApprovalVaultHost {
               let key = try? integrityKeyStore.loadOrCreate() else { return nil }
         defer { key.invalidate() }
         guard key.count == 32,
-              (try? vault.sourceAuthenticationCode(source: source, catalogData: catalog, integrityKey: key)) == published.sourceMAC,
+              (try? SafariApprovalVault.sourceAuthenticationCode(source: source, catalogData: catalog, integrityKey: key)) == published.sourceMAC,
               let unresolved = request.unresolvedWalletIDs(in: source, verifiedBy: status)
         else { return nil }
         return .init(envelopeDigest: published.envelopeDigest, unresolvedWalletIDs: unresolved)
@@ -2105,12 +2125,10 @@ actor SafariApprovalVaultHost {
         }
 
         do {
-            let catalogData = try source.catalog.canonicalData()
-            let current = try vault.sourceAuthenticationCode(source: source, catalogData: catalogData, integrityKey: integrityKey)
-            let existing = publicationMetadata().flatMap { $0.sourceMAC == current ? $0 : nil }
+            let prepared = try SafariApprovalVault.AuthenticatedSource(source, integrityKey: integrityKey)
+            let existing = publicationMetadata().flatMap { $0.sourceMAC == prepared.sourceMAC ? $0 : nil }
             if let existing {
-                switch vault.publicationStatus(catalogData: catalogData, unavailableWalletIDs: source.unavailableWalletIDs,
-                                               expectedGeneration: existing.generation,
+                switch vault.publicationStatus(prepared, expectedGeneration: existing.generation,
                                                expectedEnvelopeDigest: existing.envelopeDigest) {
                 case .current:
                     persistPublicationMetadata(existing, activity: activity)
@@ -2125,8 +2143,7 @@ actor SafariApprovalVaultHost {
             try activity.withActive {
                 _ = try vault.retire(.stale(verifiedDigest: existing?.envelopeDigest), coordinationLease: coordinationLease)
             }
-            let publication = try vault.publish(source: source, integrityKey: integrityKey,
-                                                coordinationLease: coordinationLease, activity: activity)
+            let publication = try vault.publish(coordinationLease: coordinationLease, activity: activity) { prepared }
             persistPublicationMetadata(PublicationMetadata(
                 generation: publication.generation,
                 envelopeDigest: publication.envelopeDigest,

@@ -257,6 +257,11 @@ Fresh user consent may authorize another signing attempt after an ordinary reque
 
 On iOS and visionOS, the approval vault encrypts each enabled account's private key in a separate record bound to its identity, catalog, and publication generation. Each record uses an independent random encryption key protected by Keychain user presence. An approval reads only the selected account's encryption key and decrypts only its record. The vault payload excludes passwords, mnemonics, and stored-wallet JSON. A disclosed encryption key decrypts only its matching record, though the shared Keychain access group and authentication context do not isolate accounts from compromised extension code.
 
+Publication sizing counts the password's encoded length without serializing
+the password. A coordinated rebuild computes the catalog and source
+authentication code once for the same immutable input. Retirement verifies
+its own current source independently.
+
 The vault publishes a generation only after every account key is stored. If an account key later disappears, its account is hidden while the other accounts remain available; the app rebuilds the full generation during reconciliation. Metadata checks do not read protected key values or prompt for authentication. Generation changes and changes to the published envelope invalidate existing signing sessions.
 
 The mobile app and Safari share ownership checks for each stored wallet and
