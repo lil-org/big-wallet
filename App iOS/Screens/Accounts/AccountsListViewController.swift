@@ -28,6 +28,8 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     
     private var sections = [Section]()
     var walletsManager = ApplicationServices.shared.wallets
+    var sceneNotifications = NotificationCenter.default
+    var sceneActivationState: @MainActor (UIWindowScene) -> UIScene.ActivationState = { $0.activationState }
     var authenticate: @MainActor (UIViewController, String, String?, WalletAuthenticationChallenge) async -> WalletAuthenticationGrant? = {
         controller, reason, passwordReason, challenge in
         await LocalAuthentication.authorize(reason: reason, presentPasswordAlertFrom: { controller },
@@ -76,7 +78,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
 
     private func canPresent(in scene: UIWindowScene?) -> Bool {
         guard validateCurrentAccess(), isVisible, let currentScene = viewIfLoaded?.window?.windowScene,
-              currentScene.activationState == .foregroundActive, scene == nil || currentScene === scene else { return false }
+              sceneActivationState(currentScene) == .foregroundActive, scene == nil || currentScene === scene else { return false }
         return !isBeingDismissed && !isMovingFromParent &&
             navigationController?.isBeingDismissed != true
     }
@@ -111,6 +113,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         nameSaveTask?.cancel()
         customNetworkRecoveryTask?.cancel()
         customNetworkRecoveryConfirmation?.resume(returning: false)
+        if sceneNotifications !== NotificationCenter.default { sceneNotifications.removeObserver(self) }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -162,9 +165,9 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged(_:)), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
         startLoadingIfNeeded()
-        NotificationCenter.default.addObserver(self, selector: #selector(secretSceneDeactivated(_:)), name: UIScene.willDeactivateNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(secretSceneExited(_:)), name: UIScene.didEnterBackgroundNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(secretSceneExited(_:)), name: UIScene.didDisconnectNotification, object: nil)
+        sceneNotifications.addObserver(self, selector: #selector(secretSceneDeactivated(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        sceneNotifications.addObserver(self, selector: #selector(secretSceneExited(_:)), name: UIScene.didEnterBackgroundNotification, object: nil)
+        sceneNotifications.addObserver(self, selector: #selector(secretSceneExited(_:)), name: UIScene.didDisconnectNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(secretProtectedDataUnavailable), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     }
 
@@ -352,13 +355,20 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     private func authenticateForStoreAction(
-        reason: String, passwordReason: String?, challenge: WalletAuthenticationChallenge, isAvailable: () -> Bool
+        in scene: UIWindowScene, reason: String, passwordReason: String?,
+        challenge: WalletAuthenticationChallenge, isAvailable: () -> Bool
     ) async -> WalletAuthenticationGrant? {
         guard let authorization = await authenticate(self, reason, passwordReason, challenge) else {
             challenge.invalidate()
             return nil
         }
-        guard !Task.isCancelled, validateCurrentAccess(), isAvailable() else {
+        if !Task.isCancelled, sceneActivationState(scene) == .foregroundInactive {
+            let activations = sceneNotifications.notifications(named: UIScene.didActivateNotification, object: scene).map { _ in () }
+            for await _ in activations {
+                if Task.isCancelled || sceneActivationState(scene) != .foregroundInactive { break }
+            }
+        }
+        guard !Task.isCancelled, canPresent(in: scene), isAvailable() else {
             authorization.invalidate()
             return nil
         }
@@ -944,18 +954,16 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         guard beginStoreAction(), let scene = viewIfLoaded?.window?.windowScene else { return }
         authenticationTask?.cancel()
         authenticationTask = Task { [weak self, weak scene] in
-            guard let self, !Task.isCancelled, validateCurrentAccess() else { return }
+            guard let self, let scene, !Task.isCancelled, validateCurrentAccess() else { return }
             let credentials = ApplicationServices.shared.credentials
             let challenge = credentials.makeWalletAccessChallenge()
             defer { challenge.invalidate() }
             let authorization = await authenticateForStoreAction(
-                reason: Strings.removeWallet, passwordReason: Strings.toRemoveWallet, challenge: challenge,
+                in: scene, reason: Strings.removeWallet, passwordReason: Strings.toRemoveWallet, challenge: challenge,
                 isAvailable: { walletsManager.isStoreReady })
             guard let authorization else { return }
             defer { authorization.invalidate() }
-            guard let scene, !Task.isCancelled, validateCurrentAccess(), walletsManager.isStoreReady,
-                  viewIfLoaded?.window?.windowScene === scene, scene.activationState == .foregroundActive,
-                  let session = credentials.accessSession(authorization: authorization) else { return }
+            guard let session = credentials.accessSession(authorization: authorization) else { return }
             defer { session.invalidate() }
             removeWallet(wallet, lastAccount: lastAccount)
         }
@@ -1098,7 +1106,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
             guard !Task.isCancelled, backup?.id == id, canPresent(in: scene), presentedViewController == nil,
                   walletsManager.canExport(wallet) else { challenge.invalidate(); return }
             let authorization = await authenticateForStoreAction(
-                reason: reason, passwordReason: passwordReason, challenge: challenge,
+                in: scene, reason: reason, passwordReason: passwordReason, challenge: challenge,
                 isAvailable: { walletsManager.canExport(wallet) })
             guard let authorization, !Task.isCancelled, backup?.id == id, presentedViewController == nil, validateCurrentAccess(),
                   viewIfLoaded?.window?.windowScene === scene, validateSecretPresentation() else {

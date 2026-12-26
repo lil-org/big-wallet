@@ -263,11 +263,16 @@ chmod 700 \
 xcode_home="$test_root/xcode home"
 nvm_versions="$xcode_home/.nvm/versions/node"
 nvm_bin="$nvm_versions/v26.14.0/bin"
-mkdir -p "$nvm_bin" "$nvm_versions/v26.9.0/bin" "$nvm_versions/v27.0.0/bin"
-cp -p "$unpinned_tool_directory"/{node,npm} "$nvm_versions/v26.9.0/bin/"
+old_npm_bin="$nvm_versions/v28.0.0/bin"
+mkdir -p "$nvm_bin" "$nvm_versions/v26.9.0/bin" "$nvm_versions/v27.0.0/bin" "$old_npm_bin"
+for candidate in "$nvm_versions/v26.9.0/bin" "$nvm_bin"; do
+  ln -s "$(command -v node)" "$candidate/node"
+  ln -s "$(command -v npm)" "$candidate/npm"
+done
 cp -p "$unpinned_tool_directory/node" "$nvm_versions/v27.0.0/bin/"
-ln -s "$(command -v node)" "$nvm_bin/node"
-ln -s "$(command -v npm)" "$nvm_bin/npm"
+ln -s "$(command -v node)" "$old_npm_bin/node"
+printf '%s\n' '#!/bin/sh' 'echo 8.19.4' >"$old_npm_bin/npm"
+chmod 700 "$old_npm_bin/npm"
 /usr/bin/env -i HOME="$xcode_home" PATH=/usr/bin:/bin /bin/sh -eu -c '
   . "$1"
   inpage_provider_prepare_tool_path "$2"
@@ -275,7 +280,33 @@ ln -s "$(command -v npm)" "$nvm_bin/npm"
   [ "$(command -v npm)" = "$3/npm" ]
   require_inpage_provider_toolchain
 ' sh "$toolchain_script" "$unpinned_tool_repository" "$nvm_bin" \
-  || fail "Xcode could not find the newest complete nvm installation without the Worker pin"
+  || fail "Xcode could not find the newest compatible nvm installation without the Worker pin"
+
+custom_nvm="$test_root/custom nvm"
+node_only_bin="$custom_nvm/versions/node/v18.0.0/bin"
+wire_scripts="$unpinned_tool_repository/Scripts"
+mkdir -p "$node_only_bin" "$wire_scripts"
+ln -s "$(command -v node)" "$node_only_bin/node"
+cp -p "$toolchain_script" "$repository_directory/Scripts/check_wire_protocol.sh" "$wire_scripts/"
+cat >"$wire_scripts/generate_wire_protocol.mjs" <<'FIXTURE'
+import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
+assert.deepEqual(process.argv.slice(2), ["--check"]);
+assert.equal(execFileSync("/bin/sh", ["-c", "command -v node"], {encoding: "utf8"}).trim(), process.env.EXPECTED_NODE);
+FIXTURE
+for npm_state in missing outdated; do
+  if [[ "$npm_state" == outdated ]]; then
+    ln -s "$old_npm_bin/npm" "$node_only_bin/npm"
+  fi
+  /usr/bin/env -i HOME="$xcode_home" NVM_DIR="$custom_nvm" PATH=/usr/bin:/bin /bin/sh -eu -c '
+    . "$1"
+    [ -z "$(inpage_provider_latest_nvm_bin)" ]
+  ' sh "$toolchain_script" \
+    || fail "An nvm installation with $npm_state npm would shadow the Homebrew build fallback"
+  /usr/bin/env -i HOME="$xcode_home" NVM_DIR="$custom_nvm" PATH=/usr/bin:/bin EXPECTED_NODE="$node_only_bin/node" \
+    /bin/sh "$wire_scripts/check_wire_protocol.sh" \
+    || fail "The wire protocol check could not use nvm Node with $npm_state npm"
+done
 
 tracked_kid="$(jq -r '.env.ALCHEMY_JWT_EXPECTED_KID // empty' "$workflow_file")"
 tracked_worker_version="$(jq -r '.env.ALCHEMY_JWT_EXPECTED_WORKER_VERSION // empty' "$workflow_file")"

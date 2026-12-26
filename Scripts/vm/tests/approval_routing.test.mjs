@@ -15,8 +15,10 @@ function fixture(operation) {
     writeFileSync(argv, "");
     const target = path.join(scripts, "check_approval_lifecycle.sh");
     writeFileSync(target, readFileSync(new URL("../../check_approval_lifecycle.sh", import.meta.url)));
+    mkdirSync(path.join(scripts, "approval_lifecycle"));
+    writeFileSync(path.join(scripts, "approval_lifecycle/run.mjs"), "console.log(process.argv[2]);");
     writeFileSync(path.join(scripts, "inpage_provider_toolchain.sh"), `
-inpage_provider_prepare_tool_path() { :; }
+inpage_provider_prepare_tool_path() { printf '%s\\n' "\${2:-build}" >> "$FIXTURE_CALLS"; }
 require_inpage_provider_toolchain() { printf 'toolchain-check\n' >> "$FIXTURE_CALLS"; return 41; }
 inpage_provider_run_node() { "$FIXTURE_NODE" "$@"; }
 `);
@@ -45,22 +47,29 @@ exit 27
 test("host approval route needs no local npm validation and preserves defaults", () => fixture(({run, calls, argv}) => {
     const result = run();
     assert.equal(result.status, 27, result.stderr);
-    assert.equal(calls(), "vm-route\n");
+    assert.equal(calls(), "node-only\nvm-route\n");
     assert.deepEqual(argv(), ["run", "all", "--stage", "approval", "--configuration", "Debug"]);
 }));
 
 test("host approval route preserves configuration and spaced replay arguments", () => fixture(({run, calls, argv}) => {
     const result = run(["--replay", "/fixture/results with spaces/replay.json", "--no-minimize"], {APPROVAL_CONFIGURATION: "Release"});
     assert.equal(result.status, 27, result.stderr);
-    assert.equal(calls(), "vm-route\n");
+    assert.equal(calls(), "node-only\nvm-route\n");
     assert.deepEqual(argv(), ["run", "all", "--stage", "approval", "--configuration", "Release",
         "--approval-arg=--replay", "--approval-arg=/fixture/results with spaces/replay.json", "--approval-arg=--no-minimize"]);
+}));
+
+test("approval help only needs Node", () => fixture(({run, calls}) => {
+    const result = run(["--help"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(calls(), "node-only\n");
+    assert.equal(result.stdout, "--help\n");
 }));
 
 test("verified guest still requires its provider toolchain before build steps", () => fixture(({run, calls, argv}) => {
     const result = run([], {FIXTURE_ROLE: "guest"});
     assert.equal(result.status, 41, result.stderr);
-    assert.equal(calls(), "guest-verification\ntoolchain-check\n");
+    assert.equal(calls(), "guest-verification\nbuild\ntoolchain-check\n");
     assert.deepEqual(argv(), []);
 }));
 

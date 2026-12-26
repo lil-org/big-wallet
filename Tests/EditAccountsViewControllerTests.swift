@@ -472,16 +472,31 @@ final class EditAccountsViewControllerTests: XCTestCase {
         var saveEnabledDuringPublication = [Bool]()
         let fixture = try AccountEditorFixture(postMutation: {
             NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+            guard let controller = observedHost?.controller else { return XCTFail("Missing editor during save") }
+#if os(macOS)
+            XCTAssertFalse(controller.cancelButton.isEnabled)
+            controller.cancelButtonTapped(controller.cancelButton as Any)
+#else
+            XCTAssertTrue(controller.navigationController?.isModalInPresentation == true)
+            guard let cancel = controller.navigationItem.leftBarButtonItem, let action = cancel.action else {
+                return XCTFail("Missing Cancel action")
+            }
+            XCTAssertFalse(cancel.isEnabled)
+            _ = controller.perform(action)
+#endif
             departuresDuringPublication.append(observedHost?.departures ?? -1)
             cancellationDuringPublication.append(Task.isCancelled)
-            savingDuringPublication.append(observedHost?.controller.previewState?.isSaving == true)
-            saveEnabledDuringPublication.append(observedHost?.controller.okButton.isEnabled == true)
+            savingDuringPublication.append(controller.previewState?.isSaving == true)
+            saveEnabledDuringPublication.append(controller.okButton.isEnabled)
         })
         addTeardownBlock { try await fixture.tearDown() }
         await assertWalletReload(fixture.manager)
         let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access)
         observedHost = host
         defer { host.close() }
+#if os(iOS) || os(visionOS)
+        let navigation = host.controller.inNavigationController
+#endif
         let state = try XCTUnwrap(host.controller.previewState)
         await expectEventually(timeout: 5) { state.accounts.count >= 4 }
         let original = state.wallet.accounts
@@ -492,6 +507,9 @@ final class EditAccountsViewControllerTests: XCTestCase {
         host.controller.okButtonTapped(host.controller.okButton as Any)
 
         await expectEventually(timeout: 5) { host.departures == 1 }
+#if os(iOS) || os(visionOS)
+        XCTAssertFalse(navigation.isModalInPresentation)
+#endif
         XCTAssertEqual(departuresDuringPublication, [0])
         XCTAssertEqual(cancellationDuringPublication, [false])
         XCTAssertEqual(savingDuringPublication, [true])

@@ -504,6 +504,50 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(host.inventory.reads, inventoryReads + 1)
     }
 
+    func testSuccessfulAuthenticationWaitsForTheOriginalSceneToActivate() async throws {
+        for operation in MobileWalletOperationHost.Operation.allCases {
+            let host = try await MobileWalletOperationHost(sceneNotifications: NotificationCenter())
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            defer { host.close() }
+            let scene = try await host.authenticateWhileInactive(operation)
+
+            host.controller.sceneActivationState = { $0.activationState }
+            host.controller.sceneNotifications.post(name: UIScene.didActivateNotification, object: scene)
+
+            await expectEventually(timeout: 5) { host.didPerform(operation) }
+        }
+    }
+
+    func testSceneExitOrLockCancelsTheWaitForActivation() async throws {
+        let exits: [Notification.Name?] = [UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification, nil]
+        for operation in MobileWalletOperationHost.Operation.allCases {
+            for exit in exits {
+                let host = try await MobileWalletOperationHost(sceneNotifications: NotificationCenter())
+                addTeardownBlock { @MainActor in try await host.tearDown() }
+                defer { host.close() }
+                weak var grant: WalletAuthenticationGrant?
+                host.controller.authenticate = { [authentication = host.authentication] _, _, _, challenge in
+                    let result = await authentication.run(challenge)
+                    grant = result
+                    return result
+                }
+                let scene = try await host.authenticateWhileInactive(operation)
+                XCTAssertNotNil(grant)
+
+                if let exit {
+                    host.controller.sceneNotifications.post(name: exit, object: scene)
+                } else {
+                    host.access.access.lock(reason: .idle)
+                }
+                await expectEventually { grant == nil }
+                host.controller.sceneActivationState = { $0.activationState }
+                host.controller.sceneNotifications.post(name: UIScene.didActivateNotification, object: scene)
+                XCTAssertFalse(host.didPerform(operation))
+                XCTAssertEqual(host.manager.wallets.count, 1)
+            }
+        }
+    }
+
     func testPendingAuthenticationSurvivesSharedWalletReload() async throws {
         for operation in MobileWalletOperationHost.Operation.allCases {
             let host = try await MobileWalletOperationHost()
@@ -2070,7 +2114,8 @@ private final class MobileWalletOperationHost {
     private let directory: URL
     private let defaultsSuite = "MobileWalletOperationTests.\(UUID().uuidString)"
 
-    init(prepareWalletRead: @escaping @Sendable (KeychainCopyMatchingStub) -> Void = { _ in },
+    init(sceneNotifications: NotificationCenter = .default,
+         prepareWalletRead: @escaping @Sendable (KeychainCopyMatchingStub) -> Void = { _ in },
          newWalletReadStatus: (@Sendable (Int, KeychainCopyMatchingStub, String) -> OSStatus)? = nil,
          afterPasswordRead: (@Sendable () -> Void)? = nil) async throws {
         let access = WalletAccessTestFixture(
@@ -2143,6 +2188,7 @@ private final class MobileWalletOperationHost {
         await assertWalletReload(manager)
         controller.walletsManager = manager
         controller.access = access.access
+        controller.sceneNotifications = sceneNotifications
         controller.authenticate = { [authentication] _, _, _, challenge in await authentication.run(challenge) }
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -2163,6 +2209,22 @@ private final class MobileWalletOperationHost {
         }
         let entered = await XCTWaiter.fulfillment(of: [authentication.entered], timeout: 3)
         XCTAssertEqual(entered, .completed)
+    }
+
+    func authenticateWhileInactive(_ operation: Operation) async throws -> UIWindowScene {
+        try await begin(operation)
+        let scene = try XCTUnwrap(window.windowScene)
+        var observedInactivity = false
+        controller.sceneActivationState = { current in
+            XCTAssertTrue(current === scene)
+            observedInactivity = true
+            return .foregroundInactive
+        }
+        controller.sceneNotifications.post(name: UIScene.willDeactivateNotification, object: scene)
+        authentication.complete()
+        await expectEventually { observedInactivity }
+        XCTAssertFalse(didPerform(operation))
+        return scene
     }
 
     func didPerform(_ operation: Operation) -> Bool {

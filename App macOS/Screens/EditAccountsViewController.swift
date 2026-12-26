@@ -124,7 +124,7 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
     }
     
     @IBAction func cancelButtonTapped(_ sender: Any) {
-        guard hasCurrentPresentation, walletAccess.beginAction() else { return }
+        guard hasCurrentPresentation, previewState?.isSaving == false, walletAccess.beginAction() else { return }
         showAccountsList()
     }
     
@@ -276,6 +276,7 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
         previewRetryButton.isHidden = !failed
         previewRetryButton.isEnabled = previewState.canRetry
         previewStatusView.isHidden = previewState.loadPresentation == .hidden
+        cancelButton.isEnabled = !previewState.isSaving
         tableView.isEnabled = !previewState.isSaving
         statusCenterConstraint?.isActive = false
         statusBottomConstraint?.isActive = false

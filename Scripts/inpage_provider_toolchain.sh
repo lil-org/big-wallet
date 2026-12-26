@@ -8,14 +8,15 @@ inpage_provider_append_tool_path() {
     fi
 }
 
+inpage_provider_has_tools() {
+    [ -x "$1/node" ] && { [ "$2" = node-only ] || [ -x "$1/npm" ]; }
+}
+
 inpage_provider_matching_node_directory() {
     inpage_provider_node_directory="$1"
     inpage_provider_expected_node_version="$2"
 
-    if [ ! -x "$inpage_provider_node_directory/node" ] ||
-        [ ! -x "$inpage_provider_node_directory/npm" ]; then
-        return 1
-    fi
+    inpage_provider_has_tools "$inpage_provider_node_directory" "$3" || return 1
 
     inpage_provider_actual_node_version=$("$inpage_provider_node_directory/node" --version 2>/dev/null) || return 1
     inpage_provider_actual_node_version=${inpage_provider_actual_node_version#v}
@@ -33,6 +34,10 @@ inpage_provider_run_node() {
     else
         command node "$@"
     fi
+}
+
+inpage_provider_node_is_supported() {
+    inpage_provider_run_node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'
 }
 
 inpage_provider_run_npm() {
@@ -59,7 +64,7 @@ inpage_provider_find_pinned_node_directory() {
     inpage_provider_expected_node_major=${inpage_provider_expected_node_version%%.*}
 
     if command -v node >/dev/null 2>&1 &&
-        command -v npm >/dev/null 2>&1; then
+        { [ "$2" = node-only ] || command -v npm >/dev/null 2>&1; }; then
         inpage_provider_actual_node_version=$(node --version 2>/dev/null) || inpage_provider_actual_node_version=""
         inpage_provider_actual_node_version=${inpage_provider_actual_node_version#v}
         if [ "$inpage_provider_actual_node_version" = "$inpage_provider_expected_node_version" ]; then
@@ -77,7 +82,7 @@ inpage_provider_find_pinned_node_directory() {
         do
             if inpage_provider_matching_node_directory \
                 "$inpage_provider_node_directory" \
-                "$inpage_provider_expected_node_version"
+                "$inpage_provider_expected_node_version" "$2"
             then
                 return 0
             fi
@@ -87,7 +92,7 @@ inpage_provider_find_pinned_node_directory() {
     if [ -n "${HOMEBREW_PREFIX:-}" ]; then
         if inpage_provider_matching_node_directory \
             "$HOMEBREW_PREFIX/opt/node@$inpage_provider_expected_node_major/bin" \
-            "$inpage_provider_expected_node_version"
+            "$inpage_provider_expected_node_version" "$2"
         then
             return 0
         fi
@@ -99,7 +104,7 @@ inpage_provider_find_pinned_node_directory() {
     do
         if inpage_provider_matching_node_directory \
             "$inpage_provider_node_directory" \
-            "$inpage_provider_expected_node_version"
+            "$inpage_provider_expected_node_version" "$2"
         then
             return 0
         fi
@@ -109,13 +114,19 @@ inpage_provider_find_pinned_node_directory() {
 }
 
 inpage_provider_latest_nvm_bin() {
-    for inpage_provider_version_dir in "${NVM_DIR:-$HOME/.nvm}"/versions/node/v[0-9]*; do
-        inpage_provider_version=${inpage_provider_version_dir##*/v}
-        if [ "${inpage_provider_version%%.*}" -ge 18 ] 2>/dev/null &&
-            [ -x "$inpage_provider_version_dir/bin/node" ] && [ -x "$inpage_provider_version_dir/bin/npm" ]; then
-            printf '%s\n' "$inpage_provider_version_dir/bin"
-        fi
-    done | /usr/bin/sort -V | /usr/bin/tail -n 1
+    inpage_provider_check=require_inpage_provider_toolchain
+    if [ "${1:-}" = node-only ]; then
+        inpage_provider_check=inpage_provider_node_is_supported
+    fi
+    printf '%s\n' "${NVM_DIR:-$HOME/.nvm}"/versions/node/v[0-9]*/bin |
+        /usr/bin/sort -Vr |
+        while IFS= read -r inpage_provider_nvm_bin; do
+            if inpage_provider_has_tools "$inpage_provider_nvm_bin" "${1:-build}" &&
+                inpage_provider_pinned_node_directory="$inpage_provider_nvm_bin" "$inpage_provider_check" >/dev/null 2>&1; then
+                printf '%s\n' "$inpage_provider_nvm_bin"
+                break
+            fi
+        done
 }
 
 inpage_provider_prepare_tool_path() {
@@ -126,7 +137,7 @@ inpage_provider_prepare_tool_path() {
     if [ -n "$inpage_provider_repository_directory" ]; then
         if ! inpage_provider_pinned_node_directory=$(
             inpage_provider_find_pinned_node_directory \
-                "$inpage_provider_repository_directory"
+                "$inpage_provider_repository_directory" "${2:-build}"
         ); then
             inpage_provider_pinned_node_directory=""
         fi
@@ -137,7 +148,7 @@ inpage_provider_prepare_tool_path() {
         inpage_provider_append_tool_path "$HOME/.asdf/shims"
         inpage_provider_append_tool_path "$HOME/.local/bin"
         if [ -z "$inpage_provider_pinned_node_directory" ] && ! command -v node >/dev/null 2>&1; then
-            inpage_provider_append_tool_path "$(inpage_provider_latest_nvm_bin)"
+            inpage_provider_append_tool_path "$(inpage_provider_latest_nvm_bin "${2:-build}")"
         fi
     fi
 
@@ -157,7 +168,7 @@ require_inpage_provider_toolchain() {
         return 1
     fi
 
-    if ! inpage_provider_run_node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'; then
+    if ! inpage_provider_node_is_supported; then
         echo "error: Node.js 18 or newer is required to build the inpage script" >&2
         return 1
     fi

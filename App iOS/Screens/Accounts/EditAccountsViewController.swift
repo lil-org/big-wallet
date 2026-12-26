@@ -145,7 +145,7 @@ class EditAccountsViewController: WalletAccessViewController {
     }
 
     @objc private func cancelEditing() {
-        guard beginWalletAction() else { return }
+        guard !isRetired, previewState?.isSaving == false, beginWalletAction() else { return }
         closeEditor()
     }
 
@@ -208,6 +208,9 @@ class EditAccountsViewController: WalletAccessViewController {
         previewRetryButton.isHidden = !failed
         previewRetryButton.isEnabled = previewState.canRetry
         previewStatusView.isHidden = previewState.loadPresentation == .hidden
+        let presentedEditor: UIViewController = navigationController ?? self
+        presentedEditor.isModalInPresentation = previewState.isSaving
+        navigationItem.leftBarButtonItem?.isEnabled = !previewState.isSaving
         tableView.isUserInteractionEnabled = !previewState.isSaving
         statusCenterConstraint?.isActive = false
         statusBottomConstraint?.isActive = false
