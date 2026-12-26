@@ -31,6 +31,19 @@
         "bridge_wire.js",
         "content.js"
       ]
+    },
+    {
+      "matches": [
+        "file://*/*",
+        "http://*/*",
+        "https://*/*"
+      ],
+      "run_at": "document_start",
+      "all_frames": false,
+      "js": [
+        "inpage.js"
+      ],
+      "world": "MAIN"
     }
   ],
   "action": {
@@ -47,15 +60,5 @@
     "alarms",
     "activeTab",
     "tabs"
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "inpage.js"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
-    }
   ]
 }

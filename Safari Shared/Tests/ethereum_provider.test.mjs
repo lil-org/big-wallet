@@ -68,6 +68,7 @@ class HarnessEvent {
     }
 
     get type() { return this._type; }
+    preventDefault() { if (this.cancelable) { this.defaultPrevented = true; } }
 }
 
 class HarnessCustomEvent extends HarnessEvent {
@@ -6583,7 +6584,7 @@ function inpageHarness({beforeEvaluate} = {}) {
                     listenerErrors.push(error);
                 }
             }
-            return true;
+            return !event.defaultPrevented;
         },
         postMessage(message) {
             postedMessages.push(structuredClone(message));
@@ -6612,8 +6613,15 @@ function inpageHarness({beforeEvaluate} = {}) {
         window,
     });
     beforeEvaluate?.(window, context);
+    new vm.Script(inpageSource, {filename: "inpage.js"}).runInContext(context);
+    let generationSerial = 0;
     const evaluate = () => {
-        new vm.Script(inpageSource, {filename: "inpage.js"}).runInContext(context);
+        const generation = `inpage:${++generationSerial}:${"a".repeat(32)}`;
+        const event = new HarnessCustomEvent("big-wallet:install-provider", {
+            cancelable: true, detail: generation,
+        });
+        assert.equal(window.dispatchEvent(event), false, listenerErrors.at(-1)?.stack);
+        assert.equal(window.bigWalletInpageProviderGenerationToken, generation);
     };
     evaluate();
     return {
@@ -6641,6 +6649,39 @@ function inpageHarness({beforeEvaluate} = {}) {
         window,
     };
 }
+
+test("the MAIN script only installs fresh generations and ignores reentrant requests", () => {
+    const request = (window, detail, cancelable = true) => window.dispatchEvent(
+        new HarnessCustomEvent("big-wallet:install-provider", {cancelable, detail})
+    );
+    const second = `inpage:2:${"b".repeat(32)}`;
+    const nested = [];
+    const harness = inpageHarness({beforeEvaluate(window) {
+        window.addEventListener("ethereum#initialized", () => nested.push(request(window, second)));
+    }});
+    const {window} = harness;
+    const first = window.bigWalletInpageProviderGenerationToken;
+    assert.deepEqual(nested, [true]);
+    const serials = [];
+    window.addEventListener("big-wallet:provider-ready", event => serials.push(event.detail));
+    new vm.Script(inpageSource).runInContext(harness.context);
+    assert.equal(harness.listenerCount("big-wallet:install-provider"), 1);
+    assert.equal(harness.listenerCount("big-wallet:query-provider"), 1);
+    window.dispatchEvent(new HarnessEvent("big-wallet:query-provider"));
+    assert.deepEqual(serials, [1]);
+    for (const invalid of [undefined, {}, "foreign", "inpage:2:short", first]) {
+        assert.equal(request(window, invalid), true);
+    }
+    assert.equal(request(window, second, false), true);
+    assert.equal(window.bigWalletInpageProviderGenerationToken, first);
+    harness.evaluate();
+    assert.equal(request(window, first), true);
+    assert.equal(request(window, second), true);
+    assert.equal(window.bigWalletInpageProviderGenerationToken, `inpage:2:${"a".repeat(32)}`);
+    window.dispatchEvent(new HarnessEvent("big-wallet:query-provider"));
+    assert.deepEqual(serials, [1, 2]);
+    assert.deepEqual(harness.listenerErrors, []);
+});
 
 function pageMessages(harness, kind, provider) {
     return harness.postedMessages.filter(envelope => {

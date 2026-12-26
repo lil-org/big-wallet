@@ -659,6 +659,7 @@ export class SafariFixtureServer {
             respond(response, 200, {...this.fixture, pageToken: this.pageToken, documentId, scenario: context.scenario}); return;
         }
         if (url.pathname === "/page.js") { respond(response, 200, await readFile(new URL("page.js", import.meta.url), "utf8"), "text/javascript"); return; }
+        response.setHeader("Content-Security-Policy", "script-src 'self'");
         respond(response, 200, await readFile(new URL("page.html", import.meta.url), "utf8"), "text/html");
     }
 

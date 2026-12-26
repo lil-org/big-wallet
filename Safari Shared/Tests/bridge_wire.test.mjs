@@ -803,7 +803,16 @@ test("keeps the real platform manifests on their intended MV3 routes", async () 
             extension_pages: "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; worker-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         });
         assert.equal(manifest.background.service_worker, "service_worker.js");
-        assert.deepEqual(manifest.content_scripts[0].js, ["protocol.generated.js", "bridge_wire.js", "content.js"]);
+        const documents = {
+            matches: ["file://*/*", "http://*/*", "https://*/*"],
+            run_at: "document_start",
+            all_frames: false,
+        };
+        assert.deepEqual(manifest.content_scripts, [
+            {...documents, js: ["protocol.generated.js", "bridge_wire.js", "content.js"]},
+            {...documents, world: "MAIN", js: ["inpage.js"]},
+        ]);
+        assert.equal(Object.hasOwn(manifest, "web_accessible_resources"), false);
         assert.equal(manifest.action.default_icon["16"], "images/toolbar-icon-16.png");
     }
     assert.equal(sharedManifest.action.default_popup, "popup.html");

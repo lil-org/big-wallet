@@ -61,7 +61,7 @@ test("document sessions survive reinjection and provider resets without reaching
     assert.equal(harness.context.bigWalletDocumentSession, session);
     assert.ok(harness.runtimeMessages.every(message => message.documentSession === session));
     assert.equal(JSON.stringify(harness.postedMessages).includes(session), false);
-    assert.equal(harness.injectedScripts.some(script => script.includes(session)), false);
+    assert.equal(harness.installedGenerations.some(generation => generation.includes(session)), false);
     const replacement = makeHarness();
     assert.notEqual(replacement.context.bigWalletDocumentSession, session);
 });
@@ -99,7 +99,8 @@ test("website configuration excludes internal fields even when new nested fields
 function makeHarness({
     buildVersion = packagedBuildVersion,
     configurationResponse,
-    failInjection = () => false,
+    failInstallation = () => false,
+    providerReady = true,
     sendMessage,
     url = "https://wallet.example/dapp",
 } = {}) {
@@ -107,12 +108,12 @@ function makeHarness({
     const runtimeDeliveries = [];
     const postedMessages = [];
     const timers = [];
-    const injectedScripts = [];
+    const installedGenerations = [];
     const pageListeners = [];
     const runtimeListeners = [];
     const focusListeners = [];
     const visibilityListeners = [];
-    let injectionAttempts = 0;
+    let installationAttempts = 0;
     let clock = 1_700_000_000_000;
     let monotonic = 0;
     function advance(milliseconds) {
@@ -120,53 +121,44 @@ function makeHarness({
         monotonic += Math.max(0, milliseconds);
     }
     let evaluatedWireSource = wireSourceWithBuildVersion(buildVersion);
-    const attributes = object => {
-        const values = new Map;
-        object.setAttribute = (name, value) => values.set(name, String(value));
-        object.getAttribute = name => values.get(name) ?? null;
-        return object;
-    };
     const document = {
-        currentScript: null,
         doctype: {name: "html"},
         documentElement: {nodeName: "HTML"},
         visibilityState: "visible",
-        createElement() { return attributes({textContent: ""}); },
         addEventListener(name, listener) {
             if (name === "visibilitychange") { visibilityListeners.push(listener); }
         },
     };
-    const container = {
-        children: [],
-        insertBefore(script) {
-            injectionAttempts += 1;
-            if (failInjection(injectionAttempts)) {
-                throw new Error("injection failed");
-            }
-            injectedScripts.push(script.textContent);
-            document.currentScript = script;
-            new vm.Script(script.textContent).runInContext(context);
-            document.currentScript = null;
-        },
-        removeChild() {},
-    };
-    document.head = container;
     const pageURL = new URL(url);
-    const window = {
-        document,
-        location: {href: pageURL.href, pathname: pageURL.pathname},
+    const window = new class extends EventTarget {
+        document = document;
+        location = {href: pageURL.href, pathname: pageURL.pathname};
         addEventListener(name, listener) {
             if (name === "message") { pageListeners.push(listener); }
-            if (name === "focus") { focusListeners.push(listener); }
-        },
+            else if (name === "focus") { focusListeners.push(listener); }
+            else { super.addEventListener(name, listener); }
+        }
         postMessage(message, target) {
             const data = clone(message);
             postedMessages.push({message: data, target});
             queueMicrotask(() => {
                 for (const listener of pageListeners) { listener({source: window, data}); }
             });
-        },
+        }
     };
+    let installedSerial = 0;
+    window.addEventListener("big-wallet:query-provider", () => {
+        if (providerReady) {
+            window.dispatchEvent(new CustomEvent("big-wallet:provider-ready", {detail: installedSerial}));
+        }
+    });
+    window.addEventListener("big-wallet:install-provider", event => {
+        installationAttempts += 1;
+        if (!providerReady || failInstallation(installationAttempts)) { return; }
+        installedSerial = Number(event.detail.split(":")[1]);
+        installedGenerations.push(event.detail);
+        event.preventDefault();
+    });
     const browser = {
         runtime: {
             id: "wallet-extension",
@@ -189,9 +181,11 @@ function makeHarness({
             },
         },
     };
-    class XMLHttpRequest {
-        open() {}
-        send() { this.responseText = "// provider fixture"; }
+    class CustomEvent extends Event {
+        constructor(type, options) {
+            super(type, options);
+            this.detail = options.detail;
+        }
     }
     class FixedDate extends Date {
         constructor(...values) { super(values.length ? values[0] : clock); }
@@ -201,6 +195,8 @@ function makeHarness({
         browser,
         console: {error() {}},
         crypto: webcrypto,
+        CustomEvent,
+        Event,
         Date: FixedDate,
         performance: {now: () => monotonic},
         document,
@@ -209,7 +205,6 @@ function makeHarness({
         Set,
         URL,
         window,
-        XMLHttpRequest,
         clearTimeout(timer) { if (timer) { timer.cancelled = true; } },
         setTimeout(callback, delay) {
             const timer = {callback, delay, due: monotonic + delay, cancelled: false};
@@ -221,13 +216,17 @@ function makeHarness({
     new vm.Script(contentSource).runInContext(context);
     return {
         context,
-        injectedScripts,
+        installedGenerations,
         postedMessages,
         runtimeMessages,
         runtimeDeliveries,
         timerHistory: timers,
         generation: () => context.bigWalletProviderGeneration,
-        injectionAttempts: () => injectionAttempts,
+        installationAttempts: () => installationAttempts,
+        announceProviderReady(serial = installedSerial) {
+            providerReady = true;
+            window.dispatchEvent(new CustomEvent("big-wallet:provider-ready", {detail: serial}));
+        },
         listenerCounts: () => ({
             focus: focusListeners.length,
             page: pageListeners.length,
@@ -572,7 +571,7 @@ test("content reevaluation keeps one provider lifecycle and request bridge", asy
     harness.reevaluate();
     await settle();
     assert.equal(harness.generation(), firstGeneration);
-    assert.equal(harness.injectedScripts.length, 1);
+    assert.equal(harness.installedGenerations.length, 1);
     assert.equal(harness.runtimeMessages.filter(message => {
         return message.subject === "getLatestConfiguration";
     }).length, 1);
@@ -626,11 +625,57 @@ test("content scripts publish their captured per-build version", async () => {
     }
 });
 
-test("content reevaluation retries only a failed provider injection", async () => {
-    const harness = makeHarness({failInjection: attempt => attempt === 1});
+test("a late page provider starts the bridge once when it signals readiness", async () => {
+    const harness = makeHarness({providerReady: false});
+    await settle();
+    assert.equal(harness.installationAttempts(), 0);
+    assert.equal(harness.generation(), undefined);
+    assert.deepEqual(harness.runtimeMessages, []);
+
+    harness.announceProviderReady();
+    const generation = harness.generation();
+    assert.equal(typeof generation, "string");
+    assert.deepEqual(harness.installedGenerations, [generation]);
+    harness.announceProviderReady();
+    await settle();
+    assert.equal(harness.generation(), generation);
+    assert.equal(harness.installationAttempts(), 1);
+    assert.deepEqual(harness.runtimeMessages.map(message => message.subject), ["getLatestConfiguration"]);
+    assert.equal(harness.postedMessages[0].message.providerGeneration, generation);
+});
+
+test("only a valid page serial can start a new bridge and an old readiness event cannot roll it back", async () => {
+    const harness = makeHarness({providerReady: false, failInstallation: attempt => attempt === 1});
+    for (const invalid of [null, -1, 0.5, "42", {}, Number.MAX_SAFE_INTEGER, Infinity]) {
+        harness.announceProviderReady(invalid);
+    }
+    assert.equal(harness.installationAttempts(), 0);
+    assert.equal(harness.generation(), undefined);
+    harness.announceProviderReady(42);
+    assert.equal(harness.installationAttempts(), 1);
+    assert.equal(harness.generation(), undefined);
+    harness.announceProviderReady(0);
+    await settle();
+    assert.match(harness.generation(), /^inpage:44:[0-9a-f]{32}$/u);
+    assert.deepEqual(harness.runtimeMessages.map(message => message.subject), ["getLatestConfiguration"]);
+});
+
+test("provider readiness never starts the bridge on PDF or XML documents", async () => {
+    for (const extension of ["pdf", "xml"]) {
+        const harness = makeHarness({url: `https://wallet.example/document.${extension}`});
+        harness.announceProviderReady();
+        await settle();
+        assert.equal(harness.installationAttempts(), 0);
+        assert.equal(harness.generation(), undefined);
+        assert.deepEqual(harness.runtimeMessages, []);
+    }
+});
+
+test("content reevaluation retries only a failed provider installation", async () => {
+    const harness = makeHarness({failInstallation: attempt => attempt === 1});
     await settle();
     assert.equal(harness.generation(), undefined);
-    assert.equal(harness.injectionAttempts(), 1);
+    assert.equal(harness.installationAttempts(), 1);
     assert.deepEqual(harness.listenerCounts(), {
         focus: 1,
         page: 1,
@@ -641,8 +686,8 @@ test("content reevaluation retries only a failed provider injection", async () =
     harness.reevaluate();
     await settle();
     assert.equal(typeof harness.generation(), "string");
-    assert.equal(harness.injectionAttempts(), 2);
-    assert.equal(harness.injectedScripts.length, 1);
+    assert.equal(harness.installationAttempts(), 2);
+    assert.equal(harness.installedGenerations.length, 1);
     assert.deepEqual(harness.listenerCounts(), {
         focus: 1,
         page: 1,
@@ -711,7 +756,7 @@ test("unsupported warm refresh preserves the accepted snapshot without retries",
     assert.equal(await harness.runTimer(), false);
 });
 
-test("failed bootstrap retries on focus or visibility without reinjection", async () => {
+test("failed bootstrap retries on focus or visibility without reinstalling the provider", async () => {
     for (const trigger of ["focus", "show"]) {
         let nativeAvailable = false;
         let resolveRecovery;
@@ -746,7 +791,7 @@ test("failed bootstrap retries on focus or visibility without reinjection", asyn
         assert.deepEqual(harness.postedMessages.at(-1).message.response,
             {kind: "configuration", state: publicConfiguration(configuration.state)});
         assert.equal(harness.generation(), generation);
-        assert.equal(harness.injectionAttempts(), 1);
+        assert.equal(harness.installationAttempts(), 1);
         assert.equal(await harness.runTimer(), false);
     }
 });
@@ -761,7 +806,7 @@ test("a configuration broadcast recovers an exhausted bootstrap", async () => {
     assert.equal(harness.postedMessages.at(-1).message.kind, "response");
     assert.equal(harness.postedMessages.at(-1).message.providerGeneration, harness.generation());
     assert.equal(harness.runtimeMessages.length, 3);
-    assert.equal(harness.injectionAttempts(), 1);
+    assert.equal(harness.installationAttempts(), 1);
 });
 
 test("an undefined configuration response follows the existing retry path", async () => {
@@ -951,7 +996,7 @@ test("focus discovers lazy revocation without replacing the generation or cancel
     harness.focus();
     await settle();
     assert.equal(harness.generation(), generation);
-    assert.equal(harness.injectedScripts.length, 1);
+    assert.equal(harness.installedGenerations.length, 1);
     assert.equal(harness.context.bigWalletRequests.size, 1);
     assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), current);
     harness.context.bigWalletPublishConfiguration(connected, "https://wallet.example", generation);
@@ -1000,7 +1045,7 @@ test("late enqueue acknowledgement after provider replacement preserves current 
     vm.runInContext(`{
         const generation = bigWalletNextGeneration();
         bigWalletProviderGeneration = generation;
-        if (!bigWalletInjectProvider(generation)) { throw new Error("Provider replacement failed"); }
+        if (!bigWalletInstallProvider(generation)) { throw new Error("Provider replacement failed"); }
         bigWalletConfigurationState = undefined;
         void bigWalletLoadConfiguration(generation, 0, true);
     }`, harness.context);
@@ -1092,7 +1137,7 @@ test("a new native context replaces the provider generation before publishing ac
     harness.focus();
     await settle();
     assert.notEqual(harness.generation(), previous);
-    assert.equal(harness.injectedScripts.length, 2);
+    assert.equal(harness.installedGenerations.length, 2);
     assert.equal(harness.postedMessages.at(-1).message.providerGeneration, harness.generation());
     assert.equal(harness.context.bigWalletConfigurationState.state.context, context);
     const configurations = harness.postedMessages.filter(({message}) => message.response?.kind === "configuration");
@@ -1198,7 +1243,7 @@ test("a conflicting configuration cannot discard an acknowledged broadcast recei
         assert.equal(response.state, null);
         assert.deepEqual(clone(response.result ?? response.error), expected);
         assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), initial);
-        assert.equal(harness.injectionAttempts(), 1);
+        assert.equal(harness.installationAttempts(), 1);
     }
 });
 
@@ -1213,7 +1258,7 @@ test("a fresh configuration confirms a revision conflict and restores the nonce 
     state = {...state, solana: {publicKey: "11111111111111111111111111111111"}, ethereumNonceEpoch: "b".repeat(64)};
     harness.dispatchPage("request", {...dappRequest(7), name: "signTransaction"});
     await settle();
-    assert.equal(harness.injectionAttempts(), 2);
+    assert.equal(harness.installationAttempts(), 2);
     assert.notEqual(harness.generation(), original);
     assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), state);
     harness.dispatchPage("request", {...dappRequest(9), name: "signTransaction"});
@@ -1238,10 +1283,10 @@ test("a stale configuration read cannot replace a provider whose cached authorit
     await settle();
     finish({kind: "configuration", state: {...current, ethereum: {...current.ethereum, chainId: "0x2"}}});
     await settle();
-    assert.equal(harness.injectionAttempts(), 1);
+    assert.equal(harness.installationAttempts(), 1);
     assert.equal(await harness.runTimer(), true);
     assert.equal(reads, 3);
-    assert.equal(harness.injectionAttempts(), 1);
+    assert.equal(harness.installationAttempts(), 1);
     assert.deepEqual(clone(harness.context.bigWalletConfigurationState.state), current);
 });
 
@@ -1313,12 +1358,12 @@ test("replacement delivers only the committed Solana broadcast signature to the 
 });
 
 for (const persistent of [false, true]) {
-    test(persistent ? "persistent reinjection failure stops retrying and keeps old authority disabled"
-        : "a failed reinjection blocks old authority and recovers without another focus", async () => {
+    test(persistent ? "persistent provider replacement failure stops retrying and keeps old authority disabled"
+        : "a failed provider replacement blocks old authority and recovers without another focus", async () => {
         let state = configurationState();
         const harness = makeHarness({
             configurationResponse: () => ({kind: "configuration", state}),
-            failInjection: attempt => persistent ? attempt > 1 : attempt === 2,
+            failInstallation: attempt => persistent ? attempt > 1 : attempt === 2,
             sendMessage: message => nativeAdmissionRejection(message.message.id),
         });
         await settle();
@@ -1326,7 +1371,7 @@ for (const persistent of [false, true]) {
         state = configurationState(undefined, "c".repeat(64));
         harness.focus();
         await settle();
-        assert.equal(harness.injectionAttempts(), 2);
+        assert.equal(harness.installationAttempts(), 2);
 
         async function assertOldRequestIsBlocked(id) {
             harness.dispatchPage("request", dappRequest(id), original, 0);
@@ -1339,14 +1384,14 @@ for (const persistent of [false, true]) {
         await assertOldRequestIsBlocked(11);
         for (let step = 0; step < 12 && harness.pendingTimers(); step++) { await harness.runTimer(); }
         assert.equal(harness.pendingTimers(), 0);
-        assert.ok(harness.injectionAttempts() > 2);
+        assert.ok(harness.installationAttempts() > 2);
         if (persistent) {
-            assert.equal(harness.injectedScripts.length, 1);
+            assert.equal(harness.installedGenerations.length, 1);
             await assertOldRequestIsBlocked(13);
             assert.equal(harness.pendingTimers(), 0);
         } else {
             assert.notEqual(harness.generation(), original);
-            assert.equal(harness.injectedScripts.length, 2);
+            assert.equal(harness.installedGenerations.length, 2);
             assert.equal(harness.context.bigWalletConfigurationState.state.context, state.context);
             harness.dispatchPage("request", dappRequest(13));
             await settle();
@@ -3202,7 +3247,7 @@ test("manual switch intent rejects mismatched and inexact messages", async () =>
     ), false);
 
     const unavailable = makeHarness({
-        failInjection: attempt => attempt === 1,
+        failInstallation: attempt => attempt === 1,
         sendMessage: () => assert.fail("missing provider must not forward"),
     });
     await settle();

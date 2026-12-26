@@ -132,6 +132,24 @@ does not enumerate unrelated signing options. The outer request owns the ID and
 method. Manual switches use an empty body. RPC, transaction, chain definition
 and typed data values keep their own validation rules.
 
+## Provider installation
+
+Safari runs the packaged `inpage.js` in the page's `MAIN` world at
+`document_start`. The isolated content script keeps extension access and the
+private document session. Neither script inserts a script element into the page.
+
+Either script can start first. The isolated script sends `big-wallet:query-provider`
+at startup. The page announces `big-wallet:provider-ready` when its listener
+starts and whenever it receives a query. The announcement carries the last
+installed public serial, starting at zero. A new isolated script on an open
+page uses a higher serial and a fresh random token for its first installation.
+The page continues to reject reused and older serials. The cancelable
+`big-wallet:install-provider` event carries only the public provider generation.
+The page listener calls `preventDefault()` after installing both providers so
+the isolated script can start configuration delivery. Replacements use the
+same listener with a fresh generation. Page scripts can observe and send these
+events, so they confer no authority to use a wallet.
+
 ## Provider objects
 
 Inpage providers support ordinary SDK objects, inherited getters and serializers, listener reentry, and request snapshots that remain stable after caller mutation. Admission snapshots preserve native JSON semantics and call caller serializers only during normalization. Detached snapshots shadow inherited `toJSON` methods so later changes to prototype `toJSON` methods cannot rewrite already-normalized payloads.

@@ -48,6 +48,14 @@ async function harness(context, scenario = "install-native-roundtrip", options =
     return {server, root, control, report, document};
 }
 
+test("the Safari connection fixture blocks inline scripts", async context => {
+    const {server} = await harness(context);
+    const page = await fetch(server.dappURL);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get("Content-Security-Policy"), "script-src 'self'");
+    assert.ok((await page.text()).includes('<script src="/page.js"></script>'));
+});
+
 test("scenario synchronization receipts remain authenticated and are preserved in configuration and final evidence", async context => {
     for (const platform of ["ios", "macos"]) {
         const {server, root, control, report} = await harness(context, "authority-revocation", {platform});

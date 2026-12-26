@@ -154,204 +154,13 @@ function sessionUUID() {
         hex.slice(10).join("");
 }
 
-const installedGeneration = ownValue(window, "bigWalletInstallingProviderGeneration");
-try { delete window.bigWalletInstallingProviderGeneration; } catch {}
-const previousSerial = ownValue(window, "bigWalletInpageProviderGenerationSerial");
-const generationSerial = isSafeIntegerNormally(previousSerial) &&
-    previousSerial >= 0 && previousSerial < Number.MAX_SAFE_INTEGER
-    ? previousSerial + 1
-    : 1;
-const generation = typeof installedGeneration === "string"
-    ? installedGeneration
-    : `inpage:${generationSerial}`;
-
-const reusableAnchor = trustedStableFacadeAnchor();
-const reusableFacades = ownValue(reusableAnchor, "record");
-const stableFacades = reusableFacades || createStableFacadeRecord({
-    icon: bigWalletIcon,
-    uuid: sessionUUID(),
-});
-const facadeSnapshots = reusableFacades
-    ? stableFacades.snapshots()
-    : {ethereum: null, solana: null};
-const initialSnapshots = freezeObjectNormally({
-    ethereum: facadeSnapshots.ethereum,
-    solana: facadeSnapshots.solana,
-});
-ensureStableFacadeAnchor(stableFacades);
-let committed = false;
-let ethereumProvider;
-let solanaProvider;
-function isCurrentInstallation() {
-    return committed &&
-        ownValue(window, "bigWalletInpageProviderGenerationToken") === generation &&
-        ownValue(window, contentHandlerProperty) === handleContentBridgeMessage;
-}
-
-function postToPage(message) {
-    if (!isCurrentInstallation()) { return false; }
-    applyFunction(postWindowMessageNormally, window, [message, "*"]);
-    return isCurrentInstallation();
-}
-
-const transport = freezeObjectNormally({
-    isCurrent: isCurrentInstallation,
-    postRequest(message) {
-        if (!message || typeof message !== "object") { return false; }
-        const provider = message.provider;
-        const id = message.id;
-        const name = message.name;
-        const observedRevision = message.observedRevision;
-        if (!isSafeIntegerNormally(observedRevision) || observedRevision < 0) { return false; }
-        let body;
-        if (provider === "ethereum") {
-            body = {
-                address: message.address,
-                chainId: message.chainId,
-                object: message.data,
-            };
-        } else if (provider === "solana") {
-            body = message.body;
-        } else {
-            return false;
-        }
-        const envelope = {
-            direction: PAGE_TO_CONTENT_DIRECTION,
-            kind: "request",
-            message: {body, id, name, provider},
-            observedRevision,
-            providerGeneration: generation,
-        };
-        return postToPage(envelope);
-    },
-    postRPC(message, messageGeneration) {
-        if (messageGeneration !== generation) { return false; }
-        return postToPage({
-            direction: PAGE_TO_CONTENT_DIRECTION,
-            kind: "rpc",
-            message,
-            providerGeneration: generation,
-        });
-    },
-    postDisconnect(message) {
-        if (!message || typeof message !== "object") { return false; }
-        const provider = message.provider;
-        if (provider !== "ethereum" && provider !== "solana") { return false; }
-        const observedRevision = message.observedRevision;
-        if (!isSafeIntegerNormally(observedRevision) || observedRevision < 0) { return false; }
-        const request = {provider, subject: "disconnect"};
-        const id = message.id;
-        if (typeof id !== "undefined") { request.id = id; }
-        const envelope = {
-            direction: PAGE_TO_CONTENT_DIRECTION,
-            kind: "disconnect",
-            message: request,
-            observedRevision,
-            providerGeneration: generation,
-        };
-        return postToPage(envelope);
-    },
-});
-
 function malformedError() {
     return {code: -32603, message: "Failed to process provider response"};
-}
-
-
-function applyDecoded(providerName, envelope) {
-    const delivery = freezeObjectNormally({__proto__: null, ...envelope});
-    try {
-        return providerName === "ethereum"
-            ? applyEthereumDecodedEnvelope(ethereumProvider, delivery)
-            : applySolanaDecodedEnvelope(solanaProvider, delivery);
-    } catch {
-        return false;
-    }
-}
-
-function prepareConfigurations(snapshot) {
-    if (!snapshot) { return {ethereum: null, solana: null}; }
-    try {
-        const ethereum = prepareEthereumConfiguration(
-            ethereumProvider, snapshot.ethereum, snapshot.revisions.ethereum
-        );
-        const solana = prepareSolanaConfiguration(
-            solanaProvider, snapshot.solana, snapshot.revisions.solana
-        );
-        return ethereum && solana ? {ethereum, solana} : null;
-    } catch {
-        return null;
-    }
 }
 
 function providerForWireId(id) {
     if (!isSafeIntegerNormally(id) || id <= 0) { return null; }
     return id % 2 === 1 ? "ethereum" : "solana";
-}
-
-function rejectMalformedCorrelation(id, name) {
-    const providerName = providerForWireId(id);
-    if (!providerName) { return false; }
-    return applyDecoded(providerName, {
-        error: malformedError(), id, kind: "error", name,
-    });
-}
-
-function handleContentBridgeMessage(event) {
-    let data;
-    let source;
-    try {
-        data = event.data;
-        source = event.source;
-    } catch { return; }
-    if (source !== window || !data ||
-        ownValue(data, "direction") !== CONTENT_TO_PAGE_DIRECTION ||
-        ownValue(data, "providerGeneration") !== generation ||
-        !isCurrentInstallation()) { return; }
-    const kind = ownValue(data, "kind");
-    if (kind !== "response" && kind !== "rpc") { return; }
-    const raw = ownValue(data, "response");
-    const id = ownValue(data, "id");
-    const envelope = BigWalletBridgeWire.decodeMessage("ContentToPage", data);
-    if (!isCurrentInstallation()) { return; }
-    const response = envelope?.providerGeneration === generation ? envelope.response : null;
-    if (!response || (response.kind === "result" || response.kind === "error") &&
-        typeof id !== "undefined" && response.id !== id) {
-        rejectMalformedCorrelation(id, raw && typeof raw === "object" ? ownValue(raw, "name") : null);
-        return;
-    }
-    if (kind === "rpc") {
-        if ((response.kind !== "result" && response.kind !== "error") ||
-            response.provider !== "ethereum" || response.name !== null ||
-            providerForWireId(response.id) !== "ethereum" || response.state !== null) {
-            rejectMalformedCorrelation(id, null);
-        } else {
-            applyDecoded("ethereum", {...response, approvalCommitted: false});
-        }
-        return;
-    }
-    if (response.kind === "configurationError") {
-        applyDecoded("ethereum", response);
-        applyDecoded("solana", response);
-        return;
-    }
-    if (response.kind !== "configuration" &&
-        providerForWireId(response.id) !== response.provider) {
-        rejectMalformedCorrelation(response.id, response.name);
-        return;
-    }
-    const prepared = prepareConfigurations(response.state);
-    if (!prepared || !isCurrentInstallation()) {
-        if (response.kind !== "configuration") { rejectMalformedCorrelation(response.id, response.name); }
-        return;
-    }
-    const ethereumChange = commitEthereumConfiguration(ethereumProvider, prepared.ethereum);
-    const solanaChange = commitSolanaConfiguration(solanaProvider, prepared.solana);
-    if (response.kind !== "configuration") { applyDecoded(response.provider, response); }
-    emitEthereumConfiguration(ethereumProvider, ethereumChange);
-    emitSolanaConfiguration(solanaProvider, solanaChange);
-    finishEthereumConfiguration(ethereumProvider, ethereumChange);
-    finishSolanaConfiguration(solanaProvider, solanaChange);
 }
 
 function contentMessageTrampoline(event) {
@@ -380,83 +189,289 @@ function dispatchInitialized(name) {
     try { window.dispatchEvent(new Event(name)); } catch {}
 }
 
-ethereumProvider = new BigWalletEthereum(
-    generation,
-    transport,
-    initialSnapshots.ethereum
-);
-solanaProvider = new BigWalletSolana(
-    generation,
-    transport,
-    initialSnapshots.solana
-);
-const facadeTransaction = stableFacades.prepareTargets({
-    ethereumProvider: Object.freeze({
-        provider: ethereumProvider,
-        subscribeNotifications: listener => ethereumSubscribeNotifications(
-            ethereumProvider,
-            listener
-        ),
-        withReadyState: listener => ethereumWithReadyState(
-            ethereumProvider,
-            listener
-        ),
-        retire: error => BigWalletEthereum.retire(ethereumProvider, error),
-        snapshot: () => BigWalletEthereum.snapshot(ethereumProvider),
-    }),
-    solanaProvider: Object.freeze({
-        provider: solanaProvider,
-        subscribeNotifications: listener => solanaSubscribeNotifications(
-            solanaProvider,
-            listener
-        ),
-        retire: error => BigWalletSolana.retire(solanaProvider, error),
-        snapshot: () => BigWalletSolana.snapshot(solanaProvider),
-    }),
-});
-if (ownValue(window, contentSetupProperty) !== true) {
-    applyFunction(addWindowEventListenerNormally, window, [
-        "message",
-        contentMessageTrampoline,
-    ]);
-}
-if (ownValue(window, announceSetupProperty) !== true) {
-    applyFunction(addWindowEventListenerNormally, window, [
-        "eip6963:requestProvider",
-        announceTrampoline,
-    ]);
-}
-const phantomProperty = descriptor(window, "phantom");
-if (!("phantom" in window) || (phantomProperty && hasOwnProperty(phantomProperty, "value"))) {
-    const namespace = phantomProperty?.value;
-    if (namespace && (typeof namespace === "object" || typeof namespace === "function")) {
-        defineProviderAlias(namespace, "solana", stableFacades.solana);
-    } else {
-        defineProviderAlias(window, "phantom", {solana: stableFacades.solana});
+function installProvider(generation) {
+    const reusableAnchor = trustedStableFacadeAnchor();
+    const reusableFacades = ownValue(reusableAnchor, "record");
+    const stableFacades = reusableFacades || createStableFacadeRecord({
+        icon: bigWalletIcon,
+        uuid: sessionUUID(),
+    });
+    const facadeSnapshots = reusableFacades
+        ? stableFacades.snapshots()
+        : {ethereum: null, solana: null};
+    const initialSnapshots = freezeObjectNormally({
+        ethereum: facadeSnapshots.ethereum,
+        solana: facadeSnapshots.solana,
+    });
+    ensureStableFacadeAnchor(stableFacades);
+    let committed = false;
+    let ethereumProvider;
+    let solanaProvider;
+    function isCurrentInstallation() {
+        return committed &&
+            ownValue(window, "bigWalletInpageProviderGenerationToken") === generation &&
+            ownValue(window, contentHandlerProperty) === handleContentBridgeMessage;
     }
-}
-defineValue(window, "bigWalletInpageProviderGenerationSerial", generationSerial);
-defineValue(window, "bigWalletInpageProviderGenerationToken", generation);
-defineValue(window, stableFacadeProperty, stableFacades);
-defineValue(window, contentHandlerProperty, handleContentBridgeMessage);
-defineValue(window, contentSetupProperty, true);
-defineValue(window, announceHandlerProperty, () => stableFacades.announceEthereum());
-defineValue(window, announceSetupProperty, true);
-defineProviderAlias(window, "bigwallet", stableFacades.bigwallet);
-defineProviderAlias(window, "ethereum", stableFacades.ethereum);
-defineProviderAlias(window, "web3", stableFacades.web3);
-defineProviderAlias(window, "metamask", stableFacades.ethereum);
-defineProviderAlias(window, "solana", stableFacades.solana);
-committed = true;
-const facadePreviousTargets = facadeTransaction.commit();
-if (!facadePreviousTargets) { throw new Error("Facade commit failed"); }
 
-const replacementError = providerReplacementError();
-retireTarget(facadePreviousTargets.ethereum, replacementError);
-retireTarget(facadePreviousTargets.solana, replacementError);
-try { stableFacades.ensureWalletRegistration(); } catch {}
-if (!reusableFacades) {
-    try { stableFacades.announceEthereum(); } catch {}
+    function postToPage(message) {
+        if (!isCurrentInstallation()) { return false; }
+        applyFunction(postWindowMessageNormally, window, [message, "*"]);
+        return isCurrentInstallation();
+    }
+
+    const transport = freezeObjectNormally({
+        isCurrent: isCurrentInstallation,
+        postRequest(message) {
+            if (!message || typeof message !== "object") { return false; }
+            const provider = message.provider;
+            const id = message.id;
+            const name = message.name;
+            const observedRevision = message.observedRevision;
+            if (!isSafeIntegerNormally(observedRevision) || observedRevision < 0) { return false; }
+            let body;
+            if (provider === "ethereum") {
+                body = {
+                    address: message.address,
+                    chainId: message.chainId,
+                    object: message.data,
+                };
+            } else if (provider === "solana") {
+                body = message.body;
+            } else {
+                return false;
+            }
+            const envelope = {
+                direction: PAGE_TO_CONTENT_DIRECTION,
+                kind: "request",
+                message: {body, id, name, provider},
+                observedRevision,
+                providerGeneration: generation,
+            };
+            return postToPage(envelope);
+        },
+        postRPC(message, messageGeneration) {
+            if (messageGeneration !== generation) { return false; }
+            return postToPage({
+                direction: PAGE_TO_CONTENT_DIRECTION,
+                kind: "rpc",
+                message,
+                providerGeneration: generation,
+            });
+        },
+        postDisconnect(message) {
+            if (!message || typeof message !== "object") { return false; }
+            const provider = message.provider;
+            if (provider !== "ethereum" && provider !== "solana") { return false; }
+            const observedRevision = message.observedRevision;
+            if (!isSafeIntegerNormally(observedRevision) || observedRevision < 0) { return false; }
+            const request = {provider, subject: "disconnect"};
+            const id = message.id;
+            if (typeof id !== "undefined") { request.id = id; }
+            const envelope = {
+                direction: PAGE_TO_CONTENT_DIRECTION,
+                kind: "disconnect",
+                message: request,
+                observedRevision,
+                providerGeneration: generation,
+            };
+            return postToPage(envelope);
+        },
+    });
+
+    function applyDecoded(providerName, envelope) {
+        const delivery = freezeObjectNormally({__proto__: null, ...envelope});
+        try {
+            return providerName === "ethereum"
+                ? applyEthereumDecodedEnvelope(ethereumProvider, delivery)
+                : applySolanaDecodedEnvelope(solanaProvider, delivery);
+        } catch {
+            return false;
+        }
+    }
+
+    function prepareConfigurations(snapshot) {
+        if (!snapshot) { return {ethereum: null, solana: null}; }
+        try {
+            const ethereum = prepareEthereumConfiguration(
+                ethereumProvider, snapshot.ethereum, snapshot.revisions.ethereum
+            );
+            const solana = prepareSolanaConfiguration(
+                solanaProvider, snapshot.solana, snapshot.revisions.solana
+            );
+            return ethereum && solana ? {ethereum, solana} : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function rejectMalformedCorrelation(id, name) {
+        const providerName = providerForWireId(id);
+        if (!providerName) { return false; }
+        return applyDecoded(providerName, {
+            error: malformedError(), id, kind: "error", name,
+        });
+    }
+
+    function handleContentBridgeMessage(event) {
+        let data;
+        let source;
+        try {
+            data = event.data;
+            source = event.source;
+        } catch { return; }
+        if (source !== window || !data ||
+            ownValue(data, "direction") !== CONTENT_TO_PAGE_DIRECTION ||
+            ownValue(data, "providerGeneration") !== generation ||
+            !isCurrentInstallation()) { return; }
+        const kind = ownValue(data, "kind");
+        if (kind !== "response" && kind !== "rpc") { return; }
+        const raw = ownValue(data, "response");
+        const id = ownValue(data, "id");
+        const envelope = BigWalletBridgeWire.decodeMessage("ContentToPage", data);
+        if (!isCurrentInstallation()) { return; }
+        const response = envelope?.providerGeneration === generation ? envelope.response : null;
+        if (!response || (response.kind === "result" || response.kind === "error") &&
+            typeof id !== "undefined" && response.id !== id) {
+            rejectMalformedCorrelation(id, raw && typeof raw === "object" ? ownValue(raw, "name") : null);
+            return;
+        }
+        if (kind === "rpc") {
+            if ((response.kind !== "result" && response.kind !== "error") ||
+                response.provider !== "ethereum" || response.name !== null ||
+                providerForWireId(response.id) !== "ethereum" || response.state !== null) {
+                rejectMalformedCorrelation(id, null);
+            } else {
+                applyDecoded("ethereum", {...response, approvalCommitted: false});
+            }
+            return;
+        }
+        if (response.kind === "configurationError") {
+            applyDecoded("ethereum", response);
+            applyDecoded("solana", response);
+            return;
+        }
+        if (response.kind !== "configuration" &&
+            providerForWireId(response.id) !== response.provider) {
+            rejectMalformedCorrelation(response.id, response.name);
+            return;
+        }
+        const prepared = prepareConfigurations(response.state);
+        if (!prepared || !isCurrentInstallation()) {
+            if (response.kind !== "configuration") { rejectMalformedCorrelation(response.id, response.name); }
+            return;
+        }
+        const ethereumChange = commitEthereumConfiguration(ethereumProvider, prepared.ethereum);
+        const solanaChange = commitSolanaConfiguration(solanaProvider, prepared.solana);
+        if (response.kind !== "configuration") { applyDecoded(response.provider, response); }
+        emitEthereumConfiguration(ethereumProvider, ethereumChange);
+        emitSolanaConfiguration(solanaProvider, solanaChange);
+        finishEthereumConfiguration(ethereumProvider, ethereumChange);
+        finishSolanaConfiguration(solanaProvider, solanaChange);
+    }
+
+    ethereumProvider = new BigWalletEthereum(
+        generation,
+        transport,
+        initialSnapshots.ethereum
+    );
+    solanaProvider = new BigWalletSolana(
+        generation,
+        transport,
+        initialSnapshots.solana
+    );
+    const facadeTransaction = stableFacades.prepareTargets({
+        ethereumProvider: Object.freeze({
+            provider: ethereumProvider,
+            subscribeNotifications: listener => ethereumSubscribeNotifications(
+                ethereumProvider,
+                listener
+            ),
+            withReadyState: listener => ethereumWithReadyState(
+                ethereumProvider,
+                listener
+            ),
+            retire: error => BigWalletEthereum.retire(ethereumProvider, error),
+            snapshot: () => BigWalletEthereum.snapshot(ethereumProvider),
+        }),
+        solanaProvider: Object.freeze({
+            provider: solanaProvider,
+            subscribeNotifications: listener => solanaSubscribeNotifications(
+                solanaProvider,
+                listener
+            ),
+            retire: error => BigWalletSolana.retire(solanaProvider, error),
+            snapshot: () => BigWalletSolana.snapshot(solanaProvider),
+        }),
+    });
+    if (ownValue(window, contentSetupProperty) !== true) {
+        applyFunction(addWindowEventListenerNormally, window, [
+            "message",
+            contentMessageTrampoline,
+        ]);
+    }
+    if (ownValue(window, announceSetupProperty) !== true) {
+        applyFunction(addWindowEventListenerNormally, window, [
+            "eip6963:requestProvider",
+            announceTrampoline,
+        ]);
+    }
+    const phantomProperty = descriptor(window, "phantom");
+    if (!("phantom" in window) || (phantomProperty && hasOwnProperty(phantomProperty, "value"))) {
+        const namespace = phantomProperty?.value;
+        if (namespace && (typeof namespace === "object" || typeof namespace === "function")) {
+            defineProviderAlias(namespace, "solana", stableFacades.solana);
+        } else {
+            defineProviderAlias(window, "phantom", {solana: stableFacades.solana});
+        }
+    }
+    defineValue(window, "bigWalletInpageProviderGenerationToken", generation);
+    defineValue(window, stableFacadeProperty, stableFacades);
+    defineValue(window, contentHandlerProperty, handleContentBridgeMessage);
+    defineValue(window, contentSetupProperty, true);
+    defineValue(window, announceHandlerProperty, () => stableFacades.announceEthereum());
+    defineValue(window, announceSetupProperty, true);
+    defineProviderAlias(window, "bigwallet", stableFacades.bigwallet);
+    defineProviderAlias(window, "ethereum", stableFacades.ethereum);
+    defineProviderAlias(window, "web3", stableFacades.web3);
+    defineProviderAlias(window, "metamask", stableFacades.ethereum);
+    defineProviderAlias(window, "solana", stableFacades.solana);
+    committed = true;
+    const facadePreviousTargets = facadeTransaction.commit();
+    if (!facadePreviousTargets) { throw new Error("Facade commit failed"); }
+
+    const replacementError = providerReplacementError();
+    retireTarget(facadePreviousTargets.ethereum, replacementError);
+    retireTarget(facadePreviousTargets.solana, replacementError);
+    try { stableFacades.ensureWalletRegistration(); } catch {}
+    if (!reusableFacades) {
+        try { stableFacades.announceEthereum(); } catch {}
+    }
+    dispatchInitialized("ethereum#initialized");
+    dispatchInitialized("solana#initialized");
 }
-dispatchInitialized("ethereum#initialized");
-dispatchInitialized("solana#initialized");
+
+if (ownValue(window, "bigWalletInpageInstallSetup") !== true) {
+    let installedSerial = 0;
+    let installing = false;
+    window.addEventListener(BigWalletBridgeWire.INSTALL_PROVIDER_EVENT, event => {
+        const generation = event.detail;
+        if (installing || !event.cancelable || typeof generation !== "string") { return; }
+        const match = /^inpage:([1-9][0-9]{0,15}):[0-9a-f]{32}$/u.exec(generation);
+        const serial = match && Number(match[1]);
+        if (!isSafeIntegerNormally(serial) || serial <= installedSerial) { return; }
+        installing = true;
+        try {
+            installProvider(generation);
+            installedSerial = serial;
+            event.preventDefault();
+        } finally {
+            installing = false;
+        }
+    });
+    const announceReady = () => window.dispatchEvent(new CustomEvent(
+        BigWalletBridgeWire.PROVIDER_READY_EVENT, {detail: installedSerial}
+    ));
+    window.addEventListener(BigWalletBridgeWire.PROVIDER_QUERY_EVENT, announceReady);
+    defineValue(window, "bigWalletInpageInstallSetup", true);
+    announceReady();
+}

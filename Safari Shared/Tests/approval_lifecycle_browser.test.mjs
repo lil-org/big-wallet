@@ -17,26 +17,90 @@ function bootstrap(message) {
     throw new Error(`Unexpected bootstrap command ${message.subject}`);
 }
 
-test("composed harness boots actual provider, content and worker scripts across queued cloned boundaries", async () => {
-    const scheduler = new Scheduler;
-    const native = [];
-    const browser = new BrowserLifecycle({scheduler, native: async message => { native.push(message); return bootstrap(message); }});
-    try {
-        const tab = browser.openTab();
-        const operation = browser.request(tab.id, "ethereum", {method: "eth_chainId"});
-        await scheduler.until(() => operation.status !== "pending");
-        browser.check();
-        assert.equal(operation.result, "0x1");
-        assert.equal(native.filter(message => message.subject === "getLatestConfiguration").length, 1);
-        const configuration = native.find(message => message.subject === "getLatestConfiguration");
-        assert.deepEqual(configuration.__bwContext, nativeSiteContext(tab));
-        assert.equal(configuration.configurationKey, new URL(tab.url).origin);
-        assert.equal(tab.document.pageWindow.ethereum.isBigWallet, true);
-        assert.equal(tab.document.pageWindow.solana.isBigWallet, true);
-        assert.equal(tab.document.pageWindow.navigator.wallets.length, 1);
-        assert.notEqual(tab.document.pageWindow, tab.document.contentWindow);
-    } finally { browser.close(); }
-});
+for (const reverseContentScripts of [false, true]) {
+    const order = reverseContentScripts ? "MAIN first" : "isolated first";
+    test(`document start installs both providers once and serves an immediate request with ${order}`, async () => {
+        const scheduler = new Scheduler;
+        const native = [];
+        const browser = new BrowserLifecycle({scheduler, reverseContentScripts,
+            native: async message => { native.push(message); return bootstrap(message); }});
+        try {
+            const tab = browser.openTab();
+            const {contentContext, contentWindow, pageContext, pageWindow} = tab.document;
+            assert.notEqual(pageWindow, contentWindow);
+            assert.equal(pageWindow.ethereum.isBigWallet, true);
+            assert.equal(pageWindow.solana.isBigWallet, true);
+            assert.equal(contentWindow.ethereum, undefined);
+            assert.equal(pageContext.browser, undefined);
+            assert.equal(pageContext.bigWalletDocumentSession, undefined);
+            const announced = [];
+            pageWindow.addEventListener("eip6963:announceProvider", event => announced.push(event.detail));
+            pageWindow.dispatchEvent(new pageContext.Event("eip6963:requestProvider"));
+            assert.equal(announced.length, 1);
+            assert.equal(announced[0].provider, pageWindow.ethereum);
+            assert.equal(announced[0].info.rdns, "org.lil.wallet");
+            const operation = browser.request(tab.id, "ethereum", {method: "eth_chainId"});
+            pageWindow.dispatchEvent(new pageContext.CustomEvent("big-wallet:provider-ready", {detail: 1}));
+            assert.equal(contentContext.bigWalletProviderGeneration, operation.providerGeneration);
+            await scheduler.until(() => operation.status !== "pending");
+            browser.check();
+            assert.equal(operation.result, "0x1");
+            assert.equal(pageWindow.navigator.wallets.length, 1);
+            assert.equal(native.filter(message => message.subject === "getLatestConfiguration").length, 1);
+            const configuration = native.find(message => message.subject === "getLatestConfiguration");
+            assert.deepEqual(configuration.__bwContext, nativeSiteContext(tab));
+            assert.equal(configuration.configurationKey, new URL(tab.url).origin);
+        } finally { browser.close(); }
+    });
+
+    for (const [restart, options] of [
+        ["isolated only", {includeMain: false}],
+        ["MAIN first", {mainFirst: true}],
+        ["isolated first", {mainFirst: false}],
+    ]) {
+        test(`same-document bridge restart preserves both providers (initially ${order}, restart ${restart})`, async () => {
+            const scheduler = new Scheduler;
+            const reads = [];
+            let current = state;
+            const browser = new BrowserLifecycle({scheduler, reverseContentScripts, native: message => {
+                if (message.subject !== "getLatestConfiguration") { return bootstrap(message); }
+                reads.push(message.__bwContext);
+                return {id: message.id, state: current};
+            }});
+            try {
+                const tab = browser.openTab();
+                await scheduler.until(() => browser.configurationReady(tab.id, current));
+                const {contentContext: previous, pageWindow} = tab.document;
+                const {ethereum, solana} = pageWindow;
+                const pending = browser.request(tab.id, "ethereum", {method: "eth_blockNumber"});
+                current = {...state, revisions: {ethereum: 1, solana: 1},
+                    ethereum: {address: "0x" + "1".repeat(40), chainId: "0x539"},
+                    solana: {publicKey: base58.encode(Buffer.alloc(32, 1))}};
+
+                browser.startContent(tab.id, options);
+                const {contentContext} = tab.document;
+                assert.notEqual(contentContext.bigWalletDocumentSession, previous.bigWalletDocumentSession);
+                assert.ok(contentContext.bigWalletProviderGenerationSerial > previous.bigWalletProviderGenerationSerial);
+                assert.equal(typeof contentContext.bigWalletProviderGeneration, "string");
+                assert.notEqual(contentContext.bigWalletProviderGeneration, previous.bigWalletProviderGeneration);
+                assert.equal(pageWindow.bigWalletInpageProviderGenerationToken, contentContext.bigWalletProviderGeneration);
+                assert.equal(pageWindow.ethereum, ethereum);
+                assert.equal(pageWindow.solana, solana);
+                assert.equal(pageWindow.navigator.wallets.length, 1);
+                const chain = browser.request(tab.id, "ethereum", {method: "eth_chainId"});
+                await scheduler.drain();
+                browser.check();
+                assert.equal(browser.configurationReady(tab.id, current), true);
+                assert.equal(reads.length, 2);
+                assert.deepEqual(reads[1], nativeSiteContext(tab));
+                assert.equal(chain.result, current.ethereum.chainId);
+                assert.equal(solana.publicKey.toBase58(), current.solana.publicKey);
+                assert.equal(pending.status, "rejected");
+                assert.equal(pending.error.code, 4900);
+            } finally { browser.close(); }
+        });
+    }
+}
 
 test("worker recovery maintains the active profile and wakes only documents from completed origins", async () => {
     const scheduler = new Scheduler();
@@ -964,7 +1028,7 @@ test("provider replacement loads fresh configuration before, during and after th
     }
 });
 
-test("failed provider reinjection clears page accounts, stops retrying, and recovers on focus", async () => {
+test("failed provider replacement clears page accounts, stops retrying, and recovers on focus", async () => {
     const scheduler = new Scheduler;
     const connected = {...state, revisions: {ethereum: 7, solana: 9},
         ethereum: {address: "0x" + "1".repeat(40), chainId: "0x1"}, solana: {publicKey: base58.encode(Buffer.alloc(32, 1))}};
@@ -982,14 +1046,16 @@ test("failed provider reinjection clears page accounts, stops retrying, and reco
     try {
         const tab = browser.openTab();
         await scheduler.until(() => browser.configurationReady(tab.id, connected));
-        const {dom, owner, pageWindow} = tab.document;
+        const {owner, pageEvents, pageWindow} = tab.document;
         const original = tab.document.contentContext.bigWalletProviderGeneration;
-        const insert = dom.head.insertBefore;
-        let attempts = 0, failInjection = true;
-        dom.head.insertBefore = (...args) => {
-            attempts += 1;
-            if (failInjection) { throw new Error("Reinjection unavailable"); }
-            return insert(...args);
+        const dispatch = pageEvents.dispatch;
+        let attempts = 0, failInstall = true;
+        pageEvents.dispatch = (name, event, receiver) => {
+            if (name === "big-wallet:install-provider") {
+                attempts += 1;
+                if (failInstall) { return; }
+            }
+            dispatch(name, event, receiver);
         };
         current = replacement;
         browser.focus(tab.id);
@@ -1019,7 +1085,7 @@ test("failed provider reinjection clears page accounts, stops retrying, and reco
         assert.equal(pageWindow.ethereum.selectedAddress, null);
         assert.equal(pageWindow.solana.publicKey, null);
         const failedAttempts = attempts;
-        failInjection = false;
+        failInstall = false;
         await scheduler.advance(60_000);
         assert.equal(attempts, failedAttempts);
 

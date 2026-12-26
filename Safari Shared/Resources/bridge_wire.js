@@ -408,10 +408,13 @@
     return Object.freeze({
         BUILD_VERSION,
         CONTENT_TO_PAGE_DIRECTION,
+        INSTALL_PROVIDER_EVENT: "big-wallet:install-provider",
         MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT,
         MANUAL_SWITCH_INTENT_SUBJECT,
         PAGE_TO_CONTENT_DIRECTION,
         NATIVE_CONTEXT_KEY,
+        PROVIDER_QUERY_EVENT: "big-wallet:query-provider",
+        PROVIDER_READY_EVENT: "big-wallet:provider-ready",
         PROVIDER_REPLACED_ERROR_CODE,
         PROVIDER_REPLACED_MESSAGE,
         WORKFLOW_POLICY,

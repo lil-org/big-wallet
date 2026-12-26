@@ -10,12 +10,13 @@ const {buildSync} = providerRequire("esbuild");
 const base58Module = providerRequire("bs58");
 const base58 = base58Module.default || base58Module;
 const resources = new URL("../../Safari Shared/Resources/", import.meta.url);
+const contentScripts = providerRequire("../Resources/manifest.json").content_scripts;
 const sourceNames = ["protocol.generated.js", "bridge_wire.js", "content.js", "service_worker.js"];
 const sources = new Map(await Promise.all(sourceNames.map(async name => [name, await readFile(new URL(name, resources), "utf8")])));
-const providerSource = buildSync({
+sources.set("inpage.js", buildSync({
     entryPoints: [fileURLToPath(new URL("../../Safari Shared/Inpage Provider/index.js", import.meta.url))],
     bundle: true, format: "iife", platform: "browser", target: "safari15", write: false, logLevel: "silent",
-}).outputFiles[0].text;
+}).outputFiles[0].text);
 const extensionID = "wallet-extension";
 const extensionURL = "safari-web-extension://wallet/";
 const clone = value => value === undefined ? undefined : structuredClone(value);
@@ -115,6 +116,8 @@ function matchesOperationTransport(operation, envelope) {
 class BrowserEvent {
     constructor(type, options = {}) { this._type = type; Object.assign(this, options); }
     get type() { return this._type; }
+    defaultPrevented = false;
+    preventDefault() { if (this.cancelable) { this.defaultPrevented = true; } }
 }
 class BrowserCustomEvent extends BrowserEvent {
     constructor(type, options = {}) { super(type, options); this.detail = options.detail; }
@@ -131,10 +134,12 @@ function listeners() {
 }
 
 export class BrowserLifecycle {
-    constructor({scheduler, native, mode = "native", trace = () => {}, onNative = () => {}, onSettlement = () => {}}) {
+    constructor({scheduler, native, mode = "native", trace = () => {}, onNative = () => {}, onSettlement = () => {},
+        reverseContentScripts = false}) {
         this.scheduler = scheduler;
         this.native = native;
         this.mode = mode;
+        this.reverseContentScripts = reverseContentScripts;
         this.trace = trace;
         this.onNative = onNative;
         this.onSettlement = onSettlement;
@@ -318,16 +323,12 @@ export class BrowserLifecycle {
     }
     startDocument(tab) {
         const owner = `document:${tab.id}:${++tab.documentSerial}`;
-        const document = {owner, alive: true, runtimeListeners: [], events: [], pageEvents: listeners(), contentEvents: listeners(), domEvents: listeners()};
+        const document = {owner, alive: true, events: [], pageEvents: listeners()};
         tab.document = document;
         const location = new URL(tab.url);
         const dom = {
-            doctype: {name: "html"}, documentElement: {nodeName: "HTML"}, currentScript: null, visibilityState: "visible",
+            doctype: {name: "html"}, documentElement: {nodeName: "HTML"}, visibilityState: "visible",
             addEventListener: (...args) => document.domEvents.addEventListener(...args),
-            createElement: () => {
-                const attributes = new Map;
-                return {textContent: "", setAttribute: (key, value) => attributes.set(key, String(value)), getAttribute: key => attributes.get(key) ?? null};
-            },
         };
         const post = message => {
             const value = clone(message);
@@ -360,46 +361,20 @@ export class BrowserLifecycle {
             });
         };
         const bindings = this.scheduler.bindings(owner);
+        const dispatchEvent = event => {
+            document.pageEvents.dispatch(event.type, event, pageWindow);
+            document.contentEvents.dispatch(event.type, event, document.contentWindow);
+            return !event.defaultPrevented;
+        };
         const pageWindow = {
             ...document.pageEvents, document: dom, location, navigator: {wallets: []}, crypto: bindings.crypto,
-            postMessage: post,
-            dispatchEvent: event => {
-                document.pageEvents.dispatch(event.type, event, pageWindow);
-                return true;
-            },
+            postMessage: post, dispatchEvent,
         };
-        const contentWindow = {...document.contentEvents, document: dom, location, postMessage: post};
-        Object.assign(document, {pageWindow, contentWindow, dom});
+        Object.assign(document, {pageWindow, dom});
         const pageContext = vm.createContext({window: pageWindow, document: dom, URL, Event: BrowserEvent, CustomEvent: BrowserCustomEvent,
             console: this.console(owner), ...bindings});
         document.pageContext = pageContext;
-        dom.head = {
-            children: [],
-            insertBefore: script => {
-                dom.currentScript = script;
-                try { new vm.Script(script.textContent, {filename: "inpage.js"}).runInContext(pageContext); }
-                finally { dom.currentScript = null; }
-            },
-            removeChild() {},
-        };
-        const sourceLive = () => document.alive && tab.document === document;
-        const sender = () => ({id: extensionID, url: tab.url, frameId: 0, documentId: owner,
-            tab: {id: tab.id, url: tab.url, incognito: tab.privateBrowsing}});
-        const browser = {runtime: {
-            id: extensionID, getURL: path => extensionURL + path,
-            onMessage: {addListener: listener => document.runtimeListeners.push(listener)},
-            sendMessage: message => this.toWorker(tab.profile, message, sender(), owner, sourceLive),
-        }};
-        class XMLHttpRequest {
-            open(_method, url) { if (url !== extensionURL + "inpage.js") { throw new Error("Unexpected content resource"); } }
-            send() { this.responseText = providerSource; }
-        }
-        const contentContext = vm.createContext({browser, window: contentWindow, document: dom, URL, XMLHttpRequest,
-            console: this.console(owner), ...this.scheduler.bindings(owner)});
-        document.contentContext = contentContext;
-        for (const name of ["protocol.generated.js", "bridge_wire.js", "content.js"]) {
-            new vm.Script(sources.get(name), {filename: name}).runInContext(contentContext);
-        }
+        this.startContent(tab.id);
         for (const provider of ["ethereum", "solana"]) {
             for (const event of ["connect", "disconnect", "accountsChanged", "accountChanged", "chainChanged"]) {
                 pageWindow[provider]?.on(event, value => {
@@ -410,6 +385,37 @@ export class BrowserLifecycle {
             }
         }
         return document;
+    }
+    startContent(tabID, {includeMain = true, mainFirst = this.reverseContentScripts} = {}) {
+        const tab = this.tabs.get(tabID);
+        const document = tab?.document;
+        if (!document?.alive) { throw new Error("Unknown document"); }
+        const {owner, dom, pageWindow, pageContext} = document;
+        document.runtimeListeners = [];
+        document.domEvents = listeners();
+        document.contentEvents = listeners();
+        const contentWindow = {...document.contentEvents, document: dom, location: pageWindow.location,
+            postMessage: pageWindow.postMessage, dispatchEvent: pageWindow.dispatchEvent};
+        document.contentWindow = contentWindow;
+        const sourceLive = () => document.alive && tab.document === document && document.contentWindow === contentWindow;
+        const sender = () => ({id: extensionID, url: tab.url, frameId: 0, documentId: owner,
+            tab: {id: tab.id, url: tab.url, incognito: tab.privateBrowsing}});
+        const browser = {runtime: {
+            id: extensionID, getURL: path => extensionURL + path,
+            onMessage: {addListener: listener => document.runtimeListeners.push(listener)},
+            sendMessage: message => this.toWorker(tab.profile, message, sender(), owner, sourceLive),
+        }};
+        const contentContext = vm.createContext({browser, window: contentWindow, document: dom, URL, Event: BrowserEvent, CustomEvent: BrowserCustomEvent,
+            console: this.console(owner), ...this.scheduler.bindings(owner)});
+        document.contentContext = contentContext;
+        const scripts = mainFirst ? [...contentScripts].reverse() : contentScripts;
+        for (const {world, js} of scripts) {
+            if (world === "MAIN" && !includeMain) { continue; }
+            const context = world === "MAIN" ? pageContext : contentContext;
+            for (const name of js) {
+                new vm.Script(sources.get(name), {filename: name}).runInContext(context);
+            }
+        }
     }
     request(tabID, provider, payload, label = `operation-${++this.operationSerial}`) {
         const tab = this.tabs.get(tabID);
@@ -460,7 +466,7 @@ export class BrowserLifecycle {
         vm.runInContext(`{
             const generation = bigWalletNextGeneration();
             bigWalletProviderGeneration = generation;
-            if (!bigWalletInjectProvider(generation)) { throw new Error("Provider replacement failed"); }
+            if (!bigWalletInstallProvider(generation)) { throw new Error("Provider replacement failed"); }
             bigWalletConfigurationState = undefined;
             void bigWalletLoadConfiguration(generation, 0, true);
         }`, document.contentContext);

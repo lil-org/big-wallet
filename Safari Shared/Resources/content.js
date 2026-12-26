@@ -50,14 +50,23 @@ if (bigWalletContentInstalled !== true) {
         );
     });
     window.addEventListener("message", bigWalletPageMessage);
+    window.addEventListener(bigWalletWire.PROVIDER_READY_EVENT, bigWalletStartProvider);
     window.addEventListener("focus", bigWalletVisibilityChanged);
     document.addEventListener("visibilitychange", bigWalletVisibilityChanged);
 }
-if (typeof bigWalletProviderGeneration !== "string" &&
-    bigWalletShouldInjectProvider()) {
+if (typeof bigWalletProviderGeneration !== "string" && bigWalletShouldInstallProvider()) {
+    window.dispatchEvent(new Event(bigWalletWire.PROVIDER_QUERY_EVENT));
+}
+
+function bigWalletStartProvider(event) {
+    if (typeof bigWalletProviderGeneration === "string" || !bigWalletShouldInstallProvider()) { return; }
+    const serial = event.detail;
+    if (!Number.isSafeInteger(serial) || serial < 0 || serial >= Number.MAX_SAFE_INTEGER) { return; }
+    // The page can outlive this isolated content script.
+    bigWalletProviderGenerationSerial = Math.max(bigWalletProviderGenerationSerial, serial);
     const candidateGeneration = bigWalletNextGeneration();
     bigWalletProviderGeneration = candidateGeneration;
-    if (bigWalletInjectProvider(candidateGeneration)) {
+    if (bigWalletInstallProvider(candidateGeneration)) {
         bigWalletLoadConfiguration(candidateGeneration, 0);
     } else {
         bigWalletProviderGeneration = undefined;
@@ -154,7 +163,7 @@ function bigWalletFinishProviderReplacement(replacement) {
     const next = bigWalletNextGeneration();
     replacement.attempts += 1;
     for (const request of bigWalletRequests.values()) { bigWalletFail(request); }
-    if (!bigWalletInjectProvider(next)) {
+    if (!bigWalletInstallProvider(next)) {
         const delay = bigWalletConfigurationRetryDelays[replacement.attempts - 1];
         if (delay !== undefined) {
             replacement.timer = setTimeout(() => bigWalletFinishProviderReplacement(replacement), delay);
@@ -237,32 +246,22 @@ function bigWalletTerminal(response, id) {
     return null;
 }
 
-function bigWalletShouldInjectProvider() {
+function bigWalletShouldInstallProvider() {
     const path = window.location.pathname;
     const documentName = document.documentElement?.nodeName?.toLowerCase();
     return (!document.doctype || document.doctype.name === "html") &&
         !/\.(pdf|xml)$/u.test(path) && (!documentName || documentName === "html");
 }
 
-function bigWalletInjectProvider(providerGeneration) {
+function bigWalletInstallProvider(providerGeneration) {
     try {
-        const container = document.head || document.documentElement;
-        const script = document.createElement("script");
-        const status = `complete:${providerGeneration}`;
-        const request = new XMLHttpRequest;
-        request.open("GET", browser.runtime.getURL("inpage.js"), false);
-        request.send();
-        script.setAttribute("data-big-wallet-injection-status", "pending");
-        script.textContent = `"use strict";\n` +
-            `window.bigWalletInstallingProviderGeneration = ${JSON.stringify(providerGeneration)};\n` +
-            request.responseText +
-            `\ndocument.currentScript.setAttribute("data-big-wallet-injection-status", ${JSON.stringify(status)});`;
-        container.insertBefore(script, container.children[0]);
-        const succeeded = script.getAttribute("data-big-wallet-injection-status") === status;
-        container.removeChild(script);
-        return succeeded;
+        // Either world can start first. MAIN cancels the event after installing this generation.
+        return !window.dispatchEvent(new CustomEvent(bigWalletWire.INSTALL_PROVIDER_EVENT, {
+            cancelable: true,
+            detail: providerGeneration,
+        }));
     } catch (error) {
-        console.error("Big Wallet: failed to inject", error);
+        console.error("Big Wallet: failed to install provider", error);
         return false;
     }
 }
