@@ -21,6 +21,15 @@ private func storedRequestNativeOwner(runtime: UUID = UUID()) -> NativeDeliveryO
     )!
 }
 
+private extension ExtensionRequestFileStore {
+    func takeNotifications(
+        profileIdentifier: UUID? = nil, includeRetries: Bool = true,
+        cycleToken: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    ) -> [ConfigurationNotification]? {
+        takeConfigurationNotifications(profileIdentifier: profileIdentifier, includeRetries: includeRetries, cycleToken: cycleToken)
+    }
+}
+
 final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private enum Failure: Error { case expectedValue, injectedWrite }
 
@@ -104,6 +113,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testIdleConnectionsSurviveUnrelatedHistoryExpiryAcrossStores() async throws {
+        useSimulatedUptime()
         for (providerIndex, provider) in [InpageProvider.ethereum, .solana].enumerated() {
             for separateMaintenance in [false, true] {
                 let id = 69_100 + providerIndex * 10 + (separateMaintenance ? 5 : 0)
@@ -117,10 +127,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 ) else { return XCTFail("Expected unrelated revocation history") }
                 let initial = try makeConnectionFixture(id: id + 2, provider: provider, host: "idle-\(id).example")
                 let watermark = try XCTUnwrap(try storedProfile()["reclaimedAuthorityRevision"] as? Int)
-                clock.setDate(clock.date.addingTimeInterval(3_601))
+                clock.advance(to: clock.date.addingTimeInterval(3_601))
                 let otherProcess = makeBridge(clock: { [clock = clock!] in clock.date })
                 if separateMaintenance { await otherProcess.performMaintenance(profileIdentifier: nil) }
-                var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: initial.ingress.canonicalData) as? [String: Any])
+                var raw = initial.ingress.canonicalPayload.json
                 raw["id"] = id + 3
                 raw["enqueueAttempt"] = attempt(for: id + 3)
                 raw["admissionDeadline"] = Int(clock.date.addingTimeInterval(ExtensionBridge.requestTTL).timeIntervalSince1970 * 1_000)
@@ -513,6 +523,46 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
     }
 
+    func testPermissionResetNotifiesReleasedOriginsAndReferencedSitesWithoutRestoringGrants() async throws {
+        let account = authorityTestAccount()
+        let store = removalStore()
+        let access = NativeRequestContext.ResponseAccess.document(testDocumentIdentity)
+        let released = ["wallet.example", "other.example"]
+        for (index, host) in released.enumerated() {
+            let grant = try await grantAuthority(account, id: 64_062 + index, host: host)
+            XCTAssertEqual(store.releaseResponse(handle: grant.handle, configurationKey: grant.request.configurationKey,
+                                                 access: access), .persisted)
+        }
+        let pending = try makeFixture(id: 64_064, host: "pending.example")
+        _ = try accepted(await bridge.enqueue(ingress: pending.ingress, profileIdentifier: nil))
+        let old = try XCTUnwrap(store.takeNotifications())
+        XCTAssertEqual(old.count, 2)
+        XCTAssertEqual(store.acknowledgeConfigurationNotifications(old.map(\.token), profileIdentifier: nil), .persisted)
+        let original = try Data(contentsOf: defaultProfileURL)
+        for malformedRevision in [false, true] {
+            try original.write(to: defaultProfileURL, options: .atomic)
+            try mutateStoredPermissions { origins in
+                let key = "https://wallet.example"
+                var origin = try XCTUnwrap(origins[key] as? [String: Any])
+                origins["invalid key"] = origin
+                if malformedRevision {
+                    origin["revisions"] = ["ethereum": 100, "solana": 0]
+                    origins[key] = origin
+                } else {
+                    origins[key] = "damaged"
+                }
+            }
+            let snapshot = try await removalSnapshot()
+            XCTAssertNil(snapshot.ethereumAccount)
+            let notices = try XCTUnwrap(removalStore().takeNotifications())
+            XCTAssertEqual(Set(notices.map(\.configurationKey)),
+                           Set(released.map { "https://\($0)" } + [pending.request.configurationKey]))
+            XCTAssertTrue(Set(notices.map(\.token)).isDisjoint(with: old.map(\.token)))
+            let origins = try XCTUnwrap(storedProfile()["origins"] as? [String: Any])
+            XCTAssertEqual(Array(origins.keys), [pending.request.configurationKey])
+        }
+    }
+
     func testPermissionRecoveryRejectsFutureRecordRevisionsAndExhaustedSequence() async throws {
         _ = try await grantAuthority(authorityTestAccount(), id: 64_070)
         let original = try storedProfile()
@@ -638,7 +688,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let claimed = try await admittedSigning(account, id: 64_013)
         let claim = try approvalClaim(await bridge.claim(handle: claimed.handle))
         let permit = try await reviewedExecution(claim)
-        let selection = try makeManualFixture(id: 64_014, enqueueAttempt: attempt(for: 64_014), latestConfigurations: [])
+        let selection = try makeManualFixture(id: 64_014, enqueueAttempt: attempt(for: 64_014))
         let selectionHandle = try accepted(await bridge.enqueue(ingress: selection.ingress, profileIdentifier: nil)).handle
         let selectionClaim = try approvalClaim(await bridge.claim(handle: selectionHandle))
         let selectionPermit = try await reviewedExecution(selectionClaim, accounts: [account])
@@ -829,7 +879,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     func testNativeAuthorityRejectsClientInventedGrantsAndRevisions() async throws {
         let template = try makeFixture(id: 60_001)
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var object = template.ingress.canonicalPayload.json
         object["name"] = "signPersonalMessage"
         let unauthorized = try authorityFixture(object)
         guard case .unauthorized = await bridge.enqueue(ingress: unauthorized.ingress, profileIdentifier: nil) else {
@@ -926,7 +976,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         for (id, chainId) in [(60_102, "0x1"), (60_103, "0xa")] {
             let template = try makeFixture(id: id, name: "switchEthereumChain")
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            var raw = template.ingress.canonicalPayload.json
             raw["body"] = ["address": account.normalizedAddress, "chainId": chainId,
                            "object": ["chainId": chainId]]
             let switching = try authorityFixture(raw)
@@ -976,7 +1026,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         func switching(_ id: Int, host: String = "wallet.example") throws -> Fixture {
             let template = try makeFixture(id: id, name: "switchEthereumChain", host: host)
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            var raw = template.ingress.canonicalPayload.json
             raw["body"] = ["address": host == "wallet.example" ? account.normalizedAddress : "", "chainId": "0x1",
                            "object": ["chainId": "0x1"]]
             return try authorityFixture(raw)
@@ -1054,7 +1104,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         for (index, testCase) in cases.enumerated() {
             let original = try await removalSnapshot(host: testCase.host)
             let template = try makeFixture(id: 60_131 + index, name: "switchEthereumChain", host: testCase.host)
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            var raw = template.ingress.canonicalPayload.json
             raw["body"] = ["address": testCase.address, "chainId": original.ethereumChainId,
                            "object": ["chainId": original.ethereumChainId]]
             let switching = try authorityFixture(raw)
@@ -1140,7 +1190,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             admissionLookups.value = 0
             storage.withLock { $0 = testCase.0 }
             let template = try makeFixture(id: 60_105 + index, name: "switchEthereumChain")
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            var raw = template.ingress.canonicalPayload.json
             raw["body"] = ["address": account.normalizedAddress, "chainId": "0xa", "object": ["chainId": "0xa"]]
             let switching = try authorityFixture(raw)
             let enqueued = try accepted(await bridge.enqueue(ingress: switching.ingress, profileIdentifier: nil))
@@ -1460,7 +1510,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         _ = try await grantAuthority(account, id: 61_100)
         for (index, mismatches) in [false, true].enumerated() {
             let switching = try sameChainFixture(id: 61_101 + index * 2, address: account.normalizedAddress)
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: switching.ingress.canonicalData) as? [String: Any])
+            var raw = switching.ingress.canonicalPayload.json
             if mismatches { raw["id"] = switching.request.id + 1 }
             let duplicate = try authorityFixture(raw)
             let entered = expectation(description: "Replay recheck lookup entered")
@@ -1628,8 +1678,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 XCTAssertEqual(gate.calls, 2)
             } else {
                 let response = try responseJSON(await completionBridge.prepareResponseDelivery(
-                    id: handle.id, configurationKey: switching.request.configurationKey,
-                    requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                    handle: handle, configurationKey: switching.request.configurationKey, document: testDocumentIdentity
                 ))
                 XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
                 XCTAssertNil(response["result"])
@@ -1687,8 +1736,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 let authority = try await removalSnapshot(host: host)
                 XCTAssertEqual(authority.ethereumChainId, mode.network && !expiresDuringRead ? "0xa" : "0x1")
                 let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-                    id: admission.handle.id, configurationKey: fixture.request.configurationKey,
-                    requestToken: admission.handle.requestToken, profileIdentifier: nil, access: .worker
+                    handle: admission.handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
                 ))
                 if expiresDuringRead || !mode.network {
                     XCTAssertEqual((delivered["error"] as? [String: Any])?["code"] as? Int,
@@ -1721,8 +1769,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let result = await writer.completeImmediate(handle: admission.handle, resolution: .failure(.internalError))
         XCTAssertEqual(result, .ownershipLost)
         let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-            id: admission.handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: admission.handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: admission.handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((delivered["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
         XCTAssertNil(delivered["result"])
@@ -1834,7 +1881,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         _ = try await grantAuthority(account, id: 60_110)
         let original = try await removalSnapshot()
         let template = try makeFixture(id: 60_111, name: "switchEthereumChain")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         raw["body"] = ["address": account.normalizedAddress, "chainId": "0xa", "object": ["chainId": "0xa"]]
         let switching = try authorityFixture(raw)
         XCTAssertNil(switching.request.authorizedEthereumChainId)
@@ -1870,7 +1917,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     func testUnpinnedConnectionsSurviveUnrelatedPermissionChanges() async throws {
         let ethereum = try makeFixture(id: 60_115, name: "requestAccounts", host: "new.example")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: ethereum.ingress.canonicalData) as? [String: Any])
+        var raw = ethereum.ingress.canonicalPayload.json
         raw["id"] = 60_116
         raw["enqueueAttempt"] = attempt(for: 60_116)
         raw["provider"] = "solana"
@@ -1953,7 +2000,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .snapshot(let other) = await bridge.configurationSnapshot(
             configurationKey: "https://other.example", profileIdentifier: nil
         ) else { return XCTFail("Expected other origin authority") }
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        var raw = fixture.ingress.canonicalPayload.json
         raw["authority"] = other.version.json
         let wrongOrigin = try authorityFixture(raw)
         guard case .unauthorized = await bridge.enqueue(ingress: wrongOrigin.ingress, profileIdentifier: nil),
@@ -2352,7 +2399,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let profile = try storedProfile()
             XCTAssertNotNil((profile["origins"] as? [String: Any])?[origin])
             XCTAssertEqual((profile["mutationReceipts"] as? [Any])?.count, 0)
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            var raw = fixture.ingress.canonicalPayload.json
             raw["id"] = id + 2
             raw["enqueueAttempt"] = attempt(for: id + 2)
             raw["admissionDeadline"] = Int(clock.date.addingTimeInterval(ExtensionBridge.requestTTL).timeIntervalSince1970 * 1_000)
@@ -2406,9 +2453,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testOriginCapacityEvictsUnusedChainPreferencesWithoutRevokingProtectedOrigins() async throws {
+        useSimulatedUptime()
         let account = authorityTestAccount()
         _ = try await grantAuthority(account, id: 62_000)
-        clock.setDate(clock.date.addingTimeInterval(3_601))
+        clock.advance(to: clock.date.addingTimeInterval(3_601))
         await bridge.performMaintenance(profileIdentifier: nil)
         let pending = try makeFixture(id: 62_001, name: "requestAccounts", host: "pending.example")
         let pendingHandle = try accepted(await bridge.enqueue(ingress: pending.ingress, profileIdentifier: nil)).handle
@@ -2470,15 +2518,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         XCTAssertEqual(current.version.revisions.solana, 9)
         let template = try makeFixture(id: 60_070)
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
-        raw["name"] = "requestAccounts"
-        raw["body"] = ["address": "", "object": ["padding": ""]]
+        var raw = template.ingress.canonicalPayload.json
+        raw["body"] = ["address": "", "object": ["message": ""]]
         raw["authority"] = ["context": current.version.context, "revisions": current.version.revisions.json] as [String: Any]
         let emptySize = try XCTUnwrap(ExtensionBridge.payloadData(raw, options: [.sortedKeys])).count
         let paddingCount = ExtensionBridge.maximumPayloadBytes - emptySize
-        raw["body"] = ["address": "", "object": ["padding": String(repeating: "x", count: paddingCount)]]
+        raw["body"] = ["address": "", "object": ["message": String(repeating: "x", count: paddingCount)]]
         let oversizedAfterBinding = try authorityFixture(raw)
-        XCTAssertEqual(oversizedAfterBinding.ingress.canonicalData.count, ExtensionBridge.maximumPayloadBytes)
+        XCTAssertEqual(try XCTUnwrap(ExtensionBridge.payloadData(oversizedAfterBinding.ingress.canonicalPayload.json, options: [.sortedKeys])).count, ExtensionBridge.maximumPayloadBytes)
         guard case .revoked(let advanced) = await bridge.revoke(
             configurationKey: pinned.request.configurationKey, provider: .solana,
             attempt: attempt(for: 60_071), expected: current.version, profileIdentifier: nil
@@ -2509,7 +2556,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         XCTAssertEqual(readable.version, advanced.version)
 
-        raw["body"] = ["address": "", "object": ["padding": String(repeating: "x", count: paddingCount - 1)]]
+        raw["body"] = ["address": "", "object": ["message": String(repeating: "x", count: paddingCount - 1)]]
         let exactlyAtLimitAfterBinding = try authorityFixture(raw)
         let admitted = try accepted(await bridge.enqueue(
             ingress: exactlyAtLimitAfterBinding.ingress, profileIdentifier: nil
@@ -2617,7 +2664,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             var profile = initial
             profile.authoritySequence = 400
             profile.origins = try authorityOriginsAtByteLimit(
-                preserving: [key: .init(revisions: ExtensionRequestProfile.revisions(ethereum: 0, solana: 0))],
+                preserving: [key: .init(revisions: ExtensionRequestProfile.revisions(ethereum: 1, solana: 0))],
                 fillerAccount: protected ? authorityTestAccount() : nil
             )
             let before = ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: key)
@@ -2696,7 +2743,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         })
         XCTAssertEqual(result, 2)
         XCTAssertEqual(events.value, ["prepare", "invalidate", "commit"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("profiles-v9").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("profiles-v10").path))
         try competing.perform(preparing: {
             competingPreparations.withValue { $0 += 1 }
             XCTAssertEqual(source, ["original", "added"])
@@ -2887,11 +2934,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             in: bridge, handle: nativeHandle, approvedAt: clock.date
         ) else { return XCTFail("Expected native claim") }
         defer { nativeClaim.releaseUnapproved() }
-        let manual = try makeManualFixture(id: 63_016, enqueueAttempt: attempt(for: 63_016), latestConfigurations: [],
+        let manual = try makeManualFixture(id: 63_016, enqueueAttempt: attempt(for: 63_016),
             host: "manual.example", configurationKey: "https://manual.example")
         let manualHandle = try accepted(await bridge.enqueue(ingress: manual.ingress, profileIdentifier: nil)).handle
         let solanaTemplate = try makeFixture(id: 63_017, host: "solana.example")
-        var solanaRaw = try XCTUnwrap(JSONSerialization.jsonObject(with: solanaTemplate.ingress.canonicalData) as? [String: Any])
+        var solanaRaw = solanaTemplate.ingress.canonicalPayload.json
         solanaRaw["name"] = "connect"
         solanaRaw["provider"] = "solana"
         solanaRaw["body"] = ["publicKey": "", "object": [:]]
@@ -2928,7 +2975,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let ethereumRequest = try makeFixture(id: 63_063, name: "requestAccounts")
         let ethereumHandle = try accepted(await bridge.enqueue(ingress: ethereumRequest.ingress, profileIdentifier: nil)).handle
         let solanaTemplate = try makeFixture(id: 63_064)
-        var solanaRaw = try XCTUnwrap(JSONSerialization.jsonObject(with: solanaTemplate.ingress.canonicalData) as? [String: Any])
+        var solanaRaw = solanaTemplate.ingress.canonicalPayload.json
         solanaRaw["name"] = "connect"
         solanaRaw["provider"] = "solana"
         solanaRaw["body"] = ["publicKey": solana.normalizedAddress, "object": [:]]
@@ -3216,7 +3263,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return 42
         }
         XCTAssertEqual(result, 42)
-        for name in ["profiles-v9", "operation-locks-v9"] {
+        for name in ["profiles-v10", "operation-locks-v10"] {
             let url = rootURL.appendingPathComponent(name)
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
             try Data([1]).write(to: url)
@@ -3225,7 +3272,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             sourceMutations.withValue { $0 += 1 }
         }
         XCTAssertEqual(sourceMutations.value, 2)
-        for name in ["profiles-v9", "operation-locks-v9"] {
+        for name in ["profiles-v10", "operation-locks-v10"] {
             XCTAssertEqual(try Data(contentsOf: rootURL.appendingPathComponent(name)), Data([1]))
         }
     }
@@ -3419,9 +3466,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     @MainActor
     private func assertGrantReclaimsUnusedAuthorityAtByteLimit(_ account: WalletAccountDescriptor) async throws {
+        useSimulatedUptime()
         let connected = authorityTestAccount()
         _ = try await grantAuthority(connected, id: 61_410, host: "connected.example")
-        clock.setDate(clock.date.addingTimeInterval(3_601))
+        clock.advance(to: clock.date.addingTimeInterval(3_601))
         await bridge.performMaintenance(profileIdentifier: nil)
         let pending = try makeFixture(id: 61_411, name: "requestAccounts", host: "pending.example")
         let pendingHandle = try accepted(await bridge.enqueue(ingress: pending.ingress, profileIdentifier: nil)).handle
@@ -3495,7 +3543,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         host: String = "wallet.example", chainId: String = "0x1"
     ) async throws -> (request: SafariRequest, handle: RequestHandle) {
         let fixture = try makeFixture(id: id, host: host)
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        var raw = fixture.ingress.canonicalPayload.json
         raw["authority"] = try authorityVersion(fixture.request.configurationKey, profileIdentifier: profileIdentifier).json
         raw["name"] = account.coin == .ethereum ? "requestAccounts" : "connect"
         raw["provider"] = account.coin == .ethereum ? "ethereum" : "solana"
@@ -3525,7 +3573,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             fixture = try makeTransactionFixture(id: id)
         } else {
             let template = try makeFixture(id: id)
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+            var raw = template.ingress.canonicalPayload.json
             let publicKey = try XCTUnwrap(WalletCrypto.base58Decode(string: account.normalizedAddress))
             let message = Data([1, 0, 0, 1]) + publicKey + Data(repeating: 0, count: 32) + Data([0])
             raw["provider"] = "solana"
@@ -3543,7 +3591,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             signing = try makeFixture(id: id, name: "signPersonalMessage")
         } else {
             let fixture = try makeFixture(id: id)
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            var raw = fixture.ingress.canonicalPayload.json
             raw["provider"] = "solana"
             raw["name"] = "signMessage"
             raw["body"] = ["publicKey": account.normalizedAddress, "object": ["params": ["message": "1111"]]]
@@ -3557,8 +3605,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private func deliveredAuthority(_ handle: RequestHandle) async throws -> (response: [String: Any], state: [String: Any]) {
         guard case .found(let snapshot) = await bridge.load(handle: handle),
-              case .response(let envelope) = await bridge.prepareResponseDelivery(id: handle.id,
-                configurationKey: snapshot.configurationKey, requestToken: handle.requestToken, profileIdentifier: handle.profileIdentifier, access: .worker) else {
+              case .response(let envelope) = await bridge.prepareResponseDelivery(
+                  handle: handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
+              ) else {
             throw Failure.expectedValue
         }
         return (try XCTUnwrap(envelope["response"] as? [String: Any]), try XCTUnwrap(envelope["state"] as? [String: Any]))
@@ -3580,7 +3629,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     func testObservationalReadsDoNotRecoverExpiredOrAbandonedRequests() async throws {
         let manual = try makeManualFixture(
-            id: 950, enqueueAttempt: attempt(for: 950), latestConfigurations: []
+            id: 950, enqueueAttempt: attempt(for: 950)
         )
         let manualHandle = try accepted(await bridge.enqueue(ingress: manual.ingress, profileIdentifier: nil)).handle
         let ordinary = try makeFixture(id: 951)
@@ -3713,8 +3762,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(synchronizations.value, 0)
         XCTAssertEqual(try Data(contentsOf: defaultProfileURL), original)
         guard case .unavailable = await observer.prepareResponseDelivery(
-            id: handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Delivery must still require its durability barrier") }
         XCTAssertEqual(synchronizations.value, 1)
     }
@@ -3736,8 +3784,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testObservationalReadsPreserveFutureDatesAndExpiredCompletedResponses() async throws {
+        useSimulatedUptime()
         let fixture = try makeManualFixture(
-            id: 958, enqueueAttempt: attempt(for: 958), latestConfigurations: []
+            id: 958, enqueueAttempt: attempt(for: 958)
         )
         let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
         let completed = await bridge.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
@@ -3762,7 +3811,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
         )
         for observedAt in [clock.date, future.addingTimeInterval(ExtensionBridge.responseExpiry + 1)] {
-            clock.setDate(observedAt)
+            clock.advance(to: observedAt)
             let status = await observer.responseStatus(
                 handle: handle, configurationKey: fixture.request.configurationKey, access: .worker
             )
@@ -3840,7 +3889,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 #endif
 
     func testWorkflowPolicyIsV4AndPrivateBrowsingRemainsUnsupported() async throws {
-        XCTAssertEqual(ExtensionBridge.workflowVersion, 4)
+        XCTAssertEqual(ExtensionBridge.workflowVersion, 5)
         XCTAssertEqual(ExtensionBridge.maximumRequests, 8)
         XCTAssertEqual(ExtensionBridge.maximumRequestsPerHost, 4)
         XCTAssertEqual(ExtensionBridge.maximumRetainedRequests, 16)
@@ -4004,14 +4053,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             profileIdentifier: nil
         ))
         let profile = try storedProfile()
-        XCTAssertEqual(profile["schemaVersion"] as? Int, 9)
+        XCTAssertEqual(profile["schemaVersion"] as? Int, 10)
         _ = await bridge.list(profileIdentifier: nil)
         for (url, data) in preservedFiles {
             XCTAssertEqual(try Data(contentsOf: url), data)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: defaultProfileURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: rootURL
-            .appendingPathComponent("operation-locks-v9", isDirectory: true)
+            .appendingPathComponent("operation-locks-v10", isDirectory: true)
             .path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: rootURL
             .appendingPathComponent("bridge-v9.lock").path))
@@ -4210,7 +4259,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             try bodyData(for: fixture.ingress)
         )
         let payload = try XCTUnwrap(firstStoredState("pending")["request"] as? [String: Any])
-        XCTAssertEqual(Set(payload.keys), ["name", "provider", "admissionDeadlineMilliseconds", "bodyData"])
+        XCTAssertEqual(Set(payload.keys), ["name", "provider", "admissionDeadlineMilliseconds", "authorizedAccount", "bodyData"])
         XCTAssertEqual(payload["admissionDeadlineMilliseconds"] as? Int, fixture.request.admissionDeadlineMilliseconds)
         bridge = makeBridge(clock: { [clock = clock!] in clock.date })
         guard case .found(let pending) = await bridge.load(handle: handle) else {
@@ -4268,13 +4317,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertNil(terminal.nativeExecutionContext)
     }
 
-    func testStoredBodyPreservesJSONTypesUnknownFieldsAndRetryFingerprint() async throws {
+    func testStoredBodyAndRetryFingerprintUseOnlyMethodParametersAndPreserveJSONTypes() async throws {
         let template = try makeFixture(id: 86)
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         let deadline = template.request.admissionDeadlineMilliseconds - 1
         raw["admissionDeadline"] = deadline
         var body = try XCTUnwrap(raw["body"] as? [String: Any])
         var object = try XCTUnwrap(body["object"] as? [String: Any])
+        object["message"] = true
         object["extensionData"] = [
             "flag": true,
             "number": 1,
@@ -4292,7 +4342,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         let request = try XCTUnwrap(snapshot.request)
         XCTAssertEqual(request.admissionDeadlineMilliseconds, deadline)
-        XCTAssertEqual(try firstStoredBody("pending"), try bodyData(for: fixture.ingress))
+        let stored = try firstStoredBody("pending")
+        XCTAssertEqual(stored, try bodyData(for: fixture.ingress))
+        XCTAssertNil(stored.range(of: Data("extensionData".utf8)))
         let replay = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
         XCTAssertEqual(replay.handle, admitted.handle)
         XCTAssertEqual(replay.admissionKind, .replay)
@@ -4300,6 +4352,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         var extensionData = try XCTUnwrap(object["extensionData"] as? [String: Any])
         extensionData["flag"] = 1
         object["extensionData"] = extensionData
+        body["object"] = object
+        raw["body"] = body
+        let equivalent = try authorityFixture(raw)
+        XCTAssertEqual(equivalent.ingress.canonicalPayload.json as NSDictionary, fixture.ingress.canonicalPayload.json as NSDictionary)
+        let duplicate = try accepted(await bridge.enqueue(ingress: equivalent.ingress, profileIdentifier: nil))
+        XCTAssertEqual(duplicate.handle, admitted.handle)
+
+        object["message"] = 1
         body["object"] = object
         raw["body"] = body
         let changed = try authorityFixture(raw)
@@ -4316,7 +4376,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         )
         _ = try await grantAuthority(account, id: 90)
         let template = try makeFixture(id: 87)
-        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        let original = template.ingress.canonicalPayload.json
         for (index, provider) in ["ethereum", "solana"].enumerated() {
             var raw = original
             raw["id"] = 87 + index
@@ -4346,10 +4406,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testStoredPayloadEnvelopeLimitIncludesRequestMetadata() async throws {
         let fixture = try makeFixture(id: 89, message: "")
         _ = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        var raw = fixture.ingress.canonicalPayload.json
         var body = try XCTUnwrap(raw["body"] as? [String: Any])
         let bodyOverhead = try bodyData(for: fixture.ingress).count
-        body["object"] = ["data": String(repeating: "x", count: ExtensionBridge.maximumPayloadBytes - bodyOverhead)]
+        body["object"] = ["message": String(repeating: "x", count: ExtensionBridge.maximumPayloadBytes - bodyOverhead)]
         let oversizedBodyData = try XCTUnwrap(ExtensionBridge.payloadData(body, options: [.sortedKeys]))
         XCTAssertEqual(oversizedBodyData.count, ExtensionBridge.maximumPayloadBytes)
         raw["body"] = body
@@ -4379,8 +4439,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let ordinary = try makeFixture(id: 901)
         let manual = try makeManualFixture(
             id: 902,
-            enqueueAttempt: attempt(for: 902),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 902)
         )
         let ordinaryHandle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: ordinary.ingress,
@@ -4394,8 +4453,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .available(let snapshots) = store.list(profileIdentifier: nil) else {
             return XCTFail("Expected validated snapshots")
         }
-        XCTAssertEqual(snapshots[ordinaryHandle]?.request?.id, ordinary.request.id)
-        XCTAssertEqual(snapshots[manualHandle]?.request?.id, manual.request.id)
+        XCTAssertEqual(snapshots[ordinaryHandle]?.handle.id, ordinary.request.id)
+        XCTAssertEqual(snapshots[manualHandle]?.handle.id, manual.request.id)
 
         guard case .found(let ordinarySnapshot) = store.load(handle: ordinaryHandle) else {
             return XCTFail("Expected ordinary snapshot")
@@ -4414,8 +4473,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         let coalescing = try makeManualFixture(
             id: 903,
-            enqueueAttempt: attempt(for: 903),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 903)
         )
         let admission = try accepted(store.enqueueWithoutNetworkLookupForTesting(
             ingress: coalescing.ingress,
@@ -4518,15 +4576,15 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             clock: { [clock = clock!] in clock.date }
         ))
         let fixture = try makeTransactionFixture(id: 906)
-        let rawObject = try JSONSerialization.jsonObject(with: fixture.ingress.canonicalData)
+        let rawObject = fixture.ingress.canonicalPayload.json
         let originalData = try JSONSerialization.data(
             withJSONObject: rawObject,
             options: [.prettyPrinted, .sortedKeys]
         )
-        XCTAssertNotEqual(originalData, fixture.ingress.canonicalData)
+        XCTAssertNotEqual(originalData, try XCTUnwrap(ExtensionBridge.payloadData(fixture.ingress.canonicalPayload.json, options: [.sortedKeys])))
         let ingress = ExtensionBridge.Ingress(
             request: fixture.request,
-            canonicalData: originalData,
+            canonicalPayload: try XCTUnwrap(WireProtocol.JSONObject(JSONSerialization.jsonObject(with: originalData))),
             fingerprint: fixture.ingress.fingerprint,
             authority: fixture.ingress.authority,
             replayOnly: false,
@@ -4586,8 +4644,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(recovered.phase, .responded)
             XCTAssertNil(recovered.request)
             let terminal = try responseJSON(store.prepareResponseDelivery(
-                handle: handle,
-                configurationKey: fixture.request.configurationKey, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ))
             let expected = expectedRecovery ?? ResponseToExtension(for: fixture.request, payload: .error(.userRejected))
             XCTAssertEqual(terminal as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
@@ -4687,10 +4744,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             profileIdentifier: nil
         ) else { return XCTFail("Expected list") }
         XCTAssertEqual(snapshots.count, 1)
-        XCTAssertEqual(
-            snapshots[first.handle]?.nativeDeliveryNonce,
-            first.nativeDeliveryNonce
-        )
+        let entry = try XCTUnwrap(snapshots[first.handle])
+        guard case .found(let loaded) = await bridge.load(handle: entry.handle) else { throw Failure.expectedValue }
+        XCTAssertEqual(loaded.nativeDeliveryNonce, first.nativeDeliveryNonce)
     }
 
     @MainActor
@@ -4710,7 +4766,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(completed, .persisted)
 
         try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
-        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        let raw = fixture.ingress.canonicalPayload.json
         let indexURL = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
         let outage = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
             let read = io.readSnapshot
@@ -4769,8 +4825,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let fixture = try makeTransactionFixture(id: 78_820)
         guard case .document(let firstDocument) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
         func delivery(_ handle: RequestHandle, to document: NativeRequestContext.DocumentIdentity) async -> ExtensionBridge.ResponseReadResult {
-            await bridge.prepareResponseDelivery(id: handle.id, configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: nil, access: .document(document))
+            await bridge.prepareResponseDelivery(handle: handle, configurationKey: fixture.request.configurationKey, document: document)
         }
         let beforeAdmission = try Data(contentsOf: defaultProfileURL)
         let first = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
@@ -4779,7 +4834,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let firstExecution = try await reviewedExecution(firstClaim, automaticNonce: "0x0")
 
         let document = NativeRequestContext.DocumentIdentity(tabID: 2, frameID: 0, documentID: nil, documentSession: attempt(for: 78_821))
-        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        let raw = fixture.ingress.canonicalPayload.json
         guard case .accepted(let retry) = ExtensionBridge.dappIngressResult(request: fixture.request, rawObject: raw, responseOwner: .document(document))
         else { throw Failure.expectedValue }
         try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
@@ -4788,10 +4843,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         let poller = pollerForMissingTransfer(bridge)
         let key = fixture.request.configurationKey
-        guard case .pending = await poller.poll(handle: first, configurationKey: key, maintenance: .none, access: .document(firstDocument))
+        guard case .pending = await poller.poll(handle: first, configurationKey: key, maintenance: .none, document: firstDocument)
         else { return XCTFail("Polling must wait for the live owner") }
         firstExecution.releaseLease()
-        guard case .missing = await poller.poll(handle: first, configurationKey: key, maintenance: .interactive, access: .document(firstDocument))
+        guard case .missing = await poller.poll(handle: first, configurationKey: key, maintenance: .interactive, document: firstDocument)
         else { return XCTFail("An abandoned reservation has no broadcast outcome") }
         var changedRequest = raw
         changedRequest["id"] = 78_822
@@ -5054,7 +5109,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let index = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
         try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
         try Data([0xff]).write(to: index)
-        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        let raw = fixture.ingress.canonicalPayload.json
         let originalAuthority = try XCTUnwrap(raw["authority"] as? [String: Any])
         let originalEpoch = try XCTUnwrap(originalAuthority["ethereumNonceEpoch"] as? String)
         var replayRaw = raw
@@ -5171,7 +5226,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 profileIdentifier: profile
             ) else { return XCTFail("Recovery must match the request and profile") }
         }
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: replay.ingress.canonicalData) as? [String: Any])
+        var raw = replay.ingress.canonicalPayload.json
         raw["replayOnly"] = true
         let foreignOwner = NativeRequestContext.ResponseOwner.document(.init(tabID: 2, frameID: 0,
             documentID: nil, documentSession: attempt(for: 3)))
@@ -5210,8 +5265,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
             XCTAssertNil(terminal.nativeDeliveryReceipt)
             let response = try responseJSON(await reopened.prepareResponseDelivery(
-                id: id, configurationKey: fixture.request.configurationKey,
-                requestToken: original.handle.requestToken, profileIdentifier: nil, access: .document(owner)
+                handle: original.handle, configurationKey: fixture.request.configurationKey, document: owner
             ))
             XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
             XCTAssertEqual(response["approvalCommitted"] as? Bool, false)
@@ -5270,10 +5324,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(recovered.admissionKind, .replay)
         XCTAssertFalse(recovered.approvalRequired)
         guard case .response(let response) = await bridge.prepareResponseDelivery(
-            id: fixture.request.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: recovered.handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: recovered.handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Expected the stored result") }
         XCTAssertEqual((response["response"] as? [String: Any])?["result"] as? String, "signed")
     }
@@ -5324,10 +5375,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(recovered.handle, original.handle)
         XCTAssertFalse(recovered.approvalRequired)
         let response = try responseJSON(await bridge.prepareResponseDelivery(
-            id: fixture.request.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: recovered.handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: recovered.handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(
             (response["error"] as? [String: Any])?["code"] as? Int,
@@ -5337,9 +5385,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     func testReplayOnlyFlagRequiresABoolean() throws {
         let fixture = try makeFixture(id: 2)
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: fixture.ingress.canonicalData
-        ) as? [String: Any])
+        var object = fixture.ingress.canonicalPayload.json
         for value: Any in [0, 1, "true", NSNull()] {
             object["replayOnly"] = value
             guard case .invalid = ExtensionBridge.dappIngressResult(
@@ -5757,10 +5803,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let claimResult = await bridge.claimNativeExecution(consent: claimResultConsent)
         XCTAssertEqual(claimResult, .unavailable)
         let recovered = try responseJSON(await bridge.prepareResponseDelivery(
-            id: claimAdmission.handle.id,
-            configurationKey: claimFixture.request.configurationKey,
-            requestToken: claimAdmission.handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: claimAdmission.handle, configurationKey: claimFixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((recovered["error"] as? [String: Any])?["message"] as? String, AuthorityMessages.testingEnglish[.approvalInterrupted])
 
@@ -5874,11 +5917,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     func testAdmissionDeadlineRequiresPositiveSafeIntegerMilliseconds() throws {
         let fixture = try makeFixture(id: 93)
-        var object = try XCTUnwrap(
-            JSONSerialization.jsonObject(
-                with: fixture.ingress.canonicalData
-            ) as? [String: Any]
-        )
+        var object = fixture.ingress.canonicalPayload.json
 
         for invalid in [
             0,
@@ -5947,7 +5986,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             name: "requestAccounts",
             enqueueAttempt: attempt
         )
-        var changedAuthority = try XCTUnwrap(JSONSerialization.jsonObject(with: original.ingress.canonicalData) as? [String: Any])
+        var changedAuthority = original.ingress.canonicalPayload.json
         changedAuthority["authority"] = ["context": original.ingress.authority.context, "revisions": ["ethereum": 1, "solana": 0]]
         let changedRevisions = try authorityFixture(changedAuthority)
         let admitted = try accepted(await bridge.enqueue(
@@ -5996,24 +6035,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
     }
 
-    func testManualSwitchReplayKeepsNativeContextAcrossBrowserConfigurationDrift() async throws {
+    func testManualSwitchReplayKeepsNativeAuthorityAndOriginalHandle() async throws {
         let account = authorityTestAccount()
         _ = try await grantAuthority(account, id: 404, chainId: "0xa")
         let authority = try await removalSnapshot()
         let attempt = String(repeating: "e", count: 32)
         let original = try makeManualFixture(
             id: 405,
-            enqueueAttempt: attempt,
-            latestConfigurations: [[
-                "provider": "ethereum",
-                "chainId": "0x1",
-                "results": ["0x0000000000000000000000000000000000000001"],
-            ]]
-        )
-        let drifted = try makeManualFixture(
-            id: 405,
-            enqueueAttempt: attempt,
-            latestConfigurations: []
+            enqueueAttempt: attempt
         )
 
         let admitted = try accepted(await bridge.enqueue(
@@ -6021,7 +6050,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             profileIdentifier: nil
         ))
         let replay = try accepted(await bridge.enqueue(
-            ingress: drifted.ingress,
+            ingress: original.ingress,
             profileIdentifier: nil
         ))
 
@@ -6098,13 +6127,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testConcurrentManualSwitchAttemptsCoalesceAcrossStoreInstances() async throws {
         let first = try makeManualFixture(
             id: 410,
-            enqueueAttempt: attempt(for: 410),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 410)
         )
         let second = try makeManualFixture(
             id: 411,
-            enqueueAttempt: attempt(for: 411),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 411)
         )
         let firstBridge = try XCTUnwrap(bridge)
         let now = clock.date
@@ -6130,12 +6157,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testManualSwitchCoalescingRetainsCanonicalIdentityAndOriginalRevisions() async throws {
         let original = try makeManualFixture(
             id: 412,
-            enqueueAttempt: attempt(for: 412),
-            latestConfigurations: [[
-                "provider": "ethereum",
-                "chainId": "0x1",
-                "results": ["0x0000000000000000000000000000000000000001"],
-            ]]
+            enqueueAttempt: attempt(for: 412)
         )
         let first = try accepted(await bridge.enqueue(
             ingress: original.ingress,
@@ -6143,8 +6165,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         ))
         let next = try makeManualFixture(
             id: 413,
-            enqueueAttempt: attempt(for: 413),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 413)
         )
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
         let resumed = try accepted(await observer.enqueue(
@@ -6168,8 +6189,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         let mismatchedAttempt = try makeManualFixture(
             id: 414,
-            enqueueAttempt: original.request.enqueueAttempt,
-            latestConfigurations: []
+            enqueueAttempt: original.request.enqueueAttempt
         )
         guard case .rejected = await observer.enqueue(
             ingress: mismatchedAttempt.ingress,
@@ -6180,8 +6200,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testCompletedManualSwitchCoalescesUntilItsResponseIsAcknowledged() async throws {
         let original = try makeManualFixture(
             id: 415,
-            enqueueAttempt: attempt(for: 415),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 415)
         )
         let first = try accepted(await bridge.enqueue(
             ingress: original.ingress,
@@ -6191,8 +6210,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(completion, .persisted)
         let next = try makeManualFixture(
             id: 416,
-            enqueueAttempt: attempt(for: 416),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 416)
         )
         let recovered = try accepted(await bridge.enqueue(
             ingress: next.ingress,
@@ -6219,8 +6237,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testManualSwitchCoalescingIsScopedToProfileAndOrigin() async throws {
         let first = try makeManualFixture(
             id: 417,
-            enqueueAttempt: attempt(for: 417),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 417)
         )
         let original = try accepted(await bridge.enqueue(
             ingress: first.ingress,
@@ -6237,7 +6254,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let http = try makeManualFixture(
             id: 418,
             enqueueAttempt: attempt(for: 418),
-            latestConfigurations: [],
             configurationKey: "http://wallet.example"
         )
         let otherOrigin = try accepted(await bridge.enqueue(
@@ -6260,8 +6276,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testExpiredNewManualIntentDoesNotCoalesceWithExistingWork() async throws {
         let original = try makeManualFixture(
             id: 421,
-            enqueueAttempt: attempt(for: 421),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 421)
         )
         _ = try accepted(await bridge.enqueue(
             ingress: original.ingress,
@@ -6270,7 +6285,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let expired = try makeManualFixture(
             id: 422,
             enqueueAttempt: attempt(for: 422),
-            latestConfigurations: [],
             admissionDeadline: clock.date.addingTimeInterval(-1)
         )
         guard case .expired = await bridge.enqueue(
@@ -6283,8 +6297,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         async throws {
         let pending = try makeManualFixture(
             id: 430,
-            enqueueAttempt: attempt(for: 430),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 430)
         )
         let pendingHandle = try accepted(await bridge.enqueue(
             ingress: pending.ingress,
@@ -6293,7 +6306,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let approved = try makeManualFixture(
             id: 431,
             enqueueAttempt: attempt(for: 431),
-            latestConfigurations: [],
             host: "approved.example",
             configurationKey: "https://approved.example"
         )
@@ -6310,7 +6322,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let completed = try makeManualFixture(
             id: 432,
             enqueueAttempt: attempt(for: 432),
-            latestConfigurations: [],
             host: "completed.example",
             configurationKey: "https://completed.example"
         )
@@ -6334,17 +6345,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             profileIdentifier: nil
         ))
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: page.map {
-            ($0.handle, $0.state)
-        }), [pendingHandle: .pending, approvedHandle: .approved,
-             completedHandle: .completed, ordinary: .pending])
+            ($0.handle, $0.phase)
+        }), [pendingHandle: .queued, approvedHandle: .approving,
+             completedHandle: .responded, ordinary: .queued])
         XCTAssertEqual(Set(page.filter(\.manual).map(\.handle)), [
             pendingHandle, approvedHandle, completedHandle,
         ])
-        for request in page {
-            XCTAssertEqual(Set(request.json.keys), [
-                "id", "configurationKey", "requestToken", "manual", "state",
-            ])
-        }
+        XCTAssertTrue(page.allSatisfy { $0.handle.profileIdentifier == nil })
         let pendingDescriptor = try XCTUnwrap(page.first { $0.handle == pendingHandle })
         XCTAssertEqual(pendingDescriptor.configurationKey, pending.request.configurationKey)
         guard case .found(let completedSnapshot) = await bridge.load(handle: completedHandle) else {
@@ -6405,7 +6412,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let manual = try makeManualFixture(
                 id: id,
                 enqueueAttempt: attempt(for: id),
-                latestConfigurations: [],
                 host: "wallet\(id).example",
                 configurationKey: "https://wallet\(id).example"
             )
@@ -6422,7 +6428,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let incoming = try makeManualFixture(
             id: 490,
             enqueueAttempt: attempt(for: 490),
-            latestConfigurations: [],
             host: "next.example",
             configurationKey: "https://next.example"
         )
@@ -6434,7 +6439,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let coalesced = try makeManualFixture(
             id: 491,
             enqueueAttempt: attempt(for: 491),
-            latestConfigurations: [],
             host: "wallet470.example",
             configurationKey: "https://wallet470.example"
         )
@@ -6446,7 +6450,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(replay.admissionKind, .coalesced)
         let requests = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil)).filter(\.manual)
         XCTAssertEqual(Set(requests.map(\.handle)), Set(handles))
-        XCTAssertTrue(requests.allSatisfy { $0.state == .completed })
+        XCTAssertTrue(requests.allSatisfy { $0.phase == .responded })
         let acknowledged = await bridge.acknowledgeResponse(
             handle: handles[0], configurationKey: "https://wallet470.example", access: .worker
         )
@@ -6454,12 +6458,52 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         _ = try accepted(await bridge.enqueue(ingress: incoming.ingress, profileIdentifier: nil))
     }
 
+    func testExpiredManualSwitchesFreeCapacityAndRecoverInBoundedPagesAfterRollback() async throws {
+        useSimulatedUptime()
+        let start = clock.date
+        func manual(_ id: Int, site: Int) throws -> Fixture {
+            let host = "site-\(site).example"
+            return try makeManualFixture(id: id, enqueueAttempt: attempt(for: id),
+                                         host: host, configurationKey: "https://\(host)")
+        }
+        var original = [RequestHandle]()
+        for index in 0..<ExtensionBridge.maximumRequests {
+            let fixture = try manual(80_400 + index, site: index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let result = await bridge.completeImmediate(handle: handle, resolution: .failure(.userRejected))
+            XCTAssertEqual(result, .persisted)
+            original.append(handle)
+        }
+        clock.setDate(start.addingTimeInterval(ExtensionBridge.responseExpiry))
+        let expired = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertTrue(expired.isEmpty)
+        let next = try manual(80_420, site: 0)
+        let fresh = try accepted(await bridge.enqueue(ingress: next.ingress, profileIdentifier: nil))
+        XCTAssertEqual(fresh.admissionKind, .new)
+        XCTAssertTrue(fresh.approvalRequired)
+        let completed = await bridge.completeImmediate(handle: fresh.handle, resolution: .failure(.userRejected))
+        XCTAssertEqual(completed, .persisted)
+
+        clock.setDate(start)
+        let repeated = try manual(80_421, site: 0)
+        let coalesced = try accepted(await bridge.enqueue(ingress: repeated.ingress, profileIdentifier: nil))
+        XCTAssertEqual(coalesced.admissionKind, .coalesced)
+        XCTAssertEqual(coalesced.handle, fresh.handle)
+        let first = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertEqual(first.map(\.handle), original)
+        let acknowledged = await bridge.acknowledgeResponse(
+            handle: original[0], configurationKey: next.request.configurationKey, access: .worker
+        )
+        XCTAssertEqual(acknowledged, .persisted)
+        let second = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertEqual(second.map(\.handle), Array(original.dropFirst()) + [fresh.handle])
+    }
+
     func testPendingManualSwitchesReachCapacityBeforeGenericActiveLimit() async throws {
         for id in 800..<809 {
             let manual = try makeManualFixture(
                 id: id,
                 enqueueAttempt: attempt(for: id),
-                latestConfigurations: [],
                 host: "pending\(id).example",
                 configurationKey: "https://pending\(id).example"
             )
@@ -6476,17 +6520,17 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     @MainActor
     func testManualSwitchCompletionSurvivesAdmissionBytePressure() async throws {
+        useSimulatedUptime()
         let manual = try makeManualFixture(
             id: 810,
-            enqueueAttempt: attempt(for: 810),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 810)
         )
         let handle = try accepted(await bridge.enqueue(ingress: manual.ingress, profileIdentifier: nil)).handle
         let completed = try await completeApprovedSelection(handle: handle, accounts: [authorityTestAccount()])
         XCTAssertEqual(completed, .persisted)
         clock.setDate(clock.date.addingTimeInterval(0.125))
         let ordinary = try await fillCompletedByteCapacity(startingID: 100)
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew))
         _ = try accepted(await bridge.enqueue(
             ingress: makeFixture(id: 1000, host: "new.example").ingress,
             profileIdentifier: nil
@@ -6584,6 +6628,22 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(fifo.map(\.sequence), [0, 1, 2, 3])
     }
 
+    func testRecoveryBoundsDistinctCompletedSitesInsteadOfRepeatedReplies() async throws {
+        let older = try makeFixture(id: 80_300, host: "older.example")
+        let first = try accepted(await bridge.enqueue(ingress: older.ingress, profileIdentifier: nil)).handle
+        let rejected = await bridge.reject(handle: first)
+        XCTAssertEqual(rejected, .persisted)
+        for index in 0..<ExtensionBridge.maximumRetainedRequests {
+            let input = try makeFixture(id: 80_301 + index, host: "busy.example")
+            let handle = try accepted(await bridge.enqueue(ingress: input.ingress, profileIdentifier: nil)).handle
+            let result = await bridge.reject(handle: handle)
+            XCTAssertEqual(result, .persisted)
+        }
+        let page = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertEqual(page.map(\.configurationKey), ["https://busy.example", "https://older.example"])
+        XCTAssertTrue(page.allSatisfy { $0.phase == .responded && !$0.manual })
+    }
+
     func testActiveCapacityIsEightPerProfileAndFourPerOrigin() async throws {
         for id in 0..<ExtensionBridge.maximumRequestsPerHost {
             _ = try accepted(await bridge.enqueue(
@@ -6632,10 +6692,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(replay.handle, oldest.handle)
         XCTAssertFalse(replay.approvalRequired)
         let recovered = try responseJSON(await observer.prepareResponseDelivery(
-            id: oldest.handle.id,
-            configurationKey: oldest.fixture.request.configurationKey,
-            requestToken: oldest.handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: oldest.handle, configurationKey: oldest.fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(recovered["result"] as? String, "0xsigned")
 
@@ -6672,7 +6729,628 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testReleaseDuringRevokedClaimPreservesLockCleanup() async throws {
+        useSimulatedUptime()
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 60_020)
+        let signing = try await admittedSigning(account, id: 60_021)
+        let key = signing.request.configurationKey
+        let handle = signing.handle
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let file = operationLockURL(handle)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        guard case .snapshot(let current) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: nil),
+              case .revoked = await bridge.revoke(configurationKey: key, provider: .ethereum, attempt: attempt(for: 60_023),
+                                                expected: current.version, profileIdentifier: nil) else { return XCTFail("Expected revocation") }
+        let delivery = try await deliveredAuthority(handle)
+        XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int, 4100)
+        let access = NativeRequestContext.ResponseAccess.document(testDocumentIdentity)
+        let ack = await bridge.acknowledgeResponse(handle: handle, configurationKey: key, access: access)
+        XCTAssertEqual(ack, .persisted)
+        let release = await bridge.releaseResponse(handle: handle, configurationKey: key, access: access)
+        XCTAssertEqual(release, .retryablePersistenceFailure)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        _ = await bridge.abandon(claim: claim)
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry + 1))
+        await bridge.performMaintenance(profileIdentifier: nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "Orphaned lock remains after revocation, release, abandon and expiry")
+    }
+
+    func testOnlyTheOriginalDocumentCanReleaseAnOrdinaryResponse() async throws {
+        useSimulatedUptime()
+        let fixture = try makeFixture(id: 80_101)
+        let key = fixture.request.configurationKey
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let owner = NativeRequestContext.ResponseAccess.document(document)
+        let foreign = NativeRequestContext.ResponseAccess.document(.init(tabID: document.tabID, frameID: 0,
+            documentID: document.documentID, documentSession: String(repeating: "f", count: 32)))
+        let store = removalStore()
+        XCTAssertEqual(store.releaseResponse(handle: handle, configurationKey: key, access: owner), .ownershipLost)
+        let completed = await bridge.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
+        XCTAssertEqual(completed, .persisted)
+        XCTAssertEqual(store.acknowledgeResponse(handle: handle, configurationKey: key, access: .popup), .persisted)
+        let before = try Data(contentsOf: defaultProfileURL)
+        for access in [foreign, .popup, .worker] {
+            XCTAssertEqual(store.releaseResponse(handle: handle, configurationKey: key, access: access), .ownershipLost)
+        }
+        for other in [RequestHandle(id: handle.id, token: handle.token, profileIdentifier: UUID()),
+                      RequestHandle(id: handle.id + 1, token: handle.token, profileIdentifier: nil),
+                      RequestHandle(id: handle.id, token: .init(value: UUID()), profileIdentifier: nil)] {
+            XCTAssertEqual(store.releaseResponse(handle: other, configurationKey: key, access: owner), .ownershipLost)
+        }
+        XCTAssertEqual(store.releaseResponse(handle: handle, configurationKey: "https://other.example", access: owner), .ownershipLost)
+        let failed = removalStore { io in io.replace = { _, _ in throw Failure.injectedWrite } }
+        XCTAssertEqual(failed.releaseResponse(handle: handle, configurationKey: key, access: owner), .retryablePersistenceFailure)
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), before)
+        let replay = try responseJSON(store.prepareResponseDelivery(handle: handle, configurationKey: key, document: document))
+        XCTAssertEqual(replay["result"] as? String, "0xsigned")
+
+        XCTAssertEqual(store.releaseResponse(handle: handle, configurationKey: key, access: owner), .persisted)
+        let after = try Data(contentsOf: defaultProfileURL)
+        let state = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: after)
+        XCTAssertTrue(state.records.isEmpty)
+        XCTAssertTrue(state.origins.isEmpty)
+        XCTAssertEqual(state.releasedAttempts.map(\.enqueueAttempt), [fixture.request.enqueueAttempt])
+        let marker = try XCTUnwrap(state.releasedAttempts.first)
+        XCTAssertLessThanOrEqual(try ExtensionRequestProfileCodec.encode(marker).count, ExtensionRequestProfile.ReleasedAttempt.storageCharge)
+        XCTAssertLessThan(after.count, before.count)
+        let restarted = removalStore()
+        XCTAssertEqual(restarted.releaseResponse(handle: handle, configurationKey: key, access: owner), .persisted)
+        XCTAssertEqual(restarted.releaseResponse(handle: handle, configurationKey: key, access: foreign), .ownershipLost)
+        XCTAssertEqual(restarted.responseStatus(handle: handle, configurationKey: key, access: owner), .missing)
+        guard case .missing = restarted.load(handle: handle),
+              case .missing = restarted.prepareResponseDelivery(handle: handle, configurationKey: key, document: document),
+              case .rejected = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)
+        else { return XCTFail("A released attempt must never recreate the request") }
+        let changed = try makeFixture(id: 80_102, enqueueAttempt: fixture.request.enqueueAttempt)
+        guard case .rejected = await bridge.enqueue(ingress: changed.ingress, profileIdentifier: nil) else {
+            return XCTFail("A reused attempt must not admit a different request")
+        }
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), after)
+        let retryWindow = ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew
+        clock.advanceUptime(by: UInt64(retryWindow * 1_000_000_000))
+        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.requestTTL))
+        restarted.performMaintenance(profileIdentifier: nil)
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), after)
+        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.admissionDeadlineFutureSkew))
+        XCTAssertEqual(restarted.releaseResponse(handle: handle, configurationKey: key, access: owner), .ownershipLost)
+        guard case .expired = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil) else {
+            return XCTFail("An expired marker must give way to the original admission deadline")
+        }
+        XCTAssertTrue(try PropertyListDecoder().decode(ExtensionRequestProfile.State.self,
+            from: Data(contentsOf: defaultProfileURL)).releasedAttempts.isEmpty)
+    }
+
+    func testClockJumpDuringReleaseOrMaintenanceCannotReadmitADeliveredRequest() async throws {
+        useSimulatedUptime()
+        let start = clock.date
+        let future = start.addingTimeInterval(ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew + 1)
+        for (index, jumpBeforeRelease) in [false, true].enumerated() {
+            let fixture = try makeFixture(id: 80_103 + index)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            let result = await bridge.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
+            XCTAssertEqual(result, .persisted)
+            if jumpBeforeRelease { clock.setDate(future) }
+            let released = await bridge.releaseResponse(handle: handle, configurationKey: fixture.request.configurationKey,
+                                                        access: .document(testDocumentIdentity))
+            XCTAssertEqual(released, .persisted)
+            clock.setDate(future)
+            removalStore().performMaintenance(profileIdentifier: nil)
+            clock.setDate(start)
+            let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+            guard case .rejected = await restarted.enqueue(ingress: fixture.ingress, profileIdentifier: nil) else {
+                return XCTFail("A wall-clock correction must not reopen a delivered request")
+            }
+        }
+    }
+
+    func testClockJumpBeforeReleasePreservesTheOriginalResponseAcrossRestart() async throws {
+        useSimulatedUptime()
+        let fixture = try makeFixture(id: 80_105)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let result = await bridge.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
+        XCTAssertEqual(result, .persisted)
+        let acknowledged = await bridge.acknowledgeResponse(
+            handle: handle, configurationKey: fixture.request.configurationKey, access: .document(testDocumentIdentity)
+        )
+        XCTAssertEqual(acknowledged, .persisted)
+        let start = clock.date
+        clock.setDate(start.addingTimeInterval(ExtensionBridge.responseExpiry + 1))
+        await bridge.performMaintenance(profileIdentifier: nil)
+        clock.setDate(start)
+
+        let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
+        let replay = try accepted(await restarted.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertFalse(replay.approvalRequired)
+        let response = try responseJSON(await restarted.prepareResponseDelivery(
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
+        ))
+        XCTAssertEqual(response["result"] as? String, "0xsigned")
+    }
+
+    func testRebootHidesExpiredOrdinaryResponseWithoutReopeningItsAdmission() async throws {
+        let uptime = LockedTestValue<TimeInterval>(7_200)
+        configurationUptime = { uptime.value }
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date })
+        let start = clock.date
+        let fixture = try makeFixture(id: 80_106)
+        let key = fixture.request.configurationKey
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let completed = await bridge.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
+        XCTAssertEqual(completed, .persisted)
+        let original = try Data(contentsOf: defaultProfileURL)
+
+        clock.setDate(start.addingTimeInterval(ExtensionBridge.responseExpiry))
+        uptime.value = 20
+        let store = removalStore()
+        let access = NativeRequestContext.ResponseAccess.document(testDocumentIdentity)
+        XCTAssertEqual(store.responseStatus(handle: handle, configurationKey: key, access: access), .ready)
+        guard case .available(let queue) = store.list(profileIdentifier: nil) else {
+            return XCTFail("An expired reply must not block the popup")
+        }
+        XCTAssertTrue(queue.isEmpty)
+        XCTAssertTrue(try recoveryRequests(store.listRecoveryRequests(profileIdentifier: nil)).isEmpty)
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup), .missing)
+        guard case .expired = store.prepareResponseDelivery(handle: handle, configurationKey: key, document: testDocumentIdentity) else {
+            return XCTFail("The retained admission must not expose the expired reply")
+        }
+        let poller = maintenancePoller(store)
+        for mode in [ResponseMaintenance.none, .interactive] {
+            guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: mode,
+                                                     document: testDocumentIdentity) else {
+                return XCTFail("Expiry must end polling")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), original)
+        clock.setDate(start)
+        let replay = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.admissionKind, .replay)
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup), .ready)
+        let response = try responseJSON(store.prepareResponseDelivery(handle: handle, configurationKey: key, document: testDocumentIdentity))
+        XCTAssertEqual(response["result"] as? String, "0xsigned")
+    }
+
+    func testCompletionDropsTheActiveAccountBindingAndKeepsTheSiteGrant() async throws {
+        let account = authorityTestAccount()
+        _ = try await grantAuthority(account, id: 80_110)
+        let fixture = try makeFixture(id: 80_111, name: "signPersonalMessage")
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        func record() throws -> ExtensionRequestProfile.Record {
+            let state = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL))
+            return try XCTUnwrap(state.records.first { $0.handle == handle })
+        }
+        XCTAssertEqual(try record().authorizedAccount, account)
+        let completion = await bridge.completeImmediate(handle: handle, resolution: .failure(.userRejected))
+        XCTAssertEqual(completion, .persisted)
+        XCTAssertNil(try record().authorizedAccount)
+        let stored = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
+        XCTAssertTrue(stored.allSatisfy { $0["authorizedAccount"] == nil })
+        let grant = try await removalSnapshot()
+        XCTAssertEqual(grant.ethereumAccount, account)
+        guard case .document(let owner) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let store = removalStore()
+        XCTAssertEqual(store.releaseResponse(handle: handle, configurationKey: fixture.request.configurationKey, access: .document(owner)), .persisted)
+        let retained = try await removalSnapshot()
+        XCTAssertEqual(retained.ethereumAccount, account)
+    }
+
+    func testDamagedReleaseEvidenceCannotReopenAnAttempt() async throws {
+        let fixture = try makeFixture(id: 80_115)
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let completed = await bridge.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
+        XCTAssertEqual(completed, .persisted)
+        guard case .document(let owner) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let store = removalStore()
+        XCTAssertEqual(store.releaseResponse(handle: handle, configurationKey: fixture.request.configurationKey, access: .document(owner)), .persisted)
+        var profile = try storedProfile()
+        let attempts = try XCTUnwrap(profile["releasedAttempts"] as? [[String: Any]])
+        let marker = try XCTUnwrap(attempts.first)
+        var damaged = marker
+        damaged["ownerDigest"] = Data()
+        var invalidTime = marker
+        invalidTime["admissionContinuousTime"] = -1
+        for invalid in [[marker, marker], [damaged], [invalidTime]] {
+            profile["releasedAttempts"] = invalid
+            let data = try PropertyListSerialization.data(fromPropertyList: profile, format: .binary, options: 0)
+            try data.write(to: defaultProfileURL, options: .atomic)
+            guard case .unavailable = store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil) else {
+                return XCTFail("Invalid release markers must make the profile unavailable")
+            }
+            XCTAssertEqual(try Data(contentsOf: defaultProfileURL), data)
+        }
+    }
+
+    func testConfigurationNotificationsSurviveDocumentAcknowledgementAndRelease() async throws {
+        let store = removalStore()
+        XCTAssertEqual(store.takeNotifications(), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: defaultProfileURL.path))
+        let grant = try await grantAuthority(authorityTestAccount(), id: 80_301)
+        let key = grant.request.configurationKey
+        let notice = try XCTUnwrap(store.takeNotifications()?.first)
+        XCTAssertEqual(notice.configurationKey, key)
+        let access = NativeRequestContext.ResponseAccess.document(testDocumentIdentity)
+        XCTAssertEqual(store.acknowledgeResponse(handle: grant.handle, configurationKey: key, access: access), .persisted)
+        XCTAssertEqual(store.releaseResponse(handle: grant.handle, configurationKey: key, access: access), .persisted)
+
+        guard case .available(let records, true) = removalStore().listRecoveryRequests(profileIdentifier: nil) else {
+            return XCTFail("Recovery must retain the notification after release")
+        }
+        XCTAssertTrue(records.isEmpty)
+        for _ in 0..<2 {
+            XCTAssertEqual(removalStore().takeNotifications(), [notice])
+        }
+        let exhausted = try Data(contentsOf: defaultProfileURL)
+        XCTAssertEqual(removalStore().takeNotifications(), [])
+        guard case .available(_, false) = removalStore().listRecoveryRequests(profileIdentifier: nil) else {
+            return XCTFail("The notification budget must survive worker restarts")
+        }
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), exhausted)
+    }
+
+    func testFreshNotificationTakesSkipRetriesWithoutChargingOrWriting() async throws {
+        let account = authorityTestAccount()
+        let first = try await grantAuthority(account, id: 80_305)
+        let store = removalStore()
+        let initial = try XCTUnwrap(store.takeNotifications(includeRetries: false))
+        XCTAssertEqual(initial.map(\.configurationKey), [first.request.configurationKey])
+        let observer = removalStore { io in
+            io.replace = { _, _ in XCTFail("An empty notification pass must not publish") }
+        }
+        XCTAssertEqual(observer.takeNotifications(includeRetries: false), [])
+        let second = try await grantAuthority(account, id: 80_306, host: "second.example")
+        let fresh = try XCTUnwrap(store.takeNotifications(includeRetries: false))
+        XCTAssertEqual(fresh.map(\.configurationKey), [second.request.configurationKey])
+        for _ in 0..<2 {
+            XCTAssertEqual(removalStore().takeNotifications(), initial + fresh)
+        }
+        XCTAssertEqual(removalStore().takeNotifications(), [])
+    }
+
+    func testNotificationCyclesDrainAtCapacityOncePerChangeAcrossStoreReopens() async throws {
+        _ = try await removalSnapshot()
+        var state = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: Data(contentsOf: defaultProfileURL))
+        let keys = (0..<WireProtocol.maximumOrigins).map { "https://site-\($0).example" }
+        for key in keys { state.notifications.enqueue(key, at: clock.date) }
+        try ExtensionRequestProfileCodec.encode(state).write(to: defaultProfileURL, options: .atomic)
+
+        let pageSize = WireProtocol.maximumRetainedRequests
+        var original = [ConfigurationNotification]()
+        for cycle in 1...3 {
+            let token = attempt(for: cycle)
+            var received = [ConfigurationNotification]()
+            for offset in stride(from: 0, to: keys.count, by: pageSize) {
+                let batch = try XCTUnwrap(removalStore().takeNotifications(includeRetries: cycle > 1, cycleToken: token))
+                XCTAssertEqual(batch.map(\.configurationKey), Array(keys.dropFirst(offset).prefix(pageSize)))
+                received.append(contentsOf: batch)
+            }
+            if cycle == 1 {
+                XCTAssertEqual(Set(received.map(\.token)).count, keys.count)
+                original = received
+            } else {
+                XCTAssertEqual(received, original)
+            }
+            let observer = removalStore { io in
+                io.replace = { _, _ in XCTFail("A completed cycle must not write another reservation") }
+            }
+            XCTAssertEqual(observer.takeNotifications(includeRetries: false, cycleToken: token), [])
+            XCTAssertEqual(observer.takeNotifications(includeRetries: true, cycleToken: token), [])
+        }
+        XCTAssertEqual(removalStore().takeNotifications(), [])
+    }
+
+    func testMalformedNotificationCycleDoesNotConsumeAnAttempt() async throws {
+        _ = try await grantAuthority(authorityTestAccount(), id: 80_307)
+        let initial = try Data(contentsOf: defaultProfileURL)
+        let valid = attempt(for: 0xab)
+        for invalid in ["", String(valid.dropLast()), valid + "0", valid.uppercased(), String(repeating: "g", count: 32)] {
+            XCTAssertNil(removalStore().takeNotifications(cycleToken: invalid))
+            XCTAssertEqual(try Data(contentsOf: defaultProfileURL), initial)
+        }
+        XCTAssertEqual(removalStore().takeNotifications(includeRetries: false, cycleToken: valid)?.count, 1)
+    }
+
+    func testInterleavedNotificationCyclesCannotReserveTheSameChangeTwice() async throws {
+        _ = try await grantAuthority(authorityTestAccount(), id: 80_308)
+        let first = attempt(for: 1)
+        let second = attempt(for: 2)
+        let batch = try XCTUnwrap(removalStore().takeNotifications(includeRetries: false, cycleToken: first))
+        XCTAssertEqual(batch.count, 1)
+        XCTAssertEqual(removalStore().takeNotifications(cycleToken: second), batch)
+        let reserved = try Data(contentsOf: defaultProfileURL)
+        XCTAssertEqual(removalStore().takeNotifications(cycleToken: first), [])
+        XCTAssertEqual(removalStore().takeNotifications(cycleToken: second), [])
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), reserved)
+        XCTAssertEqual(removalStore().takeNotifications(cycleToken: attempt(for: 3)), batch)
+        XCTAssertEqual(removalStore().takeNotifications(cycleToken: attempt(for: 4)), [])
+    }
+
+    @MainActor
+    func testConfigurationNotificationAcksAreScopedToProfileAndChange() async throws {
+        let account = authorityTestAccount()
+        let profile = UUID()
+        let store = removalStore()
+        _ = try await grantAuthority(account, id: 80_310)
+        _ = try await grantAuthority(account, id: 80_311, profileIdentifier: profile)
+        let first = try XCTUnwrap(store.takeNotifications()?.first)
+        let other = try XCTUnwrap(store.takeNotifications(profileIdentifier: profile)?.first)
+        XCTAssertNotEqual(other.token, first.token)
+        XCTAssertEqual(store.acknowledgeConfigurationNotifications([first.token], profileIdentifier: profile), .persisted)
+        XCTAssertEqual(store.takeNotifications(profileIdentifier: profile), [other])
+        XCTAssertEqual(store.acknowledgeConfigurationNotifications([other.token], profileIdentifier: profile), .persisted)
+        XCTAssertEqual(store.takeNotifications(profileIdentifier: profile), [])
+
+        let unchanged = try makeManualFixture(id: 80_312, enqueueAttempt: attempt(for: 80_312))
+        let unchangedHandle = try accepted(await bridge.enqueue(ingress: unchanged.ingress, profileIdentifier: nil)).handle
+        let retained = try await completeApprovedSelection(handle: unchangedHandle, accounts: [account])
+        XCTAssertEqual(retained, .persisted)
+        let seen = await bridge.acknowledgeResponse(handle: unchangedHandle, configurationKey: first.configurationKey, access: .popup)
+        XCTAssertEqual(seen, .persisted)
+        let cycle = attempt(for: 80_313)
+        XCTAssertEqual(store.takeNotifications(cycleToken: cycle), [first])
+        let manual = try makeManualFixture(id: 80_313, enqueueAttempt: attempt(for: 80_313))
+        let handle = try accepted(await bridge.enqueue(ingress: manual.ingress, profileIdentifier: nil)).handle
+        let completion = try await completeApprovedSelection(handle: handle, accounts: [account], chainID: "0xa")
+        XCTAssertEqual(completion, .persisted)
+        XCTAssertEqual(store.acknowledgeConfigurationNotifications([first.token], profileIdentifier: nil), .persisted)
+        let latest = try XCTUnwrap(removalStore().takeNotifications(includeRetries: false, cycleToken: cycle))
+        XCTAssertEqual(latest.map(\.configurationKey), [first.configurationKey])
+        XCTAssertNotEqual(latest.first?.token, first.token)
+        XCTAssertEqual(store.takeNotifications(cycleToken: cycle), [])
+        for _ in 0..<2 {
+            XCTAssertEqual(store.acknowledgeConfigurationNotifications(latest.map(\.token), profileIdentifier: nil), .persisted)
+        }
+        XCTAssertEqual(store.takeNotifications(), [])
+        let recovery = try recoveryRequests(store.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertEqual(recovery.filter(\.manual).map(\.handle), [handle])
+        XCTAssertEqual(recovery.filter { !$0.manual }.map(\.configurationKey), [manual.request.configurationKey])
+    }
+
+    func testConfigurationNotificationsFollowDisconnectAndWalletRemoval() async throws {
+        let store = removalStore()
+        let account = authorityTestAccount()
+        let grant = try await grantAuthority(account, id: 80_320)
+        let key = grant.request.configurationKey
+        let before = try XCTUnwrap(store.takeNotifications()?.first)
+        let snapshot = try await removalSnapshot()
+        let attempt = attempt(for: 80_321)
+        for replay in [false, true] {
+            guard case .revoked = await bridge.revoke(configurationKey: key, provider: .ethereum, attempt: attempt,
+                                                       expected: snapshot.version, profileIdentifier: nil) else {
+                return XCTFail("Expected disconnect")
+            }
+            let batch = try XCTUnwrap(store.takeNotifications())
+            if replay {
+                XCTAssertTrue(batch.isEmpty)
+            } else {
+                XCTAssertEqual(batch.map(\.configurationKey), [key])
+                XCTAssertNotEqual(batch.first?.token, before.token)
+                XCTAssertEqual(store.acknowledgeConfigurationNotifications(batch.map(\.token), profileIdentifier: nil), .persisted)
+            }
+        }
+        _ = try await grantAuthority(account, id: 80_322)
+        let restored = try XCTUnwrap(store.takeNotifications()?.first)
+        try store.withRevokedWalletAuthority(matching: .wallet(id: account.walletID)) {}
+        guard case .available(_, true) = store.listRecoveryRequests(profileIdentifier: nil) else {
+            return XCTFail("Revocation reconciliation must publish its notification")
+        }
+        let revoked = try XCTUnwrap(store.takeNotifications())
+        XCTAssertEqual(revoked.map(\.configurationKey), [key])
+        XCTAssertNotEqual(revoked.first?.token, restored.token)
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        XCTAssertEqual(store.takeNotifications(), [])
+    }
+
+    func testConfigurationNotificationsRequireDurableAttemptAndAcknowledgement() async throws {
+        _ = try await grantAuthority(authorityTestAccount(), id: 80_330)
+        let failing = removalStore { io in io.replace = { _, _ in throw Failure.injectedWrite } }
+        let initial = try Data(contentsOf: defaultProfileURL)
+        let cycle = attempt(for: 80_330)
+        XCTAssertNil(failing.takeNotifications(cycleToken: cycle))
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), initial)
+        let batch = try XCTUnwrap(removalStore().takeNotifications(cycleToken: cycle))
+        XCTAssertEqual(batch.count, 1)
+        let outstanding = try Data(contentsOf: defaultProfileURL)
+        XCTAssertEqual(failing.acknowledgeConfigurationNotifications(batch.map(\.token), profileIdentifier: nil),
+                       .retryablePersistenceFailure)
+        XCTAssertEqual(try Data(contentsOf: defaultProfileURL), outstanding)
+        XCTAssertEqual(removalStore().takeNotifications(cycleToken: cycle), [])
+        XCTAssertEqual(removalStore().takeNotifications(), batch)
+        XCTAssertEqual(removalStore().takeNotifications(), batch)
+        XCTAssertEqual(removalStore().takeNotifications(), [])
+    }
+
+    func testConfigurationOutboxBoundsStorageAndRotatesFailedOriginsBehindUntriedOnes() throws {
+        var queue = ExtensionRequestProfile.ConfigurationOutbox()
+        let count = ExtensionRequestProfile.maximumOrigins
+        let keys = (0...count).map { "https://site-\($0).example" }
+        for key in keys { queue.enqueue(key, at: clock.date) }
+        let size = ExtensionBridge.maximumRetainedRequests
+        let first = queue.take(includeRetries: true, cycleToken: attempt(for: 1))
+        XCTAssertEqual(first.map(\.configurationKey), Array(keys[1...size]))
+        let second = queue.take(includeRetries: true, cycleToken: attempt(for: 1))
+        XCTAssertEqual(second.map(\.configurationKey), Array(keys[(size + 1)...(2 * size)]))
+        var longKeys = ExtensionRequestProfile.ConfigurationOutbox()
+        for index in 0...count {
+            let key = "file:///test/\(index)/".padding(toLength: 4_096, withPad: "a", startingAt: 0)
+            longKeys.enqueue(key, at: clock.date)
+        }
+        XCTAssertLessThanOrEqual(try ExtensionRequestProfileCodec.encode(longKeys).count,
+                                 ExtensionRequestProfile.ConfigurationOutbox.maximumEncodedBytes)
+        var distinct = Set<String>()
+        while !longKeys.isEmpty {
+            let batch = longKeys.take(includeRetries: true, cycleToken: attempt(for: 1))
+            guard !batch.isEmpty else { return XCTFail("Untried long keys must be eligible") }
+            distinct.formUnion(batch.map(\.configurationKey))
+            _ = longKeys.acknowledge(Set(batch.map(\.token)))
+        }
+        XCTAssertEqual(distinct.count, 256)
+    }
+
+    func testDamagedNotificationRowsDoNotBlockAuthorityOrResponses() async throws {
+        let account = authorityTestAccount()
+        let grant = try await grantAuthority(account, id: 80_335)
+        var profile = try storedProfile()
+        var outbox = try XCTUnwrap(profile["notifications"] as? [String: Any])
+        let valid = try XCTUnwrap((outbox["entries"] as? [[String: Any]])?.first)
+        func row(_ key: String, cycles: [String] = []) -> [String: Any] {
+            var entry = valid
+            entry["configurationKey"] = key
+            entry["token"] = UUID().uuidString
+            entry["attemptedCycles"] = cycles
+            return entry
+        }
+        var missing = row("https://missing.example")
+        missing.removeValue(forKey: "attemptedCycles")
+        let nondefaultPort = "https://other.example:8443"
+        outbox["entries"] = [
+            "malformed", missing,
+            row("https://other.example:443"),
+            row("http://other.example:80"),
+            row("https://malformed.example", cycles: [String(repeating: "F", count: 32)]),
+            row("https://duplicate.example", cycles: [attempt(for: 1), attempt(for: 1)]),
+            row("https://exhausted.example", cycles: [attempt(for: 1), attempt(for: 2), attempt(for: 3)]),
+            valid, valid, row(nondefaultPort, cycles: [attempt(for: 1), attempt(for: 2)])
+        ] as [Any]
+        profile["notifications"] = outbox
+        try PropertyListSerialization.data(fromPropertyList: profile, format: .binary, options: 0)
+            .write(to: defaultProfileURL, options: .atomic)
+        let snapshot = try await removalSnapshot()
+        XCTAssertEqual(snapshot.ethereumAccount, account)
+        let delivery = try await deliveredAuthority(grant.handle)
+        XCTAssertEqual(delivery.response["result"] as? [String], [account.normalizedAddress])
+        let notifications = try XCTUnwrap(removalStore().takeNotifications(cycleToken: attempt(for: 4)))
+        XCTAssertEqual(notifications.map(\.configurationKey), [grant.request.configurationKey, nondefaultPort])
+        profile.removeValue(forKey: "notifications")
+        try PropertyListSerialization.data(fromPropertyList: profile, format: .binary, options: 0)
+            .write(to: defaultProfileURL, options: .atomic)
+        try await assertStoredProfileUnavailableAndUnchanged()
+    }
+
+    func testNotificationOverflowRetiresTheOldestAttemptedOriginAfterRotation() {
+        var queue = ExtensionRequestProfile.ConfigurationOutbox()
+        let keys = (0..<ExtensionRequestProfile.maximumOrigins).map { "https://site-\($0).example" }
+        let size = ExtensionBridge.maximumRetainedRequests
+        for (index, key) in keys.enumerated() {
+            let age: TimeInterval = index == size ? 60 : index == 2 ? 30 : 0
+            queue.enqueue(key, at: clock.date.addingTimeInterval(-age))
+        }
+        XCTAssertEqual(queue.take(includeRetries: true, cycleToken: attempt(for: 1)).map(\.configurationKey), Array(keys.prefix(size)))
+        let newest = "https://newest.example"
+        queue.enqueue(newest, at: clock.date)
+        var remaining = Set<String>()
+        while !queue.isEmpty {
+            let batch = queue.take(includeRetries: true, cycleToken: attempt(for: 2))
+            guard !batch.isEmpty else { return XCTFail("Remaining notifications must be eligible in the next cycle") }
+            remaining.formUnion(batch.map(\.configurationKey))
+            _ = queue.acknowledge(Set(batch.map(\.token)))
+        }
+        XCTAssertEqual(remaining, Set(keys + [newest]).subtracting([keys[2]]))
+    }
+
+    func testRecoveryReadsOneSnapshotPerPassRegardlessOfQueueDepth() async throws {
+        let target = defaultProfileURL
+        let reads = LockedTestValue(0)
+        let writes = LockedTestValue(0)
+        let observer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let base = io
+            io.readSnapshot = { url, limit in
+                if url == target { reads.increment() }
+                return base.readSnapshot(url, limit)
+            }
+            io.replace = { data, url in
+                if url == target { writes.increment() }
+                try base.replace(data, url)
+            }
+        })
+        for index in 0..<ExtensionBridge.maximumRequests {
+            let host = "site-\(index / ExtensionBridge.maximumRequestsPerHost).example"
+            let fixture = try makeFixture(id: 80_200 + index, host: host)
+            _ = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+            reads.value = 0
+            for maintaining in [false, true] {
+                guard case .available(let items, _) = await observer.listRecoveryRequests(
+                    profileIdentifier: nil, maintaining: maintaining
+                ) else { return XCTFail("Expected available recovery status") }
+                XCTAssertEqual(items.count, index + 1)
+                XCTAssertTrue(items.allSatisfy { $0.phase == .queued })
+            }
+            XCTAssertEqual(reads.value, 2)
+            XCTAssertEqual(writes.value, 0)
+        }
+    }
+
+    func testStatusAndAcknowledgmentReadTheProfileOnceAndRequireDurability() async throws {
+        useSimulatedUptime()
+        let fixture = try makeFixture(id: 80_121)
+        let key = fixture.request.configurationKey
+        let target = defaultProfileURL
+        let reads = LockedTestValue(0)
+        let unavailable = LockedTestValue(false)
+        let store = removalStore { io in
+            let read = io.readSnapshot
+            io.readSnapshot = { url, limit in
+                if url == target { reads.increment() }
+                return read(url, limit)
+            }
+            let synchronize = io.synchronizePublishedFile
+            io.synchronizePublishedFile = { url in
+                if url == target, unavailable.value { throw Failure.injectedWrite }
+                try synchronize(url)
+            }
+        }
+        let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        XCTAssertEqual(reads.value, 1)
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .worker), .pending)
+        let completion = await bridge.completeImmediate(handle: handle, resolution: immediateResolution(for: fixture.request))
+        XCTAssertEqual(completion, .persisted)
+        guard case .document(let owner) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .document(owner)), .missing)
+        unavailable.value = true
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup), .unavailable)
+        unavailable.value = false
+        reads.value = 0
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .worker), .ready)
+        XCTAssertEqual(reads.value, 1)
+        XCTAssertEqual(store.acknowledgeResponse(handle: handle, configurationKey: key, access: .popup), .persisted)
+        XCTAssertEqual(reads.value, 2)
+        _ = try responseJSON(store.prepareResponseDelivery(handle: handle, configurationKey: key, document: owner))
+        XCTAssertEqual(reads.value, 3)
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .worker), .missing)
+        XCTAssertEqual((try storedProfile()["origins"] as? [String: Any])?.count, 0)
+    }
+
+    func testReleasePreservesManualSwitchAndBroadcastReplies() async throws {
+        guard case .document(let owner) = testDocumentResponseOwner else { throw Failure.expectedValue }
+        let access = NativeRequestContext.ResponseAccess.document(owner)
+        let store = removalStore()
+        let manual = try makeManualFixture(id: 80_130, enqueueAttempt: attempt(for: 80_130))
+        let switchHandle = try accepted(await bridge.enqueue(ingress: manual.ingress, profileIdentifier: nil)).handle
+        let key = manual.request.configurationKey
+        XCTAssertEqual(store.confirmResponseStatus(handle: switchHandle, configurationKey: key, access: access), .pending)
+        let switchResult = await bridge.completeImmediate(handle: switchHandle, resolution: .failure(.userRejected))
+        XCTAssertEqual(switchResult, .persisted)
+        XCTAssertEqual(store.confirmResponseStatus(handle: switchHandle, configurationKey: key, access: access), .ready)
+        XCTAssertEqual(store.releaseResponse(handle: switchHandle, configurationKey: key, access: access), .ownershipLost)
+        for (index, account) in [authorityTestAccount(), WalletAccountDescriptor(
+            walletID: "solana-wallet", coin: .solana, normalizedAddress: String(repeating: "1", count: 32),
+            derivationPath: "m/44'/501'/0'/0'"
+        )].enumerated() {
+            _ = try await grantAuthority(account, id: 80_131 + 2 * index)
+            let broadcast = try await admittedBroadcast(account, id: 80_132 + 2 * index)
+            let completion = await bridge.completeImmediate(handle: broadcast.handle, resolution: .failure(.userRejected))
+            XCTAssertEqual(completion, .persisted)
+            XCTAssertEqual(store.releaseResponse(handle: broadcast.handle, configurationKey: key, access: access), .ownershipLost)
+            _ = try responseJSON(store.prepareResponseDelivery(handle: broadcast.handle, configurationKey: key, document: owner))
+        }
+    }
+
     func testResponseAcknowledgmentHidesListingButPreservesReplayAfterRestart() async throws {
+        useSimulatedUptime()
         let fixture = try makeFixture(id: 1)
         let handle = try accepted(await bridge.enqueue(
             ingress: fixture.ingress,
@@ -6691,7 +7369,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         else { return XCTFail("Expected unacknowledged listing") }
         XCTAssertNotNil(initial[handle])
 
-        clock.setDate(clock.date.addingTimeInterval(60))
+        clock.advance(to: clock.date.addingTimeInterval(60))
         let acknowledged = await bridge.acknowledgeResponse(
             handle: handle,
             configurationKey: fixture.request.configurationKey, access: .worker
@@ -6713,10 +7391,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(replay.admissionKind, .replay)
         XCTAssertFalse(replay.approvalRequired)
         let recovered = try responseJSON(await observer.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(recovered["result"] as? String, "0xsigned")
         let failingWriter = makeBridge(
@@ -6729,7 +7404,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             configurationKey: fixture.request.configurationKey, access: .worker
         )
         XCTAssertEqual(repeated, .persisted)
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry - 60))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry - 60))
         guard case .missing = await observer.load(handle: handle) else {
             return XCTFail("Acknowledgment must not extend response expiry")
         }
@@ -6980,7 +7655,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     func testResponseIdentityCommandsUseExactIdentityFields() throws {
         let token = UUID().uuidString.lowercased()
-        for subject in ["acknowledgeResponse", "showApproval"] {
+        for subject in ["acknowledgeResponse", "showApproval", "releaseResponse", "confirmResponse"] {
             let object: [String: Any] = [
                 "id": 1,
                 "workflowVersion": ExtensionBridge.workflowVersion,
@@ -6990,13 +7665,19 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             ]
             let data = try JSONSerialization.data(withJSONObject: object)
             let request = try JSONDecoder().decode(InternalSafariRequest.self, from: data)
-            let identity: InternalSafariRequest.ResponseAcknowledgmentIdentity
+            let identity: InternalSafariRequest.ResponseIdentity
             switch request.command {
             case .page(.acknowledgeResponse(let value)):
                 XCTAssertEqual(subject, "acknowledgeResponse")
                 identity = value
             case .page(.showApproval(let value)):
                 XCTAssertEqual(subject, "showApproval")
+                identity = value
+            case .page(.releaseResponse(let value)):
+                XCTAssertEqual(subject, "releaseResponse")
+                identity = value
+            case .worker(.confirmResponse(let value)):
+                XCTAssertEqual(subject, "confirmResponse")
                 identity = value
             default:
                 return XCTFail("Expected response identity command")
@@ -7024,10 +7705,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testRetainedByteCapacityProtectsCompletedDeduplicationWindowThenEvicts() async throws {
+        useSimulatedUptime()
         let retained = try await fillCompletedByteCapacity()
         XCTAssertGreaterThan(retained.count, ExtensionBridge.maximumRetainedRequests)
         let oldest = try XCTUnwrap(retained.first)
-        clock.setDate(clock.date.addingTimeInterval(
+        clock.advance(to: clock.date.addingTimeInterval(
             ExtensionBridge.requestTTL +
                 ExtensionBridge.admissionDeadlineFutureSkew - 1
         ))
@@ -7047,14 +7729,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         ) else { return XCTFail("Expected protected byte-capacity rejection") }
         XCTAssertTrue(FileManager.default.fileExists(atPath: lockURL.path))
         let protectedResponse = try responseJSON(await bridge.prepareResponseDelivery(
-            id: oldest.handle.id,
-            configurationKey: oldest.fixture.request.configurationKey,
-            requestToken: oldest.handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: oldest.handle, configurationKey: oldest.fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((protectedResponse["error"] as? [String: Any])?["message"] as? String, largeResponseResult)
 
         clock.setDate(clock.date.addingTimeInterval(1))
+        guard case .rejected = await bridge.enqueue(ingress: replacementFixture.ingress, profileIdentifier: nil) else {
+            return XCTFail("A wall-clock jump must not permit eviction inside the elapsed retry window")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lockURL.path))
+        clock.advanceUptime(by: 1_000_000_000)
         _ = try accepted(await bridge.enqueue(
             ingress: replacementFixture.ingress,
             profileIdentifier: nil
@@ -7073,6 +7757,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testRetainedByteCapacityReservesSpaceForOtherOrigins() async throws {
+        useSimulatedUptime()
         let primary = try await fillCompletedByteCapacity(host: "wallet.example")
         XCTAssertGreaterThan(primary.count, ExtensionBridge.maximumRetainedRequestsPerOrigin)
         let secondary = try await fillCompletedByteCapacity(
@@ -7087,7 +7772,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(retry.handle, primary[0].handle)
         XCTAssertFalse(retry.approvalRequired)
 
-        clock.setDate(clock.date.addingTimeInterval(
+        clock.advance(to: clock.date.addingTimeInterval(
             ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew
         ))
         _ = try accepted(await bridge.enqueue(
@@ -7105,8 +7790,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testCompletedChurnRemainsByteBoundedAcrossProtectedWindows() async throws {
+        useSimulatedUptime()
         let firstWave = try await fillCompletedByteCapacity()
-        clock.setDate(clock.date.addingTimeInterval(
+        clock.advance(to: clock.date.addingTimeInterval(
             ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew
         ))
         let secondWave = try await fillCompletedByteCapacity(startingID: 100)
@@ -7134,8 +7820,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     @MainActor
     func testCompletedEvictionNeverRemovesActiveRecords() async throws {
+        useSimulatedUptime()
         let completed = try await fillCompletedByteCapacity(startingID: 10)
-        clock.setDate(clock.date.addingTimeInterval(
+        clock.advance(to: clock.date.addingTimeInterval(
             ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew
         ))
         let pending = try makeFixture(id: 0, host: "pending.example")
@@ -7247,6 +7934,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testPendingAndCompletedRecordsExpireAtTheirSeparateTTLs() async throws {
+        useSimulatedUptime()
         let pending = try makeFixture(id: 20)
         let pendingHandle = try accepted(await bridge.enqueue(
             ingress: pending.ingress,
@@ -7258,10 +7946,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         XCTAssertEqual(expiredPending.phase, .responded)
         let rejection = try responseJSON(await bridge.prepareResponseDelivery(
-            id: pendingHandle.id,
-            configurationKey: pending.request.configurationKey,
-            requestToken: pendingHandle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: pendingHandle, configurationKey: pending.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((rejection["error"] as? [String: Any])?["code"] as? Int, 4001)
         let retry = try accepted(await bridge.enqueue(
@@ -7270,7 +7955,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         ))
         XCTAssertEqual(retry.handle, pendingHandle)
         XCTAssertFalse(retry.approvalRequired)
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
         guard case .missing = await bridge.load(handle: pendingHandle) else {
             return XCTFail("Expected expired rejection response")
         }
@@ -7285,7 +7970,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             resolution: immediateResolution(for: completed.request)
         )
         XCTAssertEqual(completion, .persisted)
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
         guard case .missing = await bridge.load(handle: completedHandle) else {
             return XCTFail("Expected expired response")
         }
@@ -7305,10 +7990,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         )
         XCTAssertEqual(completion, .ownershipLost)
         let rejection = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((rejection["error"] as? [String: Any])?["code"] as? Int, 4001)
         XCTAssertNil(rejection["result"])
@@ -7333,20 +8015,15 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         )
         XCTAssertEqual(completion, .persisted)
         guard case .response = await bridge.prepareResponseDelivery(
-            id: first.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: first.requestToken,
-            profileIdentifier: firstProfile, access: .worker
+            handle: first, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Expected first profile response") }
         guard case .pending = await bridge.prepareResponseDelivery(
-            id: second.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: second.requestToken,
-            profileIdentifier: secondProfile, access: .worker
+            handle: second, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Expected second profile pending") }
     }
 
     func testMaintenanceRetainsAuthorityEpochAfterRequestsExpire() async throws {
+        useSimulatedUptime()
         let inactiveProfile = UUID()
         let fixture = try makeFixture(id: 31)
         let handle = try accepted(await bridge.enqueue(
@@ -7361,12 +8038,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let inactiveURL = profileURL(inactiveProfile)
         XCTAssertTrue(FileManager.default.fileExists(atPath: inactiveURL.path))
 
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
         await bridge.performMaintenance()
         XCTAssertTrue(FileManager.default.fileExists(atPath: inactiveURL.path))
     }
 
     func testQueueAccessDoesNotSweepExpiredInactiveProfile() async throws {
+        useSimulatedUptime()
         let inactiveProfile = UUID()
         let fixture = try makeFixture(id: 35)
         let handle = try accepted(await bridge.enqueue(
@@ -7382,7 +8060,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let inactiveData = try Data(contentsOf: inactiveURL)
         let inactiveState = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: inactiveData)
         XCTAssertEqual(inactiveState.records.map(\.handle), [handle])
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
         let pollingFixture = try makeFixture(id: 36)
         let pollingHandle = try accepted(await bridge.enqueue(
             ingress: pollingFixture.ingress,
@@ -7395,10 +8073,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 return XCTFail("Expected polled request")
             }
             guard case .pending = await bridge.prepareResponseDelivery(
-                id: pollingHandle.id,
-                configurationKey: pollingFixture.request.configurationKey,
-                requestToken: pollingHandle.requestToken,
-                profileIdentifier: nil, access: .worker
+                handle: pollingHandle, configurationKey: pollingFixture.request.configurationKey, document: testDocumentIdentity
             ) else { return XCTFail("Expected pending polled response") }
         }
         XCTAssertEqual(try Data(contentsOf: inactiveURL), inactiveData)
@@ -7464,6 +8139,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testMaintenanceCleansAllEligibleProfilesAndPreservesHeldClaims() async throws {
+        useSimulatedUptime()
         var heldClaims = [ExtensionBridge.ApprovalClaim]()
         defer { heldClaims.forEach { $0.releaseUnapproved() } }
         var heldURLs = [URL]()
@@ -7483,7 +8159,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 expiredURLs.append(profileURL(identifier))
             }
         }
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
         await bridge.performMaintenance()
         XCTAssertTrue(heldURLs.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
         XCTAssertTrue(expiredURLs.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
@@ -7574,10 +8250,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         XCTAssertEqual(recovered.phase, .responded)
         let response = try responseJSON(await observer.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, 4001)
     }
@@ -7599,8 +8272,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 XCTAssertEqual(abandoned.phase, expires ? .responded : .queued)
                 if expires {
                     let response = try responseJSON(await bridge.prepareResponseDelivery(
-                        id: handle.id, configurationKey: fixture.request.configurationKey,
-                        requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                        handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
                     ))
                     XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, 4001)
                 } else {
@@ -7656,8 +8328,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     XCTAssertEqual(recovered.phase, native ? .responded : .queued)
                     if native {
                         let response = try responseJSON(await observer.prepareResponseDelivery(
-                            id: handle.id, configurationKey: fixture.request.configurationKey,
-                            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
                         ))
                         XCTAssertEqual(NSDictionary(dictionary: response), NSDictionary(dictionary: ResponseToExtension(
                             for: fixture.request, payload: .error(.approvalInterrupted)
@@ -7893,6 +8564,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(additions.value, 1)
         XCTAssertTrue(try competingLock.tryAcquireExisting())
         competingLock.release()
+        XCTAssertEqual(store.confirmResponseStatus(handle: permit.handle, configurationKey: permit.request.configurationKey, access: .popup),
+                       .readyWithNetworkChange)
         let delivery = try await deliveredAuthority(permit.handle)
         XCTAssertTrue(delivery.response["result"] is NSNull)
         XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], "0x7ffffffffffffffe")
@@ -7935,8 +8608,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             guard case .snapshot(let authority) = await writer.configurationSnapshot(
                 configurationKey: permit.request.configurationKey, profileIdentifier: nil
             ), case .response(let delivery) = await writer.prepareResponseDelivery(
-                id: permit.handle.id, configurationKey: permit.request.configurationKey,
-                requestToken: permit.handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: permit.handle, configurationKey: permit.request.configurationKey, document: testDocumentIdentity
             ), let response = delivery.json["response"] as? [String: Any] else {
                 return XCTFail("Expected committed chain addition")
             }
@@ -8025,7 +8697,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                         let baseIO = io
                         io.readSnapshot = { url, maximumBytes in
                             if failRead, failPersistence.value,
-                               url.deletingLastPathComponent().lastPathComponent == "profiles-v9" {
+                               url.deletingLastPathComponent().lastPathComponent == "profiles-v10" {
                                 failures.increment()
                                 return .unavailable
                             }
@@ -8033,7 +8705,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                         }
                         io.replace = { data, url in
                             if !failRead, failPersistence.value,
-                               url.deletingLastPathComponent().lastPathComponent == "profiles-v9" {
+                               url.deletingLastPathComponent().lastPathComponent == "profiles-v10" {
                                 failures.increment()
                                 throw Failure.injectedWrite
                             }
@@ -8474,7 +9146,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
         ))
         let template = try makeFixture(id: 76_041, name: "addEthereumChain")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         guard case .snapshot(let originalAuthority) = store.configurationSnapshot(
             configurationKey: template.request.configurationKey, profileIdentifier: nil
         ) else { return XCTFail("Expected original authority") }
@@ -8572,7 +9244,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
         ))
         let template = try makeFixture(id: 76_042, name: "addEthereumChain")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         guard case .snapshot(let originalAuthority) = store.configurationSnapshot(
             configurationKey: template.request.configurationKey, profileIdentifier: nil
         ) else { return XCTFail("Expected original authority") }
@@ -8667,7 +9339,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         rpcURLs: [String] = ["https://rpc.example"]
     ) throws -> ExtensionBridge.ApprovedExecutionPermit {
         let template = try makeFixture(id: 76_040, name: "addEthereumChain")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         guard case .snapshot(let authority) = store.configurationSnapshot(
             configurationKey: template.request.configurationKey, profileIdentifier: nil
         ) else { throw Failure.expectedValue }
@@ -8790,8 +9462,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let completed = await completeReviewedExecution(execution)
         XCTAssertEqual(completed, .persisted)
         let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(NSDictionary(dictionary: delivered), NSDictionary(dictionary: execution.response.json(messages: .testingEnglish)))
     }
@@ -9205,8 +9876,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 XCTAssertEqual(recovered.phase, persistsBeforeFailure ? .responded : .queued)
                 if persistsBeforeFailure {
                     let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-                        id: handle.id, configurationKey: fixture.request.configurationKey,
-                        requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                        handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
                     ))
                     if broadcasts {
                         let expected = notSubmittedResponse(for: fixture.request).json(messages: .testingEnglish)
@@ -9319,10 +9989,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 XCTAssertEqual(recovered.phase, persistsBeforeFailure ? .responded : .queued)
                 if persistsBeforeFailure {
                     let response = try responseJSON(await restarted.prepareResponseDelivery(
-                        id: handle.id,
-                        configurationKey: fixture.request.configurationKey,
-                        requestToken: handle.requestToken,
-                        profileIdentifier: nil, access: .worker
+                        handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
                     ))
                     XCTAssertEqual(
                         NSDictionary(dictionary: response),
@@ -9351,8 +10018,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                         fixture = try makeTransactionFixture(id: id, host: host)
                     case .signature:
                         let transaction = try makeTransactionFixture(id: id, host: host)
-                        var raw = try XCTUnwrap(
-                            JSONSerialization.jsonObject(with: transaction.ingress.canonicalData) as? [String: Any])
+                        var raw = transaction.ingress.canonicalPayload.json
                         raw["name"] = "signPersonalMessage"
                         raw["body"] = [
                             "address": account.normalizedAddress, "chainId": "0x1", "object": ["data": "0x48656c6c6f"],
@@ -9430,8 +10096,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     if wasWritten {
                         let response = try responseJSON(
                             await bridge.prepareResponseDelivery(
-                                id: handle.id, configurationKey: fixture.request.configurationKey,
-                                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
                             ))
                         let expectedResponse: ResponseToExtension
                         switch (publication, outcome) {
@@ -9468,7 +10133,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let library = container.appendingPathComponent("Library", isDirectory: true)
         let support = library.appendingPathComponent("Application Support", isDirectory: true)
         let storeRoot = support.appendingPathComponent("BigWalletExtensionBridge", isDirectory: true)
-        let profiles = storeRoot.appendingPathComponent("profiles-v9", isDirectory: true)
+        let profiles = storeRoot.appendingPathComponent("profiles-v10", isDirectory: true)
         let expectedPaths = [profiles, storeRoot, support, library, container].map(\.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.path))
 
@@ -9525,7 +10190,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(Array(additionalLedgerSynchronizations[offset..<(offset + ledgerPaths.count)]), ledgerPaths)
         }
         synchronizedPaths.withValue { $0.removeAll() }
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         raw["authority"] = snapshot.version.json
         let fixture = try authorityFixture(raw)
         let handle = try accepted(store.enqueueWithoutNetworkLookupForTesting(
@@ -9540,16 +10205,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         synchronizedPaths.withValue { $0.removeAll() }
         failBoundarySynchronization.value = true
         guard case .unavailable = store.prepareResponseDelivery(
-            handle: handle,
-            configurationKey: fixture.request.configurationKey, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Response reads must synchronize through the container boundary") }
         XCTAssertEqual(synchronizedPaths.value, expectedPaths)
 
         synchronizedPaths.withValue { $0.removeAll() }
         failBoundarySynchronization.value = false
         let recovered = try responseJSON(store.prepareResponseDelivery(
-            handle: handle,
-            configurationKey: fixture.request.configurationKey, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(recovered as NSDictionary, expectedResponse.json(messages: .testingEnglish) as NSDictionary)
         XCTAssertEqual(synchronizedPaths.value, expectedPaths)
@@ -9567,13 +10230,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testAmbiguousManualAdmissionCoalescingRequiresPublishedFileSynchronization() async throws {
         let original = try makeManualFixture(
             id: 984,
-            enqueueAttempt: attempt(for: 984),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 984)
         )
         let retry = try makeManualFixture(
             id: 985,
-            enqueueAttempt: attempt(for: 985),
-            latestConfigurations: []
+            enqueueAttempt: attempt(for: 985)
         )
         try await assertAdmissionRetryRequiresSynchronization(
             original: original,
@@ -9613,19 +10274,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(try firstStoredState("completed")["acknowledged"] as? Bool, false)
         XCTAssertEqual(synchronizedURLs.value, [defaultProfileURL])
         guard case .unavailable = await observer.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Visible response bytes must not bypass failed synchronization") }
         XCTAssertEqual(synchronizedURLs.value.count, 2)
 
         failSynchronization.value = false
         let recovered = try responseJSON(await observer.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(recovered as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
         XCTAssertEqual(synchronizedURLs.value.count, 3)
@@ -9720,10 +10375,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
             permit.releaseLease()
             let recovered = try responseJSON(await bridge.prepareResponseDelivery(
-                id: handle.id,
-                configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken,
-                profileIdentifier: profileIdentifier, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ))
             XCTAssertEqual(recovered as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
         }
@@ -9820,17 +10472,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         permit.releaseLease()
         let restarted = makeBridge(clock: { [clock = clock!] in clock.date })
         let recovered = try responseJSON(await restarted.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(recovered as NSDictionary, recovery.json(messages: .testingEnglish) as NSDictionary)
         let otherResponse = try responseJSON(await restarted.prepareResponseDelivery(
-            id: otherHandle.id,
-            configurationKey: other.request.configurationKey,
-            requestToken: otherHandle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: otherHandle, configurationKey: other.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((otherResponse["error"] as? [String: Any])?["code"] as? Int, 4001)
     }
@@ -9891,8 +10537,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(processor.calls, 1)
         XCTAssertEqual(sender.calls, 0)
         let recovered = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         let expected = notSubmittedResponse(for: fixture.request).json(messages: .testingEnglish)
         XCTAssertEqual(recovered as NSDictionary, expected as NSDictionary)
@@ -9954,10 +10599,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let completed = await completeReviewedExecution(execution.permit)
             XCTAssertEqual(completed, .persisted)
             let response = try responseJSON(await bridge.prepareResponseDelivery(
-                id: execution.handle.id,
-                configurationKey: execution.request.configurationKey,
-                requestToken: execution.handle.requestToken,
-                profileIdentifier: nil, access: .worker
+                handle: execution.handle, configurationKey: execution.request.configurationKey, document: testDocumentIdentity
             ))
             XCTAssertEqual(response as NSDictionary, execution.permit.response.json(messages: .testingEnglish) as NSDictionary)
             XCTAssertEqual(response["approvalCommitted"] as? Bool, true)
@@ -10107,20 +10749,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.requestTTL * 2))
 
         guard case .pending = await bridge.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Expected held prepared broadcast") }
 
         permit?.releaseLease()
         permit = nil
 
         let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(
             (delivered["error"] as? [String: Any])?["code"] as? Int,
@@ -10143,18 +10779,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let preparation = await prepareReviewedBroadcast(try XCTUnwrap(permit), in: bridge)
         XCTAssertEqual(preparation, .ownershipLost)
         guard case .pending = await bridge.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Expected checkpoint ownership") }
         permit?.releaseLease()
         permit = nil
         let expired = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((expired["error"] as? [String: Any])?["code"] as? Int, 4001)
     }
@@ -10176,23 +10806,20 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
         let (_, poller) = unavailableLedgerPoller()
         let key = fixture.request.configurationKey
-        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document))
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("The checkpoint owner can still send the transaction") }
         permit?.releaseLease()
         permit = nil
         claim = nil
         for mode in [ResponseMaintenance.none, .interactive] {
             guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key,
-                maintenance: mode, access: .document(document)) else { return XCTFail("Expected the abandoned checkpoint's unknown status") }
+                maintenance: mode, document: document) else { return XCTFail("Expected the abandoned checkpoint's unknown status") }
             XCTAssertEqual(receipt.json as NSDictionary, recovery as NSDictionary)
         }
 
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
         let delivered = try responseJSON(await observer.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(
             (delivered["error"] as? [String: Any])?["code"] as? Int,
@@ -10217,7 +10844,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         profile.records[position].complete(response: try JSONSerialization.data(withJSONObject: altered, options: [.sortedKeys]), at: clock.date)
         try ExtensionRequestProfileCodec.encode(profile).write(to: defaultProfileURL, options: .atomic)
         guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
-            maintenance: .none, access: .document(document)) else { return XCTFail("Expected the journal's unknown outcome after owner exit") }
+            maintenance: .none, document: document) else { return XCTFail("Expected the journal's unknown outcome after owner exit") }
         XCTAssertEqual(receipt.json as NSDictionary, delivered as NSDictionary)
     }
 
@@ -10449,7 +11076,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let expiryUptime = uptime.value + ExtensionBridge.responseExpiry
             func poll() async -> ExtensionBridge.ResponseReadResult {
                 await pollerForMissingTransfer(bridge).poll(handle: handle, configurationKey: fixture.request.configurationKey,
-                    maintenance: .interactive, access: .document(document))
+                    maintenance: .interactive, document: document)
             }
             clock.setDate(deadline)
             uptime.value = expiryUptime - 1
@@ -10504,10 +11131,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let poller = pollerForMissingTransfer(makeBridge(clock: { [clock = clock!] in clock.date }))
             let key = fixture.request.configurationKey
             guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
-            let original = NativeRequestContext.ResponseAccess.document(document)
             for mode in [ResponseMaintenance.none, .interactive] {
                 guard case .response(let delivery) = await poller.poll(handle: handle, configurationKey: key,
-                    maintenance: mode, access: original) else {
+                    maintenance: mode, document: document) else {
                     return XCTFail("The acknowledged transfer must deliver its saved outcome after restart")
                 }
                 XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
@@ -10516,9 +11142,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 documentID: document.documentID, documentSession: attempt(for: 77_699))
             let wrongToken = RequestHandle(id: handle.id, token: .init(value: UUID()), profileIdentifier: profileID)
             let wrongProfile = RequestHandle(id: handle.id, token: handle.token, profileIdentifier: UUID())
-            for (candidate, origin, access) in [(wrongToken, key, original), (wrongProfile, key, original),
-                                                (handle, "https://other.example", original), (handle, key, .document(foreign))] {
-                guard case .missing = await poller.poll(handle: candidate, configurationKey: origin, maintenance: .interactive, access: access)
+            for (candidate, origin, reader) in [(wrongToken, key, document), (wrongProfile, key, document),
+                                                (handle, "https://other.example", document), (handle, key, foreign)] {
+                guard case .missing = await poller.poll(handle: candidate, configurationKey: origin, maintenance: .interactive, document: reader)
                 else { return XCTFail("Journal recovery must require the original handle, origin, and document") }
             }
             XCTAssertEqual(try Data(contentsOf: url), beforeAdmission)
@@ -10531,12 +11157,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             try corrupt.write(to: url, options: .atomic)
             for mode in [ResponseMaintenance.none, .interactive] {
                 guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key,
-                    maintenance: mode, access: original) else { return XCTFail("Expected the verified journal receipt") }
+                    maintenance: mode, document: document) else { return XCTFail("Expected the verified journal receipt") }
                 XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
             }
-            for (origin, access) in [(key, NativeRequestContext.ResponseAccess.document(foreign)),
-                                     ("https://other.example", original), (key, .worker)] {
-                guard case .unavailable = await poller.poll(handle: handle, configurationKey: origin, maintenance: .interactive, access: access)
+            for role in [NativeRequestContext.ResponseAccess.worker, .popup] {
+                guard case .unavailable = await bridge.authorizeResponseAccess(handle: handle, configurationKey: key, access: role),
+                      case .missing = await bridge.recoverMissingEthereumResponse(handle: handle, configurationKey: key, access: role)
+                else { return XCTFail("Background roles cannot recover journal results from a corrupt profile") }
+            }
+            for (origin, reader) in [(key, foreign), ("https://other.example", document)] {
+                guard case .unavailable = await poller.poll(handle: handle, configurationKey: origin, maintenance: .interactive, document: reader)
                 else { return XCTFail("Only the originating document can recover the receipt") }
             }
             XCTAssertEqual(try Data(contentsOf: url), corrupt)
@@ -10546,14 +11176,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 try FileManager.default.removeItem(at: directory)
                 try FileManager.default.removeItem(at: lock)
                 for mode in [ResponseMaintenance.none, .interactive] {
-                    guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: original)
+                    guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document)
                     else { return XCTFail("A surviving journal must keep the document polling until the store lock returns") }
                 }
                 XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path))
                 XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
                 await bridge.performMaintenance(profileIdentifier: profileID)
             }
-            guard case .response(let recovered) = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: original),
+            guard case .response(let recovered) = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, document: document),
                   case .snapshot(let fresh) = await bridge.configurationSnapshot(configurationKey: key, profileIdentifier: profileID) else {
                 return XCTFail("Journal delivery must survive loss of the entire profile file")
             }
@@ -10598,14 +11228,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         let poller = pollerForMissingTransfer(bridge)
         guard case .unavailable = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
-            maintenance: .none, access: .document(document)) else { return XCTFail("The live broadcaster still owns this transfer") }
+            maintenance: .none, document: document) else { return XCTFail("The live broadcaster still owns this transfer") }
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.path))
-        guard case .available(let requests) = await bridge.listRecoveryRequests(profileIdentifier: nil), requests.isEmpty else {
+        guard case .available(let requests, _) = await bridge.listRecoveryRequests(profileIdentifier: nil), requests.isEmpty else {
             return XCTFail("Recovery should find an empty replacement store")
         }
         for mode in [ResponseMaintenance.none, .interactive] {
             guard case .unavailable = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
-                maintenance: mode, access: .document(document)) else { return XCTFail("Keep polling while the original broadcast is live") }
+                maintenance: mode, document: document) else { return XCTFail("Keep polling while the original broadcast is live") }
         }
         try FileManager.default.removeItem(at: rootURL)
         try FileManager.default.moveItem(at: backup, to: rootURL)
@@ -10632,7 +11262,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             authorize: { writer.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
             responseStatus: { writer.responseStatus(handle: $0, configurationKey: $1, access: $2) },
             maintain: { _, _, _, _ in .unavailable },
-            prepareDelivery: { writer.prepareResponseDelivery(handle: $0, configurationKey: $1, access: $2) },
+            prepareDelivery: { writer.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
             recoverMissing: { writer.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
         return (writer, poller)
     }
@@ -10646,7 +11276,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 store.performMaintenance(profileIdentifier: handle.profileIdentifier)
                 return store.responseStatus(handle: handle, configurationKey: key, access: access)
             },
-            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, access: $2) },
+            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
             recoverMissing: { store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
     }
 
@@ -10662,7 +11292,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let error = try XCTUnwrap(expected.json(messages: .testingEnglish)["error"] as? NSDictionary, file: file, line: line)
             for mode in [ResponseMaintenance.none, .interactive] {
                 guard case .journalReceipt(let receipt) = await poller.poll(handle: execution.handle,
-                    configurationKey: execution.request.configurationKey, maintenance: mode, access: .document(document))
+                    configurationKey: execution.request.configurationKey, maintenance: mode, document: document)
                 else { return XCTFail("The original document should receive the recovered unknown status", file: file, line: line) }
                 XCTAssertEqual(receipt.json["error"] as? NSDictionary, error, file: file, line: line)
             }
@@ -10706,17 +11336,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let expected = execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary
         let poller = maintenancePoller(store)
         let key = fixture.request.configurationKey
-        let access = NativeRequestContext.ResponseAccess.document(document)
         failWrites.value = true
-        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("A live broadcaster can still settle the request") }
         execution.releaseLease()
         let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
             documentID: document.documentID, documentSession: attempt(for: 77_718))
-        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign))
+        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: foreign)
         else { return XCTFail("Only the originating document can recover the hash") }
         for mode in [ResponseMaintenance.none, .interactive] {
-            switch await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: access) {
+            switch await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document) {
             case .journalReceipt(let receipt): XCTAssertEqual(receipt.json as NSDictionary, expected)
             case .response(let delivery): XCTAssertEqual(delivery["response"] as? NSDictionary, expected)
             default: return XCTFail("A failed retention write must still deliver the verified hash")
@@ -10724,7 +11353,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
         XCTAssertGreaterThan(failures.value, 0)
         failSync.value = true
-        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("Recovery needs a synchronized checkpoint") }
         failSync.value = false
         if case .claimed = await bridge.claim(handle: handle) { return XCTFail("The broadcast must not reopen for approval") }
@@ -10764,16 +11393,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         let key = fixture.request.configurationKey
         let (_, poller) = unavailableLedgerPoller()
-        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document))
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("A live owner can still finish checkpointing") }
         execution.releaseLease()
         let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
             documentID: document.documentID, documentSession: attempt(for: 77_705))
-        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign))
+        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: foreign)
         else { return XCTFail("Only the originating document may recover this checkpoint") }
         let expected = notSubmittedResponse(for: fixture.request).json(messages: .testingEnglish)
         for mode in [ResponseMaintenance.none, .interactive] {
-            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: .document(document))
+            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document)
             else { return XCTFail("Expected a durable not-submitted receipt") }
             XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
         }
@@ -10802,19 +11431,19 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertNotNil(sent)
         try claimed.write(to: defaultProfileURL, options: .atomic)
         let (_, poller) = unavailableLedgerPoller()
-        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document))
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("The live owner may still publish the RPC result") }
         execution.releaseLease()
         let healthy = maintenancePoller()
         for profile in [claimed, pending] {
             try profile.write(to: defaultProfileURL, options: .atomic)
             for mode in [ResponseMaintenance.none, .interactive] {
-                guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: .document(document))
+                guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document)
                 else { return XCTFail("The originating document should recover the journal's broadcast hash") }
                 XCTAssertEqual(receipt.json as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
             }
-            guard case .journalReceipt(let receipt) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(document)),
-                  case .response(let delivery) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: .document(document))
+            guard case .journalReceipt(let receipt) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .none, document: document),
+                  case .response(let delivery) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .interactive, document: document)
             else { return XCTFail("Maintenance should persist the receipt that the document already observed") }
             XCTAssertEqual(delivery["response"] as? NSDictionary, receipt.json as NSDictionary)
         }
@@ -10845,7 +11474,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         let (_, poller) = unavailableLedgerPoller()
         func poll(_ mode: ResponseMaintenance) async -> ExtensionBridge.ResponseReadResult {
-            await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: mode, access: .document(document))
+            await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: mode, document: document)
         }
         let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
         clock.setDate(expiry)
@@ -10862,7 +11491,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertTrue(try nonceReservations(in: Data(contentsOf: journalURL)).isEmpty)
         let healthyPoller = maintenancePoller()
         func interactivePoll() async -> ExtensionBridge.ResponseReadResult {
-            await healthyPoller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .interactive, access: .document(document))
+            await healthyPoller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .interactive, document: document)
         }
         for restored in [pending, checkpoint] {
             try restored.write(to: defaultProfileURL, options: .atomic)
@@ -10878,7 +11507,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let next = try accepted(await bridge.enqueue(ingress: fresh.ingress, profileIdentifier: nil)).handle
         guard case .document(let nextDocument) = fresh.ingress.responseOwner,
               case .pending = await poller.poll(handle: next, configurationKey: fresh.request.configurationKey,
-                  maintenance: .none, access: .document(nextDocument)) else { return XCTFail("A newer issuance with the same deadline must remain pending") }
+                  maintenance: .none, document: nextDocument) else { return XCTFail("A newer issuance with the same deadline must remain pending") }
         clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-120))
         try await assertUnknownReceiptAfterProfileRestore(execution: execution, document: document, checkpoint: checkpoint, pending: pending)
         try checkpoint.write(to: defaultProfileURL, options: .atomic)
@@ -10893,6 +11522,158 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         try checkpoint.write(to: defaultProfileURL, options: .atomic)
         guard case .missing = await poll(.none) else { return XCTFail("The retired issuance must still cover the old checkpoint") }
         XCTAssertEqual(sender.calls, 1)
+    }
+
+    @MainActor
+    func testStoredTransferAfterRebootUsesJournalUntilReceiptExpiryThenOnlyPreventsReplay() async throws {
+        let uptime = LockedTestValue<TimeInterval>(7_200)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_717)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let key = fixture.request.configurationKey
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        clock.setDate(clock.date.addingTimeInterval(50))
+        uptime.value += 50
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let result = try XCTUnwrap(sent)
+        let completed = await completeReviewedExecution(execution, result: result)
+        XCTAssertEqual(completed, .persisted)
+        let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
+
+        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        clock.setDate(expiry.addingTimeInterval(-1))
+        uptime.value = 7_210
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let poller = maintenancePoller()
+        func poll(_ mode: ResponseMaintenance) async -> ExtensionBridge.ResponseReadResult {
+            await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document)
+        }
+        guard case .journalReceipt(let receipt) = await poll(.none) else {
+            return XCTFail("The journal must outlive the stored response")
+        }
+        XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
+        clock.setDate(expiry)
+        guard case .available(let queue) = await bridge.list(profileIdentifier: nil) else { throw Failure.expectedValue }
+        XCTAssertTrue(queue.isEmpty)
+        let recovery = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertTrue(recovery.isEmpty)
+        let status = await bridge.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup)
+        XCTAssertEqual(status, .missing)
+        guard case .missing = await poll(.interactive), case .missing = await poll(.none) else {
+            return XCTFail("An expired receipt must end polling even while the admission remains protected")
+        }
+        let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
+        XCTAssertTrue(try nonceReservations(in: Data(contentsOf: journal)).isEmpty)
+        let replay = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertEqual(replay.admissionKind, .replay)
+        XCTAssertFalse(replay.approvalRequired)
+        XCTAssertEqual(sender.calls, 1)
+    }
+
+    func testRebootHidesExpiredEthereumRejectionWithoutJournalReceipt() async throws {
+        let uptime = LockedTestValue<TimeInterval>(7_200)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_718)
+        guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        let result = await bridge.completeImmediate(handle: handle, resolution: .failure(.userRejected))
+        XCTAssertEqual(result, .persisted)
+        let start = clock.date
+        clock.setDate(start.addingTimeInterval(ExtensionBridge.responseExpiry))
+        uptime.value = 20
+        let store = removalStore()
+        let key = fixture.request.configurationKey
+        XCTAssertTrue(try recoveryRequests(store.listRecoveryRequests(profileIdentifier: nil)).isEmpty)
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup), .missing)
+        guard case .missing = await maintenancePoller(store).poll(handle: handle, configurationKey: key,
+                                                                 maintenance: .none, document: document) else {
+            return XCTFail("A rejection before broadcast has no journal receipt to wait for")
+        }
+        clock.setDate(start)
+        XCTAssertEqual(store.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup), .ready)
+    }
+
+    @MainActor
+    func testRebootHidesExpiredRecoveredReceiptWhileItsAdmissionStillPreventsReplay() async throws {
+        try await checkRecoveredReceiptAfterReboot(recoveredBeforeReboot: true)
+    }
+
+    @MainActor
+    func testExpiredCheckpointFirstRecoveredAfterRebootDoesNotOccupyTheQueue() async throws {
+        try await checkRecoveredReceiptAfterReboot(recoveredBeforeReboot: false)
+    }
+
+    @MainActor
+    private func checkRecoveredReceiptAfterReboot(recoveredBeforeReboot: Bool) async throws {
+        let uptime = LockedTestValue<TimeInterval>(7_200)
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        let fixture = try makeTransactionFixture(id: 77_715)
+        let key = fixture.request.configurationKey
+        let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+        clock.setDate(clock.date.addingTimeInterval(50))
+        uptime.value += 50
+        let claim = try approvalClaim(await bridge.claim(handle: handle))
+        let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
+        let prepared = await prepareReviewedBroadcast(execution)
+        XCTAssertEqual(prepared, .persisted)
+        let checkpoint = try Data(contentsOf: defaultProfileURL)
+        let sender = StorageBroadcastSender()
+        let broadcast = try XCTUnwrap(execution.broadcast)
+        let sent = await broadcast.dispatch(using: try XCTUnwrap(execution.dispatch), broadcaster: sender)
+        let completed = await completeReviewedExecution(execution, result: try XCTUnwrap(sent))
+        XCTAssertEqual(completed, .persisted)
+        try checkpoint.write(to: defaultProfileURL, options: .atomic)
+        if recoveredBeforeReboot {
+            let before = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+            XCTAssertEqual(before.map(\.handle), [handle])
+            XCTAssertEqual(before.map(\.phase), [.responded])
+            let unavailable = makeBridge(clock: { [clock = clock!] in clock.date },
+                                         systemUptime: { .nan }, continuousTime: { uptime.value })
+            guard case .unavailable = await unavailable.list(profileIdentifier: nil),
+                  case .partial(let deferred, _) = await unavailable.listRecoveryRequests(profileIdentifier: nil) else {
+                return XCTFail("Unknown receipt expiry must defer notification")
+            }
+            XCTAssertTrue(deferred.isEmpty)
+        }
+
+        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        clock.setDate(expiry)
+        uptime.value = 7_210
+        bridge = makeNonceReservationBridge(uptime: uptime)
+        guard case .available(let empty) = await bridge.list(profileIdentifier: nil) else {
+            return XCTFail("The expired receipt must leave the popup available")
+        }
+        XCTAssertTrue(empty.isEmpty)
+        let idle = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertTrue(idle.isEmpty)
+        let other = try makeConnectionFixture(id: 77_716, provider: .ethereum, host: "pending.example")
+        let pending = try accepted(await bridge.enqueue(ingress: other.ingress, profileIdentifier: nil)).handle
+        let status = await bridge.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup)
+        XCTAssertEqual(status, .missing)
+        guard case .available(let queue) = await bridge.list(profileIdentifier: nil) else {
+            return XCTFail("An expired receipt must leave the popup queue available")
+        }
+        XCTAssertEqual(Array(queue.keys), [pending])
+        let recovery = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertEqual(recovery.map(\.handle), [pending])
+        let replay = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil))
+        XCTAssertEqual(replay.handle, handle)
+        XCTAssertEqual(replay.admissionKind, .replay)
+        XCTAssertFalse(replay.approvalRequired)
+        XCTAssertEqual(sender.calls, 1)
+
+        clock.setDate(expiry.addingTimeInterval(-1))
+        let restored = try recoveryRequests(await bridge.listRecoveryRequests(profileIdentifier: nil))
+        XCTAssertEqual(Set(restored.map(\.handle)), [pending, handle])
+        let available = await bridge.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup)
+        XCTAssertEqual(available, .ready)
     }
 
     @MainActor
@@ -10922,7 +11703,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
             let poller = maintenancePoller()
             func poll(_ mode: ResponseMaintenance) async -> ExtensionBridge.ResponseReadResult {
-                await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: mode, access: .document(document))
+                await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: mode, document: document)
             }
             func checkReceipt() async {
                 switch await poll(.interactive) {
@@ -10997,7 +11778,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
             for mode in [ResponseMaintenance.none, .interactive] {
                 guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key,
-                    maintenance: mode, access: .document(document)) else { return XCTFail("Expected a verified unknown status") }
+                    maintenance: mode, document: document) else { return XCTFail("Expected a verified unknown status") }
                 XCTAssertEqual(receipt.json as NSDictionary, canonical as NSDictionary)
             }
         }
@@ -11009,7 +11790,6 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let fixture = try makeTransactionFixture(id: 77_679)
         let key = fixture.request.configurationKey
         guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
-        let access = NativeRequestContext.ResponseAccess.document(document)
         let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
         let claim = try approvalClaim(await bridge.claim(handle: handle))
         let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
@@ -11017,7 +11797,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(prepared, .persisted)
         let checkpoint = try Data(contentsOf: defaultProfileURL)
         let (writer, poller) = unavailableLedgerPoller()
-        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("An in-flight broadcast has no receipt yet") }
         let broadcast = try XCTUnwrap(execution.broadcast)
         let sender = StorageBroadcastSender()
@@ -11026,15 +11806,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .retry = writer.attemptCompletion(permit: execution.permit, result: result) else { throw Failure.expectedValue }
         let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
         for mode in [ResponseMaintenance.none, .interactive] {
-            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: access)
+            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document)
             else { return XCTFail("The journal contains the original document's verified receipt") }
             XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
         }
         let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
             documentID: document.documentID, documentSession: attempt(for: 77_678))
-        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign)),
-              case .missing = await poller.poll(handle: handle, configurationKey: "https://other.example", maintenance: .none, access: access),
-              case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .worker)
+        guard case .missing = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: foreign),
+              case .missing = await poller.poll(handle: handle, configurationKey: "https://other.example", maintenance: .none, document: document),
+              case .pending = writer.responseStatus(handle: handle, configurationKey: key, access: .worker),
+              case .missing = writer.recoverMissingEthereumResponse(handle: handle, configurationKey: key, access: .worker)
         else { return XCTFail("Only the originating document may recover this receipt") }
         XCTAssertEqual(try Data(contentsOf: defaultProfileURL), checkpoint)
         XCTAssertEqual(sender.calls, 1)
@@ -11072,7 +11853,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let expected = try XCTUnwrap(published.response(for: execution.permit)).json(messages: .testingEnglish)
             for mode in [ResponseMaintenance.none, .interactive] {
                 guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
-                    maintenance: mode, access: .document(document)) else { return XCTFail("Expected the original document's stored response") }
+                    maintenance: mode, document: document) else { return XCTFail("Expected the original document's stored response") }
                 XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
             }
             XCTAssertEqual(sender.calls, 1)
@@ -11086,7 +11867,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 profile.records[position].complete(response: try JSONSerialization.data(withJSONObject: mismatched, options: [.sortedKeys]), at: clock.date)
                 try ExtensionRequestProfileCodec.encode(profile).write(to: defaultProfileURL, options: .atomic)
                 let result = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
-                                               maintenance: .none, access: .document(document))
+                                               maintenance: .none, document: document)
                 try original.write(to: defaultProfileURL, options: .atomic)
                 if hashOnly {
                     guard case .journalReceipt(let receipt) = result else { return XCTFail("Expected the journal's unknown status") }
@@ -11211,7 +11992,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
             guard case .document(let document) = fixture.ingress.responseOwner,
                   case .journalReceipt(let receipt) = await pollerForMissingTransfer(ExtensionBridge(store: writer)).poll(
-                    handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .interactive, access: .document(document))
+                    handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .interactive, document: document)
             else { return XCTFail("Expected a receipt without accessing the unsafe profile directory") }
             XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
             execution.releaseLease()
@@ -11310,17 +12091,18 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     @MainActor
     func testProfileOnlyRejectionSurvivesBytePressureAndExpiryUntilTheNonceJournalRecovers() async throws {
+        useSimulatedUptime()
         let (fixture, handle, writer) = try await rejectWithUnavailableNonceJournal(id: 77_790)
         bridge = writer
         let retained = try await fillCompletedByteCapacity(startingID: 78_000, host: fixture.request.host)
         let oldest = try XCTUnwrap(retained.first)
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew))
         _ = try accepted(await bridge.enqueue(ingress: makeFixture(id: 77_792, host: fixture.request.host).ingress, profileIdentifier: nil))
         guard case .missing = await bridge.load(handle: oldest.handle),
               case .found = await bridge.load(handle: handle) else {
             return XCTFail("Admission must evict an ordinary response before the outstanding settlement")
         }
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry + 1))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry + 1))
         await bridge.performMaintenance(profileIdentifier: nil)
         let records = try XCTUnwrap(storedProfile()["records"] as? [[String: Any]])
         XCTAssertTrue(records.contains { $0["id"] as? Int == handle.id })
@@ -11594,7 +12376,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let poller = pollerForMissingTransfer(bridge)
         func poll() async -> ExtensionBridge.ResponseReadResult {
             await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey,
-                              maintenance: .none, access: .document(document))
+                              maintenance: .none, document: document)
         }
         guard case .unavailable = await poll() else { return XCTFail("A replacement file cannot prove the live owner exited") }
         let blocked = try await authorizeAutomaticNonce("0x0", id: 78_845)
@@ -11627,8 +12409,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         })
         func delivery() async -> ExtensionBridge.ResponseReadResult {
             await observer.prepareResponseDelivery(
-                id: handle.id, configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             )
         }
         guard case .pending = await delivery() else { return XCTFail("The first observation saw a live owner") }
@@ -12035,7 +12816,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let rejection = await bridge.reject(handle: handle)
         XCTAssertEqual(rejection, .retryablePersistenceFailure)
         guard case .partial(let snapshots, let deferred) = await bridge.list(profileIdentifier: nil),
-              case .partial(let recoverable) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
+              case .partial(let recoverable, _) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
             return XCTFail("The unrelated request must remain visible during recovery")
         }
         XCTAssertEqual(deferred, [handle])
@@ -12043,14 +12824,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(recoverable.map(\.handle), [other])
         let otherRejection = await bridge.reject(handle: other)
         XCTAssertEqual(otherRejection, .persisted)
-        guard case .partial(let completedRequests) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
+        guard case .partial(let completedRequests, _) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
             return XCTFail("The completed request must be recoverable while the transaction is deferred")
         }
         XCTAssertEqual(completedRequests.map(\.handle), [other])
-        XCTAssertEqual(completedRequests.map(\.state), [.completed])
+        XCTAssertEqual(completedRequests.map(\.phase), [.responded])
         let acknowledged = await bridge.acknowledgeResponse(handle: other, configurationKey: unrelated.request.configurationKey, access: .worker)
         XCTAssertEqual(acknowledged, .persisted)
-        guard case .partial(let remaining) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
+        guard case .partial(let remaining, _) = await bridge.listRecoveryRequests(profileIdentifier: nil) else {
             return XCTFail("A deferred transaction must keep the queue pending after acknowledgement")
         }
         XCTAssertTrue(remaining.isEmpty)
@@ -12617,10 +13398,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .document(let owner) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
         let poller = pollerForMissingTransfer(bridge)
         let key = fixture.request.configurationKey
-        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: .document(owner))
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, document: owner)
         else { return XCTFail("A live broadcaster can still publish a definitive result") }
         execution.releaseLease()
-        guard case .response(let delivery) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(owner))
+        guard case .response(let delivery) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: owner)
         else { return XCTFail("The orphaned checkpoint must identify the possibly submitted transaction") }
         XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
     }
@@ -12808,20 +13589,19 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let corrupt = Data([0xff])
         try corrupt.write(to: defaultProfileURL, options: .atomic)
         let key = fixture.request.configurationKey
-        let access = NativeRequestContext.ResponseAccess.document(document)
         let poller = pollerForMissingTransfer(bridge)
-        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("A live broadcaster can still settle") }
         execution.releaseLease()
         let expected = execution.recoveryResponse.json(messages: .testingEnglish)
         for mode in [ResponseMaintenance.none, .interactive] {
-            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, access: access)
+            guard case .journalReceipt(let receipt) = await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document)
             else { return XCTFail("The original document should receive the journal's broadcast hash") }
             XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
         }
         let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
             documentID: document.documentID, documentSession: attempt(for: 78_836))
-        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: .document(foreign))
+        guard case .unavailable = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: foreign)
         else { return XCTFail("A different document cannot recover this receipt") }
         XCTAssertEqual(try Data(contentsOf: defaultProfileURL), corrupt)
     }
@@ -12847,23 +13627,22 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let journal = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
         let broadcasting = try Data(contentsOf: journal)
         let key = fixture.request.configurationKey
-        let access = NativeRequestContext.ResponseAccess.document(document)
         let poller = pollerForMissingTransfer(bridge)
         uptime.value += horizon + 1
-        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: access)
+        guard case .pending = await poller.poll(handle: handle, configurationKey: key, maintenance: .interactive, document: document)
         else { return XCTFail("The live broadcaster still owns the nonce") }
         execution.releaseLease()
-        guard case .missing = await poller.poll(handle: handle, configurationKey: "https://other.example", maintenance: .none, access: access)
+        guard case .missing = await poller.poll(handle: handle, configurationKey: "https://other.example", maintenance: .none, document: document)
         else { return XCTFail("Another origin cannot observe the broadcast") }
         XCTAssertEqual(try Data(contentsOf: journal), broadcasting)
-        guard case .response(let first) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, access: access)
+        guard case .response(let first) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("The original document must recover the broadcast outcome") }
         XCTAssertEqual(first["response"] as? NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
 
         uptime.value += horizon - 1
         bridge = makeNonceReservationBridge(uptime: uptime)
         let restarted = pollerForMissingTransfer(bridge)
-        guard case .response(let repeated) = await restarted.poll(handle: handle, configurationKey: key, maintenance: .interactive, access: access)
+        guard case .response(let repeated) = await restarted.poll(handle: handle, configurationKey: key, maintenance: .interactive, document: document)
         else { return XCTFail("The document must still recover its response after restart") }
         XCTAssertEqual(repeated["response"] as? NSDictionary, first["response"] as? NSDictionary)
         let blocked = try await authorizeAutomaticNonce("0x0", id: 78_832)
@@ -13421,7 +14200,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let lock = AuthorityFileLock(fileURL: operationLockURL(handle))
             XCTAssertTrue(try lock.tryAcquire())
             let (_, poller) = unavailableLedgerPoller()
-            let live = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .none, access: .document(document))
+            let live = await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: .none, document: document)
             lock.release()
             guard case .pending = live else { return XCTFail("Polling must wait while the restored request has a live owner") }
             try await assertUnknownReceiptAfterProfileRestore(execution: execution, document: document, checkpoint: checkpoint, pending: pending)
@@ -13572,8 +14351,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
         let delivered = try responseJSON(await observer.prepareResponseDelivery(
-            id: handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         let error = try XCTUnwrap(delivered["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? Int, ProviderResponseError.transactionSubmissionUnknownCode)
@@ -13606,8 +14384,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(completion, .persisted)
             XCTAssertEqual(sender.calls, 1)
             let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-                id: handle.id, configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ))
             let error = try XCTUnwrap(delivered["error"] as? [String: Any])
             XCTAssertEqual(error["code"] as? Int, code)
@@ -13646,8 +14423,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
             let observer = makeBridge(clock: { [clock = clock!] in clock.date })
             let delivered = try responseJSON(await observer.prepareResponseDelivery(
-                id: handle.id, configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ))
             let error = try XCTUnwrap(delivered["error"] as? [String: Any])
             XCTAssertEqual(error["code"] as? Int, -32_602)
@@ -13681,8 +14457,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(completion, .persisted)
             let observer = makeBridge(clock: { [clock = clock!] in clock.date })
             guard case .response(let envelope) = await observer.prepareResponseDelivery(
-                id: handle.id, configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ) else { return XCTFail("Expected durable response delivery") }
             let wire = try XCTUnwrap(WireProtocol.object(.nativeDelivery, value: envelope.json))
             let delivered = try XCTUnwrap(wire.json["response"] as? [String: Any])
@@ -13722,8 +14497,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let completed = await completeReviewedExecution(execution, result: oversized)
             XCTAssertEqual(completed, .persisted)
             let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-                id: handle.id, configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ))
             XCTAssertEqual(delivered as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
             XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
@@ -13743,8 +14517,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let completed = await completeReviewedExecution(execution, result: oversized)
         XCTAssertEqual(completed, .persisted)
         let delivered = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
         XCTAssertEqual((delivered["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.internalErrorCode)
@@ -13763,16 +14536,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         )
         XCTAssertEqual(completion, .persisted)
         let first = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         let repeated = try responseJSON(await bridge.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(first["result"] as? String, repeated["result"] as? String)
     }
@@ -13834,8 +14601,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(replay.handle, handle)
             XCTAssertFalse(replay.approvalRequired)
             let response = try responseJSON(await reopened.prepareResponseDelivery(
-                id: handle.id, configurationKey: fixture.request.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ))
             XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, ProviderResponseError.userRejectedCode)
         }
@@ -13847,11 +14613,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let uptime = LockedTestValue<TimeInterval>(999)
         bridge = makeNonceReservationBridge(uptime: uptime)
         let original = try makeFixture(id: 650, name: "requestAccounts")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: original.ingress.canonicalData) as? [String: Any])
+        var raw = original.ingress.canonicalPayload.json
         testClock.setDate(start.addingTimeInterval(-1))
         raw["approvalWindow"] = ["deadline": Int(start.timeIntervalSince1970 * 1_000), "remaining": 1_000]
         let late = try authorityFixture(raw)
-        XCTAssertEqual(late.ingress.canonicalData, original.ingress.canonicalData)
+        XCTAssertEqual(late.ingress.canonicalPayload.json as NSDictionary, original.ingress.canonicalPayload.json as NSDictionary)
         XCTAssertEqual(late.ingress.fingerprint, original.ingress.fingerprint)
         let admitted = try accepted(await bridge.enqueue(ingress: late.ingress, profileIdentifier: nil))
         XCTAssertTrue(admitted.approvalRequired)
@@ -13895,7 +14661,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
             elapsed.value += 5
             testClock.setDate(start.addingTimeInterval(-40))
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            var raw = fixture.ingress.canonicalPayload.json
             let cutoff = testClock.date.addingTimeInterval(10)
             raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": 10_000]
             let retry = try authorityFixture(raw)
@@ -13940,7 +14706,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
             if native { _ = try await recordNativeDelivery(handle: handle) }
             clock.setDate(start.addingTimeInterval(-40))
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            var raw = fixture.ingress.canonicalPayload.json
             let cutoff = clock.date.addingTimeInterval(10)
             raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": 10_000]
             let retry = try authorityFixture(raw)
@@ -13975,7 +14741,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let testClock = try XCTUnwrap(clock)
         let start = testClock.date
         let original = try makeFixture(id: 651, name: "requestAccounts")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: original.ingress.canonicalData) as? [String: Any])
+        var raw = original.ingress.canonicalPayload.json
         raw["approvalWindow"] = ["deadline": Int(start.timeIntervalSince1970 * 1_000) + 1_000, "remaining": 1_000]
         testClock.advance(by: 800_000_000)
         let delayed = try authorityFixture(raw)
@@ -14004,7 +14770,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testDeliveryDelayAndRollbackCannotExtendTheDocumentApprovalWindow() async throws {
         let start = clock.date
         let original = try makeFixture(id: 651, name: "requestAccounts")
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: original.ingress.canonicalData) as? [String: Any])
+        var raw = original.ingress.canonicalPayload.json
         let cutoff = start.addingTimeInterval(30)
         raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": 30_000]
         let delayed = try authorityFixture(raw)
@@ -14018,7 +14784,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertTrue(entries.isEmpty)
 
         let next = try makeFixture(id: 652, name: "requestAccounts")
-        raw = try XCTUnwrap(JSONSerialization.jsonObject(with: next.ingress.canonicalData) as? [String: Any])
+        raw = next.ingress.canonicalPayload.json
         raw["approvalWindow"] = ["deadline": next.request.admissionDeadlineMilliseconds, "remaining": 30_000]
         let bounded = try authorityFixture(raw)
         clock.setDate(start)
@@ -14139,7 +14905,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             defer { task.cancel(); release.resolve(()) }
             guard await expectEventually({ refreshing }) else { return }
 
-            var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+            var raw = fixture.ingress.canonicalPayload.json
             let cutoff = testClock.date.addingTimeInterval(TimeInterval(remaining))
             raw["approvalWindow"] = ["deadline": Int(cutoff.timeIntervalSince1970 * 1_000), "remaining": remaining * 1_000]
             raw["replayOnly"] = remaining == 0
@@ -14342,6 +15108,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testBackwardClockCorrectionPreservesDeduplicationUntilAdmissionCutoff() async throws {
+        useSimulatedUptime()
         let fixture = try makeFixture(id: 63)
         let handle = try accepted(await bridge.enqueue(
             ingress: fixture.ingress,
@@ -14362,17 +15129,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
         _ = try responseJSON(await observer.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
         _ = try responseJSON(await observer.prepareResponseDelivery(
-            id: handle.id,
-            configurationKey: fixture.request.configurationKey,
-            requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         let retry = try accepted(await observer.enqueue(
             ingress: fixture.ingress,
@@ -14665,8 +15426,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let rollback = await bridge.abandon(permit: execution.permit.permit)
         XCTAssertEqual(rollback, .persisted)
         let received = try responseJSON(await bridge.prepareResponseDelivery(
-            id: execution.handle.id, configurationKey: execution.request.configurationKey,
-            requestToken: execution.handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: execution.handle, configurationKey: execution.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((received["error"] as? [String: Any])?["message"] as? String, AuthorityMessages.testingEnglish[.approvalInterrupted])
     }
@@ -14724,8 +15484,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         execution.permit.releaseLease()
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
         let result = try responseJSON(await observer.prepareResponseDelivery(
-            id: execution.handle.id, configurationKey: execution.request.configurationKey,
-            requestToken: execution.handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: execution.handle, configurationKey: execution.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((result["error"] as? [String: Any])?["message"] as? String, AuthorityMessages.testingEnglish[.approvalInterrupted])
         let claimed = await claimDeliveredNativeExecution(in: observer, handle: execution.handle, approvedAt: clock.date)
@@ -14733,8 +15492,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let lateCompletion = await completeReviewedExecution(execution.permit)
         XCTAssertEqual(lateCompletion, .persisted)
         let unchanged = try responseJSON(await observer.prepareResponseDelivery(
-            id: execution.handle.id, configurationKey: execution.request.configurationKey,
-            requestToken: execution.handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: execution.handle, configurationKey: execution.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((unchanged["error"] as? [String: Any])?["message"] as? String, AuthorityMessages.testingEnglish[.approvalInterrupted])
     }
@@ -14845,8 +15603,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         execution.permit.releaseLease()
         let observer = makeBridge(clock: { [clock = clock!] in clock.date })
         let delivered = try responseJSON(await observer.prepareResponseDelivery(
-            id: execution.handle.id, configurationKey: execution.request.configurationKey,
-            requestToken: execution.handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: execution.handle, configurationKey: execution.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
         XCTAssertEqual(delivered as NSDictionary, recovery.json(messages: .testingEnglish) as NSDictionary)
@@ -14879,8 +15636,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         )
         XCTAssertEqual(interrupted, .interrupted)
         let received = try responseJSON(await bridge.prepareResponseDelivery(
-            id: admission.handle.id, configurationKey: fixture.request.configurationKey,
-            requestToken: admission.handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: admission.handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ))
         XCTAssertEqual((received["error"] as? [String: Any])?["message"] as? String, AuthorityMessages.testingEnglish[.approvalInterrupted])
     }
@@ -16431,6 +17187,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     func testMaintenanceStopsAtStoreLockContention() async throws {
+        useSimulatedUptime()
         let profileIdentifier = UUID()
         let fixture = try makeFixture(id: 81)
         let handle = try accepted(await bridge.enqueue(
@@ -16440,7 +17197,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(completed, .persisted)
         let url = profileURL(profileIdentifier)
         let original = try Data(contentsOf: url)
-        clock.setDate(clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
+        clock.advance(to: clock.date.addingTimeInterval(ExtensionBridge.responseExpiry))
         try await CrossProcessLockTestFixture.withHeldLock(
             at: rootURL.appendingPathComponent("bridge-v9.lock"),
             readyURL: rootURL.appendingPathComponent("holder-ready")
@@ -16517,7 +17274,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let originalData = try Data(contentsOf: defaultProfileURL)
         guard case .available(let snapshots) = await writer.list(profileIdentifier: nil),
               snapshots.count == 1,
-              let snapshot = snapshots.values.first else {
+              let entry = snapshots.values.first,
+              case .found(let snapshot) = await writer.load(handle: entry.handle) else {
             return XCTFail("Expected one visible admission", file: file, line: line)
         }
 
@@ -16541,6 +17299,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(synchronizationAttempts.value, 4, file: file, line: line)
         XCTAssertEqual(writes.value, 1, file: file, line: line)
         XCTAssertEqual(try Data(contentsOf: defaultProfileURL), originalData, file: file, line: line)
+    }
+
+    private func useSimulatedUptime() {
+        configurationUptime = { [clock = clock!] in Double(clock.uptimeNanoseconds) / 1_000_000_000 }
+        bridge = makeBridge(clock: { [clock = clock!] in clock.date })
     }
 
     private func makeBridge(
@@ -16722,7 +17485,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         if case .ethereum(let body) = fixture.request.body, body.method == .signTransaction {
             try seedTransactionAuthority(configurationKey: fixture.request.configurationKey, profileIdentifier: profileIdentifier)
         }
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.ingress.canonicalData) as? [String: Any])
+        var raw = fixture.ingress.canonicalPayload.json
         raw["authority"] = try authorityVersion(fixture.request.configurationKey, profileIdentifier: profileIdentifier).json
         if fixture.ingress.replayOnly { raw["replayOnly"] = true }
         return try authorityFixture(raw)
@@ -16768,7 +17531,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             "authority": try authorityVersion(configurationKey).json,
             "body": [
                 "address": "0x0000000000000000000000000000000000000042",
-                "object": ["data": message],
+                "object": [(name == "ecRecover" ? "message" : "data"): message],
             ],
         ]
         if replayOnly { object["replayOnly"] = true }
@@ -16782,7 +17545,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private func makeConnectionFixture(id: Int, provider: InpageProvider, host: String) throws -> Fixture {
         let template = try makeFixture(id: id, name: "requestAccounts", host: host)
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         raw["provider"] = provider.rawValue
         raw["name"] = provider == .ethereum ? "requestAccounts" : "connect"
         raw["body"] = provider == .ethereum
@@ -16795,7 +17558,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         id: Int, chainId: String = "0x1", address: String, host: String = "wallet.example"
     ) throws -> Fixture {
         let template = try makeFixture(id: id, name: "switchEthereumChain", host: host)
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         raw["body"] = ["address": address, "chainId": chainId, "object": ["chainId": chainId]]
         return try authorityFixture(raw)
     }
@@ -16880,7 +17643,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             enqueueAttempt: enqueueAttempt, admissionDeadline: admissionDeadline,
             message: message, replayOnly: replayOnly
         )
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: template.ingress.canonicalData) as? [String: Any])
+        var raw = template.ingress.canonicalPayload.json
         if let profileIdentifier { raw["authority"] = try authorityVersion(configurationKey, profileIdentifier: profileIdentifier).json }
         raw["name"] = "signTransaction"
         raw["body"] = [
@@ -17206,12 +17969,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private func makeManualFixture(
         id: Int,
         enqueueAttempt: String,
-        latestConfigurations: [[String: Any]]? = nil,
         host: String = "wallet.example",
         configurationKey: String = "https://wallet.example",
         admissionDeadline: Date? = nil
     ) throws -> Fixture {
-        let body: [String: Any] = latestConfigurations.map { ["latestConfigurations": $0] } ?? [:]
         let object: [String: Any] = [
             "id": id,
             "name": "switchAccount",
@@ -17226,7 +17987,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             ),
             "workflowVersion": ExtensionBridge.workflowVersion,
             "authority": try authorityVersion(configurationKey).json,
-            "body": body,
+            "body": [String: Any](),
         ]
         let request = try XCTUnwrap(SafariRequest(json: object))
         guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
@@ -17241,7 +18002,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws -> [RecoveryRequest] {
-        guard case .available(let page) = result else {
+        guard case .available(let page, _) = result else {
             XCTFail("Expected recovery requests", file: file, line: line)
             throw Failure.expectedValue
         }
@@ -17370,7 +18131,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private func profileURL(_ profileIdentifier: UUID?) -> URL {
         let name = profileIdentifier?.uuidString.lowercased() ?? "default"
         return rootURL
-            .appendingPathComponent("profiles-v9", isDirectory: true)
+            .appendingPathComponent("profiles-v10", isDirectory: true)
             .appendingPathComponent(name)
             .appendingPathExtension("state")
     }
@@ -17378,7 +18139,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     private func operationLockURL(_ handle: RequestHandle) -> URL {
         let profile = handle.profileIdentifier?.uuidString.lowercased() ?? "default"
         return rootURL
-            .appendingPathComponent("operation-locks-v9", isDirectory: true)
+            .appendingPathComponent("operation-locks-v10", isDirectory: true)
             .appendingPathComponent("\(profile)-\(handle.token.rawValue)")
             .appendingPathExtension("lock")
     }
@@ -17417,7 +18178,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     private func bodyData(for ingress: ExtensionBridge.Ingress) throws -> Data {
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: ingress.canonicalData) as? [String: Any])
+        let object = ingress.canonicalPayload.json
         return try XCTUnwrap(ExtensionBridge.payloadData(try XCTUnwrap(object["body"] as? [String: Any]), options: [.sortedKeys]))
     }
 

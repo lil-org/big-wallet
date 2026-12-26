@@ -75,8 +75,8 @@ final class ExtensionRequestStoreFiles: Sendable {
         let identity: ProfileFileIdentity
     }
 
-    private static let profileDirectoryName = "profiles-v9"
-    private static let operationLockDirectoryName = "operation-locks-v9"
+    private static let profileDirectoryName = "profiles-v10"
+    private static let operationLockDirectoryName = "operation-locks-v10"
     private static let nonceOwnerPrefix = "ethereum-owner-"
 
     private let rootURL: URL?
@@ -185,14 +185,23 @@ final class ExtensionRequestStoreFiles: Sendable {
         }
     }
 
-    func removeOperationLockLocked(handle: RequestHandle) {
+    @discardableResult
+    func removeOperationLockLocked(handle: RequestHandle) -> Bool {
         removeOperationLockLocked(at: operationLockURL(handle))
     }
 
-    func removeOperationLockLocked(at url: URL) {
-        guard case .unlocked = operationLockStatusLocked(at: url),
-              case .regular = regularFileStatusLocked(at: url) else { return }
-        try? io.removeItem(url)
+    @discardableResult
+    func removeOperationLockLocked(at url: URL) -> Bool {
+        guard case .unlocked = operationLockStatusLocked(at: url) else { return false }
+        switch regularFileStatusLocked(at: url) {
+        case .missing: return true
+        case .unsafe, .unavailable: return false
+        case .regular:
+            do {
+                try io.removeItem(url)
+                return true
+            } catch { return false }
+        }
     }
 
     func readProfileDataLocked(at url: URL) -> ProfileDataRead {
@@ -968,7 +977,8 @@ final class ExtensionRequestStoreFiles: Sendable {
     enum EthereumRecovery {
         enum CheckpointDelivery { case pending, unavailable, ready }
 
-        case missing, pending, expired, deferred(withoutEvidence: Bool)
+        case missing, pending, deferred(withoutEvidence: Bool)
+        case expired(EthereumReceipt, retention: ReceiptRetention)
         case undispatched(hash: String), releasedBroadcast(EthereumReceipt)
         case checkpoint(claimID: UUID, outcome: EthereumNonceEvidence.Outcome, delivery: CheckpointDelivery)
         case terminal(EthereumReceipt, retention: ReceiptRetention?)
@@ -984,8 +994,10 @@ final class ExtensionRequestStoreFiles: Sendable {
             return status
         }
         func terminal(_ receipt: EthereumReceipt, retention: ReceiptRetention?) throws -> EthereumRecovery {
-            var retention = retention
-            if try retention?.isExpired(at: now, uptime: nonceUptime) == true { return .expired }
+            guard var retention else { return .terminal(receipt, retention: nil) }
+            if try retention.isExpired(at: now, uptime: nonceUptime) {
+                return .expired(receipt, retention: retention)
+            }
             return .terminal(receipt, retention: retention)
         }
 
@@ -1116,7 +1128,9 @@ final class ExtensionRequestStoreFiles: Sendable {
                   current.phase == .retained || nonceOwnerStatusLocked(handle: handle, identity: current.lockIdentity) == .unlocked,
                   synchronizeFileLocked(at: url) else { throw error }
             var retention = current.receiptRetention
-            if try retention?.isExpired(at: clock(), uptime: nonceUptime) == true { return .expired }
+            if try retention?.isExpired(at: clock(), uptime: nonceUptime) == true, let retention {
+                return .expired(.journal(current.outcome), retention: retention)
+            }
             return .terminal(.journal(current.outcome), retention: retention)
         }
         guard synchronizeFileLocked(at: url) else { throw CocoaError(.fileReadUnknown) }

@@ -13,6 +13,48 @@ private let dappRequestAdmissionDeadline = 2_000_000_900_000
 @MainActor
 final class DappRequestProcessorTests: XCTestCase {
 
+    func testAdmissionDiscardsUnrelatedParametersBeforeFingerprinting() throws {
+        func ingress(_ provider: String, _ name: String, _ fields: [String: Any]) throws -> ExtensionBridge.Ingress {
+            let body: [String: Any] = provider == "ethereum"
+                ? ["address": "", "object": fields]
+                : ["publicKey": "", "object": ["params": fields]]
+            let raw: [String: Any] = [
+                "id": 1, "name": name, "provider": provider, "body": body,
+                "host": "example.com", "configurationKey": "https://example.com",
+                "enqueueAttempt": String(repeating: "0", count: 32),
+                "admissionDeadline": dappRequestAdmissionDeadline,
+                "workflowVersion": ExtensionBridge.workflowVersion,
+                "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 0, "solana": 0]],
+            ]
+            let request = try XCTUnwrap(SafariRequest(json: raw))
+            guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(
+                request: request, rawObject: raw, responseOwner: testDocumentResponseOwner
+            ) else { throw CocoaError(.coderInvalidValue) }
+            return ingress
+        }
+
+        let cases: [(String, String, [String: Any], [String: Any])] = [
+            ("ethereum", "requestAccounts", [:], ["padding": "x"]),
+            ("ethereum", "switchEthereumChain", ["chainId": "0xa"], ["rpcUrls": ["https://rpc.example"]]),
+            ("ethereum", "signTypedMessage", ["raw": "{}"], ["extra": 1]),
+            ("solana", "connect", ["onlyIfTrusted": true], ["message": "ff"]),
+            ("solana", "signMessage", ["message": "01", "messageEncoding": "hex"], ["options": ["unrelated": 1]]),
+        ]
+        for (provider, name, fields, extra) in cases {
+            let original = try ingress(provider, name, fields)
+            let changed = try ingress(provider, name, fields.merging(extra) { _, new in new })
+            XCTAssertEqual(original.canonicalPayload.json as NSDictionary, changed.canonicalPayload.json as NSDictionary, name)
+            XCTAssertEqual(original.fingerprint, changed.fingerprint, name)
+        }
+        let broadcast = try ingress("solana", "signAndSendTransaction",
+                                    ["transaction": "2", "options": ["maxRetries": 4, "irrelevant": [1, 2]]])
+        let filtered = try ingress("solana", "signAndSendTransaction", ["transaction": "2", "options": ["maxRetries": 4]])
+        XCTAssertEqual(broadcast.fingerprint, filtered.fingerprint)
+        let silent = try ingress("solana", "connect", ["onlyIfTrusted": true])
+        let interactive = try ingress("solana", "connect", ["onlyIfTrusted": false])
+        XCTAssertNotEqual(silent.fingerprint, interactive.fingerprint)
+    }
+
     func testImmediateResultsCannotCompleteSigningOrGrantAnotherAccount() throws {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
@@ -1883,7 +1925,7 @@ final class DappRequestProcessorTests: XCTestCase {
             "enqueueAttempt": "00000000000000000000000000000001",
             "admissionDeadline": dappRequestAdmissionDeadline,
             "workflowVersion": ExtensionBridge.workflowVersion,
-            "body": ["latestConfigurations": []],
+            "body": [String: Any](),
         ]))
         let action = SelectAccountAction(
             coinType: nil,
@@ -1983,9 +2025,11 @@ final class DappRequestProcessorTests: XCTestCase {
             parameters["messages"] = solana.messages
             parameters["transaction"] = solana.transaction
             parameters["options"] = solana.sendOptions
-            parameters["onlyIfTrusted"] = solana.onlyIfTrusted
-            parameters["messageEncoding"] = solana.signMessageEncoding == .utf8 ? "utf8" : "hex"
-            parameters["display"] = solana.displayHex ? "hex" : "utf8"
+            if solana.method == .connect { parameters["onlyIfTrusted"] = solana.onlyIfTrusted }
+            if solana.method == .signMessage {
+                parameters["messageEncoding"] = solana.signMessageEncoding == .utf8 ? "utf8" : "hex"
+                parameters["display"] = solana.displayHex ? "hex" : "utf8"
+            }
             body = ["publicKey": solana.publicKey, "object": ["params": parameters]]
         case .unknown:
             body = [:]
@@ -2821,7 +2865,7 @@ final class DappRequestProcessorTests: XCTestCase {
                 XCTAssertEqual(disposition, .responseReady)
                 XCTAssertEqual(catalogReads, 0)
                 guard case .response(let delivery) = fixture.store.prepareResponseDelivery(
-                    handle: snapshot.handle, configurationKey: snapshot.configurationKey, access: .worker
+                    handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
                 ) else { return XCTFail("Rejected typed data must finish before an approval is needed") }
                 let response = try XCTUnwrap(delivery.json["response"] as? [String: Any])
                 XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int,

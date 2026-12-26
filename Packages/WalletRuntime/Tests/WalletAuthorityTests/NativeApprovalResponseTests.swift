@@ -11,7 +11,7 @@ final class NativeApprovalResponseTests: XCTestCase {
     func testReactivationReportsDecisionThatArrivesWhilePresentationIsBeingRestored() async throws {
         for completed in [false, true] {
             let fixture = try NativeApprovalServiceTestFixture()
-            let request = try fixture.request(manual: true)
+            let request = fixture.request(manual: true)
             fixture.deliver(request)
             fixture.onLoad = { handle in
                 if fixture.loads.count == 3 {
@@ -21,7 +21,7 @@ final class NativeApprovalResponseTests: XCTestCase {
                         fixture.deliver(request, executing: true)
                     }
                 }
-                return fixture.snapshots[handle].map(ExtensionBridge.SnapshotResult.found) ?? .missing
+                return fixture.snapshots[handle].map(ExtensionBridge.DeliveryObservationResult.found) ?? .missing
             }
             defer { fixture.onLoad = nil }
             let service = fixture.service()
@@ -37,12 +37,12 @@ final class NativeApprovalResponseTests: XCTestCase {
 
     func testReactivationDoesNotReportQueuedOrUnreadableApprovalAsHandled() async throws {
         let fixture = try NativeApprovalServiceTestFixture()
-        let request = try fixture.request(manual: true)
+        let request = fixture.request(manual: true)
         let service = fixture.service()
         fixture.deliver(request)
         let delivered = try XCTUnwrap(fixture.snapshots[request.handle])
         fixture.onValidate = { _ in false }
-        for loaded in [ExtensionBridge.SnapshotResult.found(request), .found(delivered), .missing, .unavailable] {
+        for loaded in [ExtensionBridge.DeliveryObservationResult.found(request), .found(delivered), .missing, .unavailable] {
             fixture.onLoad = { _ in loaded }
             let result = await service.reconcile(.init(request), intent: .focus)
             switch loaded {
@@ -57,8 +57,8 @@ final class NativeApprovalResponseTests: XCTestCase {
 
     func testReactivationCompletionMustMatchTheExactStoredIdentity() async throws {
         let fixture = try NativeApprovalServiceTestFixture()
-        let request = try fixture.request(manual: true)
-        let otherRequest = try fixture.request(id: 2, manual: true)
+        let request = fixture.request(manual: true)
+        let otherRequest = fixture.request(id: 2, manual: true)
         fixture.setState(.responded, for: request)
         let completed = try XCTUnwrap(fixture.snapshots[request.handle])
         fixture.onLoad = { _ in .found(completed) }

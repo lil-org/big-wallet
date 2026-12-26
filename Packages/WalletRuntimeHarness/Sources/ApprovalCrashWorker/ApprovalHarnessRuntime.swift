@@ -398,7 +398,7 @@ final class HarnessRuntime {
 
     private func makeNativeService() -> NativeApprovalService {
         NativeApprovalService(dependencies: .init(launcher: launcher,
-        load: { [bridge] in await bridge.load(handle: $0) },
+        observeDelivery: { [bridge] in await bridge.observeDelivery(handle: $0) },
         responseStatus: { [bridge] in await bridge.responseStatus(handle: $0, configurationKey: $1, access: .worker) },
         maintainProfile: { [bridge] in await bridge.performMaintenance(profileIdentifier: $0) },
         clearReceipt: { [bridge] handle, receipt in
@@ -419,7 +419,6 @@ final class HarnessRuntime {
                     intent: .maintenance(allowDelivery: maintenance == .interactive))
                 switch result {
                 case .pending:
-                    guard case .document = access else { return .pending }
                     return await bridge.responseStatus(handle: handle, configurationKey: key, access: access)
                 case .opened: return .pending
                 case .responseReady: return .ready
@@ -429,7 +428,7 @@ final class HarnessRuntime {
             }
             await bridge.performMaintenance(profileIdentifier: handle.profileIdentifier)
             return await bridge.responseStatus(handle: handle, configurationKey: key, access: access)
-        }, prepareDelivery: { [store] in await store.prepareDelivery(handle: $0, configurationKey: $1, access: $2) },
+        }, prepareDelivery: { [bridge] in await bridge.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
         recoverMissing: { [bridge] in await bridge.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
 
     private lazy var dispatcher = NativeMessageDispatcher(policy: options.mode == "native" ? .native : .popup,
@@ -448,9 +447,12 @@ final class HarnessRuntime {
             case .missing: return .missing
             case .unavailable: return .unavailable
             }
-        }, pollResponse: { [weak self] handle, key, maintenance, access in
+        }, hasAbsentExecutionOwner: { [weak self] owners in
+            await self?.nativeService.hasAbsentExecutionOwner(owners) ?? false
+        }, pollResponse: { [weak self] handle, key, maintenance, document in
             guard let self else { return .unavailable }
-            return await poller.poll(handle: handle, configurationKey: key, maintenance: maintenance, access: access)
+            let result = await poller.poll(handle: handle, configurationKey: key, maintenance: maintenance, document: document)
+            return await store.observeDelivery(handle: handle, result: result)
         }, rpc: HarnessPublicRPCForwarder(ipc: ipc, networks: networks), popup: { [weak self] request, profile in
             guard let self else { return .command(.init(status: .unavailable, approvalState: nil)) }
             return await popupSessions.dispatch(request: request, profileIdentifier: profile) { response in
@@ -792,7 +794,7 @@ final class HarnessRuntime {
 
     private func inspect(profile: UUID?) async throws -> HarnessValue {
         if activeWalletMutations == 0 { await wallets.reloadFromStore() }
-        let snapshots: [ExtensionBridge.Snapshot]
+        let snapshots: [ExtensionBridge.QueueEntry]
         switch await bridge.list(profileIdentifier: profile) {
         case .available(let values), .partial(let values, _): snapshots = values.values.sorted { $0.sequence < $1.sequence }
         case .unavailable: throw HarnessError.invalid("Store unavailable")
@@ -806,11 +808,7 @@ final class HarnessRuntime {
         let facts = durableFacts(profile: profile)
         var requests = snapshots.map { snapshot -> HarnessValue in
             var object: [String: HarnessValue] = ["handle": harnessHandle(snapshot.handle), "id": .number(Double(snapshot.handle.id)),
-                "name": snapshot.request.map { .string($0.name) } ?? .null,
-                "provider": snapshot.request.map { .string($0.provider.rawValue) } ?? .null,
-                "enqueueAttempt": .string(snapshot.enqueueAttempt),
-                "configurationKey": .string(snapshot.configurationKey), "phase": .string(snapshot.phase.rawValue),
-                "nativeDeliveryNonce": .string(snapshot.nativeDeliveryNonce.value.uuidString.lowercased())]
+                "configurationKey": .string(snapshot.configurationKey), "phase": .string(snapshot.phase.rawValue)]
             if let fact = facts?[snapshot.handle] { object.merge(fact.object) { _, new in new } }
             if let coordinator = coordinators[snapshot.handle] { object.merge(coordinatorJSON(coordinator).object) { _, new in new } }
             return .object(object)

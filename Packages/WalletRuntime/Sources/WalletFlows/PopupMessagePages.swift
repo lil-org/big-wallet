@@ -1,20 +1,31 @@
 import Foundation
+import WalletDomain
 
-struct PopupMessagePages {
+final class PopupMessagePages {
     private static let maximumEncodedPageBytes = 32 * 1_024
 
-    let text: String
+    private let reviewToken: UUID
+    private let metaID: UUID
     private let ranges: [Range<String.Index>]
 
-    var count: Int { ranges.count }
-
-    subscript(page: Int) -> String {
-        String(text.unicodeScalars[ranges[page]])
+    static func page(_ requestedPage: Int, for action: SignMessageAction, reviewToken: UUID,
+                     cache: inout PopupMessagePages?) -> (text: String, number: Int, count: Int) {
+        let pages: PopupMessagePages
+        if let cached = cache, cached.reviewToken == reviewToken, cached.metaID == action.metaID {
+            pages = cached
+        } else {
+            pages = PopupMessagePages(action, reviewToken: reviewToken)
+            cache = pages
+        }
+        let count = pages.ranges.count
+        let page = min(max(0, requestedPage), count - 1)
+        return (String(action.meta.unicodeScalars[pages.ranges[page]]), page, count)
     }
 
-    init(_ text: String) {
-        self.text = text
-        let scalars = text.unicodeScalars
+    private init(_ action: SignMessageAction, reviewToken: UUID) {
+        self.reviewToken = reviewToken
+        metaID = action.metaID
+        let scalars = action.meta.unicodeScalars
         var ranges = [Range<String.Index>]()
         var start = scalars.startIndex
         var cursor = start

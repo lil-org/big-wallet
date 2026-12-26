@@ -58,7 +58,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
                 let admission = try fixture.ingressGate.admit(transport, profileIdentifier: nil)
                 defer { admission.finish() }
                 guard case .dapp(let ingress) = admission.request else { return XCTFail("Expected a dapp admission") }
-                XCTAssertEqual(ingress.canonicalData, expectedCanonical)
+                XCTAssertEqual(try canonical(ingress.canonicalPayload.json), expectedCanonical)
                 XCTAssertEqual(ingress.request.admissionDeadlineMilliseconds, deadline)
                 XCTAssertEqual(ingress.approvalWindow?.deadline, Date(timeIntervalSince1970: TimeInterval(cutoff) / 1_000))
                 XCTAssertEqual(ingress.replayOnly, replayOnly ?? false)
@@ -109,7 +109,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             _ = try await fixture.dispatch(popup, policy: .popup, source: "popup")
             _ = try await fixture.dispatch(popup, policy: .popup, source: "popup", privateBrowsing: true)
             XCTAssertEqual(fixture.calls.value, ["open", "popup", "privatePopup"])
-            for message in [fixture.command("getRecoveryRequests"), fixture.command("getLatestConfiguration", fields: [
+            for message in [fixture.command("getRecoveryRequests"), fixture.command("maintainProfile"), fixture.command("getLatestConfiguration", fields: [
                 "configurationKey": fixture.origin,
             ])] {
                 await assertFailure(.unsupportedOperation) { try await fixture.dispatch(message, source: "worker", privateBrowsing: true) }
@@ -131,7 +131,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             XCTAssertEqual(first["requestToken"] as? String, replay["requestToken"] as? String)
             XCTAssertEqual(first["approvalRequired"] as? Bool, true)
             XCTAssertEqual(fixture.calls.value, ["materialize", "reconcile", "materialize", "reconcile"])
-            guard case .available(let requests) = await fixture.bridge.listRecoveryRequests(profileIdentifier: nil) else {
+            guard case .available(let requests, _) = await fixture.bridge.listRecoveryRequests(profileIdentifier: nil) else {
                 return XCTFail("Expected stored request")
             }
             XCTAssertEqual(requests.count, 1)
@@ -423,7 +423,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
                 "error": ["code": 4200, "message": AuthorityMessages.testingEnglish[.privateBrowsingUnsupported]],
             ]))
             XCTAssertTrue(fixture.calls.value.isEmpty)
-            guard case .available(let requests) = await fixture.bridge.listRecoveryRequests(profileIdentifier: nil) else {
+            guard case .available(let requests, _) = await fixture.bridge.listRecoveryRequests(profileIdentifier: nil) else {
                 return XCTFail("Expected empty store")
             }
             XCTAssertTrue(requests.isEmpty)
@@ -453,7 +453,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             ]))
             XCTAssertEqual(fixture.bridgeCalls.value, ["enqueue"])
             XCTAssertTrue(fixture.calls.value.isEmpty)
-            guard case .available(let requests) = await fixture.bridge.listRecoveryRequests(profileIdentifier: nil) else {
+            guard case .available(let requests, _) = await fixture.bridge.listRecoveryRequests(profileIdentifier: nil) else {
                 return XCTFail("Expected empty store")
             }
             XCTAssertTrue(requests.isEmpty)
@@ -495,6 +495,144 @@ final class NativeMessageDispatcherTests: XCTestCase {
             XCTAssertEqual(acknowledgement["acknowledged"] as? Bool, true)
             let replay = try await fixture.dispatch(poll)
             XCTAssertEqual(try canonical(first["response"]), try canonical(replay["response"]))
+            let release = fixture.command("releaseResponse", fields: identity)
+            let replacement = NativeRequestContext.DocumentIdentity(tabID: 1, frameID: 0, documentID: nil,
+                documentSession: String(repeating: "b", count: 32))
+            let refused = try await fixture.dispatch(release, document: replacement)
+            XCTAssertEqual(refused["missing"] as? Bool, true)
+            let retained = try await fixture.dispatch(poll)
+            XCTAssertEqual(try canonical(first["response"]), try canonical(retained["response"]))
+            for _ in 0..<2 {
+                let released = try await fixture.dispatch(release)
+                XCTAssertEqual(try canonical(released), try canonical(["id": 1, "acknowledged": true]))
+            }
+            let retired = try await fixture.dispatch(poll)
+            XCTAssertEqual(try canonical(retired), try canonical(["id": 1, "missing": true]))
+        }
+    }
+
+    func testWorkerRecoveryProjectsOnlyOriginsAndManualHandlesAndMaintainsExecutionsSeparately() async throws {
+        try await withFixture { fixture in
+            let profile = UUID()
+            func admit(_ id: Int, origin: String, manual: Bool = false) async throws -> RequestHandle {
+                var message = try await fixture.connectionMessage(origin: origin, profile: profile)
+                message["id"] = id
+                if manual {
+                    message.removeValue(forKey: "approvalWindow")
+                    message["provider"] = "unknown"
+                    message["name"] = "switchAccount"
+                    message["body"] = [String: Any]()
+                }
+                let accepted = try await fixture.dispatch(message, source: manual ? "worker" : "site", profile: profile, siteOrigin: origin)
+                let token = try XCTUnwrap(accepted["requestToken"] as? String)
+                return try XCTUnwrap(RequestHandle(id: id, requestToken: token, profileIdentifier: profile))
+            }
+            for id in 2...3 {
+                let handle = try await admit(id, origin: fixture.origin)
+                let result = await fixture.bridge.reject(handle: handle)
+                XCTAssertEqual(result, .persisted)
+            }
+            let manualOrigin = "https://switch.example"
+            let manual = try await admit(4, origin: manualOrigin, manual: true)
+            let rejected = await fixture.bridge.reject(handle: manual)
+            XCTAssertEqual(rejected, .persisted)
+            let executing = try await admit(5, origin: "https://executing.example")
+            guard case .claimed(let claim) = await fixture.bridge.claim(handle: executing) else {
+                return XCTFail("Expected an active claim")
+            }
+            defer { claim.releaseUnapproved() }
+            _ = try await admit(6, origin: "https://pending.example")
+            fixture.hasAbsentExecutionOwner = { _ in
+                XCTFail("An ordinary claim has no native execution owner")
+                return false
+            }
+            fixture.bridgeCalls.value = []
+            fixture.calls.value = []
+            let manualReference: [String: Any] = [
+                "id": manual.id, "requestToken": manual.requestToken, "configurationKey": manualOrigin,
+            ]
+            let expected: [String: Any] = [
+                "id": 1, "active": true, "completedOrigins": [fixture.origin],
+                "manual": [manualReference],
+            ]
+            let discovery = try await fixture.dispatch(fixture.command("getRecoveryRequests"), source: "worker", profile: profile)
+            XCTAssertEqual(try canonical(discovery), try canonical(expected))
+            XCTAssertEqual(fixture.bridgeCalls.value, ["recovery"])
+
+            for policy in [NativeMessageDispatcher.ApprovalPolicy.popup, .native] {
+                fixture.bridgeCalls.value = []
+                let maintained = try await fixture.dispatch(fixture.command("maintainProfile"), policy: policy, source: "worker", profile: profile)
+                XCTAssertEqual(try canonical(maintained), try canonical(expected))
+                XCTAssertEqual(fixture.bridgeCalls.value, ["maintenance"])
+            }
+            XCTAssertTrue(fixture.calls.value.isEmpty)
+        }
+    }
+
+    func testNativeMaintenanceRefreshesOnceWhenAnOwnerExitsAndOnlyRetiresReleasedClaims() async throws {
+        try await withFixture { fixture in
+            let profile = UUID()
+            let admitted = try await fixture.dispatch(try await fixture.connectionMessage(profile: profile), profile: profile)
+            let token = try XCTUnwrap(admitted["requestToken"] as? String)
+            let nativeHandle = try XCTUnwrap(RequestHandle(id: 1, requestToken: token, profileIdentifier: profile))
+            guard case .found(let snapshot) = await fixture.bridge.load(handle: nativeHandle) else {
+                return XCTFail("Expected a native request")
+            }
+            let owner = try XCTUnwrap(NativeDeliveryOwner(
+                runtimeInstanceIdentifier: UUID(), processIdentifier: 42, processStartDate: Date(),
+                bundleURL: URL(fileURLWithPath: "/Fixture.app"), marketingVersion: "1.0", buildVersion: "1"
+            ))
+            let receipt = NativeDeliveryReceipt(nativeDeliveryNonce: snapshot.nativeDeliveryNonce, owner: owner)
+            let recorded = await fixture.bridge.recordNativeDeliveryReceipt(
+                handle: nativeHandle, nativeDeliveryNonce: receipt.nativeDeliveryNonce, owner: owner
+            )
+            XCTAssertEqual(recorded, .persisted)
+            let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
+                normalizedAddress: "0x0000000000000000000000000000000000000042", derivationPath: "m/44'/60'/0'/0/0")
+            let decision = DappApprovalDecision.accountSelection(.init(accounts: [account], ethereumNetwork: AuthorityTestNetworks.ethereum))
+            let consent = try reviewConsentForTesting(snapshot: snapshot,
+                action: reviewActionForTesting(binding: XCTUnwrap(snapshot.requestBinding), decision: decision),
+                decision: decision, approvedAt: Date(), nativeReceipt: receipt)
+            guard case .claimed(let nativeClaim) = await fixture.bridge.claimNativeExecution(consent: consent) else {
+                return XCTFail("Expected a native claim")
+            }
+            defer { nativeClaim.releaseUnapproved() }
+            let observations = LockedTestValue([NativeDeliveryOwner]())
+            fixture.hasAbsentExecutionOwner = { owners in
+                observations.withValue { $0.append(contentsOf: owners) }
+                return false
+            }
+            fixture.bridgeCalls.value = []
+            fixture.calls.value = []
+            let expected: [String: Any] = ["id": 1, "active": true, "completedOrigins": [], "manual": []]
+            let discovery = try await fixture.dispatch(fixture.command("getRecoveryRequests"), source: "worker", profile: profile)
+            XCTAssertEqual(try canonical(discovery), try canonical(expected))
+            XCTAssertEqual(fixture.bridgeCalls.value, ["recovery"])
+            XCTAssertTrue(observations.value.isEmpty)
+
+            for policy in [NativeMessageDispatcher.ApprovalPolicy.popup, .native] {
+                fixture.bridgeCalls.value = []
+                let maintained = try await fixture.dispatch(fixture.command("maintainProfile"), policy: policy, source: "worker", profile: profile)
+                XCTAssertEqual(try canonical(maintained), try canonical(expected))
+                XCTAssertEqual(fixture.bridgeCalls.value, ["maintenance"])
+                XCTAssertEqual(observations.value, policy == .native ? [owner] : [])
+            }
+            fixture.hasAbsentExecutionOwner = { _ in true }
+            fixture.bridgeCalls.value = []
+            let held = try await fixture.dispatch(fixture.command("maintainProfile"), source: "worker", profile: profile)
+            XCTAssertEqual(try canonical(held), try canonical(expected))
+            XCTAssertEqual(fixture.bridgeCalls.value, ["maintenance", "recovery"])
+
+            fixture.hasAbsentExecutionOwner = { _ in
+                nativeClaim.releaseUnapproved()
+                return true
+            }
+            fixture.bridgeCalls.value = []
+            let recovered = try await fixture.dispatch(fixture.command("maintainProfile"), source: "worker", profile: profile)
+            let afterExit: [String: Any] = ["id": 1, "active": false, "completedOrigins": [fixture.origin], "manual": []]
+            XCTAssertEqual(try canonical(recovered), try canonical(afterExit))
+            XCTAssertEqual(fixture.bridgeCalls.value, ["maintenance", "recovery"])
+            XCTAssertTrue(fixture.calls.value.isEmpty)
         }
     }
 
@@ -695,7 +833,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             let rejected = await fixture.bridge.reject(handle: handle)
             XCTAssertEqual(rejected, .persisted)
             let recovery = try await fixture.dispatch(fixture.command("getRecoveryRequests"), source: "worker")
-            XCTAssertNotNil(recovery["requests"])
+            XCTAssertNotNil(recovery["completedOrigins"])
             let polled = try await fixture.dispatch(fixture.command("pollResponse", fields: [
                 "configurationKey": fixture.origin, "requestToken": token, "maintenance": "none",
             ]))
@@ -725,6 +863,8 @@ final class NativeMessageDispatcherTests: XCTestCase {
                 ]),
                 fixture.command("pollResponse", fields: identity.merging(["maintenance": "interactive"]) { _, new in new }),
                 fixture.command("acknowledgeResponse", fields: identity),
+                fixture.command("confirmResponse", fields: identity),
+                fixture.command("releaseResponse", fields: identity),
                 fixture.command("showApproval", fields: identity),
             ]
             for message in messages {
@@ -769,12 +909,19 @@ final class NativeMessageDispatcherTests: XCTestCase {
                 "configurationKey": fixture.origin, "provider": "ethereum",
                 "authority": try XCTUnwrap(connection["authority"]), "attempt": String(repeating: "a", count: 32),
             ])
-            let show = fixture.command("showApproval", fields: [
+            let identity: [String: Any] = [
                 "configurationKey": fixture.origin, "requestToken": "00000000-0000-4000-8000-000000000001",
-            ])
+            ]
+            let show = fixture.command("showApproval", fields: identity)
+            let release = fixture.command("releaseResponse", fields: identity)
+            let poll = fixture.command("pollResponse", fields: identity.merging(["maintenance": "interactive"]) { _, new in new })
             for (source, message) in [
                 ("site", fixture.command("getRecoveryRequests")),
                 ("popup", fixture.command("getRecoveryRequests")),
+                ("site", fixture.command("maintainProfile")),
+                ("popup", fixture.command("maintainProfile")),
+                ("worker", release), ("popup", release),
+                ("worker", poll), ("popup", poll),
                 ("site", fixture.command("getPendingRequests")),
                 ("worker", fixture.command("getPendingRequests")),
                 ("site", fixture.command("openApp")),
@@ -785,6 +932,57 @@ final class NativeMessageDispatcherTests: XCTestCase {
             }
             XCTAssertTrue(fixture.calls.value.isEmpty)
             XCTAssertTrue(fixture.bridgeCalls.value.isEmpty)
+        }
+    }
+
+    func testOnlyNormalWorkerCanTakeAndAcknowledgeConfigurationChangesForItsProfile() async throws {
+        try await withFixture { fixture in
+            let profile = UUID()
+            let connection = try await fixture.connectionMessage(profile: profile)
+            let disconnect = fixture.command("disconnect", fields: [
+                "configurationKey": fixture.origin, "provider": "ethereum",
+                "authority": try XCTUnwrap(connection["authority"]), "attempt": String(repeating: "a", count: 32),
+            ])
+            let revoked = try await fixture.dispatch(disconnect, profile: profile)
+            XCTAssertEqual(revoked["revoked"] as? Bool, true)
+            let discovery = fixture.command("getRecoveryRequests")
+            let pending = try await fixture.dispatch(discovery, source: "worker", profile: profile)
+            XCTAssertEqual(pending["active"] as? Bool, false)
+            XCTAssertEqual(pending["hasNotifications"] as? Bool, true)
+            let cycleToken = String(repeating: "c", count: 32)
+            let take = fixture.command("takeConfigurationNotifications", fields: [
+                "includeRetries": false, "cycleToken": cycleToken,
+            ])
+            let other = try await fixture.dispatch(take, source: "worker")
+            XCTAssertEqual((other["notifications"] as? [[String: String]])?.count, 0)
+            let reply = try await fixture.dispatch(take, source: "worker", profile: profile)
+            let items = try XCTUnwrap(reply["notifications"] as? [[String: String]])
+            XCTAssertEqual(items.count, 1)
+            let token = try XCTUnwrap(items.first?["token"])
+            XCTAssertNotNil(RequestToken(rawValue: token))
+            XCTAssertEqual(items, [["configurationKey": fixture.origin, "token": token]])
+            let retry = fixture.command("takeConfigurationNotifications", fields: [
+                "includeRetries": true, "cycleToken": cycleToken,
+            ])
+            let repeated = try await fixture.dispatch(retry, source: "worker", profile: profile)
+            XCTAssertEqual((repeated["notifications"] as? [[String: String]])?.count, 0)
+            let ack = fixture.command("acknowledgeConfigurationNotifications", fields: ["tokens": [token]])
+            fixture.bridgeCalls.value = []
+            for command in [take, ack] {
+                for source in ["site", "popup"] {
+                    await assertFailure(.invalidMessage) {
+                        try await fixture.dispatch(command, source: source, profile: profile)
+                    }
+                }
+                await assertFailure(.unsupportedOperation) {
+                    try await fixture.dispatch(command, source: "worker", privateBrowsing: true, profile: profile)
+                }
+            }
+            XCTAssertTrue(fixture.bridgeCalls.value.isEmpty)
+            let confirmed = try await fixture.dispatch(ack, source: "worker", profile: profile)
+            XCTAssertEqual(confirmed["acknowledged"] as? Bool, true)
+            let empty = try await fixture.dispatch(discovery, source: "worker", profile: profile)
+            XCTAssertNil(empty["hasNotifications"])
         }
     }
 
@@ -804,18 +1002,24 @@ final class NativeMessageDispatcherTests: XCTestCase {
                     "configurationKey": queuedOrigin,
                 ]), source: source, profile: profile)
                 XCTAssertNotNil(configuration["state"])
-                let poll = fixture.command("pollResponse", fields: identity.merging(["maintenance": "quiet"]) { _, new in new })
+                await assertFailure(.invalidMessage) {
+                    try await fixture.dispatch(fixture.command("pollResponse", fields:
+                        identity.merging(["maintenance": "none"]) { _, new in new }), source: source, profile: profile)
+                }
+                let poll = fixture.command("confirmResponse", fields: identity)
                 let missing = try await fixture.dispatch(poll, source: source)
                 XCTAssertEqual(missing["missing"] as? Bool, true)
                 let completed = try await fixture.dispatch(poll, source: source, profile: profile)
-                XCTAssertNotNil(completed["response"])
+                XCTAssertEqual(completed["ready"] as? Bool, true)
+                XCTAssertNil(completed["response"])
+                XCTAssertNil(completed["state"])
                 let acknowledgement = try await fixture.dispatch(
                     fixture.command("acknowledgeResponse", fields: identity), source: source, profile: profile
                 )
                 XCTAssertEqual(acknowledgement["acknowledged"] as? Bool, true)
             }
             let recovery = try await fixture.dispatch(fixture.command("getRecoveryRequests"), source: "worker", profile: profile)
-            XCTAssertNotNil(recovery["requests"])
+            XCTAssertNotNil(recovery["completedOrigins"])
         }
     }
 
@@ -828,10 +1032,12 @@ final class NativeMessageDispatcherTests: XCTestCase {
             message["body"] = [String: Any]()
             let admitted = try await fixture.dispatch(message, source: "worker")
             let token = try XCTUnwrap(admitted["requestToken"] as? String)
+            fixture.bridgeCalls.value = []
             let focused = try await fixture.dispatch(fixture.command("showApproval", fields: [
                 "configurationKey": fixture.origin, "requestToken": token,
             ]), source: "worker")
             XCTAssertEqual(focused["opened"] as? Bool, true)
+            XCTAssertEqual(fixture.bridgeCalls.value, ["observeDelivery"])
             XCTAssertEqual(fixture.calls.value, ["materialize", "reconcile", "reconcile"])
         }
     }
@@ -845,7 +1051,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             for source in ["site", "popup", "worker"] {
                 for message in [
                     fixture.command("getLatestConfiguration", fields: ["configurationKey": fixture.origin]),
-                    fixture.command("pollResponse", fields: identity.merging(["maintenance": "quiet"]) { _, new in new }),
+                    fixture.command("confirmResponse", fields: identity),
                     fixture.command("acknowledgeResponse", fields: identity),
                 ] {
                     await assertFailure(.unsupportedOperation) {
@@ -854,6 +1060,8 @@ final class NativeMessageDispatcherTests: XCTestCase {
                 }
             }
             for message in [
+                fixture.command("pollResponse", fields: identity.merging(["maintenance": "none"]) { _, new in new }),
+                fixture.command("releaseResponse", fields: identity),
                 fixture.command("rpc", fields: ["chainId": "0x1", "body": "{}"]),
                 fixture.command("disconnect", fields: [
                     "configurationKey": fixture.origin, "provider": "ethereum",
@@ -914,6 +1122,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
         let bridge: ExtensionBridge
         let calls = LockedTestValue([String]())
         let bridgeCalls = LockedTestValue([String]())
+        var hasAbsentExecutionOwner: @Sendable ([NativeDeliveryOwner]) async -> Bool = { _ in false }
         let rpcNetworkCalls = LockedTestValue(0)
         var rpcNetworkAvailable = true
         let rpcService: SafariRPCService
@@ -991,10 +1200,10 @@ final class NativeMessageDispatcherTests: XCTestCase {
                     return .approvalRequired
                 },
                 reconcile: { _, _ in calls.withValue { $0.append("reconcile") }; return .opened },
-                pollResponse: { handle, origin, _, access in
+                hasAbsentExecutionOwner: hasAbsentExecutionOwner,
+                pollResponse: { handle, origin, _, document in
                     bridgeCalls.withValue { $0.append("poll") }
-                    return await bridge.prepareResponseDelivery(id: handle.id, configurationKey: origin,
-                        requestToken: handle.requestToken, profileIdentifier: handle.profileIdentifier, access: access)
+                    return await bridge.prepareResponseDelivery(handle: handle, configurationKey: origin, document: document)
                 },
                 rpc: rpc,
                 popup: { _, _ in calls.withValue { $0.append("popup") }; return popup() },
@@ -1049,14 +1258,42 @@ final class NativeMessageDispatcherTests: XCTestCase {
                                        expected: expected, profileIdentifier: profileIdentifier)
         }
 
-        func listRecoveryRequests(profileIdentifier: UUID?) async -> ExtensionBridge.RecoveryRequestsResult {
-            calls.withValue { $0.append("recovery") }
-            return await bridge.listRecoveryRequests(profileIdentifier: profileIdentifier)
+        func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult {
+            calls.withValue { $0.append("confirm") }
+            return await bridge.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access)
         }
 
-        func load(handle: RequestHandle) async -> ExtensionBridge.SnapshotResult {
-            calls.withValue { $0.append("load") }
-            return await bridge.load(handle: handle)
+        func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult {
+            calls.withValue { $0.append("release") }
+            return await bridge.releaseResponse(handle: handle, configurationKey: configurationKey, access: access)
+        }
+
+        func takeConfigurationNotifications(
+            profileIdentifier: UUID?,
+            includeRetries: Bool,
+            cycleToken: String
+        ) async -> [ConfigurationNotification]? {
+            calls.withValue { $0.append("notifications") }
+            return await bridge.takeConfigurationNotifications(
+                profileIdentifier: profileIdentifier,
+                includeRetries: includeRetries,
+                cycleToken: cycleToken
+            )
+        }
+
+        func acknowledgeConfigurationNotifications(_ tokens: [UUID], profileIdentifier: UUID?) async -> ExtensionBridge.StoreMutationResult {
+            calls.withValue { $0.append("notifications") }
+            return await bridge.acknowledgeConfigurationNotifications(tokens, profileIdentifier: profileIdentifier)
+        }
+
+        func listRecoveryRequests(profileIdentifier: UUID?, maintaining: Bool) async -> ExtensionBridge.RecoveryRequestsResult {
+            calls.withValue { $0.append(maintaining ? "maintenance" : "recovery") }
+            return await bridge.listRecoveryRequests(profileIdentifier: profileIdentifier, maintaining: maintaining)
+        }
+
+        func observeDelivery(handle: RequestHandle) async -> ExtensionBridge.DeliveryObservationResult {
+            calls.withValue { $0.append("observeDelivery") }
+            return await bridge.observeDelivery(handle: handle)
         }
 
         func authorizeResponseAccess(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseAccessResult {

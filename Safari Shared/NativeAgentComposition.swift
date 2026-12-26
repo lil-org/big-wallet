@@ -43,7 +43,7 @@ extension NativeApprovalService.Dependencies {
     static func live(bridge: ExtensionBridge, runtimeIdentityDirectoryURL: URL?) -> Self {
         Self(
             launcher: NativeAgentLauncher(dependencies: .live(runtimeIdentityDirectoryURL: runtimeIdentityDirectoryURL)),
-            load: { await bridge.load(handle: $0) },
+            observeDelivery: { await bridge.observeDelivery(handle: $0) },
             responseStatus: {
                 await bridge.responseStatus(
                     handle: $0, configurationKey: $1, access: .worker

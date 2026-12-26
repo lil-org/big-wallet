@@ -313,17 +313,28 @@ final class NativeIngressGateTests: XCTestCase {
         let ordinary = try gate.admit(normal(), profileIdentifier: nil)
         defer { ordinary.finish() }
 
-        for maintenance in ["quiet", "interactive"] {
-            assertRejected(gate, poll(maintenance: maintenance), reason: .busy)
-        }
+        assertRejected(gate, poll(maintenance: "interactive"), reason: .busy)
+        assertRejected(gate, command("maintainProfile", source: "worker"), reason: .busy)
         assertRejected(gate, command("getApprovalState", fields: ["requestToken": Self.requestToken], source: "popup"), reason: .busy)
         assertRejected(gate, command("approveRequest", fields: [
             "requestToken": Self.requestToken, "reviewToken": Self.requestToken, "payload": [:],
         ], source: "popup"), reason: .busy)
 
-        let completion = try gate.admit(poll(maintenance: "none"), profileIdentifier: nil)
-        XCTAssertEqual(gate.statistics.completion, 1)
-        completion.finish()
+        for request in [
+            poll(maintenance: "none"),
+            command("getRecoveryRequests", source: "worker"),
+            command("takeConfigurationNotifications", fields: [
+                "includeRetries": true, "cycleToken": String(repeating: "c", count: 32),
+            ], source: "worker"),
+            command("acknowledgeConfigurationNotifications", fields: ["tokens": [Self.requestToken]], source: "worker"),
+            command("confirmResponse", fields: responseIdentity, source: "popup"),
+            command("confirmResponse", fields: responseIdentity, source: "worker"),
+            command("releaseResponse", fields: responseIdentity),
+        ] {
+            let completion = try gate.admit(request, profileIdentifier: nil)
+            XCTAssertEqual(gate.statistics.completion, 1)
+            completion.finish()
+        }
         XCTAssertEqual(gate.statistics.ordinary, 1)
     }
 
@@ -337,9 +348,11 @@ final class NativeIngressGateTests: XCTestCase {
         let first = try gate.admit(poll(maintenance: "none"), profileIdentifier: profile)
         defer { first.finish() }
         assertRejected(gate, command("acknowledgeResponse", fields: responseIdentity), profileIdentifier: profile, reason: .busy)
+        assertRejected(gate, command("releaseResponse", fields: responseIdentity), profileIdentifier: profile, reason: .busy)
         let popup = try gate.admit(command("getPendingRequests", source: "popup"), profileIdentifier: profile)
         defer { popup.finish() }
         assertRejected(gate, command("getRecoveryRequests", source: "worker"), profileIdentifier: profile, reason: .busy)
+        assertRejected(gate, command("confirmResponse", fields: responseIdentity, source: "worker"), profileIdentifier: profile, reason: .busy)
         let worker = try gate.admit(command("getRecoveryRequests", source: "worker"), profileIdentifier: UUID())
         defer { worker.finish() }
         assertRejected(gate, command("getPendingRequests", source: "popup"), profileIdentifier: UUID(), reason: .busy)
@@ -500,6 +513,20 @@ final class NativeIngressGateTests: XCTestCase {
         for raw in [
             command("rejectRequest", fields: ["requestToken": Self.requestToken]),
             command("getRecoveryRequests"),
+            command("maintainProfile"),
+            command("maintainProfile", source: "popup"),
+            command("takeConfigurationNotifications", fields: [
+                "includeRetries": true, "cycleToken": String(repeating: "c", count: 32),
+            ]),
+            command("takeConfigurationNotifications", fields: [
+                "includeRetries": true, "cycleToken": String(repeating: "c", count: 32),
+            ], source: "popup"),
+            command("acknowledgeConfigurationNotifications", fields: ["tokens": [Self.requestToken]]),
+            command("acknowledgeConfigurationNotifications", fields: ["tokens": [Self.requestToken]], source: "popup"),
+            command("releaseResponse", fields: responseIdentity, source: "worker"),
+            command("releaseResponse", fields: responseIdentity, source: "popup"),
+            command("pollResponse", fields: responseIdentity.merging(["maintenance": "none"]) { _, new in new }, source: "worker"),
+            command("pollResponse", fields: responseIdentity.merging(["maintenance": "interactive"]) { _, new in new }, source: "popup"),
             command("disconnect", fields: disconnectFields, source: "worker"),
             command("rpc", fields: ["body": "{}", "chainId": "0x1"], source: "popup"),
             normal().merging(["profileIdentifier": UUID().uuidString]) { _, new in new },

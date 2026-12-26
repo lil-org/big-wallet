@@ -12,6 +12,17 @@ extension SafariRequest {
             case signTransaction
             case signAllTransactions
             case signAndSendTransaction
+
+            func approvalParameters(_ values: [String: Any]) -> [String: Any] {
+                guard let fields = WireProtocol.approvalFields(provider: "solana", method: rawValue) else { return values }
+                var selected = values.filter { fields.contains($0.key) }
+                if let options = selected["options"] as? [String: Any] {
+                    selected["options"] = options.filter { WireProtocol.solanaSendOptionKeys.contains($0.key) }
+                } else {
+                    selected.removeValue(forKey: "options")
+                }
+                return selected
+            }
         }
 
         public enum MessageEncoding: Equatable, Sendable {
@@ -49,11 +60,12 @@ extension SafariRequest {
             self.method = method
             self.publicKey = publicKey
 
-            let parameters = (json["object"] as? [String: Any])?["params"] as? [String: Any]
-            if let value = parameters?["onlyIfTrusted"] {
+            let raw = (json["object"] as? [String: Any])?["params"] as? [String: Any]
+            let parameters = raw.map(method.approvalParameters)
+            if let value = raw?["onlyIfTrusted"] {
                 guard let flag = value as? Bool,
                       CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID() else { return nil }
-                onlyIfTrusted = flag
+                onlyIfTrusted = method == .connect && flag
             } else {
                 onlyIfTrusted = false
             }

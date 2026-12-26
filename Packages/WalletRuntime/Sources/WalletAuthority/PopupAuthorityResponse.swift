@@ -13,7 +13,7 @@ public struct PopupNetworkCatalog: Equatable, Sendable {
 
 @MainActor
 public enum PopupAuthorityResponse {
-    case queue(pending: [ExtensionBridge.Snapshot], completed: [ExtensionBridge.Snapshot])
+    case queue(pending: [ExtensionBridge.QueueEntry], completed: [ExtensionBridge.QueueEntry])
     case queueUnavailable
     case command(status: PopupCommandStatus, state: PopupAuthorityState?)
 }

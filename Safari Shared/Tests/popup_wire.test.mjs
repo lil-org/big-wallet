@@ -154,7 +154,7 @@ test("popup queue and command replies retain their exact identity contracts", ()
     assert.equal(wire.decodeCommandResult({status: "unavailable", approval: fixtures.legacyTransaction}, 91), null);
 });
 
-test("popup selection identities fold Ethereum address case and retain distinct derivation paths", () => {
+test("popup selection references distinguish equal addresses and reject conflicting display values", () => {
     const source = structuredClone(fixtures.selectAccount);
     source.review.accounts[0].address = `0x${"ab".repeat(20)}`;
     source.review.selectedAccounts[0].address = source.review.accounts[0].address;
@@ -165,8 +165,12 @@ test("popup selection identities fold Ethereum address case and retain distinct 
     });
     assert.equal(wire.decodeApprovalState(source, source.id), null);
 
-    source.review.accounts[1].derivationPath = "m/44'/60'/0'/0/1";
+    source.review.accounts[1].accountIndex = 1;
+    source.review.accounts[1].address = source.review.accounts[0].address;
     assert.deepEqual(wire.decodeApprovalState(source, source.id), source);
+
+    source.review.selectedAccounts[0].address = "different";
+    assert.equal(wire.decodeApprovalState(source, source.id), null);
 });
 
 test("popup selection pages validate bounds and include off-page selections", () => {
@@ -186,9 +190,9 @@ test("popup selection pages validate bounds and include off-page selections", ()
         review => { review.networks = Array.from({length: 65}, (_, index) => ({
             chainId: `0x${(index + 1).toString(16)}`, name: `Network ${index}`, isSelected: false,
         })); },
-        review => { review.selectedAccounts.push({...review.selectedAccounts[0], derivationPath: "another"}); },
+        review => { review.selectedAccounts.push({...review.selectedAccounts[0], accountIndex: 1}); },
         review => { review.accounts = Array.from({length: 33}, (_, index) => ({
-            ...fixtures.selectAccount.review.accounts[0], derivationPath: String(index), isSelected: false,
+            ...fixtures.selectAccount.review.accounts[0], accountIndex: index + 1, isSelected: false,
         })); },
     ]) {
         const invalid = structuredClone(source);
@@ -215,11 +219,10 @@ test("popup optional fields distinguish absent properties from invalid values", 
     const queue = structuredClone(fixtures.queue);
     delete queue.layoutDirection;
     delete queue.strings;
-    delete queue.requests[0].enqueueAttempt;
     assert.deepEqual(wire.decodeQueue(queue), queue);
     for (const value of [undefined, null]) {
         const source = structuredClone(queue);
-        source.requests[0].enqueueAttempt = value;
+        source.layoutDirection = value;
         assert.equal(wire.decodeQueue(source), null);
     }
     const working = {id: fixtures.working.id, state: "working", actions: []};

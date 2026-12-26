@@ -54,7 +54,7 @@ public final class PopupApprovalStatePresenter {
     private var networkCatalog = [EthereumNetwork]()
     private var customNetworkIDs = Set<Int>()
     private var networkCatalogRevision = UUID()
-    private var messagePages: (reviewToken: UUID, pages: PopupMessagePages)?
+    private var messagePages: PopupMessagePages?
 
     init(environment: Environment, messages: AuthorityMessages) {
         self.messages = messages
@@ -77,8 +77,8 @@ public final class PopupApprovalStatePresenter {
     }
 
     func pendingResponse(
-        requests: [PopupPendingRequest] = [],
-        completedResponses: [PopupCompletedResponse] = []
+        requests: [PopupQueueItem] = [],
+        completedResponses: [PopupQueueItem] = []
     ) -> PopupQueueResponse {
         PopupQueueResponse(
             requests: requests,
@@ -88,26 +88,9 @@ public final class PopupApprovalStatePresenter {
         )
     }
 
-    func completedResponse(_ snapshot: ExtensionBridge.Snapshot) -> PopupCompletedResponse {
-        PopupCompletedResponse(
-            id: snapshot.handle.id,
-            host: snapshot.host,
-            configurationKey: snapshot.configurationKey,
-            requestToken: snapshot.handle.requestToken
-        )
-    }
-
-    func pendingRequest(_ snapshot: ExtensionBridge.Snapshot) -> PopupPendingRequest {
-        PopupPendingRequest(
-            id: snapshot.handle.id,
-            host: snapshot.host,
-            receivedAt: snapshot.createdAt.timeIntervalSince1970,
-            sequence: snapshot.sequence,
-            requestToken: snapshot.handle.requestToken,
-            enqueueAttempt: snapshot.enqueueAttempt,
-            configurationKey: snapshot.configurationKey,
-            provider: snapshot.request?.provider ?? .unknown
-        )
+    func queueItem(_ entry: ExtensionBridge.QueueEntry) -> PopupQueueItem {
+        PopupQueueItem(id: entry.handle.id, requestToken: entry.handle.requestToken,
+                       configurationKey: entry.configurationKey)
     }
 
     func state(
@@ -168,8 +151,7 @@ public final class PopupApprovalStatePresenter {
                 canSelectNetwork: review.canSelectEthereumNetwork,
                 requestedPage: accountPage, requestedNetworkPage: networkPage))
         case .approveMessage(let action):
-            content = .signMessage(messageReview(action: action, reviewToken: review.reviewToken,
-                requestedPage: messagePage))
+            content = .signMessage(messageReview(action: action, reviewToken: review.reviewToken, requestedPage: messagePage))
         case .approveTransaction(let action, let transaction):
             actions = [.reject]
             let snapshot = transaction.snapshot
@@ -224,33 +206,31 @@ public final class PopupApprovalStatePresenter {
         requestedPage: Int,
         requestedNetworkPage: Int
     ) -> PopupSelectionReview {
-        let candidates = (reviewCatalog?.orderedAccounts ?? []).filter {
-            action.coinType == nil || $0.account.coin == action.coinType
+        let catalog = reviewCatalog?.orderedAccounts ?? []
+        let candidates = catalog.indices.filter {
+            action.coinType == nil || catalog[$0].account.coin == action.coinType
+        }
+        func choice(at index: Int) -> PopupAccountChoice {
+            let account = catalog[index].account
+            return PopupAccountChoice(accountIndex: index, address: account.address,
+                                      coin: account.coin.correspondingInpageProvider)
         }
         let pageCount = max(1, (candidates.count + Self.accountsPerPage - 1) / Self.accountsPerPage)
         let page = min(max(0, requestedPage), pageCount - 1)
-        var accounts = [PopupSelectableAccount]()
-        for specific in candidates.dropFirst(page * Self.accountsPerPage).prefix(Self.accountsPerPage) {
-            let account = specific.account
-            accounts.append(PopupSelectableAccount(
-                display: accountModel(
-                    walletId: specific.walletId,
-                    account: account
-                ),
-                walletId: specific.walletId,
-                address: account.address,
-                coin: account.coin.correspondingInpageProvider,
-                derivationPath: account.derivationPath,
+        let accounts = candidates.dropFirst(page * Self.accountsPerPage).prefix(Self.accountsPerPage).map { index in
+            let specific = catalog[index]
+            return PopupSelectableAccount(
+                display: accountModel(walletId: specific.walletId, account: specific.account),
+                choice: choice(at: index),
                 isSelected: draft.selectedAccounts.contains(specific)
-            ))
+            )
         }
         let networks = canSelectNetwork ? networksList(catalog: networkCatalog, selected: draft.network, requestedPage: requestedNetworkPage) : nil
         return PopupSelectionReview(
             accounts: accounts,
             accountPage: page,
             accountPageCount: pageCount,
-            selectedAccounts: candidates.filter { draft.selectedAccounts.contains($0) }
-                .map(InternalSafariRequest.SelectedAccount.init),
+            selectedAccounts: candidates.filter { draft.selectedAccounts.contains(catalog[$0]) }.map(choice(at:)),
             networks: networks?.options,
             networkPage: networks?.page ?? 0,
             networkPageCount: networks?.pageCount ?? 1,
@@ -265,19 +245,11 @@ public final class PopupApprovalStatePresenter {
     }
 
     private func messageReview(action: SignMessageAction, reviewToken: UUID, requestedPage: Int) -> PopupMessageReview {
-        let pages: PopupMessagePages
-        if let cached = messagePages, cached.reviewToken == reviewToken,
-           cached.pages.text.utf8.elementsEqual(action.meta.utf8) {
-            pages = cached.pages
-        } else {
-            pages = PopupMessagePages(action.meta)
-            messagePages = (reviewToken, pages)
-        }
-        let page = min(max(0, requestedPage), pages.count - 1)
+        let page = PopupMessagePages.page(requestedPage, for: action, reviewToken: reviewToken, cache: &messagePages)
         return PopupMessageReview(
-            meta: pages[page],
-            messagePage: page,
-            messagePageCount: pages.count,
+            meta: page.text,
+            messagePage: page.number,
+            messagePageCount: page.count,
             account: accountModel(walletId: action.walletId, account: action.account),
             clusterSelection: action.solanaClusterOptions.map { selection in
                 PopupClusterSelection(

@@ -153,7 +153,9 @@ public actor ExtensionBridge {
     public enum AuthorityMutationResult: Sendable { case revoked(RequestAuthoritySnapshot), stale(RequestAuthoritySnapshot), unavailable }
 
     public enum RecoveryRequestsResult: Sendable {
-        case available([RecoveryRequest]), partial([RecoveryRequest]), unavailable
+        case available([RecoveryRequest], hasNotifications: Bool = false)
+        case partial([RecoveryRequest], hasNotifications: Bool = false)
+        case unavailable
     }
 
     struct ClaimDeadline: Sendable {
@@ -263,7 +265,7 @@ public actor ExtensionBridge {
         }
 
         public let request: SafariRequest
-        let canonicalData: Data
+        let canonicalPayload: WireProtocol.JSONObject
         let fingerprint: Data
         let authority: RequestAuthorityVersion
         package let replayOnly: Bool
@@ -314,9 +316,29 @@ public actor ExtensionBridge {
 
     public enum DappIngressResult: Sendable { case accepted(Ingress), payloadTooLarge, invalid }
     public enum SnapshotResult: Sendable { case found(Snapshot), missing, unavailable }
-    public enum SnapshotsResult: Sendable {
-        case available([RequestHandle: Snapshot])
-        case partial([RequestHandle: Snapshot], deferred: Set<RequestHandle>)
+
+    public struct DeliveryObservation: Equatable, Sendable {
+        public let handle: RequestHandle
+        public let configurationKey: String
+        public let phase: RequestPhase
+        public let isManualSwitch: Bool
+        public let nativeDeliveryNonce: NativeDeliveryNonce
+        public let nativeDeliveryReceipt: NativeDeliveryReceipt?
+    }
+
+    public enum DeliveryObservationResult: Sendable { case found(DeliveryObservation), missing, unavailable }
+
+    public struct QueueEntry: Sendable {
+        public let handle: RequestHandle
+        public let configurationKey: String
+        public let createdAt: Date
+        public let sequence: Int
+        public let phase: RequestPhase
+    }
+
+    public enum QueueResult: Sendable {
+        case available([RequestHandle: QueueEntry])
+        case partial([RequestHandle: QueueEntry], deferred: Set<RequestHandle>)
         case unavailable
     }
 
@@ -346,7 +368,7 @@ public actor ExtensionBridge {
     }
 
     public enum ResponseReadResult: Sendable { case response(WireProtocol.JSONObject), journalReceipt(WireProtocol.JSONObject), pending, expired, missing, unavailable }
-    public enum ResponseStatusResult: Equatable, Sendable { case pending, ethereumTransfer, ready, missing, unavailable }
+    public enum ResponseStatusResult: Equatable, Sendable { case pending, ethereumTransfer, ready, readyWithNetworkChange, missing, unavailable }
     public enum ResponseAccessResult: Equatable, Sendable { case authorized, missing, unavailable }
 
     public static let workflowVersion = WireProtocol.workflowVersion
@@ -356,7 +378,6 @@ public actor ExtensionBridge {
     public static let maximumRetainedRequests = WireProtocol.maximumRetainedRequests
     public static let maximumRetainedRequestsPerOrigin = 12
     public static let maximumGlobalRetainedRequests = maximumRetainedRequests
-    public static let maximumManualSwitchResponseBytes = maximumPayloadBytes * 2
     public static let maximumStoredRecordBytes = maximumPayloadBytes * 2
     public static let maximumRetainedBytes = maximumRetainedRequests * maximumStoredRecordBytes
     public static let maximumRetainedBytesPerOrigin =
@@ -406,6 +427,8 @@ public actor ExtensionBridge {
     ) -> DappIngressResult {
         guard wire.contract == .dappRequest, responseOwner.isValid else { return .invalid }
         var rawObject = wire.json
+        guard let body = rawObject["body"] as? [String: Any] else { return .invalid }
+        rawObject["body"] = request.body.admissionBody(body)
         let replayOnly = rawObject.removeValue(forKey: "replayOnly") as? Bool ?? false
         let window: Ingress.ApprovalWindow?
         if let raw = rawObject.removeValue(forKey: "approvalWindow") {
@@ -428,16 +451,16 @@ public actor ExtensionBridge {
               isValidEnqueueAttempt(request.enqueueAttempt),
               let authorityJSON = rawObject["authority"] as? [String: Any],
               let authority = RequestAuthorityVersion(validatedJSON: authorityJSON),
-              let canonicalData = payloadData(rawObject, options: [.sortedKeys]) else {
+              let canonicalPayload = WireProtocol.JSONObject(rawObject) else {
             return .invalid
         }
-        guard canonicalData.count <= maximumPayloadBytes else { return .payloadTooLarge }
+        guard isPayloadWithinLimit(rawObject) else { return .payloadTooLarge }
         guard let fingerprint = correlationFingerprint(rawObject) else {
             return .invalid
         }
         return .accepted(Ingress(
             request: request,
-            canonicalData: canonicalData,
+            canonicalPayload: canonicalPayload,
             fingerprint: fingerprint,
             authority: authority,
             replayOnly: replayOnly,
@@ -451,10 +474,6 @@ public actor ExtensionBridge {
         var correlationObject = rawObject
         correlationObject.removeValue(forKey: "authority")
 
-        if correlationObject["provider"] as? String == InpageProvider.unknown.rawValue,
-           correlationObject["name"] as? String == "switchAccount" {
-            correlationObject["body"] = ["latestConfigurations": []]
-        }
         guard let data = payloadData(correlationObject, options: [.sortedKeys]) else {
             return nil
         }
@@ -560,15 +579,45 @@ public actor ExtensionBridge {
         return result
     }
 
-    public func listRecoveryRequests(profileIdentifier: UUID?) -> RecoveryRequestsResult {
-        store.listRecoveryRequests(profileIdentifier: profileIdentifier)
+    public func listRecoveryRequests(profileIdentifier: UUID?, maintaining: Bool = false) -> RecoveryRequestsResult {
+        store.listRecoveryRequests(profileIdentifier: profileIdentifier, maintaining: maintaining)
+    }
+
+    public func takeConfigurationNotifications(
+        profileIdentifier: UUID?,
+        includeRetries: Bool,
+        cycleToken: String
+    ) -> [ConfigurationNotification]? {
+        store.takeConfigurationNotifications(
+            profileIdentifier: profileIdentifier,
+            includeRetries: includeRetries,
+            cycleToken: cycleToken
+        )
+    }
+
+    public func acknowledgeConfigurationNotifications(
+        _ tokens: [UUID], profileIdentifier: UUID?
+    ) -> StoreMutationResult {
+        store.acknowledgeConfigurationNotifications(tokens, profileIdentifier: profileIdentifier)
+    }
+
+    public func confirmResponseStatus(
+        handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess
+    ) -> ResponseStatusResult {
+        store.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access)
+    }
+
+    public func releaseResponse(
+        handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess
+    ) -> StoreMutationResult {
+        store.releaseResponse(handle: handle, configurationKey: configurationKey, access: access)
     }
 
     public func authorityIsCurrent(handle: RequestHandle) -> Bool {
         store.authorityIsCurrent(handle: handle)
     }
 
-    public func list(profileIdentifier: UUID?) -> SnapshotsResult {
+    public func list(profileIdentifier: UUID?) -> QueueResult {
         store.list(profileIdentifier: profileIdentifier)
     }
 
@@ -597,6 +646,8 @@ public actor ExtensionBridge {
     ) -> ResponseAccessResult {
         store.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: access)
     }
+
+    public func observeDelivery(handle: RequestHandle) -> DeliveryObservationResult { store.observeDelivery(handle: handle) }
 
     public func load(handle: RequestHandle) -> SnapshotResult { store.load(handle: handle) }
     typealias TransactionNonceReview = (binding: RequestBinding, execution: DappApprovalDecision.TransactionExecution, catalogDigest: Data?)
@@ -756,18 +807,11 @@ public actor ExtensionBridge {
     }
 
     public func prepareResponseDelivery(
-        id: Int,
+        handle: RequestHandle,
         configurationKey: String,
-        requestToken: String,
-        profileIdentifier: UUID?,
-        access: NativeRequestContext.ResponseAccess
+        document: NativeRequestContext.DocumentIdentity
     ) -> ResponseReadResult {
-        guard let handle = RequestHandle(
-            id: id,
-            requestToken: requestToken,
-            profileIdentifier: profileIdentifier
-        ) else { return .missing }
-        return store.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: access)
+        store.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document)
     }
 
     public func recoverMissingEthereumResponse(handle: RequestHandle, configurationKey: String,
@@ -791,7 +835,7 @@ public actor ExtensionBridge {
 
 protocol PopupRequestStore: AnyObject, Sendable {
     func authorityIsCurrent(handle: RequestHandle) async -> Bool
-    func list(profileIdentifier: UUID?) async -> ExtensionBridge.SnapshotsResult
+    func list(profileIdentifier: UUID?) async -> ExtensionBridge.QueueResult
     func load(handle: RequestHandle) async -> ExtensionBridge.SnapshotResult
     func claim(handle: RequestHandle, transactionReview: ExtensionBridge.TransactionNonceReview?) async -> ExtensionBridge.ApprovalClaimResult
     func completeImmediate(handle: RequestHandle, expectedBinding: ExtensionBridge.RequestBinding?, resolution: ImmediateResolution) async -> ExtensionBridge.StoreMutationResult

@@ -17,7 +17,7 @@ final class NativeApprovalServiceTests: XCTestCase {
         for explicit in [false, true] {
             for intent in [NativeApprovalService.ReconciliationIntent.admission, .focus] {
                 let f = try fixture()
-                let request = try f.request(manual: true)
+                let request = f.request(manual: true)
                 f.onLaunch = { _, _, completion in f.deliver(request); completion(true) }
                 let service = f.service()
                 let result = try await f.finish {
@@ -35,7 +35,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testToolbarFocusSendsToTheRunningHelper() async throws {
         let f = try fixture()
-        let request = try f.request(manual: true)
+        let request = f.request(manual: true)
         let owner = f.runtime(pid: 43)
         f.deliver(request, runtime: owner)
         f.processes[42] = f.runtime()
@@ -56,7 +56,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testToolbarDeliveryClearsAnAbsentOwnerBeforeRedelivering() async throws {
         for intent in [NativeApprovalService.ReconciliationIntent.admission, .focus] {
             let f = try fixture()
-            let request = try f.request(manual: true)
+            let request = f.request(manual: true)
             f.deliver(request)
             let receipt = try XCTUnwrap(f.snapshots[request.handle]?.nativeDeliveryReceipt)
             f.processes.removeAll()
@@ -82,14 +82,14 @@ final class NativeApprovalServiceTests: XCTestCase {
             XCTAssertEqual(f.snapshots[request.handle]?.nativeDeliveryReceipt?.owner,
                 replacement.nativeDeliveryOwner)
             XCTAssertEqual(f.snapshots[request.handle]?.phase, .queued)
-            XCTAssertNil(f.responses[request.handle])
+            XCTAssertFalse(f.interrupted.contains(request.handle))
         }
     }
 
     func testToolbarDeliveryWaitsForIncompatibleOwnerExitBeforeClearingAndRedelivering() async throws {
         for intent in [NativeApprovalService.ReconciliationIntent.admission, .focus] {
             let f = try fixture()
-            let request = try f.request(manual: true)
+            let request = f.request(manual: true)
             f.deliver(request, runtime: f.runtime(build: "147"))
             let receipt = try XCTUnwrap(f.snapshots[request.handle]?.nativeDeliveryReceipt)
             f.onQuit = { _ in true }
@@ -125,7 +125,7 @@ final class NativeApprovalServiceTests: XCTestCase {
             XCTAssertEqual(f.snapshots[request.handle]?.nativeDeliveryReceipt?.owner,
                 replacement.nativeDeliveryOwner)
             XCTAssertEqual(f.snapshots[request.handle]?.phase, .queued)
-            XCTAssertNil(f.responses[request.handle])
+            XCTAssertFalse(f.interrupted.contains(request.handle))
         }
     }
 
@@ -134,7 +134,7 @@ final class NativeApprovalServiceTests: XCTestCase {
         for intent in [NativeApprovalService.ReconciliationIntent.admission, .focus] {
             for owner in Owner.allCases {
                 let f = try fixture()
-                let request = try f.request(manual: true)
+                let request = f.request(manual: true)
                 f.deliver(request, runtime: f.runtime(build: owner == .incompatible ? "147" : "148"), executing: true)
                 let receipt = try XCTUnwrap(f.snapshots[request.handle]?.nativeDeliveryReceipt)
                 if owner == .absent { f.processes.removeAll() }
@@ -153,7 +153,7 @@ final class NativeApprovalServiceTests: XCTestCase {
                 XCTAssertEqual(f.launches.map(\.route), [try XCTUnwrap(reference.route)])
                 XCTAssertEqual(f.quits, owner == .incompatible ? [receipt.owner.processIdentifier] : [])
                 XCTAssertEqual(f.snapshots[request.handle]?.phase, owner == .current ? .approving : .responded)
-                XCTAssertEqual(f.responses[request.handle] != nil, owner != .current)
+                XCTAssertEqual(f.interrupted.contains(request.handle), owner != .current)
             }
         }
     }
@@ -161,7 +161,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testVerifiedToolbarIntentSurvivesCompletedOrDeletedRequests() async throws {
         for deleted in [false, true] {
             let f = try fixture()
-            let request = try f.request(manual: true)
+            let request = f.request(manual: true)
             let reference = NativeApprovalService.RequestReference(request, isToolbarAction: true)
             if deleted { f.snapshots[request.handle] = nil }
             else { f.setState(.responded, for: request) }
@@ -181,7 +181,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testVerifiedToolbarIntentSurvivesCompletionDuringHelperPreparation() async throws {
         for deleted in [false, true] {
             let f = try fixture()
-            let request = try f.request(manual: true)
+            let request = f.request(manual: true)
             let gate = f.makeGate()
             f.onValidate = { _ in await gate.wait(); return true }
             f.onLaunch = { _, _, completion in
@@ -205,7 +205,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testFailedToolbarDeliveryCannotSucceedFromACompletedResponse() async throws {
         let f = try fixture()
-        let request = try f.request(manual: true)
+        let request = f.request(manual: true)
         f.setState(.responded, for: request)
         f.onLaunch = { _, _, completion in completion(false) }
         let service = f.service()
@@ -218,7 +218,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testToolbarFocusDoesNotCoalesceWithAnOrdinaryDeliveryWaitingForReceipt() async throws {
         let f = try fixture()
-        let request = try f.request(manual: true)
+        let request = f.request(manual: true)
         let runtime = f.runtime()
         let toolbar = NativeAgentRoute.toolbarApproval(workflowVersion: ExtensionBridge.workflowVersion,
             handle: request.handle, nativeDeliveryNonce: request.nativeDeliveryNonce)
@@ -246,7 +246,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testMaintenanceCannotPromoteAReferenceToToolbarDelivery() async throws {
         for manual in [false, true] {
             let f = try fixture()
-            let request = try f.request(manual: manual)
+            let request = f.request(manual: manual)
             f.onLaunch = { _, _, completion in f.deliver(request); completion(true) }
             let service = f.service()
             let result = try await f.finish {
@@ -259,7 +259,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testResponsePollCommandAcceptsOnlyResponseIdentityAndMaintenanceMode() throws {
         let token = UUID().uuidString.lowercased()
-        for maintenance in ["none", "quiet", "interactive"] {
+        for maintenance in ["none", "interactive"] {
             let message: [String: Any] = [
                 "subject": "pollResponse", "id": 41,
                 "workflowVersion": ExtensionBridge.workflowVersion,
@@ -299,7 +299,7 @@ final class NativeApprovalServiceTests: XCTestCase {
             "workflowVersion": ExtensionBridge.workflowVersion,
             "configurationKey": "https://wallet.example",
             "requestToken": UUID().uuidString.lowercased(),
-            "maintenance": "quiet",
+            "maintenance": "interactive",
         ]
         let decoded = try JSONDecoder().decode(
             InternalSafariRequest.self,
@@ -308,7 +308,7 @@ final class NativeApprovalServiceTests: XCTestCase {
         guard case .worker(.pollResponse(let identity)) = decoded.command else {
             return XCTFail("Expected worker response poll")
         }
-        XCTAssertEqual(identity.maintenance, .quiet)
+        XCTAssertEqual(identity.maintenance, .interactive)
         for value in [nil, true, 1, "automatic", NSNull()] as [Any?] {
             var invalid = message
             invalid["maintenance"] = value
@@ -325,12 +325,52 @@ final class NativeApprovalServiceTests: XCTestCase {
         ))
     }
 
+    func testBatchMaintenanceChecksEachOwnerOnceWithoutReloadingOrChangingReceipts() async throws {
+        let f = try fixture()
+        let service = f.service()
+        let current = f.runtime(pid: 41)
+        let incompatible = f.runtime(pid: 42, build: "147")
+        let replaced = f.runtime(pid: 43)
+        f.processes = [41: current, 42: incompatible, 43: f.runtime(pid: 43)]
+        let owners = try [current, current, incompatible, replaced].map { try XCTUnwrap($0.nativeDeliveryOwner) }
+        let missing = await service.hasAbsentExecutionOwner(owners)
+        XCTAssertFalse(missing)
+        XCTAssertEqual(f.observedProcesses, [41, 42, 43])
+
+        f.processes[42] = nil
+        f.observedProcesses = []
+        let exited = await service.hasAbsentExecutionOwner(owners)
+        XCTAssertTrue(exited)
+        XCTAssertEqual(f.observedProcesses, [41, 42])
+        XCTAssertTrue(f.loads.isEmpty)
+        XCTAssertTrue(f.clears.isEmpty)
+        XCTAssertTrue(f.maintainedProfiles.isEmpty)
+        XCTAssertTrue(f.validations.isEmpty)
+        XCTAssertTrue(f.launches.isEmpty)
+        XCTAssertTrue(f.quits.isEmpty)
+    }
+
+    func testCancelledOrExpiredBatchDoesNotCheckOwners() async throws {
+        let f = try fixture()
+        let owner = try XCTUnwrap(f.runtime().nativeDeliveryOwner)
+        let expired = await f.service(timeout: 0).hasAbsentExecutionOwner([owner])
+        XCTAssertFalse(expired)
+        let gate = f.makeGate()
+        let service = f.service()
+        let task = Task { await gate.wait(); return await service.hasAbsentExecutionOwner([owner]) }
+        task.cancel()
+        gate.resolve(())
+        let cancelled = await task.value
+        XCTAssertFalse(cancelled)
+        XCTAssertTrue(f.observedProcesses.isEmpty)
+    }
+
     func testQuietMaintenanceRecoversOnlyActiveExecutionWithoutDeliveringOrRetiringHelper() async throws {
         for (manual, allowDelivery) in [(false, false), (true, true), (true, false)] {
             for executing in [false, true] {
                 for exists in [false, true] {
                     let f = try fixture()
-                    let request = try f.request(manual: manual)
+                    let request = f.request(manual: manual)
                     f.deliver(request, runtime: f.runtime(build: "147"), executing: executing)
                     if !exists { f.processes.removeAll() }
                     let result = await f.maintain(f.service(), request, allowDelivery: allowDelivery)
@@ -352,13 +392,13 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testAdmissionReconcilesReceiptAfterFailedLaunchCallback() async throws {
         for outcome in ["delivered", "completed", "replaced"] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             f.onLaunch = { _, _, completion in
                 switch outcome {
                 case "delivered": f.deliver(request)
                 case "completed": f.setState(.responded, for: request)
                 default:
-                    let replacement = try! f.request(id: 2)
+                    let replacement = f.request(id: 2)
                     f.snapshots[request.handle] = replacement
                 }
                 completion(false)
@@ -374,7 +414,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testConfirmedAdmissionDoesNotRequireAnotherStoreRead() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         var confirmed = false
         f.onLoad = { handle in
             guard !confirmed else { return .unavailable }
@@ -394,7 +434,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testSuccessfulLaunchPreservesCompletedResponseWithoutAnotherRead() async throws {
         for intent in [NativeApprovalService.ReconciliationIntent.admission, .focus] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             var completed = false
             f.onLoad = { handle in
                 guard !completed else { return .unavailable }
@@ -418,7 +458,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testApprovedAdmissionBypassesUnrelatedLaunchQueue() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request, executing: true)
         let gate = f.makeGate()
         var firstValidation = true
@@ -440,7 +480,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testMaintenanceRedeliversAfterHelperExit() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         f.processes.removeAll()
         f.onLaunch = { _, _, completion in f.deliver(request); completion(true) }
@@ -449,13 +489,13 @@ final class NativeApprovalServiceTests: XCTestCase {
         guard case .pending = result else { return XCTFail("Expected pending review") }
         XCTAssertEqual(f.clears.count, 1)
         XCTAssertEqual(f.launches.count, 1)
-        XCTAssertNil(f.snapshots[request.handle]?.nativeApproval)
-        XCTAssertNil(f.responses[request.handle])
+        XCTAssertEqual(f.snapshots[request.handle]?.phase, .queued)
+        XCTAssertFalse(f.interrupted.contains(request.handle))
     }
 
     func testMaintenanceRejectsChangedRuntimeIdentity() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         f.processes[42] = f.runtime(instance: UUID())
         let result = await f.maintain(f.service(), request)
@@ -467,7 +507,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testRepeatedCompatibleOwnershipObservationDoesNotVerifyCode() async throws {
         for executing in [false, true] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             f.deliver(request, executing: executing)
             f.onValidate = { _ in
                 XCTFail("Observing an existing owner must not verify code")
@@ -491,7 +531,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testUnidentifiedReceiptOwnerIsRetained() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         let runtime = f.processes[42]!
         f.processes.removeAll()
@@ -506,7 +546,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testQuietRecoveryDoesNotReplaceIncompatibleHelper() async throws {
         let f = try fixture()
-        let request = try f.request(manual: true)
+        let request = f.request(manual: true)
         f.deliver(request, runtime: f.runtime(build: "147"), executing: true)
         let result = await f.maintain(f.service(), request)
         guard case .unavailable = result else { return XCTFail("Expected quiet unavailability") }
@@ -518,11 +558,11 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testReceiptReplacementAfterClearCannotConfirmOldDelivery() async throws {
         for manual in [false, true] {
             let f = try fixture()
-            let request = try f.request(manual: manual)
+            let request = f.request(manual: manual)
             f.deliver(request, executing: true)
             f.processes.removeAll()
             f.onClear = { _, _ in
-                let replacement = try! f.request(id: 2)
+                let replacement = f.request(id: 2)
                 f.snapshots[request.handle] = replacement
                 return .persisted
             }
@@ -540,7 +580,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testIncompatibleOwnerExitsBeforeReceiptClear() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request, runtime: f.runtime(build: "147"), executing: true)
         f.onQuit = { _ in true }
         let service = f.service()
@@ -557,7 +597,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testOwnerExitDuringReceiptReloadClearsWithoutQuitting() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request, runtime: f.runtime(build: "147"), executing: true)
         let receipt = try XCTUnwrap(f.snapshots[request.handle]?.nativeDeliveryReceipt)
         f.onLoad = { handle in
@@ -576,7 +616,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testOwnerBecomingCompatibleDuringReceiptReloadIsReassessed() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let compatible = f.runtime()
         let incompatible = AmbientRuntimeIdentity(
             instanceIdentifier: compatible.instanceIdentifier,
@@ -632,7 +672,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testReceiptReplacementDuringVerificationPreventsQuittingOldOwner() async throws {
         for replacementPoint in ["validation", "reload"] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             f.deliver(request, runtime: f.runtime(build: "147"), executing: true)
             if replacementPoint == "validation" {
                 var replaced = false
@@ -662,7 +702,7 @@ final class NativeApprovalServiceTests: XCTestCase {
             ("reload", false), ("reload", true),
         ] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             f.deliver(request, runtime: f.runtime(build: "147"), executing: true)
             let replaceOrExpire = {
                 if expires { f.clock.advance(to: f.clock.uptimeNanoseconds + 6_000_000_000) }
@@ -689,7 +729,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testCancellationDuringReceiptReloadPreventsRetirement() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request, runtime: f.runtime(build: "147"), executing: true)
         let gate = f.makeGate()
         defer { gate.resolve(()) }
@@ -716,7 +756,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testCancelledMaintenanceCannotRepairAfterSuspension() async throws {
         for manual in [false, true] {
             let f = try fixture()
-            let request = try f.request(manual: manual)
+            let request = f.request(manual: manual)
             f.deliver(request, executing: true)
             f.processes.removeAll()
             let gate = f.makeGate()
@@ -736,7 +776,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testCancelledMaintenanceDoesNotStartWork() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let gate = f.makeGate()
         let service = f.service()
         let task = Task { await gate.wait(); return await f.maintain(service, request) }
@@ -748,7 +788,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testActiveExecutionCannotBeExplicitlyReactivated() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request, executing: true)
         f.onLaunch = { _, _, completion in completion(true) }
         let service = f.service()
@@ -761,7 +801,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testDeliveredApprovalIsSilentUntilExplicitReactivation() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let owner = f.runtime(pid: 43)
         f.deliver(request, runtime: owner)
         f.processes[42] = f.runtime()
@@ -798,7 +838,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testReactivationWithoutReceiptRequiresConfirmedDelivery() async throws {
         for publish in [false, true] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             f.onLaunch = { _, _, completion in
                 if publish { f.deliver(request) }
                 completion(true)
@@ -814,7 +854,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testSingleLaunchWaitsUntilAdmissionDeadline() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.onLaunch = { _, _, completion in completion(true) }
         let service = f.service(timeout: 1_000_000_000)
         let started = f.clock.uptimeNanoseconds
@@ -829,7 +869,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testExplicitRetryCanPublishTheSameApprovalReceipt() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.onLaunch = { _, _, completion in
             if f.launches.count == 2 { f.deliver(request) }
             completion(true)
@@ -848,7 +888,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testUnavailablePreflightStopsButUnavailableConfirmationPolls() async throws {
         for afterLaunch in [false, true] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             f.onLoad = { _ in
                 if !afterLaunch || !f.launches.isEmpty { return .unavailable }
                 return .found(request)
@@ -866,7 +906,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReceiptRepairPrecedesSingleLaunch() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request, runtime: f.runtime(build: "147"))
         f.onLaunch = { _, _, completion in
             f.deliver(request)
@@ -887,9 +927,9 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testNonceReplacementStopsDelivery() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.onLaunch = { _, _, completion in
-            let other = try! f.request(id: 2)
+            let other = f.request(id: 2)
             f.snapshots[request.handle] = other
             completion(true)
         }
@@ -960,7 +1000,7 @@ final class NativeApprovalServiceTests: XCTestCase {
             }
         }
         let dependencies = approvalServiceTestDependencies(
-            launcher: NativeAgentLauncher(dependencies: boundary), load: { await bridge.load(handle: $0) },
+            launcher: NativeAgentLauncher(dependencies: boundary), observeDelivery: { await bridge.observeDelivery(handle: $0) },
             clearReceipt: { handle, receipt in
                 await bridge.clearNativeDeliveryReceipt(
                     handle: handle,
@@ -969,13 +1009,67 @@ final class NativeApprovalServiceTests: XCTestCase {
             }
         )
         let service = NativeApprovalService(dependencies: dependencies)
-        let reactivated = await service.reconcile(.init(snapshot), intent: .focus)
+        guard case .found(let initial) = await bridge.observeDelivery(handle: snapshot.handle) else {
+            return XCTFail("The helper must see the queued request")
+        }
+        XCTAssertEqual(initial.handle, snapshot.handle)
+        XCTAssertEqual(initial.configurationKey, snapshot.configurationKey)
+        XCTAssertEqual(initial.nativeDeliveryNonce, snapshot.nativeDeliveryNonce)
+        XCTAssertNil(initial.nativeDeliveryReceipt)
+        XCTAssertEqual(initial.phase, .queued)
+        XCTAssertFalse(initial.isManualSwitch)
+        let reactivated = await service.reconcile(.init(initial), intent: .focus)
         XCTAssertEqual(reactivated, .opened)
         let stored = try await store.snapshot(handle: snapshot.handle)
         XCTAssertEqual(stored.nativeDeliveryReceipt?.owner, runtime.nativeDeliveryOwner)
-        let delivered = await service.reconcile(.init(snapshot), intent: .admission)
+        let delivered = await service.reconcile(.init(initial), intent: .admission)
         XCTAssertEqual(delivered, .pending)
         XCTAssertEqual(f.launches.count, 1)
+        let rejected = await bridge.rejectNativeDelivery(handle: initial.handle, nativeDeliveryNonce: initial.nativeDeliveryNonce,
+                                                         runtimeInstanceIdentifier: runtime.instanceIdentifier)
+        XCTAssertEqual(rejected, .persisted)
+        guard case .found(let finished) = await bridge.observeDelivery(handle: initial.handle) else {
+            return XCTFail("The helper must see the completed request")
+        }
+        XCTAssertEqual(finished.phase, .responded)
+        XCTAssertNil(finished.nativeDeliveryReceipt)
+        XCTAssertEqual(finished.nativeDeliveryNonce, initial.nativeDeliveryNonce)
+        let focused = await service.reconcile(.init(initial), intent: .focus)
+        XCTAssertEqual(focused, .responseReady)
+        XCTAssertEqual(f.launches.count, 1)
+    }
+
+    func testDeliveryObservationTracksManualSwitchClaimsAndRejectsWrongHandles() async throws {
+        let store = try ApprovalStoreTestFixture()
+        addTeardownBlock { try await store.cleanup() }
+        let request = try await store.enqueue(rawObject: [
+            "id": 8_002, "name": "switchAccount", "provider": "unknown",
+            "host": "wallet.example", "configurationKey": "https://wallet.example",
+            "enqueueAttempt": String(repeating: "b", count: 32),
+            "workflowVersion": ExtensionBridge.workflowVersion, "body": [String: Any](),
+        ])
+        let bridge = store.bridge
+        let other = RequestHandle(id: request.handle.id, token: .init(value: UUID()), profileIdentifier: nil)
+        guard case .missing = await bridge.observeDelivery(handle: other),
+              case .claimed(let claim) = await bridge.claim(handle: request.handle) else {
+            return XCTFail("Only the original handle should locate the request")
+        }
+        guard case .found(let claimed) = await bridge.observeDelivery(handle: request.handle) else {
+            return XCTFail("A live claim must remain visible")
+        }
+        XCTAssertEqual(claimed.phase, .approving)
+        XCTAssertTrue(claimed.isManualSwitch)
+        XCTAssertNil(claimed.nativeDeliveryReceipt)
+        let released = await bridge.abandon(claim: claim)
+        XCTAssertEqual(released, .persisted)
+        let rejected = await bridge.reject(handle: request.handle)
+        XCTAssertEqual(rejected, .persisted)
+        guard case .found(let finished) = await bridge.observeDelivery(handle: request.handle) else {
+            return XCTFail("The completed switch must retain its routing identity")
+        }
+        XCTAssertEqual(finished.phase, .responded)
+        XCTAssertTrue(finished.isManualSwitch)
+        XCTAssertEqual(finished.nativeDeliveryNonce, claimed.nativeDeliveryNonce)
     }
 
     func testLaunchNeverCompletesAndLateCompletionCannotChangeResult() async throws {
@@ -1083,7 +1177,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testSharedDeliveryOwnsOneTimeoutWithoutEarlierCallerDeadlines() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let service = f.service()
         var completion: ((Bool) -> Void)?
         f.onLaunch = { _, _, callback in completion = callback }
@@ -1103,7 +1197,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testIdenticalRoutesShareDeliveryDespiteCancelledWaiter() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let gate = f.makeGate()
         f.onValidate = { _ in
             await gate.wait()
@@ -1128,8 +1222,8 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReceiptWaitDoesNotBlockAnotherApprovalOrWalletOpen() async throws {
         let f = try fixture()
-        let firstRequest = try f.request()
-        let secondRequest = try f.request(id: 2)
+        let firstRequest = f.request()
+        let secondRequest = f.request(id: 2)
         let runtime = f.runtime()
         f.onLaunch = { _, route, completion in
             f.processes[42] = runtime
@@ -1170,8 +1264,8 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testStalledRunningSendDoesNotBlockAnotherRoute() async throws {
         let f = try fixture()
-        let firstRequest = try f.request()
-        let secondRequest = try f.request(id: 2)
+        let firstRequest = f.request()
+        let secondRequest = f.request(id: 2)
         let runtime = f.runtime()
         f.processes[42] = runtime
         var firstCallback: ((Bool) -> Void)?
@@ -1207,7 +1301,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testCompletedPreparationTailsAllowSeveralPendingRunningSends() async throws {
         let f = try fixture()
-        let requests = try (1...3).map { try f.request(id: $0) }
+        let requests = (1...3).map { f.request(id: $0) }
         let runtime = f.runtime()
         f.processes[42] = runtime
         var completions = [Int: (Bool) -> Void]()
@@ -1240,7 +1334,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testOlderDeliveryCompletionDoesNotReleaseSuccessorsColdPreparation() async throws {
         let f = try fixture()
-        let requests = try (1...3).map { try f.request(id: $0) }
+        let requests = (1...3).map { f.request(id: $0) }
         let runtime = f.runtime()
         f.processes[42] = runtime
         var firstCompletion: ((Bool) -> Void)?
@@ -1291,7 +1385,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testFocusAndMaintenanceWaitWithOneCallerDeadline() async throws {
         for intent in [NativeApprovalService.ReconciliationIntent.focus, .maintenance(allowDelivery: true)] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             let service = f.service(timeout: 500_000_000)
             let callerDeadline = f.clock.uptimeNanoseconds + 100_000_000
             let deliveryDeadline = f.clock.uptimeNanoseconds + 500_000_000
@@ -1317,8 +1411,8 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testConcurrentColdDeliveriesLaunchOnceThenUseRunningHelper() async throws {
         let f = try fixture()
-        let firstRequest = try f.request()
-        let secondRequest = try f.request(id: 2)
+        let firstRequest = f.request()
+        let secondRequest = f.request(id: 2)
         let runtime = f.runtime()
         var firstCallback: ((Bool) -> Void)?
         f.onLaunch = { _, route, completion in
@@ -1356,8 +1450,8 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testQueuedDeliveryUsesItsAdmissionBudget() async throws {
         let f = try fixture()
-        let firstRequest = try f.request()
-        let secondRequest = try f.request(id: 2)
+        let firstRequest = f.request()
+        let secondRequest = f.request(id: 2)
         var firstCallback: ((Bool) -> Void)?
         f.onLaunch = { _, route, completion in
             if route == f.route(firstRequest) {
@@ -1394,7 +1488,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testFailedSharedDeliveryAllowsLaterRetry() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let gate = f.makeGate()
         defer { gate.resolve(()) }
         f.onValidate = { _ in
@@ -1426,7 +1520,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testCallerDeadlineDoesNotCancelSharedDelivery() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let gate = f.makeGate()
         f.onValidate = { _ in
             await gate.wait()
@@ -1451,7 +1545,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testAdmissionCallerDeadlineDoesNotStartReceiptFallback() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let gate = f.makeGate()
         defer { gate.resolve(()) }
         f.onValidate = { _ in await gate.wait(); return true }
@@ -1476,7 +1570,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testQueuedCallerTimeoutDoesNotReleasePreparationForLaterRoutes() async throws {
         let f = try fixture()
-        let requests = try (1...3).map { try f.request(id: $0) }
+        let requests = (1...3).map { f.request(id: $0) }
         let runtime = f.runtime()
         var firstCallback: ((Bool) -> Void)?
         f.onLaunch = { _, route, completion in
@@ -1515,7 +1609,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testExpiredPreparationReleasesQueuedSuccessorWithoutReleasingItsGateAgain() async throws {
         let f = try fixture()
-        let requests = try (1...3).map { try f.request(id: $0) }
+        let requests = (1...3).map { f.request(id: $0) }
         let runtime = f.runtime()
         let firstValidation = f.makeGate()
         let secondValidation = f.makeGate()
@@ -1568,7 +1662,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testExpiredSuspendedDeliveryDoesNotBlockExplicitRetry() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let gate = f.makeGate()
         f.onValidate = { _ in
             if f.validations.count == 1 { await gate.wait() }
@@ -1590,7 +1684,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testExpiredCallerDoesNotStartWork() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let result = await f.service().reconcile(.init(request), intent: .admission, waitDeadline: f.clock.uptimeNanoseconds)
         XCTAssertEqual(result, .unavailable)
         let reactivated = await f.service().reconcile(.init(request), intent: .focus, waitDeadline: f.clock.uptimeNanoseconds)
@@ -1602,7 +1696,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReactivationTimeoutDoesNotWaitForValidationOrBlockRetry() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         let gate = f.makeGate()
         defer { gate.resolve(()) }
@@ -1632,7 +1726,7 @@ final class NativeApprovalServiceTests: XCTestCase {
     func testCancelledReactivationReturnsWithoutRepairingOrFocusingAfterValidation() async throws {
         for build in ["148", "147"] {
             let f = try fixture()
-            let request = try f.request()
+            let request = f.request()
             f.deliver(request, runtime: f.runtime(build: build))
             let gate = f.makeGate()
             defer { gate.resolve(()) }
@@ -1660,7 +1754,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReactivationVerifiesCodeOnlyBeforeSending() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         let runtime = f.runtime()
         f.deliver(request, runtime: runtime)
         f.onLaunch = { _, _, completion in completion(true) }
@@ -1680,7 +1774,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReactivationReconcilesReceiptReplacementDuringPreSendReload() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         let replacement = f.runtime(pid: 84)
         f.onLoad = { handle in
@@ -1688,7 +1782,7 @@ final class NativeApprovalServiceTests: XCTestCase {
                 XCTAssertTrue(f.validations.isEmpty)
                 f.deliver(request, runtime: replacement)
             }
-            return f.snapshots[handle].map(ExtensionBridge.SnapshotResult.found) ?? .missing
+            return f.snapshots[handle].map(ExtensionBridge.DeliveryObservationResult.found) ?? .missing
         }
         f.onLaunch = { _, _, completion in completion(true) }
         let service = f.service()
@@ -1709,7 +1803,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReactivationRejectsChangedCodeDespiteUnchangedBundleVersion() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         let version = try XCTUnwrap(AmbientRuntimeIdentity.bundleVersion(at: f.bundleURL))
         f.onValidate = { _ in f.validations.count == 1 }
@@ -1737,14 +1831,14 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReactivationRejectsRuntimeReplacementWithUnchangedReceipt() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         f.onLoad = { handle in
             if f.loads.count == 3 {
                 XCTAssertTrue(f.validations.isEmpty)
                 f.processes[42] = f.runtime()
             }
-            return f.snapshots[handle].map(ExtensionBridge.SnapshotResult.found) ?? .missing
+            return f.snapshots[handle].map(ExtensionBridge.DeliveryObservationResult.found) ?? .missing
         }
         f.onLaunch = { _, _, completion in completion(true) }
         let service = f.service()
@@ -1762,7 +1856,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReactivationCancellationImmediatelyReachesFinalValidation() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         f.deliver(request)
         var caller: Task<NativeApprovalReconciliationResult, Never>?
         f.onValidate = { _ in
@@ -1784,7 +1878,7 @@ final class NativeApprovalServiceTests: XCTestCase {
 
     func testReactivationFallbackPreservesRemainingCallerBudget() async throws {
         let f = try fixture()
-        let request = try f.request()
+        let request = f.request()
         var reads = 0
         f.onLoad = { _ in
             reads += 1

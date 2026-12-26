@@ -105,6 +105,7 @@ export function createPopupHarness(options = {}) {
                 listeners.get(name).add(listener);
             },
             removeEventListener(name, listener) { listeners.get(name)?.delete(listener); },
+            listenerCount(name) { return listeners.get(name)?.size || 0; },
             emit(name, event = {}) {
                 const suppliedEvent = {target: this, preventDefault() {}, ...event};
                 if (name === "pointerup" || name === "click") { hitTarget = suppliedEvent.target; }
@@ -275,7 +276,7 @@ export function createPopupHarness(options = {}) {
             await flushPopup();
         },
         notify(
-            message = {subject: "pendingRequestAvailable", workflowVersion: 4},
+            message = {subject: "pendingRequestAvailable", workflowVersion: 5},
             sender = {id: browser.runtime.id, url: browser.runtime.getURL("").replace(/\/$/, "")}
         ) {
             const delivery = {returns: [], responses: []};

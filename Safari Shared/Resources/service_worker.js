@@ -8,6 +8,8 @@ const APPLICATION_ID = "org.lil.wallet";
 const UPDATE_RECOVERY_STORAGE_KEY = "workflowUpdateRecoveryNeeded";
 const TRANSPORT_TIMEOUT = 5000;
 const TAB_QUERY_TIMEOUT = 1000;
+const TAB_NOTIFICATION_TIMEOUT = 1000;
+const MAX_CONCURRENT_SITE_READS = 3;
 const NATIVE_APPROVAL_TRANSPORT_TIMEOUT = 15 * 1000;
 const NATIVE_OPERATION_TIMEOUT = 180 * 1000;
 const MANUAL_SWITCH_RECOVERY_ALARM = "manualSwitchRecovery";
@@ -16,8 +18,10 @@ const REQUEST_MAINTENANCE_INTERVAL = 30 * 1000;
 const requestMaintenanceTimes = new Map;
 const toolbarClicks = new Map;
 const rpcBudget = WIRE.createRPCRequestBudget();
+const waitingSiteReads = new Set();
+let activeSiteReads = 0;
+let startupAlarmCutoff = Date.now();
 let recoveryFlight = null;
-let recoveryQueued = false;
 let updateRecoveryStorageFlight = Promise.resolve();
 
 const sendNativeMessage = WIRE.createTrustedNativeMessageSender({
@@ -73,15 +77,47 @@ function pageResponse({terminal, state}) {
         : {...base, kind: "result", result: terminal.result, approvalCommitted: terminal.approvalCommitted};
 }
 
-async function readNativeConfiguration(configurationKey, nativeContext) {
+async function readNativeConfiguration(configurationKey, nativeContext, timeout = TRANSPORT_TIMEOUT) {
     const id = WIRE.genId();
     const response = await WIRE.withTimeout(sendNativeMessage({
         subject: "getLatestConfiguration", id, configurationKey, workflowVersion: WORKFLOW_VERSION,
-    }, nativeContext), TRANSPORT_TIMEOUT);
+    }, nativeContext), timeout);
     const rejection = WIRE.decodeNativeAdmissionRejection(response, id);
     if (rejection) { return rejection; }
     const decoded = WIRE.decodeMessage("NativeConfigurationReply", response);
     return decoded?.id === id ? decoded.state ?? null : null;
+}
+
+async function readSiteConfiguration(nativeContext) {
+    let timeout = TRANSPORT_TIMEOUT;
+    if (activeSiteReads < MAX_CONCURRENT_SITE_READS) {
+        activeSiteReads++;
+    } else {
+        if (waitingSiteReads.size >= WIRE.WORKFLOW_POLICY.maximumOrigins) { return null; }
+        const queuedAt = performance.now();
+        const admitted = await new Promise(resolve => {
+            const start = () => { clearTimeout(timer); resolve(true); };
+            const timer = setTimeout(() => {
+                waitingSiteReads.delete(start);
+                resolve(false);
+            }, TRANSPORT_TIMEOUT);
+            waitingSiteReads.add(start);
+        });
+        if (!admitted) { return null; }
+        timeout -= performance.now() - queuedAt;
+    }
+    try {
+        if (timeout <= 0) { return null; }
+        return await readNativeConfiguration(nativeContext.site.configurationKey, nativeContext, timeout);
+    } finally {
+        const next = waitingSiteReads.values().next().value;
+        if (next) {
+            waitingSiteReads.delete(next);
+            next();
+        } else {
+            activeSiteReads--;
+        }
+    }
 }
 
 async function latestConfiguration(request, nativeContext) {
@@ -93,7 +129,9 @@ async function latestConfiguration(request, nativeContext) {
         : nativeContext.source === "popup" ? await selectedTabIdentity(request.target) : null;
     if (!identity) { return pageConfigurationFailure(); }
     try {
-        const state = await readNativeConfiguration(identity.configurationKey, nativeContext);
+        const state = nativeContext.source === "site"
+            ? await readSiteConfiguration(nativeContext)
+            : await readNativeConfiguration(identity.configurationKey, nativeContext);
         if (state?.nativeAdmissionRejected) {
             return {kind: "configurationError", error: WIRE.nativeAdmissionError(state)};
         }
@@ -143,7 +181,7 @@ async function handleDappRequest(request, nativeContext) {
             terminal.kind !== "error" || terminal.approvalCommitted || terminal.authorizationFailure ||
             (refusal === "expired") !== (state === null) || (refusal === "staleNonceEpoch" && !ethereum)) { return undefined; }
     }
-    if (delivery.state) { void broadcastConfigurationInvalidated(identity.configurationKey); }
+    if (delivery.state) { void notifyOrigins({staleOrigin: identity.configurationKey}); }
     const reply = pageResponse(delivery);
     return refusal ? {admissionRefusal: refusal, reply} : reply;
 }
@@ -192,7 +230,7 @@ async function pollStoredResponse(request, nativeContext, maintenance) {
     const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
     if (rejection) { return {rejection}; }
     const reply = WIRE.decodeMessage("NativeResponsePollReply", response);
-    if (!reply && nativeContext.source === "site") {
+    if (!reply) {
         const terminal = WIRE.decodeNativeResponse(response, request.id);
         if (terminal?.provider === "ethereum" && isBroadcastReceipt(terminal)) {
             return {delivery: {terminal, state: null}};
@@ -212,28 +250,53 @@ async function markBroadcastSeen(request, nativeContext) {
     }
 }
 
-async function consumeStoredResponse(request, nativeContext, maintenance = "none") {
+async function consumeStoredResponse(request, nativeContext, maintenance) {
     const polled = await pollStoredResponse(request, nativeContext, maintenance);
     if (!polled?.delivery?.state) { return polled; }
     const terminal = polled.delivery.terminal;
-    if (nativeContext.source === "site" && isBroadcastReceipt(terminal)) {
+    if (isBroadcastReceipt(terminal)) {
         void markBroadcastSeen(request, nativeContext);
-        void broadcastConfigurationInvalidated(request.configurationKey);
         return terminal.approvalCommitted ? polled : {delivery: {terminal, state: null}};
     }
     const acknowledged = await acknowledgeCompletedResponse(request, nativeContext);
     if (acknowledged?.nativeAdmissionRejected) { return {rejection: acknowledged}; }
     if (!acknowledged) { return; }
-    await broadcastConfigurationInvalidated(request.configurationKey);
+    void recoverRequests().catch(() => {});
     return polled;
+}
+
+async function confirmCompletion(request, nativeContext) {
+    const response = await WIRE.withTimeout(sendNativeMessage({
+        ...nativeRequestIdentity(request), subject: "confirmResponse",
+    }, nativeContext), TRANSPORT_TIMEOUT);
+    const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
+    if (rejection) { return rejection; }
+    const status = WIRE.decodeMessage("NativeStatus", response);
+    if (status?.id !== request.id) { return undefined; }
+    if (status.missing) { return status; }
+    if (!status.ready) { return undefined; }
+    const acknowledged = await acknowledgeCompletedResponse(request, nativeContext);
+    if (acknowledged?.nativeAdmissionRejected) { return acknowledged; }
+    if (!acknowledged) { return undefined; }
+    return {applied: true};
 }
 
 async function applyCompletedResponse(request, nativeContext) {
     if (nativeContext?.source !== "popup" || nativeContext.privateBrowsing ||
         WIRE.configurationIdentityForURL(request.configurationKey)?.configurationKey !== request.configurationKey) { return undefined; }
-    const completed = await consumeStoredResponse(request, nativeContext);
-    return completed?.rejection || (completed?.delivery ? {applied: true}
-        : completed?.status?.missing ? completed.status : undefined);
+    const result = await confirmCompletion(request, nativeContext);
+    if (result?.applied) {
+        void notifyOrigins({completedOrigins: [request.configurationKey]}).catch(() => {});
+    }
+    return result;
+}
+
+async function releaseResponse(request, nativeContext) {
+    if (nativeContext?.source !== "site" || nativeContext.privateBrowsing) { return; }
+    await WIRE.withTimeout(sendNativeMessage({
+        ...nativeRequestIdentity({...request, configurationKey: nativeContext.site.configurationKey}),
+        subject: "releaseResponse",
+    }, nativeContext), TRANSPORT_TIMEOUT);
 }
 
 async function disconnect(request, nativeContext) {
@@ -250,7 +313,7 @@ async function disconnect(request, nativeContext) {
     const state = decoded?.state;
     if (decoded?.id !== request.id || !state) { return pageFailure(request.id, request.provider, "revokePermissions"); }
     if (decoded.revoked === true) {
-        await broadcastConfigurationInvalidated(configurationKey);
+        void recoverRequests().catch(() => {});
         return {id: request.id, provider: request.provider, name: "revokePermissions",
             kind: "result", result: null, approvalCommitted: false, state};
     }
@@ -305,6 +368,7 @@ async function ensureRecoveryAlarm() {
         );
         if (alarm?.periodInMinutes === RECOVERY_INTERVAL_MINUTES && Number.isFinite(alarm.scheduledTime) &&
             alarm.scheduledTime <= Date.now() + RECOVERY_INTERVAL_MINUTES * 60 * 1000) { return; }
+        startupAlarmCutoff = null;
         await WIRE.withTimeout(browser.alarms.create(MANUAL_SWITCH_RECOVERY_ALARM, {
             delayInMinutes: RECOVERY_INTERVAL_MINUTES, periodInMinutes: RECOVERY_INTERVAL_MINUTES,
         }), TRANSPORT_TIMEOUT);
@@ -320,54 +384,66 @@ async function sendNativeAdmission(message, nativeContext, timeout = TRANSPORT_T
     }
 }
 
-function validRecoveryRequest(request) {
-    return WIRE.configurationIdentityForURL(request.configurationKey)?.configurationKey === request.configurationKey;
+async function recoveryStatus(nativeContext, subject) {
+    const id = WIRE.genId();
+    const raw = await WIRE.withTimeout(sendNativeMessage({
+        subject, id, workflowVersion: WORKFLOW_VERSION,
+    }, nativeContext), TRANSPORT_TIMEOUT);
+    const status = WIRE.decodeMessage("NativeRecoveryReply", raw);
+    if (status?.id !== id || status.unavailable) { return null; }
+    const validOrigin = key => WIRE.configurationIdentityForURL(key)?.configurationKey === key;
+    return {
+        ...status,
+        completedOrigins: status.completedOrigins.filter(validOrigin),
+        manual: status.manual.filter(item => validOrigin(item.configurationKey)),
+    };
 }
 
-function recoverRequests() {
+function recoverRequests({includeRetries = false} = {}) {
     const nativeContext = WIRE.workerNativeContext(browser.extension?.inIncognitoContext);
     if (!nativeContext || nativeContext.privateBrowsing) { return Promise.resolve(); }
-    if (recoveryFlight) { recoveryQueued = true; return recoveryFlight; }
-    const pending = (async () => {
-        void ensureRecoveryAlarm();
-        const id = WIRE.genId();
-        const rawResponse = await WIRE.withTimeout(sendNativeMessage({
-            subject: "getRecoveryRequests", id, workflowVersion: WORKFLOW_VERSION,
-        }, nativeContext), TRANSPORT_TIMEOUT);
-        const response = WIRE.decodeMessage("NativeRecoveryReply", rawResponse);
-        if (response?.id !== id || !response.requests?.every(validRecoveryRequest)) { return; }
-        let activeCount = response.requests.filter(request => request.state !== "completed").length;
-        const ready = [];
-        for (const request of response.requests) {
-            try {
-                if (request.state !== "completed" || request.manual) {
-                    const polled = await pollStoredResponse(request, nativeContext, request.state === "completed" ? "none" : "quiet");
-                    if (request.state !== "completed" && (polled?.delivery || polled?.status?.missing === true)) {
-                        activeCount -= 1;
-                    }
-                    if (!polled?.delivery) { continue; }
-                    if (request.manual) {
-                        await broadcastConfigurationInvalidated(request.configurationKey);
-                        await acknowledgeCompletedResponse(request, nativeContext);
-                        continue;
-                    }
-                }
-                await broadcastConfigurationInvalidated(request.configurationKey);
-                ready.push(request.id);
-            } catch {}
-        }
-        if (ready.length) { await sendResponseReady({subject: "responseReady", ids: ready, workflowVersion: WORKFLOW_VERSION}); }
-        if (hasConfiguredPopup()) {
-            Promise.resolve(setPendingBadge(activeCount > 0 || response.hasDeferredRequests === true)).catch(() => {});
-        }
-    })();
-    recoveryFlight = pending;
-    const clear = () => {
-        if (recoveryFlight === pending) { recoveryFlight = null; }
-        if (recoveryQueued) { recoveryQueued = false; void recoverRequests().catch(() => {}); }
-    };
-    pending.then(clear, clear);
-    return pending;
+    if (recoveryFlight) {
+        recoveryFlight.queued = true;
+        recoveryFlight.includeRetries ||= includeRetries;
+        return recoveryFlight.promise;
+    }
+    const flight = {includeRetries};
+    recoveryFlight = flight;
+    flight.promise = drainRecovery(flight, nativeContext);
+    return flight.promise;
+}
+
+async function drainRecovery(flight, nativeContext) {
+    try {
+        let cycleToken;
+        do {
+            flight.queued = false;
+            const {includeRetries} = flight;
+            if (!includeRetries || !cycleToken) { cycleToken = WIRE.genPrivateToken(); }
+            void ensureRecoveryAlarm();
+            const discovery = await recoveryStatus(nativeContext, "getRecoveryRequests").catch(() => null);
+            if (!discovery) { continue; }
+            const status = discovery.active
+                ? await recoveryStatus(nativeContext, "maintainProfile").catch(() => null) ?? discovery
+                : discovery;
+            if (hasConfiguredPopup()) {
+                Promise.resolve(setPendingBadge(status.active || status.hasDeferredRequests === true)).catch(() => {});
+            }
+            await Promise.all([
+                deliverNotifications(status, nativeContext, includeRetries, cycleToken),
+                acknowledgeManualResponses(status.manual, nativeContext),
+            ]);
+            if (includeRetries) { flight.includeRetries = false; }
+        } while (flight.queued);
+    } finally {
+        recoveryFlight = null;
+    }
+}
+
+async function acknowledgeManualResponses(items, nativeContext) {
+    for (const item of items) {
+        try { await acknowledgeCompletedResponse(item, nativeContext); } catch {}
+    }
 }
 
 function beginManualSwitch(identity, nativeContext, isCurrent = () => true) {
@@ -397,10 +473,10 @@ function beginManualSwitch(identity, nativeContext, isCurrent = () => true) {
                 if (!response.approvalRequired && response.admissionKind === "coalesced") {
                     if (completionDrainUsed) { return undefined; }
                     completionDrainUsed = true;
-                    const completed = await consumeStoredResponse({...response, configurationKey: identity.configurationKey}, nativeContext);
+                    const completed = await confirmCompletion({...response, configurationKey: identity.configurationKey}, nativeContext);
                     if (!isCurrent()) { return undefined; }
-                    if (completed?.rejection) { return completed.rejection; }
-                    if (!completed?.delivery && !completed?.status?.missing) { return undefined; }
+                    if (completed?.nativeAdmissionRejected) { return completed; }
+                    if (!completed?.applied && !completed?.missing) { return undefined; }
                     const refreshed = await readNativeConfiguration(identity.configurationKey, nativeContext);
                     if (!isCurrent()) { return undefined; }
                     if (refreshed?.nativeAdmissionRejected) { return refreshed; }
@@ -415,7 +491,7 @@ function beginManualSwitch(identity, nativeContext, isCurrent = () => true) {
                     subject: WIRE.MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT, workflowVersion: WORKFLOW_VERSION};
             }
             const delivery = decodedNativeDelivery(response, id);
-            if (delivery?.state) { await broadcastConfigurationInvalidated(identity.configurationKey); }
+            if (delivery?.state) { void notifyOrigins({staleOrigin: identity.configurationKey}); }
             return delivery?.terminal;
         }
     })();
@@ -424,7 +500,16 @@ function beginManualSwitch(identity, nativeContext, isCurrent = () => true) {
 
 async function handleManualSwitchIntent(request, nativeContext) {
     if (nativeContext?.source !== "site" || nativeContext.privateBrowsing) { return undefined; }
-    return beginManualSwitch(nativeContext.site, nativeContext);
+    const result = await beginManualSwitch(nativeContext.site, nativeContext);
+    if (result?.nativeAdmissionRejected) { return result; }
+    const configurationKey = nativeContext.site.configurationKey;
+    if (WIRE.isManualSwitchAcknowledgement(result, result?.id, configurationKey)) {
+        return {kind: "accepted", configurationKey};
+    }
+    if (WIRE.isManualSwitchTerminalResponse(result, result?.id)) {
+        return result.kind === "error" ? {kind: "error", message: result.error.message} : {kind: "accepted", configurationKey};
+    }
+    return undefined;
 }
 
 function cuePopup() {
@@ -592,23 +677,103 @@ async function boundedTabsQuery() {
     try { return await WIRE.withTimeout(browser.tabs.query({}), TAB_QUERY_TIMEOUT); } catch { return null; }
 }
 
-async function broadcastConfigurationInvalidated(configurationKey) {
-    const tabs = await boundedTabsQuery();
-    for (const tab of tabs || []) {
-        if (tab?.incognito === true || !Number.isSafeInteger(tab?.id) ||
-            WIRE.configurationIdentityForURL(tab.url)?.configurationKey !== configurationKey) { continue; }
-        try { Promise.resolve(browser.tabs.sendMessage(tab.id, {
-            subject: "configurationInvalidated", configurationKey, workflowVersion: WORKFLOW_VERSION,
-        })).catch(() => {}); } catch {}
+async function takeConfigurationNotifications(nativeContext, includeRetries, cycleToken) {
+    const id = WIRE.genId();
+    const raw = await WIRE.withTimeout(sendNativeMessage({
+        subject: "takeConfigurationNotifications", id, includeRetries, cycleToken, workflowVersion: WORKFLOW_VERSION,
+    }, nativeContext), TRANSPORT_TIMEOUT);
+    const reply = WIRE.decodeMessage("NativeConfigurationNotificationsReply", raw);
+    if (reply?.id !== id || reply.unavailable) { return []; }
+    const items = reply.notifications;
+    if (new Set(items.map(item => item.token)).size !== items.length ||
+        new Set(items.map(item => item.configurationKey)).size !== items.length) {
+        return [];
+    }
+    return items;
+}
+
+async function collectConfigurationNotifications(nativeContext, includeRetries, cycleToken) {
+    const {maximumRetainedRequests: batchSize, maximumOrigins} = WIRE.WORKFLOW_POLICY;
+    const changes = new Map();
+    const seen = new Set();
+    for (let offset = 0; offset < maximumOrigins; offset += batchSize) {
+        const batch = await takeConfigurationNotifications(nativeContext, includeRetries, cycleToken).catch(() => []);
+        if (batch.some(item => seen.has(item.token))) { break; }
+        for (const item of batch) {
+            seen.add(item.token);
+            if (WIRE.configurationIdentityForURL(item.configurationKey)?.configurationKey === item.configurationKey) {
+                changes.set(item.configurationKey, item);
+            }
+        }
+        if (batch.length < batchSize) { break; }
+    }
+    return [...changes.values()];
+}
+
+async function deliverNotifications(status, nativeContext, includeRetries, cycleToken) {
+    const changes = status.hasNotifications
+        ? await collectConfigurationNotifications(nativeContext, includeRetries, cycleToken) : [];
+    const tokens = await notifyOrigins({completedOrigins: status.completedOrigins, changes});
+    await acknowledgeConfigurationNotifications(tokens, nativeContext);
+}
+
+async function acknowledgeConfigurationNotifications(tokens, nativeContext) {
+    const batchSize = WIRE.WORKFLOW_POLICY.maximumRetainedRequests;
+    let timeouts = 0;
+    for (let offset = 0; offset < tokens.length; offset += batchSize) {
+        const id = WIRE.genId();
+        const command = {
+            subject: "acknowledgeConfigurationNotifications", id, workflowVersion: WORKFLOW_VERSION,
+            tokens: tokens.slice(offset, offset + batchSize),
+        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const raw = await WIRE.withTimeout(sendNativeMessage(command, nativeContext), TRANSPORT_TIMEOUT);
+                const reply = WIRE.decodeMessage("NativeAcknowledgementReply", raw);
+                if (reply?.id === id && (reply.acknowledged || reply.missing)) { break; }
+            } catch (error) {
+                if (error?.name === "TimeoutError" && ++timeouts >= 2) { return; }
+            }
+        }
     }
 }
 
-async function sendResponseReady(request) {
+async function notifyOrigins({completedOrigins = [], changes = [], staleOrigin}) {
+    if (!completedOrigins.length && !changes.length && !staleOrigin) { return []; }
+    const origins = new Set(completedOrigins);
+    const affected = new Set(changes.map(item => item.configurationKey));
     const tabs = await boundedTabsQuery();
-    for (const tab of tabs || []) {
-        if (tab?.incognito === true || !Number.isSafeInteger(tab?.id)) { continue; }
-        try { Promise.resolve(browser.tabs.sendMessage(tab.id, request)).catch(() => {}); } catch {}
+    if (!Array.isArray(tabs)) { return []; }
+    const unconfirmed = new Map();
+    const pending = [];
+    for (const tab of tabs) {
+        if (tab?.incognito !== false || !Number.isSafeInteger(tab.id)) { continue; }
+        const configurationKey = WIRE.configurationIdentityForURL(tab.url)?.configurationKey;
+        const responsesReady = origins.has(configurationKey);
+        const refresh = affected.has(configurationKey) || configurationKey === staleOrigin;
+        if (!configurationKey || (!responsesReady && !refresh)) { continue; }
+        const message = {
+            subject: refresh ? "configurationInvalidated" : "responsesReady",
+            configurationKey, workflowVersion: WORKFLOW_VERSION,
+            ...(refresh && responsesReady ? {responsesReady: true} : {}),
+        };
+        const tracked = affected.has(configurationKey);
+        if (tracked) { unconfirmed.set(configurationKey, (unconfirmed.get(configurationKey) ?? 0) + 1); }
+        try {
+            const reply = Promise.resolve(browser.tabs.sendMessage(tab.id, message));
+            if (tracked) {
+                pending.push(reply.then(refreshed => {
+                    if (refreshed === true) { unconfirmed.set(configurationKey, unconfirmed.get(configurationKey) - 1); }
+                }));
+            } else {
+                reply.catch(() => {});
+            }
+        } catch {}
     }
+    if (pending.length) {
+        try { await WIRE.withTimeout(Promise.allSettled(pending), TAB_NOTIFICATION_TIMEOUT); } catch {}
+    }
+    return changes.filter(item => !unconfirmed.get(item.configurationKey)).map(item => item.token);
 }
 
 function shippedConnection(value) {
@@ -675,16 +840,16 @@ async function handleMessage(request, context) {
     case "message-to-wallet": return handleDappRequest(request, nativeContext);
     case WIRE.MANUAL_SWITCH_INTENT_SUBJECT: return handleManualSwitchIntent(request, nativeContext);
     case "getResponse": return handleGetResponse(request, nativeContext);
-    case "getLatestConfiguration": return latestConfiguration(request, nativeContext);
+    case "releaseResponse": return releaseResponse(request, nativeContext);
+    case "getLatestConfiguration": {
+        const reply = await latestConfiguration(request, nativeContext);
+        if (context.kind !== "popup" || reply.kind !== "configuration") { return reply; }
+        return {kind: "configuration", ethereumAddress: reply.state.ethereum.address,
+            solanaPublicKey: reply.state.solana?.publicKey ?? null};
+    }
     case "applyCompletedResponse": return applyCompletedResponse(request, nativeContext);
     case "disconnect": return disconnect(request, nativeContext);
     case "updatePendingRequestBadge": await updateBadge(context); return undefined;
-    case "responseReady":
-        if (context.privacy !== "private") {
-            await sendResponseReady(request);
-            await recoverRequests();
-        }
-        return undefined;
     default: return undefined;
     }
 }
@@ -710,9 +875,13 @@ try {
         return storage;
     });
     Promise.resolve(clearBadgeWithoutPopup()).catch(() => {});
-    void recoverRequests().catch(() => {});
-    browser.alarms.onAlarm.addListener(alarm => alarm?.name === MANUAL_SWITCH_RECOVERY_ALARM
-        ? recoverRequests() : undefined);
+    const startupRecovery = recoverRequests({includeRetries: true}).catch(() => {});
+    browser.alarms.onAlarm.addListener(alarm => {
+        if (alarm?.name !== MANUAL_SWITCH_RECOVERY_ALARM) { return; }
+        const coveredByStartup = startupAlarmCutoff !== null && alarm.scheduledTime <= startupAlarmCutoff;
+        startupAlarmCutoff = null;
+        return coveredByStartup ? startupRecovery : recoverRequests({includeRetries: true});
+    });
     browser.tabs.onUpdated?.addListener?.((tabId, changes) => {
         if (changes.status === "loading" ||
             typeof changes.url === "string" && changes.url !== toolbarClicks.get(tabId)?.url) {

@@ -19,7 +19,7 @@ final class PopupMessagePaginationTests: XCTestCase {
             "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 0, "solana": 1]],
             "provider": "solana", "name": "signAllTransactions",
             "body": ["publicKey": publicKey, "object": [
-                "id": 92, "method": "signAllTransactions", "params": ["messages": encoded],
+                "params": ["messages": encoded],
             ]],
         ]
         XCTAssertNotNil(WireProtocol.object(.dappRequest, value: request))
@@ -79,6 +79,30 @@ final class PopupMessagePaginationTests: XCTestCase {
         XCTAssertEqual(reset["reviewToken"] as? String, replacement.reviewToken.uuidString.lowercased())
     }
 
+    func testPageRangesAreReusedOnlyForTheSameReviewAndMessage() throws {
+        let token = UUID()
+        let prefix = String(repeating: "a", count: 16_384)
+        let suffix = String(repeating: "b", count: 16_384)
+        let original = messageAction(prefix + "-" + suffix)
+        let replacement = messageAction(prefix + "\n" + suffix)
+        XCTAssertEqual(original.meta.utf8.count, replacement.meta.utf8.count)
+        var cache: PopupMessagePages?
+        let first = PopupMessagePages.page(0, for: original, reviewToken: token, cache: &cache)
+        let originalIndex = try XCTUnwrap(cache)
+        let last = PopupMessagePages.page(1, for: original, reviewToken: token, cache: &cache)
+        XCTAssertTrue(cache === originalIndex)
+        XCTAssertEqual(first.text + last.text, original.meta)
+
+        let changed = PopupMessagePages.page(1, for: replacement, reviewToken: token, cache: &cache)
+        let replacementIndex = try XCTUnwrap(cache)
+        XCTAssertFalse(replacementIndex === originalIndex)
+        XCTAssertEqual(changed.text, suffix)
+
+        let renewed = PopupMessagePages.page(0, for: replacement, reviewToken: UUID(), cache: &cache)
+        XCTAssertFalse(cache === replacementIndex)
+        XCTAssertEqual(renewed.text, prefix + "\n")
+    }
+
     func testEmptyReviewHasOnePageAndDoesNotReusePreviousText() throws {
         let presenter = presenter()
         _ = try allPages(presenter, review: messageSnapshot(String(repeating: "Prior\n", count: 10_000)))
@@ -121,8 +145,12 @@ final class PopupMessagePaginationTests: XCTestCase {
     }
 
     private func messageSnapshot(_ meta: String) -> PopupReviewSnapshot {
-        snapshot(SignMessageAction(subject: .signMessage, walletId: "wallet", account: account(),
-            meta: meta, payload: .signature(.solanaMessage(Data(meta.utf8)))))
+        snapshot(messageAction(meta))
+    }
+
+    private func messageAction(_ meta: String) -> SignMessageAction {
+        SignMessageAction(subject: .signMessage, walletId: "wallet", account: account(),
+            meta: meta, payload: .signature(.solanaMessage(Data(meta.utf8))))
     }
 
     private func snapshot(_ action: SignMessageAction) -> PopupReviewSnapshot {

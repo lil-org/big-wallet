@@ -689,6 +689,18 @@ export class LifecycleOracle {
             }
         }
     }
+    remainingNonceHold(transaction) {
+        const owners = this.ethereumNonceCheckpoints.get(ethereumNonceSlot(transaction)) ?? [];
+        let remaining = 0;
+        for (const owner of owners) {
+            if (owner.journalPhase === "rejected") { continue; }
+            if (!Number.isFinite(owner.nonceProtectedUntil)) {
+                this.fail("progress", "Prior Ethereum broadcast is still active after recovery", {transaction, owner: owner.key});
+            }
+            remaining = Math.max(remaining, owner.nonceProtectedUntil - this.monotonicNow());
+        }
+        return remaining;
+    }
     revoke({profileIdentifier, configurationKey, provider, account, attempt, definite = true, beforeSigning = false, definiteHandles, beforeSigningHandles}) {
         const removedAccount = canonicalAccount(account);
         const permissions = [...this.permissions.values()].filter(value => value.profileIdentifier === (profileIdentifier ?? null) &&

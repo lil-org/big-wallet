@@ -51,8 +51,8 @@ public final class PopupRequestSessions {
                         messagePage: Int, messageReviewToken: UUID?) -> PopupResponse {
         switch response {
         case .queue(let pending, let completed):
-            return .queue(presenter.pendingResponse(requests: pending.map(presenter.pendingRequest),
-                completedResponses: completed.map(presenter.completedResponse)))
+            return .queue(presenter.pendingResponse(requests: pending.map(presenter.queueItem),
+                completedResponses: completed.map(presenter.queueItem)))
         case .queueUnavailable: return .queueUnavailable
         case .command(let status, let state):
             let presentation = state.map {

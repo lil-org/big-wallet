@@ -42,6 +42,50 @@ export function nativeError({id, name, provider, error, approvalCommitted = fals
 }
 
 export function nativeAdmissionRejection(id, reason = "busy") {
-    return {id, workflowVersion: 4, nativeAdmissionRejected: true, reason, code: -32005, dispatched: false,
+    return {id, workflowVersion: 5, nativeAdmissionRejected: true, reason, code: -32005, dispatched: false,
         ...(reason === "busy" ? {retryAfterMilliseconds: 500} : {})};
+}
+
+export function notificationFixture(initial = [], fallback) {
+    const pending = new Map();
+    const attempts = [];
+    const acknowledged = [];
+    let serial = 0;
+    function enqueue({configurationKey, token = "00000000-0000-4000-8000-" + String(++serial).padStart(12, "0")}) {
+        pending.delete(configurationKey);
+        pending.set(configurationKey, {token, attemptedCycles: new Set()});
+        return token;
+    }
+    initial.forEach(enqueue);
+    return {
+        enqueue, pending, attempts, acknowledged,
+        recoveryNative: ({id}) => ({id, active: false, manual: [], completedOrigins: [],
+            ...(pending.size ? {hasNotifications: true} : {})}),
+        native(message) {
+            const {id, subject} = message;
+            if (subject === "takeConfigurationNotifications") {
+                const notifications = [];
+                for (const [configurationKey, item] of [...pending]) {
+                    if (item.attemptedCycles.has(message.cycleToken) ||
+                        item.attemptedCycles.size && !message.includeRetries) { continue; }
+                    attempts.push(item.token);
+                    notifications.push({configurationKey, token: item.token});
+                    item.attemptedCycles.add(message.cycleToken);
+                    pending.delete(configurationKey);
+                    if (item.attemptedCycles.size < 3) { pending.set(configurationKey, item); }
+                    if (notifications.length === 16) { break; }
+                }
+                return {id, notifications};
+            }
+            if (subject === "acknowledgeConfigurationNotifications") {
+                acknowledged.push(...message.tokens);
+                for (const [key, item] of pending) {
+                    if (message.tokens.includes(item.token)) { pending.delete(key); }
+                }
+                return {id, acknowledged: true};
+            }
+            if (fallback) { return fallback(message); }
+            throw new Error("Unexpected native command " + subject);
+        },
+    };
 }

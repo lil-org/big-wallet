@@ -12,6 +12,11 @@ extension SafariRequest {
             case requestAccounts
             case addEthereumChain
             case switchEthereumChain
+
+            fileprivate func approvalParameters(_ values: [String: Any]) -> [String: Any] {
+                guard let fields = WireProtocol.approvalFields(provider: "ethereum", method: rawValue) else { return values }
+                return values.filter { fields.contains($0.key) }
+            }
         }
         
         public let method: Method
@@ -34,7 +39,7 @@ extension SafariRequest {
                 self.currentChainId = nil
             }
             
-            let parameters = json["object"] as? [String: Any]
+            let parameters = (json["object"] as? [String: Any]).map(method.approvalParameters)
             self.parametersObject = parameters.flatMap { WireProtocol.JSONObject($0) }
             
             if let toChainId = parameters?["chainId"] as? String, let chainId = Int(hexString: toChainId) {

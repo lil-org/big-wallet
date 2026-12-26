@@ -2,13 +2,12 @@
 
 `wire-protocol.json` defines the messages owned by Big Wallet, their shared constants, and browser routing subjects. The dependency-free Node generator emits the browser codec in `Resources/protocol.generated.js` and the native codec in `Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift`.
 
-From the repository root:
-
-```sh
-node Scripts/generate_wire_protocol.mjs --write
-Scripts/build_inpage_provider.sh
-node Scripts/generate_wire_protocol.mjs --check
-```
+Regenerate the codecs with `node Scripts/generate_wire_protocol.mjs --write`.
+Run `Scripts/test_vm.sh run all --stage repository` to rebuild the provider inside
+the VM. If the bundle changed, the runner saves it as
+`artifacts/generated/provider.bundle/Safari Shared/Resources/inpage.js` in the
+reported results directory. Copy that file into `Safari Shared/Resources` and
+run the checks again.
 
 Edit the definition, regenerate both codecs, and rebuild the inpage provider. Commit the definition and generated files together. `--write` updates only changed files; `--check` checks without writing. `--root` selects an output repository root and `--definition` selects an alternative definition, for isolated generation tests.
 
@@ -55,7 +54,7 @@ operations, with completion limited to two per profile and scope. Ordinary work
 cannot borrow these reserves. Active scope/profile records are bounded and removed
 when idle.
 
-Reserved completion covers observation-only polling, acknowledgement, and bounded
+Reserved completion covers passive polling, completion checks, receipts and bounded
 queue/recovery listing. These paths and rejection replies cannot prepare reviews,
 authenticate, refresh fees, or launch helpers. RPC transfers its input reservation
 to its existing admission service before releasing inspection capacity; its queue
@@ -102,6 +101,36 @@ For transaction broadcasts, native admission labels an expired deadline, an auth
 The codecs check structure. Browser ingress constructs one immutable transport context from extension sender metadata before asynchronous work. Content-to-worker requests do not supply host, origin, or privacy assertions. Native messages carry a flat `__bwContext` with a source (`site`, `popup`, or `worker`), explicit privacy, and site/document metadata for site requests. The flat metadata does not add nesting around the existing domain payload. Each content script creates a random `documentSession` in its isolated world and includes it in content-to-worker messages. It survives same-document reinjection, provider resets, SPA navigation, and BFCache restoration, but never appears in page messages or browser storage. Native admission binds responses to that session plus browser-supplied tab/frame IDs and the optional `documentId`. Polling, acknowledgement, admission replay, and approval focusing require the original document owner; missing browser document IDs are supported only when consistently absent. Permissions remain origin-scoped. Native ingress snapshots the original Foundation tree, extracts and validates context once, and adds the OS-provided Safari profile identifier. Source/command restrictions and site/payload consistency are checked before dispatch; native authority revisions, response correlation, ownership, deadlines, account selection, and transaction validity retain their existing checks. Unknown or malformed privacy metadata blocks wallet operations without lookup fallbacks; explicit private evidence takes precedence. The authenticated popup may assert its browser-derived privacy in popup-only runtime messages. Popup-selected tabs and retained requests are operation targets, not caller identities, and worker recovery does not depend on an active tab. Native code trusts these validated extension assertions about sites; the context is not independent OS attestation of webpage origins and does not protect against a compromised extension.
 
 External RPC data, transaction parameters, and typed-data contents retain their own validators. Native-only approval mutations, approved account descriptors, profile identities, and execution permits are not wire fields.
+
+## Message boundaries
+
+| Recipient | Data |
+| --- | --- |
+| Inpage provider | Public addresses, Ethereum chain, revisions and the result or error for the requested operation |
+| Isolated content script | Internal configuration including authority context and nonce epoch, plus the original document session |
+| Popup queue | Ordered ID, request token and configuration key for each item |
+| Popup review | Current page of display data and account indices tied to a specific review token |
+| Worker recovery | Active, deferred and notification flags, completed origins and manual switch references |
+| Native authority | Validated method inputs, permission bindings, execution state and recovery evidence |
+
+The content script builds `PublicConfiguration` from an explicit field list for
+both normal replies and provider replacement. The worker answers idle popup
+queries with addresses or an error. It keeps the handle it needs to present a
+macOS toolbar approval and sends only acceptance or an error to mobile callers.
+
+The generator checks that `WORKFLOW_POLICY.approvalFields` covers every
+provider method. The isolated script and native code use that same field
+list before transport and fingerprinting. `solanaSendOptionKeys` limits
+nested send options to the settings consumed by the native parser.
+
+Solana connect keeps the validated trust flag. Message signing
+captures the message bytes and encoding before invoking a caller's
+`toJSON`. The provider reads the display preference from the returned
+options, including a serializer that updates its own options and returns
+`this`. Nested display serializers receive the key `display`. The provider
+does not enumerate unrelated signing options. The outer request owns the ID and
+method. Manual switches use an empty body. RPC, transaction, chain definition
+and typed data values keep their own validation rules.
 
 ## Provider objects
 
@@ -164,7 +193,76 @@ Each document loads a native snapshot before exposing accounts, then serves acco
 
 The worker maintains a fixed one-minute recovery alarm in normal browsing, including when the queue is empty. Recovery refreshes the advisory badge from the native queue and terminal poll results. Popup badge messages request an authoritative refresh; overlapping refreshes coalesce. Unavailable or malformed discovery preserves the previous badge. The badge can lag queue changes until the next successful recovery pass, including after a timeout or worker restart. This keeps polling independent of badge freshness and trades more idle polling for a single recovery cadence.
 
-The worker retrieves responses through one native poll, with maintenance selected by the worker. Polls without maintenance only observe pending requests; completed responses require fresh authority reconciliation and durable storage synchronization. Acknowledgement remains separate and preserves replay until expiry for the original document owner. Ownership is checked before request maintenance or recovery writes and again before delivery or acknowledgement. Navigation and tab closure do not cancel approvals or committed execution; a replacement document cannot retrieve the previous document’s response. Worker recovery and authenticated popup completion use explicit trusted access, and manual-switch coalescing is scoped by origin and response owner. Background recovery acknowledges manual account switches and only notifies waiting pages about ordinary request completions.
+The worker calls `getRecoveryRequests` once per pass. If requests are active,
+`maintainProfile` performs housekeeping once for the profile using ordinary
+capacity. On macOS it checks ownership of executing requests without opening
+the helper. A failed maintenance call leaves the previous discovery usable.
+The worker acknowledges completed manual switches independently of
+configuration notifications. Notification delivery and response delivery
+can finish in either order.
+
+A configuration change and its notification are written to the same native
+profile in one transaction. Changes for a site coalesce under a new UUID.
+When discovery reports `hasNotifications`, the worker calls
+`takeConfigurationNotifications` in batches of 16 up to the 512-site
+queue limit. Each call carries the same random `cycleToken` for that
+recovery. The store records an attempt before returning a change and
+skips changes already attempted in that cycle. Worker startup covers
+an alarm already due when the worker started. Other alarms join any
+ongoing recovery and wait for its follow-up work. Startup and alarms
+include retries. Other refreshes take only new changes.
+
+One tab query covers all batches and any completed sites with waiting
+documents. The worker skips noncanonical keys in discovery and notification
+replies without redirecting them or losing valid neighbors. A
+`responsesReady` message only wakes pending polls. A
+`configurationInvalidated` message refreshes the site's snapshot and
+can carry the same wakeup in one call. Uncollected responses cannot
+extend the configuration retry budget.
+
+The worker sends hints to all matching normal tabs immediately. Tabs share
+one second to confirm with `true` after applying a fresh native read. If a
+read was already underway, the tab waits for the follow-up read. A failed
+tab query leaves the changes unconfirmed. A missing or failed confirmation
+leaves only that site's change unconfirmed. With no matching tabs, the next
+document boot reads the latest configuration directly.
+
+The worker runs up to three site configuration reads concurrently to leave
+room for other work in the four ordinary native slots per profile. Up to
+512 reads can wait for a slot. Waiting and reading share the document's
+five-second transport timeout. A timed-out read leaves the queue and
+the document can retry. Popup and toolbar actions bypass this queue.
+The worker reports successful tokens in groups of up to 16 with
+`acknowledgeConfigurationNotifications`.
+It retries an ambiguous acknowledgement once without sending to tabs again.
+Two acknowledgement timeouts across the entire pass stop further batches
+until a later recovery.
+Late acknowledgements cannot clear a newer change. Browser storage holds
+neither site notifications nor retry counters.
+
+Only a site request bound to the original document can use `pollResponse`.
+The worker relays the reply to that document. Popup completion and manual
+switch handling use `confirmResponse` to check readiness without receiving a
+signature, terminal error or account snapshot. Native code verifies ownership
+before recovery and again before delivery. It checks receipt expiry and
+synchronizes storage before confirming a completed result. Once popup
+acknowledgement succeeds, the worker sends a separate `responsesReady`
+hint to normal tabs at the confirmed site. This also wakes a document
+waiting for a signature that changed no configuration. Popup progress
+does not wait for tab discovery or delivery.
+
+The popup handles each completion token at most once per refresh. When
+acknowledgement is busy, it can present a pending review from a fresh
+queue read. With only unresolved completions, the popup retries twice
+before offering manual refresh. A tab failure cannot block queue progress.
+
+`acknowledgeResponse` marks a queue item as seen. The original document can
+still retry a lost reply. After posting a validated ordinary reply, its
+isolated script sends `releaseResponse` in the background. This confirms the
+handoff to the document. If the receipt is lost, bounded replay remains
+available. A new document cannot collect an old result, even at the same URL.
+Manual switch handling and transaction broadcast recovery have separate
+retention rules.
 
 Native authority owns permission changes, revocation, approval, and durable completion;
 see the [runtime guide](../../Packages/WalletRuntime/README.md#site-permissions-and-revocation).

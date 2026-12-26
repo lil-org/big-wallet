@@ -236,7 +236,7 @@ test("publishes the small immutable workflow v4 contract", () => {
     assert.equal(Object.isFrozen(wire), true);
     assert.match(wire.BUILD_VERSION, /^.+\+[0-9]+$/);
     assert.equal(source.match(/const BUILD_VERSION = "[^"\n]+";/g)?.length, 1);
-    assert.equal(wire.WORKFLOW_VERSION, 4);
+    assert.equal(wire.WORKFLOW_VERSION, 5);
     assert.equal(wire.PAGE_TO_CONTENT_DIRECTION, "big-wallet-provider-v1");
     assert.equal(wire.CONTENT_TO_PAGE_DIRECTION, "big-wallet-content-v1");
     assert.equal(wire.MANUAL_SWITCH_INTENT_SUBJECT, "manualSwitchIntent");
@@ -251,7 +251,7 @@ test("validates exact manual-switch acknowledgements", () => {
         requestToken: token,
         state: pageState,
         subject: wire.MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT,
-        workflowVersion: 4,
+        workflowVersion: 5,
     };
 
     assert.equal(wire.isManualSwitchAcknowledgement(
@@ -414,12 +414,11 @@ test("runtime sender policy permits only the complete sender receiver subject ma
         "popup:worker:applyCompletedResponse",
         "popup:worker:getLatestConfiguration",
         "popup:worker:updatePendingRequestBadge",
-        "popup:worker:responseReady",
+        "content:worker:releaseResponse",
         "worker:content:workflowProbe",
         "worker:content:manualSwitchIntent",
         "worker:content:configurationInvalidated",
-        "worker:content:responseReady",
-
+        "worker:content:responsesReady",
         "popup:content:workflowProbe",
         "popup:content:manualSwitchIntent",
         "worker:popup:pendingRequestAvailable",
@@ -448,8 +447,7 @@ test("runtime authorization recognizes Safari worker roots without widening send
         ["content", "workflowProbe"],
         ["content", "manualSwitchIntent"],
         ["content", "configurationInvalidated"],
-        ["content", "responseReady"],
-
+        ["content", "responsesReady"],
         ["popup", "pendingRequestAvailable"],
     ];
     for (const url of [root, root.replace(/\/$/, ""), runtime.getURL("service_worker.js")]) {
@@ -567,7 +565,7 @@ test("runtime authorization rejects missing foreign or malformed sender metadata
     }
     for (const kind of ["popup", "worker"]) {
         const receiver = kind === "popup" ? "worker" : "popup";
-        const subject = kind === "popup" ? "responseReady" : "pendingRequestAvailable";
+        const subject = kind === "popup" ? "applyCompletedResponse" : "pendingRequestAvailable";
         for (const sender of [
             {...runtimeSenders[kind], url: `${runtimeSenders[kind].url}?query=1`},
             {...runtimeSenders[kind], url: `${runtimeSenders[kind].url}#fragment`},
@@ -593,7 +591,7 @@ test("runtime authorization denies malformed requests and unavailable runtime id
     for (const invalidRuntime of [null, undefined, {}, {...runtime, id: ""}, {...runtime, id: 1}, {...runtime, id: "foreign-extension"}]) {
         assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "rpc"}, runtimeSenders.content, invalidRuntime), null);
     }
-    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "responseReady"}, runtimeSenders.popup, {id: runtime.id}), null);
+    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "applyCompletedResponse"}, runtimeSenders.popup, {id: runtime.id}), null);
 });
 
 test("runtime authorization fails closed on accessors and runtime failures", () => {
@@ -613,32 +611,18 @@ test("runtime authorization fails closed on accessors and runtime failures", () 
     const hostileRequest = Object.defineProperty({}, "subject", {get: fail});
     assert.equal(wire.authorizeRuntimeMessage("worker", hostileRequest, sender, runtime), null);
     assert.equal(wire.authorizeRuntimeMessage("worker", request, sender, {get id() { throw new Error("unavailable"); }}), null);
-    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "responseReady"}, runtimeSenders.popup, {...runtime, getURL: fail}), null);
+    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "applyCompletedResponse"}, runtimeSenders.popup, {...runtime, getURL: fail}), null);
     assert.equal(wire.authorizeRuntimeMessage("worker", request, new Proxy(sender, {getOwnPropertyDescriptor: fail}), runtime), null);
-});
-
-test("normalizes bounded response-ready wake hints", () => {
-    assert.deepEqual(
-        [...wire.responseReadyIds({
-            subject: "responseReady",
-            ids: [1, 1, 2],
-            workflowVersion: 4,
-        })],
-        [1, 2]
-    );
-    assert.equal(wire.responseReadyIds({
-        subject: "responseReady",
-        ids: [],
-        workflowVersion: 4,
-    }), null);
 });
 
 test("validates exact passive configuration notifications", () => {
     const notification = {
         subject: "configurationInvalidated", configurationKey: "https://wallet.example",
-        workflowVersion: 4,
+        workflowVersion: 5,
     };
     assert.equal(wire.isConfigurationInvalidated(notification), true);
+    assert.equal(wire.isConfigurationInvalidated({...notification, responsesReady: true}), true);
+    assert.equal(wire.isConfigurationInvalidated({...notification, ids: [12]}), false);
     assert.equal(wire.isConfigurationInvalidated({...notification, extra: true}), false);
     assert.equal(wire.isConfigurationInvalidated({...notification, state: undefined}), false);
     assert.equal(wire.isConfigurationInvalidated({
@@ -660,8 +644,8 @@ test("stamps validated context on the real first native message", async () => {
     const privateContext = wire.runtimeNativeContext(wire.authorizeRuntimeMessage(
         "worker", {subject: "rpc"}, {...runtimeSenders.content, incognito: true}, runtime
     ), {documentSession});
-    await send({subject: "rpc", id: 1, body: "{}", chainId: "0x1", workflowVersion: 4}, context);
-    await send({subject: "rpc", id: 2, body: "{}", chainId: "0x1", workflowVersion: 4}, privateContext);
+    await send({subject: "rpc", id: 1, body: "{}", chainId: "0x1", workflowVersion: 5}, context);
+    await send({subject: "rpc", id: 2, body: "{}", chainId: "0x1", workflowVersion: 5}, privateContext);
     assert.equal(messages.length, 2);
     assert.equal(messages[0].subject, "rpc");
     assert.deepEqual(messages[0].__bwContext, normalized(context));
@@ -682,7 +666,7 @@ test("native sender preserves popup approval tokens and transport failures", asy
     const command = {
         subject: "approveRequest", id: 7, requestToken: token,
         reviewToken: "223e4567-e89b-12d3-a456-426614174000",
-        payload: {cluster: "devnet"}, workflowVersion: 4,
+        payload: {cluster: "devnet"}, workflowVersion: 5,
     };
 
     assert.deepEqual(await send(command, context), {id: 7, result: true});
@@ -692,7 +676,7 @@ test("native sender preserves popup approval tokens and transport failures", asy
 });
 
 test("native sender accepts only exact correlated admission rejections", async () => {
-    const command = {subject: "getPendingRequests", id: 7, workflowVersion: 4};
+    const command = {subject: "getPendingRequests", id: 7, workflowVersion: 5};
     const context = wire.popupNativeContext({incognito: false}, false);
     for (const reason of ["busy", "request_too_large", "request_too_complex"]) {
         const reply = nativeAdmissionRejection(7, reason);
@@ -702,7 +686,7 @@ test("native sender accepts only exact correlated admission rejections", async (
         assert.equal(Object.isFrozen(received), true);
     }
     for (const changes of [
-        {id: 8}, {workflowVersion: 5}, {nativeAdmissionRejected: false}, {dispatched: true},
+        {id: 8}, {workflowVersion: 6}, {nativeAdmissionRejected: false}, {dispatched: true},
         {code: -32603}, {reason: "unknown"}, {retryAfterMilliseconds: 1000}, {extra: true},
         {reason: "request_too_large"},
     ]) {
@@ -764,7 +748,7 @@ test("native sender stamps factory contexts and rejects conflicting payload iden
     const context = wire.runtimeNativeContext(wire.authorizeRuntimeMessage(
         "worker", {subject: "rpc"}, runtimeSenders.content, runtime
     ), {documentSession});
-    const request = {subject: "getLatestConfiguration", id: 1, workflowVersion: 4};
+    const request = {subject: "getLatestConfiguration", id: 1, workflowVersion: 5};
     send(request, context);
     assert.equal(messages[0].configurationKey, "https://wallet.example");
     for (const invalid of [null, undefined]) {
@@ -785,7 +769,7 @@ test("flat native transport preserves the full domain nesting budget", async () 
         body: {address: "", chainId: "0x1", object: {raw: null}},
         host: "wallet.example", configurationKey: "https://wallet.example",
         authority: {context: "a".repeat(64), revisions: {ethereum: 0, solana: 0}},
-        admissionDeadline: 1_700_000_900_000, enqueueAttempt: attempt, workflowVersion: 4,
+        admissionDeadline: 1_700_000_900_000, enqueueAttempt: attempt, workflowVersion: 5,
     };
     let nested = null;
     for (let depth = 0; depth < 61; depth += 1) { nested = {value: nested}; }

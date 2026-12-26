@@ -225,6 +225,14 @@ function registerOperation(provider, state, payload, {originalId, baseline, wrap
     if (payload.method === "eth_sign") {
         throw new ProviderRpcError(4200, "Big Wallet does not support eth_sign");
     }
+    if (payload.method === "eth_requestAccounts") {
+        delete payload.params;
+    } else if (payload.method === "wallet_switchEthereumChain" && isArrayNormally(payload.params)) {
+        const chain = payload.params[0];
+        if (chain && typeof chain === "object" && !isArrayNormally(chain)) {
+            payload.params = [{__proto__: null, chainId: chain.chainId}];
+        }
+    }
     const record = state.runtime.register({
         metadata: operationMetadata(wrapResult, baseline),
         originalId,
@@ -386,6 +394,7 @@ function postWalletRequest(provider, state, record, name, data) {
     setDispatchAuthorization(state, record);
     record.metadata.responseName = name;
     const message = walletMessage(state, record, name, data);
+    delete record.payload.params;
     const baseline = record.metadata.baseline;
     if (signingResponse(name) && (
         baseline.expectedAddress !== null && baseline.expectedAddress !== state.address ||
@@ -430,6 +439,7 @@ function validPermissions(params) {
 function postPermissionRevocation(provider, state, record) {
     const params = paramsFor(record);
     if (!validPermissions(params)) { throw invalidParameters(); }
+    delete record.payload.params;
     const baseline = record.metadata.baseline;
     if (baseline.expectedAddress !== null && baseline.expectedAddress !== state.address ||
         baseline.expectedRevision !== null && baseline.expectedRevision !== state.nativeRevision) {
@@ -491,6 +501,7 @@ function dispatchRPC(provider, state, record) {
     setDispatchAuthorization(state, record);
     record.metadata.responseName = null;
     const message = rpcMessage(state.chainId, record.wireId, record.payload);
+    delete record.payload.params;
     if (BigWalletBridgeWire.rpcRequestByteCount(message.body) === null) {
         const error = BigWalletBridgeWire.rpcAdmissionError("request_too_large");
         return state.runtime.reject(record, new ProviderRpcError(error.code, error.message, error.data));

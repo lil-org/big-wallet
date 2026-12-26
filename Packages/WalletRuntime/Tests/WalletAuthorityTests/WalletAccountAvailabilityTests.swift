@@ -623,8 +623,7 @@ final class WalletAccountAvailabilityTests: XCTestCase {
             guard case .snapshot(let authority) = await fixture.bridge.configurationSnapshot(
                 configurationKey: fixture.configurationKey, profileIdentifier: nil
             ), case .response(let delivery) = await fixture.bridge.prepareResponseDelivery(
-                id: fixture.handle.id, configurationKey: fixture.configurationKey,
-                requestToken: fixture.handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: fixture.handle, configurationKey: fixture.configurationKey, document: testDocumentIdentity
             ), let response = delivery.json["response"] as? [String: Any],
                   let error = response["error"] as? [String: Any] else {
                 return XCTFail("Expected the revocation response")
@@ -654,8 +653,7 @@ final class WalletAccountAvailabilityTests: XCTestCase {
             guard case .snapshot(let authority) = await fixture.bridge.configurationSnapshot(
                 configurationKey: fixture.configurationKey, profileIdentifier: nil
             ), case .pending = await fixture.bridge.prepareResponseDelivery(
-                id: fixture.handle.id, configurationKey: fixture.configurationKey,
-                requestToken: fixture.handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: fixture.handle, configurationKey: fixture.configurationKey, document: testDocumentIdentity
             ) else { return XCTFail("Canceled preparation must leave the request uncommitted") }
             XCTAssertEqual(authority.ethereumAccount, switching ? fixture.account : nil)
             XCTAssertEqual(authority.ethereumChainId, "0x1")

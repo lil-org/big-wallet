@@ -306,8 +306,7 @@ final class PopupRequestSessionsTests: XCTestCase {
             let token = try await materializeToken(controller: controller, snapshot: snapshot)
             let approval = try popupCommand(subject: "approveRequest", id: snapshot.handle.id,
                 requestToken: snapshot.handle.requestToken, reviewToken: token,
-                payload: ["selectedAccounts": [["walletId": "wallet", "address": account.address,
-                    "coin": "ethereum", "derivationPath": account.derivationPath]], "chainId": network.chainIdHexString])
+                payload: ["selectedAccounts": [0], "chainId": network.chainIdHexString])
             let pending = Task { await controller.dispatchJSON(request: approval, profileIdentifier: nil) }
             await fulfillment(of: [entered], timeout: 2)
             if rejects {
@@ -852,8 +851,7 @@ final class PopupRequestSessionsTests: XCTestCase {
                     subject: "approveRequest", id: snapshot.handle.id,
                     requestToken: snapshot.handle.requestToken, reviewToken: token,
                     payload: [
-                        "selectedAccounts": [["walletId": "wallet", "address": account.address,
-                                              "coin": "ethereum", "derivationPath": account.derivationPath]],
+                        "selectedAccounts": [0],
                         "chainId": network.chainIdHexString,
 
                     ]
@@ -1943,7 +1941,7 @@ final class PopupRequestSessionsTests: XCTestCase {
             "workflowVersion": ExtensionBridge.workflowVersion,
             "configurationKey": "https://wallet.example",
             "requestToken": token,
-            "maintenance": "quiet",
+            "maintenance": "interactive",
         ]
         guard case .worker(.pollResponse(let identity)) =
             try decode(response).command else {
@@ -1951,7 +1949,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         }
         XCTAssertEqual(identity.response.token.rawValue, token)
         XCTAssertEqual(identity.response.configurationKey, "https://wallet.example")
-        XCTAssertEqual(identity.maintenance, .quiet)
+        XCTAssertEqual(identity.maintenance, .interactive)
         for extra in ["profileIdentifier", "privateBrowsing", "host", "payload", "revisions", "executionDeadline"] {
             for original in [listing, response] {
                 var malformed = original
@@ -2835,7 +2833,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         let fixture = try ApprovedExecutionTestFixture()
         let snapshot = try fixture.enqueue(
             id: 42, name: "switchAccount", provider: .unknown,
-            body: ["latestConfigurations": []]
+            body: [:]
         )
         return PopupRequestSession(intent: try reviewIntentForTesting(
             binding: XCTUnwrap(snapshot.requestBinding),
@@ -2876,11 +2874,8 @@ extension PopupRequestSessionsTests {
             requests.compactMap { $0["configurationKey"] as? String },
             ["https://wallet.example", "https://wallet.example"]
         )
-        XCTAssertEqual(
-            requests.compactMap { $0["provider"] as? String },
-            ["ethereum", "unknown"]
-        )
-        XCTAssertTrue(requests.allSatisfy { $0["revisions"] == nil })
+        XCTAssertTrue(requests.allSatisfy { Set($0.keys) == ["id", "requestToken", "configurationKey"] })
+        XCTAssertEqual(requests.compactMap { $0["requestToken"] as? String }, [first.handle.requestToken, second.handle.requestToken])
     }
 
     func testPendingResponseCarriesCompletedIdentitiesBeforeQueuedRequests() async throws {
@@ -2912,7 +2907,7 @@ extension PopupRequestSessionsTests {
         XCTAssertEqual(requests.compactMap { $0["id"] as? Int }, [pending.handle.id])
         XCTAssertEqual(completedResponses.count, 1)
         XCTAssertEqual(completedResponses[0]["id"] as? Int, completed.handle.id)
-        XCTAssertEqual(completedResponses[0]["host"] as? String, completed.host)
+        XCTAssertEqual(Set(completedResponses[0].keys), ["id", "requestToken", "configurationKey"])
         XCTAssertEqual(
             completedResponses[0]["configurationKey"] as? String,
             completed.configurationKey
@@ -4019,50 +4014,18 @@ extension PopupRequestSessionsTests {
             extendedPublicKey: ""
         )
         let wrongCoinAccount = popupTestAccount()
-        let accountsByAddress = [
-            firstAccount.address: firstAccount,
-            secondAccount.address: secondAccount,
-            wrongCoinAccount.address: wrongCoinAccount,
-        ]
-
-        let catalog = WalletReviewCatalog(accounts: accountsByAddress.values.map {
+        let catalog = WalletReviewCatalog(accounts: [firstAccount, secondAccount, wrongCoinAccount].map {
             SpecificWalletAccount(walletId: "wallet", account: $0)
         })
 
-        var selections = [
-            [firstAccount, firstAccount],
-            [firstAccount, secondAccount],
-            [wrongCoinAccount],
-        ].map { selectedAccounts in
-            selectedAccounts.map { account in
-                [
-                    "walletId": "wallet",
-                    "address": account.address,
-                    "coin": account.coin.correspondingInpageProvider.rawValue,
-                    "derivationPath": account.derivationPath,
-                ]
-            }
-        }
-        let validSelection = selections[0][0]
-        for provider in ["unknown", "multiple"] {
-            var invalidSelection = validSelection
-            invalidSelection["coin"] = provider
+        let selections = [[0, 0], [0, 1], [2], [3], [0, 3], [16_383]]
+        for invalid in [[-1], [16_384], [0, 1, 2]] {
             XCTAssertThrowsError(try popupCommand(
                 subject: "approveRequest", id: 40,
                 requestToken: "00000000-0000-4000-8000-000000000040",
                 reviewToken: "00000000-0000-4000-8000-000000000041",
-                payload: ["selectedAccounts": [validSelection, invalidSelection]]
-            ), provider)
-        }
-        for (key, value) in [
-            ("address", firstAccount.address.uppercased()),
-            ("address", "invalid-address"),
-            ("walletId", "another-wallet"),
-            ("derivationPath", secondAccount.derivationPath),
-        ] {
-            var invalidSelection = validSelection
-            invalidSelection[key] = value
-            selections.append([invalidSelection])
+                payload: ["selectedAccounts": invalid]
+            ))
         }
 
         for (index, selectedAccounts) in selections.enumerated() {
@@ -4127,7 +4090,37 @@ extension PopupRequestSessionsTests {
         }
     }
 
-    func testAccountSelectionPreservesSelectedNetworkAndNormalizedAddressThroughExecution() async throws {
+    func testAccountSelectionRejectsAReorderedIndexBeforeClaiming() async throws {
+        let store = try makeStore()
+        let snapshot = try await enqueue(popupSnapshot(id: 47, provider: .solana), in: store)
+        let first = SpecificWalletAccount(walletId: "first", account: popupSolanaTestAccount())
+        let second = SpecificWalletAccount(walletId: "second", account: popupSolanaTestAccount())
+        var catalog = WalletReviewCatalog(accounts: [first, second])
+        let processor = CompactPopupProcessor { _ in
+            .approval(.selectAccount(SelectAccountAction(
+                coinType: .solana, selectedAccounts: [], initiallyConnectedProviders: [], network: nil
+            )))
+        }
+        let controller = makePopupSessionsForTesting(
+            store: store, walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }),
+            loadsTransactionContext: false, executionEnvironment: popupExecutionEnvironment(requestProcessor: processor)
+        )
+        let token = try await materializeToken(controller: controller, snapshot: snapshot)
+        catalog = WalletReviewCatalog(accounts: [second, first], identity: catalog.identity)
+        let command = try popupCommand(
+            subject: "approveRequest", id: snapshot.handle.id, requestToken: snapshot.handle.requestToken,
+            reviewToken: token, payload: ["selectedAccounts": [0]]
+        )
+
+        let response = await controller.dispatchJSON(request: command, profileIdentifier: nil)
+        let events = await store.events()
+        let review = try XCTUnwrap(response["review"] as? [String: Any])
+        XCTAssertEqual(response["status"] as? String, "ignored")
+        XCTAssertNotEqual(try XCTUnwrap(review["reviewToken"] as? String), token)
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    func testAccountSelectionResolvesTheReviewedIndexAndNetworkThroughExecution() async throws {
         let store = try makeStore()
         let snapshot = try await enqueue(popupSnapshot(id: 43, provider: .ethereum), in: store)
         let account = WalletAccount(
@@ -4138,7 +4131,10 @@ extension PopupRequestSessionsTests {
             publicKey: "",
             extendedPublicKey: ""
         )
-        let catalog = WalletReviewCatalog(account: account)
+        let selected = SpecificWalletAccount(walletId: "wallet", account: account)
+        let catalog = WalletReviewCatalog(accounts: [
+            SpecificWalletAccount(walletId: "sibling", account: account), selected,
+        ])
         let network = popupTransactionNetwork()
         var executionCount = 0
         let processor = CompactPopupAccessProcessor(execute: { request, approval, walletAccess, permit in
@@ -4147,7 +4143,7 @@ extension PopupRequestSessionsTests {
                 XCTFail("Expected account selection")
                 return .rollback
             }
-            XCTAssertEqual(selection.accounts, catalog.orderedAccounts)
+            XCTAssertEqual(selection.accounts, [selected])
             XCTAssertEqual(selection.network, network)
             return ApprovedCompletion.accountSelection(permit: permit).map(ApprovedExecutionResult.completed) ?? .rollback
         }) { _, _ in
@@ -4174,12 +4170,7 @@ extension PopupRequestSessionsTests {
             requestToken: snapshot.handle.requestToken,
             reviewToken: token,
             payload: [
-                "selectedAccounts": [[
-                    "walletId": "wallet",
-                    "address": account.address.uppercased(),
-                    "coin": "ethereum",
-                    "derivationPath": account.derivationPath,
-                ]],
+                "selectedAccounts": [1],
                 "chainId": network.chainIdHexString,
             ]
         )
@@ -4204,7 +4195,7 @@ extension PopupRequestSessionsTests {
             let snapshot = try fixture.enqueue(
                 id: 1, name: switchesAccount ? "switchAccount" : "requestAccounts",
                 provider: switchesAccount ? .unknown : .ethereum,
-                body: switchesAccount ? ["latestConfigurations": []] : ["address": "", "chainId": "0x1"]
+                body: switchesAccount ? [:] : ["address": "", "chainId": "0x1"]
             )
             let action = SelectAccountAction(
                 coinType: switchesAccount ? nil : .ethereum,
@@ -4268,7 +4259,7 @@ extension PopupRequestSessionsTests {
                   case .accountSelection(let selection) = rendered.content else {
                 return XCTFail("Expected rendered selection")
             }
-            XCTAssertEqual(selection.accounts.filter(\.isSelected).map(\.address), [account.account.address])
+            XCTAssertEqual(selection.accounts.filter(\.isSelected).map(\.choice.address), [account.account.address])
             XCTAssertEqual(selection.networks?.filter(\.isSelected).map(\.chainId), [network.chainIdHexString])
             XCTAssertTrue(selection.canSelectNetwork)
             XCTAssertEqual(selection.allowsEmptySelection, switchesAccount)
@@ -4390,10 +4381,7 @@ extension PopupRequestSessionsTests {
         )
         let token = try await materializeToken(controller: controller, snapshot: snapshot)
         await store.observeNextClaim { _ in failNextCatalogRead = true }
-        let selected = [
-            "walletId": "wallet", "address": account.address,
-            "coin": "ethereum", "derivationPath": account.derivationPath,
-        ]
+        let selected = 0
         let first = try popupCommand(
             subject: "approveRequest", id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken, reviewToken: token,
@@ -4513,8 +4501,7 @@ extension PopupRequestSessionsTests {
                 XCTAssertNotEqual(newToken, token)
             }
             let payload: [String: Any] = [
-                "selectedAccounts": [["walletId": "wallet", "address": account.address,
-                    "coin": "ethereum", "derivationPath": account.derivationPath]],
+                "selectedAccounts": [0],
                 "chainId": original.chainIdHexString,
             ]
             let stale = await controller.dispatchJSON(request: try popupCommand(
@@ -4563,8 +4550,7 @@ extension PopupRequestSessionsTests {
             subject: "approveRequest", id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken, reviewToken: token,
             payload: [
-                "selectedAccounts": [["walletId": "wallet", "address": account.address,
-                                      "coin": "ethereum", "derivationPath": account.derivationPath]],
+                "selectedAccounts": [0],
                 "chainId": network.chainIdHexString,
             ]
         ), profileIdentifier: nil)
@@ -4614,8 +4600,7 @@ extension PopupRequestSessionsTests {
             subject: "approveRequest", id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken, reviewToken: token,
             payload: [
-                "selectedAccounts": [["walletId": "wallet", "address": account.address,
-                                      "coin": "ethereum", "derivationPath": account.derivationPath]],
+                "selectedAccounts": [0],
                 "chainId": network.chainIdHexString,
             ]
         ), profileIdentifier: nil)
@@ -4663,8 +4648,7 @@ extension PopupRequestSessionsTests {
             let token = try await materializeToken(controller: controller, snapshot: snapshot)
             resolution = temporarilyUnavailable ? .unavailable : .missing
             let payload: [String: Any] = [
-                "selectedAccounts": [["walletId": "wallet", "address": account.address,
-                                      "coin": "ethereum", "derivationPath": account.derivationPath]],
+                "selectedAccounts": [0],
                 "chainId": network.chainIdHexString,
             ]
             let approve = try popupCommand(
@@ -7900,10 +7884,7 @@ extension PopupRequestSessionsTests {
                 subject: "approveRequest", id: snapshot.handle.id,
                 requestToken: snapshot.handle.requestToken, reviewToken: token,
                 payload: isSelection ? [
-                    "selectedAccounts": [[
-                        "walletId": "other-wallet", "address": account.address,
-                        "coin": "ethereum", "derivationPath": account.derivationPath
-                    ]],
+                    "selectedAccounts": [1],
                     "chainId": popupTransactionNetwork().chainIdHexString
                 ] : [:]
             ), profileIdentifier: nil)
@@ -11237,8 +11218,7 @@ extension PopupRequestSessionsTests {
                     }
                 }
             let response = await observer.prepareResponseDelivery(
-                id: snapshot.handle.id, configurationKey: snapshot.configurationKey,
-                requestToken: snapshot.handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
             )
             guard case .response(let json) = response,
                   let terminal = ResponseToExtension(json: json["response"] as? [String: Any] ?? [:]) else {
@@ -11375,8 +11355,7 @@ extension PopupRequestSessionsTests {
             let presentationCount = presentations
             let observer = await store.makeObserverBridge()
             let response = await observer.prepareResponseDelivery(
-                id: snapshot.handle.id, configurationKey: snapshot.configurationKey,
-                requestToken: snapshot.handle.requestToken, profileIdentifier: nil, access: .worker
+                handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
             )
             guard case .response(let json) = response else {
                 return XCTFail("Expected orphaned execution recovery")
@@ -12168,7 +12147,7 @@ private func popupSnapshot(
         ]
     case .unknown:
         name = "switchAccount"
-        body = ["latestConfigurations": []]
+        body = [:]
     case .multiple:
         throw CocoaError(.coderInvalidValue)
     }

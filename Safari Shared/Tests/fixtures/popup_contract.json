@@ -4,19 +4,13 @@
       {
         "id": 91,
         "requestToken": "00000000-0000-4000-8000-000000000091",
-        "enqueueAttempt": "01010101010101010101010101010101",
-        "sequence": 1,
-        "host": "wallet.example",
-        "configurationKey": "https://wallet.example",
-        "provider": "ethereum",
-        "receivedAt": 1700000000.25
+        "configurationKey": "https://wallet.example"
       }
     ],
     "completedResponses": [
       {
         "id": 92,
         "requestToken": "00000000-0000-4000-8000-000000000092",
-        "host": "wallet.example",
         "configurationKey": "https://wallet.example"
       }
     ],
@@ -92,11 +86,10 @@
           {
             "name": "Primary",
             "croppedAddress": "0x1111…1111",
-            "walletId": "wallet-1",
             "coin": "ethereum",
             "address": "0x1111111111111111111111111111111111111111",
-            "derivationPath": "m/44'/60'/0'/0/0",
-            "isSelected": true
+            "isSelected": true,
+            "accountIndex": 0
           }
         ],
         "canSelectNetwork": true,
@@ -114,10 +107,9 @@
         "accountPageCount": 1,
         "selectedAccounts": [
           {
-            "walletId": "wallet-1",
             "address": "0x1111111111111111111111111111111111111111",
             "coin": "ethereum",
-            "derivationPath": "m/44'/60'/0'/0/0"
+            "accountIndex": 0
           }
         ],
         "networkPage": 0,

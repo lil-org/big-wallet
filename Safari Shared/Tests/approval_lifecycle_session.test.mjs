@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import test from "node:test";
-import {BrowserLifecycle} from "../../Scripts/approval_lifecycle/browser.mjs";
+import {BrowserLifecycle, idleRecovery} from "../../Scripts/approval_lifecycle/browser.mjs";
 import {LifecycleSession} from "../../Scripts/approval_lifecycle/session.mjs";
 import {LifecycleFailure} from "../../Scripts/approval_lifecycle/scheduler.mjs";
 import {FakeRPC, handleKey} from "../../Scripts/approval_lifecycle/oracle.mjs";
-import {deferred, ethereumBroadcastRow, ethereumReservationRow, heldOperationLocks} from "./test_helpers.mjs";
+import {deferred, ethereumBroadcastRow, ethereumReservationRow, heldOperationLocks, nativeAdmissionRejection} from "./test_helpers.mjs";
 
 const require = createRequire(new URL("../Inpage Provider/package.json", import.meta.url));
 const {keccak_256} = require("@noble/hashes/sha3");
@@ -90,8 +90,8 @@ test("launch acknowledgement does not require a fresh receipt when an existing r
     session.children.set("approval", {ready: {identity}, command: async (...arguments_) => { commands.push(arguments_); },
         waitEvent: async () => { throw new Error("A reused route need not publish another receipt"); }});
     const bridge = {epoch: "bridge-1", role: "bridge", gates: new Set(["launch-one"]), release: (...arguments_) => releases.push(arguments_)};
-    await session.nativeEvent({event: "launch", gate: "launch-one", details: {url: "bigwallet://agent/approval?workflowVersion=4&id=1"}}, bridge);
-    assert.deepEqual(commands, [["route", {url: "bigwallet://agent/approval?workflowVersion=4&id=1"}]]);
+    await session.nativeEvent({event: "launch", gate: "launch-one", details: {url: "bigwallet://agent/approval?workflowVersion=5&id=1"}}, bridge);
+    assert.deepEqual(commands, [["route", {url: "bigwallet://agent/approval?workflowVersion=5&id=1"}]]);
     assert.deepEqual(releases, [["launch-one", {success: true, identity}]]);
 });
 
@@ -289,10 +289,14 @@ for (const observation of ["lease release", "durable recovery", "nonce conflict"
         }
         await session.advance(horizon - 1 - (observation === "nonce conflict" ? 100 : 0));
         assert.throws(() => submit(3), conflicts);
+        assert.equal(oracle.remainingNonceHold(signed), 1);
+        assert.equal(oracle.remainingNonceHold({...signed, nonce: 10n}), 0);
         oracle.observeDurable({handle: owner.handle, terminal: true, broadcastCheckpointed: true});
         await session.advance(-60_000);
+        assert.equal(oracle.remainingNonceHold(signed), 1);
         assert.throws(() => submit(4), conflicts);
         await session.advance(1);
+        assert.equal(oracle.remainingNonceHold(signed), 0);
         assert.doesNotThrow(() => submit(5));
     });
 }
@@ -775,6 +779,41 @@ test("an abandoned browser operation cannot hide a native execution that remains
     await assert.rejects(recoverySession([{phase: "responded"}], false).quiesce(), error => error.invariant === "progress");
 });
 
+test("recovery drains surviving content retries after replacing the page provider", async () => {
+    const session = recoverySession([]);
+    const requests = new Map([["old:ethereum:1", {phase: "enqueuing"}]]);
+    session.tabs = [{alive: true, document: {contentContext: {bigWalletRequests: requests}}}];
+    session.browser.operations.set("replaced", {status: "rejected"});
+    session.refreshTab = async () => assert.equal(requests.size, 0);
+    let turns = 0;
+    session.advance = async () => { turns++; requests.clear(); };
+    await session.quiesce({rejectReviews: true});
+    assert.equal(turns, 1);
+});
+
+test("gate setup only repeats a definite busy refusal before any admission", async () => {
+    const action = {provider: "ethereum", checkpoint: "broadcast.prepared", tab: 1};
+    const busy = {status: "rejected", error: {code: -32005, data: {reason: "busy", dispatched: false}}};
+    const admitted = {status: "pending", handle: {id: 1, token: "accepted"}};
+    for (const first of [busy, {...busy, handle: admitted.handle},
+        {...busy, error: {code: -32005, data: {reason: "busy"}}}, {status: "rejected", error: {code: 4100}}]) {
+        const session = new LifecycleSession({seed: 1, mode: "native", timeout: 1000});
+        const attempts = [];
+        session.request = request => {
+            attempts.push(request.method);
+            return attempts.length === 1 ? first : admitted;
+        };
+        if (first === busy) {
+            assert.equal(await session.requestForCheckpoint(action), admitted);
+            assert.deepEqual(attempts, ["broadcast", "broadcast"]);
+            assert.equal(session.scheduler.monotonic, 500);
+        } else {
+            await assert.rejects(session.requestForCheckpoint(action), error => error.invariant === "coverage");
+            assert.deepEqual(attempts, ["broadcast"]);
+        }
+    }
+});
+
 test("gate preparation can drain reviews while ordinary recovery leaves them available", async () => {
     for (const mode of ["native", "popup"]) {
         for (const rejectReviews of [false, true]) {
@@ -799,7 +838,11 @@ test("gate preparation can drain reviews while ordinary recovery leaves them ava
     }
 });
 
-async function terminalPopupRecoverySession({queuedSuccessor = false} = {}) {
+function queueItem({handle, configurationKey}) {
+    return {id: handle.id, requestToken: handle.token, configurationKey};
+}
+
+async function terminalPopupRecoverySession({queuedSuccessor = false, released = false} = {}) {
     const session = new LifecycleSession({seed: 1, mode: "popup", timeout: 1000});
     const profileIdentifier = "00000000-0000-0000-0000-000000000001";
     const terminal = {phase: "queued", provider: "solana", name: "signMessage", configurationKey: "https://one.example",
@@ -811,11 +854,9 @@ async function terminalPopupRecoverySession({queuedSuccessor = false} = {}) {
     session.browser = new BrowserLifecycle({scheduler: session.scheduler, mode: "popup", native: async (message, profile) => {
         const current = profile === profileIdentifier ? pending : queuedSuccessor ? other : null;
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         if (message.subject === "getPendingRequests") {
-            return {requests: current ? [{id: current.handle.id, requestToken: current.handle.token,
-                provider: current.provider, configurationKey: current.configurationKey, host: "one.example",
-                receivedAt: session.scheduler.now, sequence: 1}] : [], completedResponses: []};
+            return {requests: current ? [queueItem(current)] : [], completedResponses: []};
         }
         if (message.subject === "getApprovalState") {
             return {status: "ok", approval: {id: current.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"], review: {
@@ -830,6 +871,14 @@ async function terminalPopupRecoverySession({queuedSuccessor = false} = {}) {
         }
         throw new Error(`Unexpected popup command ${message.subject}`);
     }});
+    if (released) {
+        session.children.set("bridge", {command: async (command, payload) => {
+            if (command === "native") {
+                assert.equal(payload.message.subject, "releaseResponse");
+                return {id: payload.message.id, acknowledged: true};
+            }
+        }});
+    }
     session.inspect = async () => {
         if (!reviewedPopup) {
             await session.pumpUntil(() => session.browser.popupRequest(profileIdentifier)?.requestToken === terminal.handle.token &&
@@ -837,8 +886,13 @@ async function terminalPopupRecoverySession({queuedSuccessor = false} = {}) {
             reviewedPopup = session.browser.profile(profileIdentifier).popup;
             terminal.phase = "responded";
             if (queuedSuccessor) { pending = next; }
+            if (released) {
+                await session.sendNative({subject: "releaseResponse", id: terminal.handle.id, requestToken: terminal.handle.token,
+                    __bwContext: {source: "site"}}, profileIdentifier);
+            }
         }
         session.lastInspectionAvailable = true;
+        if (released) { return [next, other]; }
         return queuedSuccessor ? [terminal, next, other] : [terminal];
     };
     const tab = session.browser.openTab({profileIdentifier, url: "https://one.example/page"});
@@ -863,25 +917,27 @@ test("drained popup recovery closes a terminal review before the next approval",
     } finally { session.browser.close(); }
 });
 
-test("popup recovery reopens an explicitly terminal head and preserves a queued successor with the same id", async () => {
-    const {session, terminal, next, other, profileIdentifier, reviewedPopup} = await terminalPopupRecoverySession({queuedSuccessor: true});
-    try {
-        assert.equal(terminal.handle.id, next.handle.id);
-        assert.notEqual(terminal.handle.token, next.handle.token);
-        await session.quiesce();
-        assert.equal(terminal.phase, "responded");
-        assert.equal(reviewedPopup().alive, false);
-        assert.equal(session.browser.popupRequest(profileIdentifier).requestToken, next.handle.token);
-        assert.equal(session.browser.profile(profileIdentifier).popup.alive, true);
-        assert.equal(session.browser.profile(profileIdentifier).popupSerial, 2);
-        assert.equal(session.browser.profile(other.handle.profileIdentifier).popupSerial, 1);
-        assert.equal(session.browser.profile(other.handle.profileIdentifier).popup.alive, true);
-        assert.equal(other.phase, "queued");
-        assert.equal(next.phase, "queued");
-        assert.equal(session.background.size, 0);
-        assert.equal(session.scheduler.pending({kind: "message"}).length, 0);
-    } finally { session.browser.close(); }
-});
+for (const released of [false, true]) {
+    test(`popup recovery preserves the queued successor of a ${released ? "released" : "completed"} head with the same id`, async () => {
+        const {session, terminal, next, other, profileIdentifier, reviewedPopup} = await terminalPopupRecoverySession({queuedSuccessor: true, released});
+        try {
+            assert.equal(terminal.handle.id, next.handle.id);
+            assert.notEqual(terminal.handle.token, next.handle.token);
+            await session.quiesce();
+            assert.equal(terminal.phase, "responded");
+            assert.equal(reviewedPopup().alive, false);
+            assert.equal(session.browser.popupRequest(profileIdentifier).requestToken, next.handle.token);
+            assert.equal(session.browser.profile(profileIdentifier).popup.alive, true);
+            assert.equal(session.browser.profile(profileIdentifier).popupSerial, 2);
+            assert.equal(session.browser.profile(other.handle.profileIdentifier).popupSerial, 1);
+            assert.equal(session.browser.profile(other.handle.profileIdentifier).popup.alive, true);
+            assert.equal(other.phase, "queued");
+            assert.equal(next.phase, "queued");
+            assert.equal(session.background.size, 0);
+            assert.equal(session.scheduler.pending({kind: "message"}).length, 0);
+        } finally { session.browser.close(); }
+    });
+}
 
 test("popup recovery refreshes a failed queue through Check Status before rejecting its surviving request", async () => {
     for (const failure of ["queue", "completion"]) {
@@ -889,25 +945,27 @@ test("popup recovery refreshes a failed queue through Check Status before reject
         const profileIdentifier = "00000000-0000-0000-0000-000000000001";
         const request = {phase: "queued", provider: "ethereum", name: "signPersonalMessage", configurationKey: "https://one.example",
             handle: {id: 1, token: "00000000-0000-0000-0000-000000000001", profileIdentifier}};
-        const completed = {id: 11, requestToken: "00000000-0000-0000-0000-000000000011", configurationKey: request.configurationKey, host: "one.example"};
+        const completed = {id: 11, requestToken: "00000000-0000-0000-0000-000000000011", configurationKey: request.configurationKey};
         let failed = false, hasCompleted = failure === "completion", refreshes = 0;
         const messages = [];
         session.browser = new BrowserLifecycle({scheduler: session.scheduler, mode: "popup", native: async (message, profile) => {
             messages.push(message);
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
-            if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+            if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
             if (message.subject === "getPendingRequests") {
                 if (profile !== profileIdentifier) { return {requests: [], completedResponses: []}; }
                 if (failure === "queue" && !failed) { failed = true; return {unavailable: true}; }
-                return {requests: request.phase === "queued" ? [{id: request.handle.id, requestToken: request.handle.token,
-                    provider: request.provider, configurationKey: request.configurationKey, host: "one.example",
-                    receivedAt: session.scheduler.now, sequence: 1}] : [], completedResponses: hasCompleted ? [completed] : []};
+                return {requests: request.phase === "queued" ? [queueItem(request)] : [], completedResponses: hasCompleted ? [completed] : []};
             }
-            if (message.subject === "pollResponse") {
+            if (message.subject === "confirmResponse") {
                 assert.equal(message.requestToken, completed.requestToken);
                 if (!failed) { failed = true; return {id: message.id, unavailable: true}; }
+                return {id: message.id, ready: true};
+            }
+            if (message.subject === "acknowledgeResponse") {
+                assert.equal(message.requestToken, completed.requestToken);
                 hasCompleted = false;
-                return {id: message.id, missing: true};
+                return {id: message.id, acknowledged: true};
             }
             if (message.subject === "getApprovalState") {
                 return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
@@ -941,6 +999,8 @@ test("popup recovery refreshes a failed queue through Check Status before reject
             assert.equal(refreshes, 1, failure);
             assert.equal(request.phase, "responded", failure);
             assert.equal(session.browser.profile(profileIdentifier).popupSerial, 1, "Recovery must use the visible control without replacing the popup");
+            assert.deepEqual(messages.filter(message => message.requestToken === completed.requestToken).map(message => message.subject),
+                failure === "completion" ? ["confirmResponse", "confirmResponse", "acknowledgeResponse"] : []);
             assert.equal(messages.filter(message => message.subject === "rejectRequest").length, 1);
             assert.equal(messages.some(message => ["approveRequest", "retryTransaction"].includes(message.subject)), false);
             assert.equal(session.oracle.approvals.size, 0);
@@ -951,70 +1011,71 @@ test("popup recovery refreshes a failed queue through Check Status before reject
     }
 });
 
-test("popup recovery observes an initially busy review through Refresh before draining its queue", async () => {
-    for (const rejectReviews of [false, true]) {
-        const session = new LifecycleSession({seed: 28, mode: "popup", timeout: 1000});
-        const profileIdentifier = "00000000-0000-0000-0000-000000000001";
-        const request = {phase: "queued", provider: "ethereum", name: "signPersonalMessage", configurationKey: "https://one.example",
-            handle: {id: 3, token: "00000000-0000-0000-0000-000000000003", profileIdentifier}};
-        let reads = 0, refreshes = 0;
-        const commands = [];
-        session.browser = new BrowserLifecycle({scheduler: session.scheduler, mode: "popup", native: async (message, profile) => {
-            if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
-            if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
-            if (message.subject === "getPendingRequests") {
-                return {requests: profile === profileIdentifier && request.phase === "queued" ? [{
-                    id: request.handle.id, requestToken: request.handle.token, provider: request.provider,
-                    configurationKey: request.configurationKey, host: "one.example", receivedAt: session.scheduler.now, sequence: 1,
-                }] : [], completedResponses: []};
-            }
-            commands.push(message.subject);
-            assert.equal(message.id, request.handle.id);
-            assert.equal(message.requestToken, request.handle.token);
-            assert.equal(profile, profileIdentifier);
-            if (message.subject === "getApprovalState") {
-                if (++reads === 1) {
-                    return {id: message.id, workflowVersion: 4, nativeAdmissionRejected: true,
-                        reason: "busy", code: -32005, dispatched: false, retryAfterMilliseconds: 500};
+for (const failure of ["busy", "timeout"]) {
+    test(`popup recovery refreshes after an initial review read ends in ${failure}`, async () => {
+        for (const rejectReviews of [false, true]) {
+            const session = new LifecycleSession({seed: 28, mode: "popup", timeout: 1000});
+            const profileIdentifier = "00000000-0000-0000-0000-000000000001";
+            const request = {phase: "queued", provider: "ethereum", name: "signPersonalMessage", configurationKey: "https://one.example",
+                handle: {id: 3, token: "00000000-0000-0000-0000-000000000003", profileIdentifier}};
+            let reads = 0, refreshes = 0;
+            const commands = [];
+            session.browser = new BrowserLifecycle({scheduler: session.scheduler, mode: "popup", native: async (message, profile) => {
+                if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
+                if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
+                if (message.subject === "getPendingRequests") {
+                    return {requests: profile === profileIdentifier && request.phase === "queued" ? [queueItem(request)] : [], completedResponses: []};
                 }
-                return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
-                    review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", messagePage: 0, messagePageCount: 1, account: {name: "Account", croppedAddress: "1234"},
-                        reviewToken: "00000000-0000-0000-0000-000000000101"}}};
-            }
-            assert.equal(message.subject, "rejectRequest");
-            request.phase = "responded";
-            return {status: "ok", approval: {id: request.handle.id, state: "missing", actions: []}};
-        }});
-        const click = session.browser.clickPopup.bind(session.browser);
-        session.browser.clickPopup = (profile, button) => {
-            if (button === "button-approve") {
+                commands.push(message.subject);
+                assert.equal(message.id, request.handle.id);
+                assert.equal(message.requestToken, request.handle.token);
                 assert.equal(profile, profileIdentifier);
-                assert.equal(session.browser.popupState(profile), null, "The first rejected read has no native review state");
-                assert.equal(session.browser.popupPrimaryAction(profile), "observe");
-                assert.equal(session.browser.profile(profile).popup.harness.get(button).disabled, false);
-                refreshes += 1;
-            }
-            return click(profile, button);
-        };
-        session.inspect = async () => { session.lastInspectionAvailable = true; return [request]; };
-        try {
-            const tab = session.browser.openTab({profileIdentifier, url: "https://one.example/page"});
-            const other = session.browser.openTab({profileIdentifier: "00000000-0000-0000-0000-000000000002", url: "https://other.example/page"});
-            await session.pumpUntil(() => session.browser.configurationReady(tab.id, disconnected) &&
-                session.browser.configurationReady(other.id, disconnected));
-            await session.quiesce({rejectReviews});
-            assert.equal(refreshes, 1);
-            assert.deepEqual(commands, ["getApprovalState", "getApprovalState", ...(rejectReviews ? ["rejectRequest"] : [])]);
-            assert.equal(request.phase, rejectReviews ? "responded" : "queued");
-            assert.equal(session.browser.profile(profileIdentifier).popupSerial, 1, "Recovery must use Refresh without replacing the popup");
-            assert.equal(session.oracle.approvals.size, 0);
-            assert.equal(session.popupApprovals.size, 0);
-            assert.equal(session.background.size, 0);
-            assert.equal(session.scheduler.pending({kind: "message"}).length, 0);
-            session.check();
-        } finally { session.browser.close(); }
-    }
-});
+                if (message.subject === "getApprovalState" || message.subject === "retryApproval") {
+                    if (++reads === 1) {
+                        if (failure === "timeout") { return new Promise(() => {}); }
+                        return {id: message.id, workflowVersion: 5, nativeAdmissionRejected: true,
+                            reason: "busy", code: -32005, dispatched: false, retryAfterMilliseconds: 500};
+                    }
+                    return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
+                        review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", messagePage: 0, messagePageCount: 1, account: {name: "Account", croppedAddress: "1234"},
+                            reviewToken: "00000000-0000-0000-0000-000000000101"}}};
+                }
+                assert.equal(message.subject, "rejectRequest");
+                request.phase = "responded";
+                return {status: "ok", approval: {id: request.handle.id, state: "missing", actions: []}};
+            }});
+            const click = session.browser.clickPopup.bind(session.browser);
+            session.browser.clickPopup = (profile, button) => {
+                if (button === "button-approve") {
+                    assert.equal(profile, profileIdentifier);
+                    assert.equal(session.browser.popupState(profile), null, "The first rejected read has no native review state");
+                    assert.equal(session.browser.popupPrimaryAction(profile), failure === "busy" ? "observe" : "retryApproval");
+                    assert.equal(session.browser.profile(profile).popup.harness.get(button).disabled, false);
+                    refreshes += 1;
+                }
+                return click(profile, button);
+            };
+            session.inspect = async () => { session.lastInspectionAvailable = true; return [request]; };
+            try {
+                const tab = session.browser.openTab({profileIdentifier, url: "https://one.example/page"});
+                const other = session.browser.openTab({profileIdentifier: "00000000-0000-0000-0000-000000000002", url: "https://other.example/page"});
+                await session.pumpUntil(() => session.browser.configurationReady(tab.id, disconnected) &&
+                    session.browser.configurationReady(other.id, disconnected));
+                await session.quiesce({rejectReviews});
+                assert.equal(refreshes, 1);
+                assert.deepEqual(commands, ["getApprovalState", failure === "busy" ? "getApprovalState" : "retryApproval",
+                    ...(rejectReviews ? ["rejectRequest"] : [])]);
+                assert.equal(request.phase, rejectReviews ? "responded" : "queued");
+                assert.equal(session.browser.profile(profileIdentifier).popupSerial, 1, "Recovery must use Refresh without replacing the popup");
+                assert.equal(session.oracle.approvals.size, 0);
+                assert.equal(session.popupApprovals.size, 0);
+                assert.equal(session.background.size, 0);
+                assert.equal(session.scheduler.pending({kind: "message"}).length, 0);
+                session.check();
+            } finally { session.browser.close(); }
+        }
+    });
+}
 
 test("popup recovery requires exact terminal evidence and drained work before replacing a head", async () => {
     for (const guard of ["queued", "approving", "missing", "otherToken", "otherProfile", "unavailable", "background", "messages"]) {
@@ -1087,7 +1148,7 @@ test("recovery focuses queued native requests whose approval coordinator was los
             const session = recoverySession([request]);
             session.browser.operations.set("retired-provider", {status: "rejected", error: {code: 4900}});
             const commands = [], decisions = [];
-            session.children.set("bridge", {ready: {workflowVersion: 4}, command: async (operation, payload) => {
+            session.children.set("bridge", {ready: {workflowVersion: 5}, command: async (operation, payload) => {
                 if (operation === "checkpoints") { return {}; }
                 commands.push({operation, payload});
                 request.presentation = "review";
@@ -1101,7 +1162,7 @@ test("recovery focuses queued native requests whose approval coordinator was los
             await session.quiesce({rejectReviews});
             assert.deepEqual(commands, [{operation: "native", payload: {
                 message: {subject: "showApproval", id: 7, requestToken: request.handle.token, configurationKey: request.configurationKey,
-                    workflowVersion: 4, __bwContext: {source: "worker", privateBrowsing: false}},
+                    workflowVersion: 5, __bwContext: {source: "worker", privateBrowsing: false}},
                 profileIdentifier: request.handle.profileIdentifier,
             }}]);
             assert.deepEqual(decisions, rejectReviews ? ["reject"] : []);
@@ -1119,7 +1180,7 @@ test("recovery refocuses paused native requests without a presentation before de
                 handle: {id: 7, token: "12345678-1234-1234-1234-123456789abc", profileIdentifier: "00000000-0000-0000-0000-000000000002"}};
             const session = recoverySession([request]);
             const commands = [], decisions = [];
-            session.children.set("bridge", {ready: {workflowVersion: 4}, command: async (operation, payload) => {
+            session.children.set("bridge", {ready: {workflowVersion: 5}, command: async (operation, payload) => {
                 if (operation === "checkpoints") { return {}; }
                 commands.push({operation, payload});
                 Object.assign(request, {presentation: "review", coordinatorPhase: "reviewing", revision: 1});
@@ -1134,7 +1195,7 @@ test("recovery refocuses paused native requests without a presentation before de
             await session.quiesce({rejectReviews});
             assert.deepEqual(commands, [{operation: "native", payload: {
                 message: {subject: "showApproval", id: request.handle.id, requestToken: request.handle.token,
-                    configurationKey: request.configurationKey, workflowVersion: 4, __bwContext: {source: "worker", privateBrowsing: false}},
+                    configurationKey: request.configurationKey, workflowVersion: 5, __bwContext: {source: "worker", privateBrowsing: false}},
                 profileIdentifier: request.handle.profileIdentifier,
             }}]);
             assert.deepEqual(decisions, rejectReviews ? ["reject"] : []);
@@ -1189,11 +1250,11 @@ test("recovery waits for native admissions after navigation even when their brow
     const session = new LifecycleSession({seed: 1, mode: "native", timeout: 1000});
     const state = {context: "a".repeat(64), revisions: {ethereum: 0, solana: 0}, ethereum: {address: "", chainId: "0x1"}, solana: null};
     let finish, completed = false, recoveryTurns = 0;
-    session.children.set("bridge", {ready: {workflowVersion: 4}, command: async (operation, payload) => {
+    session.children.set("bridge", {ready: {workflowVersion: 5}, command: async (operation, payload) => {
         if (operation !== "native") { return {}; }
         const message = payload.message;
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         return new Promise(resolve => { finish = () => { completed = true; resolve({id: message.id}); }; });
     }});
     session.browser = new BrowserLifecycle({scheduler: session.scheduler,
@@ -1229,7 +1290,7 @@ test("popup recovery reopens an idle empty queue after a delayed admission outli
     session.browser = new BrowserLifecycle({scheduler: session.scheduler, mode: "popup", trace: event => trace.push(event),
         native: async (message, profile) => {
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
-            if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+            if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
             if (message.name === "requestAccounts") {
                 assert.equal(session.browser.popupQueueIdleAndEmpty(profileIdentifier), true);
                 emptyPopup = session.browser.profile(profileIdentifier).popup;
@@ -1238,10 +1299,7 @@ test("popup recovery reopens an idle empty queue after a delayed admission outli
                 return {id: message.id, approvalRequired: true, requestToken: request.handle.token, admissionKind: "new", state: disconnected};
             }
             if (message.subject === "getPendingRequests") {
-                return {requests: profile === profileIdentifier && admitted && request.phase === "queued" ? [{
-                    id: request.handle.id, requestToken: request.handle.token, provider: request.provider,
-                    configurationKey: request.configurationKey, host: "one.example", receivedAt: session.scheduler.now, sequence: 1,
-                }] : [], completedResponses: []};
+                return {requests: profile === profileIdentifier && admitted && request.phase === "queued" ? [queueItem(request)] : [], completedResponses: []};
             }
             if (message.subject === "getApprovalState") {
                 return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
@@ -1293,14 +1351,14 @@ test("recovery drains slow native reads without continually requesting another w
     const state = {context: "a".repeat(64), revisions: {ethereum: 0, solana: 0}, ethereum: {address: "", chainId: "0x1"}, solana: null};
     const replies = [];
     let deferRecovery = false, reads = 0;
-    session.children.set("bridge", {ready: {workflowVersion: 4}, command: async (operation, payload) => {
+    session.children.set("bridge", {ready: {workflowVersion: 5}, command: async (operation, payload) => {
         if (operation !== "native") { return {}; }
         const message = payload.message;
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
         assert.equal(message.subject, "getRecoveryRequests");
-        if (!deferRecovery) { return {id: message.id, requests: []}; }
+        if (!deferRecovery) { return idleRecovery(message); }
         reads += 1;
-        return new Promise(resolve => { replies.push(() => resolve({id: message.id, requests: []})); });
+        return new Promise(resolve => { replies.push(() => resolve(idleRecovery(message))); });
     }});
     session.browser = new BrowserLifecycle({scheduler: session.scheduler,
         native: (message, profileIdentifier) => session.sendNative(message, profileIdentifier)});
@@ -1702,12 +1760,12 @@ test("generated connection calls cannot return an account while native and brows
         const session = new LifecycleSession({seed: 1, mode: "native", timeout: 1000});
         const account = provider === "ethereum" ? "0x" + "1".repeat(40) : Keypair.fromSeed(Buffer.alloc(32, 2)).publicKey.toBase58();
         session.accounts = [{coin: provider, address: account}];
-        session.children.set("bridge", {ready: {workflowVersion: 4}, command: async (command, payload) => {
+        session.children.set("bridge", {ready: {workflowVersion: 5}, command: async (command, payload) => {
             if (command === "inspect") { return {requests: [], accounts: session.accounts, durableObservationAvailable: true}; }
             if (command !== "native") { return {}; }
             const message = payload.message;
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
-            if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+            if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
             return {id: message.id, state: disconnected, response: {id: message.id, name: message.name, provider,
                 kind: "result", result: provider === "ethereum" ? [account] : {publicKey: account}, approvalCommitted: true}};
         }});
@@ -1742,7 +1800,7 @@ test("existing authorized connections succeed without a new admission before and
             session.oracle.acceptConsent({...consentProcess, handle, label: "prior-approval"});
             session.browser = new BrowserLifecycle({scheduler: session.scheduler, onSettlement: operation => session.observeSettlement(operation), native: async message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
-                if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+                if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
                 return {id: message.id, state, response: {id: message.id, name: message.name, provider, kind: "result",
                     result: provider === "ethereum" ? ["0x" + "AB".repeat(20)] : {publicKey: address}, approvalCommitted: false}};
             }});
@@ -1804,7 +1862,7 @@ test("an older tab snapshot cannot make a never-approved account appear authoriz
             session.browser = new BrowserLifecycle({scheduler: session.scheduler,
                 onSettlement: operation => session.observeSettlement(operation), native: async message => {
                     if (message.subject === "getLatestConfiguration") { return {id: message.id, state: current}; }
-                    if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+                    if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
                     return {id: message.id, state: current, response: {id: message.id, name: message.name, provider,
                         kind: "result", result: provider === "ethereum" ? [address] : {publicKey: address}, approvalCommitted: true}};
                 }});
@@ -1831,21 +1889,20 @@ async function popupSession({approve = () => new Promise(() => {}), transformSta
     const session = new LifecycleSession({seed: 1, mode: "popup", timeout: 1000});
     const handle = {id: 1, token: "00000000-0000-0000-0000-000000000001", profileIdentifier: null};
     const request = {handle, configurationKey: "https://one.example", provider: "ethereum", name: "requestAccounts"};
-    const queued = {id: handle.id, requestToken: handle.token, provider: request.provider, configurationKey: request.configurationKey,
-        host: "one.example", receivedAt: session.scheduler.now, sequence: 0};
-    const state = transformState({id: handle.id, host: queued.host, state: "review", actions: ["approve", "reject"], review: {
+    const queued = queueItem(request);
+    const selected = {accountIndex: 7, coin: "ethereum", address: "0x" + "1".repeat(40)};
+    const state = transformState({id: handle.id, host: "one.example", state: "review", actions: ["approve", "reject"], review: {
         kind: "accountSelection", title: "Connect", reviewToken: "00000000-0000-0000-0000-000000000101",
         allowsEmptySelection: false, canSelectNetwork: true, networks: [{chainId: "0x1", name: "Ethereum", isSelected: true}],
-        accounts: [{walletId: "chosen-wallet", coin: "ethereum", address: "0x" + "1".repeat(40), derivationPath: "path",
-            name: "Selected", croppedAddress: "1111", isSelected: true}],
+        accounts: [{...selected, name: "Selected", croppedAddress: "1111", isSelected: true}],
         accountPage: 0, accountPageCount: 1, networkPage: 0, networkPageCount: 1,
         networkCatalogRevision: "00000000-0000-0000-0000-000000000201",
-        selectedAccounts: [{walletId: "chosen-wallet", coin: "ethereum", address: "0x" + "1".repeat(40), derivationPath: "path"}],
+        selectedAccounts: [selected],
     }});
     session.oracle.register(request);
     session.browser = new BrowserLifecycle({scheduler: session.scheduler, mode: "popup", onNative: event => session.observeNativeMessage(event), native: async message => {
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         if (message.subject === "getPendingRequests") { return {requests: [queued], completedResponses: []}; }
         if (message.subject === "getApprovalState" || message.subject === "retryApproval") { return {status: "ok", approval: state}; }
         if (message.subject === "approveRequest") { return approve(message, state); }
@@ -1865,7 +1922,8 @@ test("popup consent comes from the driver's click and the displayed account sele
         session.browser.check();
         const approval = [...session.oracle.approvals.values()][0];
         assert.deepEqual(approval.grantAccounts, {ethereum: "0x" + "1".repeat(40)});
-        assert.equal(popup.harness.nativeMessages.filter(message => message.subject === "approveRequest").length, 1);
+        assert.deepEqual(popup.harness.nativeMessages.filter(message => message.subject === "approveRequest")
+            .map(message => message.payload), [{selectedAccounts: [7], chainId: "0x1"}]);
         assert.equal(session.popupApprovals.size, 0);
     } finally { session.browser.close(); }
 });
@@ -1878,10 +1936,9 @@ test("popup approval explicitly selects an account after the review is replaced"
     }});
     try {
         state.review.reviewToken = "00000000-0000-0000-0000-000000000102";
-        const account = {...state.review.accounts[0], address: "0x" + "2".repeat(40)};
+        const account = {...state.review.accounts[0], accountIndex: 8, address: "0x" + "2".repeat(40)};
         state.review.accounts = [account];
-        state.review.selectedAccounts = [{walletId: account.walletId, coin: account.coin,
-            address: account.address, derivationPath: account.derivationPath}];
+        state.review.selectedAccounts = [{accountIndex: account.accountIndex, coin: account.coin, address: account.address}];
         const page = popup.harness.get("accounts-next").click();
         await session.pumpUntil(() => session.browser.popupPresentation().accounts === null);
         await page;
@@ -1893,7 +1950,7 @@ test("popup approval explicitly selects an account after the review is replaced"
         assert.deepEqual(approval.grantAccounts, {ethereum: account.address});
         const submitted = popup.harness.nativeMessages.find(message => message.subject === "approveRequest");
         assert.equal(submitted.reviewToken, state.review.reviewToken);
-        assert.deepEqual(submitted.payload.selectedAccounts, state.review.selectedAccounts);
+        assert.deepEqual(submitted.payload.selectedAccounts, [account.accountIndex]);
         session.browser.check();
     } finally { session.browser.close(); }
 });
@@ -1937,6 +1994,30 @@ test("refreshing an empty account selection reads state without becoming approva
     } finally { session.browser.close(); }
 });
 
+test("a queue retry refreshes the open popup after automatic attempts run out without granting consent", async () => {
+    const {session, request} = await popupSession();
+    try {
+        session.browser.closePopup();
+        const native = session.browser.native;
+        let reads = 0;
+        session.browser.native = (message, profile) => {
+            if (message.subject === "getPendingRequests" && ++reads <= 3) { return nativeAdmissionRejection(message.id); }
+            return native(message, profile);
+        };
+        const popup = await session.browser.openPopup();
+        await session.pumpUntil(() => session.browser.popupQueueRefreshAvailable(), {advance: true});
+        assert.equal(reads, 3);
+        assert.equal(await session.decide({}, "approve", request), false);
+        assert.equal(await session.decide({}, "retry", request), true);
+        await session.pumpUntil(() => session.browser.popupPrimaryAction() === "approve");
+        assert.equal(reads, 4);
+        assert.equal(session.browser.profile().popup, popup);
+        assert.equal(session.browser.popupRequest().requestToken, request.handle.token);
+        assert.equal(session.oracle.approvals.size, 0);
+        session.check();
+    } finally { session.browser.close(); }
+});
+
 test("completion retries a failed popup before asking for a fresh approval", async () => {
     const operation = {status: "pending", provider: "ethereum", profileIdentifier: null, url: "https://one.example/page"};
     let attempts = 0;
@@ -1964,7 +2045,7 @@ test("an unsolicited popup approval cannot create user consent", async () => {
     try {
         await assert.rejects(popup.harness.browser.runtime.sendNativeMessage("org.lil.wallet", {subject: "approveRequest",
             id: request.handle.id, requestToken: request.handle.token, reviewToken: session.browser.popupState().review.reviewToken,
-            payload: {selectedAccounts: session.browser.popupPresentation().accounts, chainId: "0x1"}}), error => error.invariant === "consent");
+            payload: {selectedAccounts: session.browser.popupPresentation().accounts.map(account => account.accountIndex), chainId: "0x1"}}), error => error.invariant === "consent");
         assert.equal(session.oracle.approvals.size, 0);
         assert.throws(() => session.browser.check(), error => error.invariant === "consent");
     } finally { session.browser.close(); }
@@ -1974,7 +2055,7 @@ test("a popup click refused during privacy lookup cannot leave reusable consent"
     const {session, request, popup} = await popupSession();
     try {
         const reviewToken = session.browser.popupState().review.reviewToken;
-        const selectedAccounts = session.browser.popupPresentation().accounts;
+        const selectedAccounts = session.browser.popupPresentation().accounts.map(account => account.accountIndex);
         popup.harness.browser.tabs.query = async () => [];
         assert.equal(await session.decide({}, "approve", request), false);
         assert.equal(session.popupApprovals.size, 0);
@@ -1999,7 +2080,7 @@ test("a popup approval transmission cannot change or reuse the user's clicked in
                     return send(application, message);
                 }
                 const altered = structuredClone(message);
-                if (change === "account") { altered.payload.selectedAccounts[0].address = "0x" + "2".repeat(40); }
+                if (change === "account") { altered.payload.selectedAccounts[0] += 1; }
                 if (change === "handle") { altered.requestToken = "00000000-0000-0000-0000-000000000002"; }
                 if (change === "review") { altered.reviewToken = "00000000-0000-0000-0000-000000000102"; }
                 return send(application, altered);
@@ -2020,10 +2101,10 @@ test("recovery delivers delayed configuration updates and checks the actual page
     session.oracle.acceptConsent({...consentProcess, handle, label: "connect"});
     const native = async message => {
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         throw new Error(`Unexpected recovery command ${message.subject}`);
     };
-    session.children.set("bridge", {ready: {workflowVersion: 4}, command: async (operation, payload) => operation === "native" ? native(payload.message) : {}});
+    session.children.set("bridge", {ready: {workflowVersion: 5}, command: async (operation, payload) => operation === "native" ? native(payload.message) : {}});
     session.browser = new BrowserLifecycle({scheduler: session.scheduler, native});
     session.inspect = async () => { session.lastInspectionAvailable = true; return []; };
     try {
@@ -2056,10 +2137,10 @@ async function configurationSession(current, authoritative) {
     }
     const native = async message => {
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state: current}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         throw new Error(`Unexpected configuration command ${message.subject}`);
     };
-    session.children.set("bridge", {ready: {workflowVersion: 4}, command: async (operation, payload) =>
+    session.children.set("bridge", {ready: {workflowVersion: 5}, command: async (operation, payload) =>
         operation === "native" ? {id: payload.message.id, state: authoritative} : {}});
     session.browser = new BrowserLifecycle({scheduler: session.scheduler, native});
     const tab = session.browser.openTab({url: "https://one.example/page"});
@@ -2076,7 +2157,7 @@ test("configuration refresh cannot transfer approval to another authority contex
             let state = structuredClone(disconnected);
             session.browser = new BrowserLifecycle({scheduler: session.scheduler, native: async message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
-                if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+                if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
                 throw new Error(`Unexpected configuration command ${message.subject}`);
             }});
             try {
@@ -2163,6 +2244,38 @@ test("equal network revisions cannot give two documents different chains", async
         await session.scheduler.until(() => session.browser.configurationReady(second.id, current));
         const operation = session.browser.request(second.id, "ethereum", {method: "eth_chainId"});
         await assert.rejects(session.pumpUntil(() => operation.status !== "pending"), error => error.invariant === "replay");
+    } finally { session.browser.close(); }
+});
+
+test("known-success connection setup waits for a sibling document to observe the current grant", async () => {
+    const initial = structuredClone(disconnected);
+    const granted = {...initial, revisions: {ethereum: 1, solana: 0},
+        ethereum: {address: "0x" + "1".repeat(40), chainId: "0x1"}};
+    const session = await configurationSession(initial, granted);
+    try {
+        const sibling = session.browser.openTab({url: "https://one.example/second"});
+        session.tabs.push(sibling);
+        await session.pumpUntil(() => session.browser.configurationReady(sibling.id, initial));
+        const handle = {id: 1, token: "grant", profileIdentifier: null};
+        session.oracle.register({handle, configurationKey: "https://one.example", provider: "ethereum", name: "requestAccounts"});
+        session.oracle.approvalIntent({handle, label: "first-grant", selectedAccounts: [{coin: "ethereum", address: granted.ethereum.address}]});
+        session.oracle.acceptConsent({...consentProcess, handle, label: "first-grant"});
+        const authority = [];
+        session.browser.native = message => {
+            if (message.subject === "getLatestConfiguration") { return {id: message.id, state: granted}; }
+            if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
+            assert.equal(message.name, "requestAccounts");
+            authority.push(message.authority.revisions);
+            return {id: message.id, state: granted, response: {id: message.id, name: message.name,
+                provider: "ethereum", kind: "result", result: [granted.ethereum.address], approvalCommitted: false}};
+        };
+        session.browser.focus(session.tabs[0].id);
+        await session.pumpUntil(() => session.browser.configurationReady(session.tabs[0].id, granted));
+        assert.equal(session.browser.configurationReady(sibling.id, granted), false);
+        session.inspect = async () => [];
+        const operation = await session.connect(1, "ethereum");
+        assert.deepEqual(operation.result, [granted.ethereum.address]);
+        assert.deepEqual(authority, [granted.revisions]);
     } finally { session.browser.close(); }
 });
 
@@ -2330,7 +2443,7 @@ async function admittedBrowserRequest(provider, payload, state, mutate, {navigat
     let admissionFailure;
     session.browser = new BrowserLifecycle({scheduler: session.scheduler, onNative: event => session.observeNativeMessage(event), native: async message => {
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         assert.equal(message.subject, undefined);
         const handle = {id: message.id, token: "123e4567-e89b-42d3-a456-426614174001", profileIdentifier: null};
         if (navigateBeforeAdmission) { session.browser.navigate(tab.id, "https://other.example/page"); }
@@ -2387,7 +2500,7 @@ test("a historical native replay with a dropped acknowledgement preserves the re
             if (request.subject === "pollResponse") { polled = request; return terminal.promise; }
             if (request.subject === "acknowledgeResponse") { return {id: request.id, acknowledged: true}; }
             if (request.subject === "getLatestConfiguration") { return {id: request.id, state}; }
-            if (request.subject === "getRecoveryRequests") { return {id: request.id, requests: []}; }
+            if (request.subject === "getRecoveryRequests") { return idleRecovery(request); }
             assert.equal(request.subject, undefined);
             const historicalReplay = polled !== undefined;
             const handle = historicalReplay ? original : replacement;

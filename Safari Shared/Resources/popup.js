@@ -4,11 +4,11 @@
 const TRANSACTION_REFRESH_INTERVAL = 600;
 const TRANSACTION_REFRESH_MAX_INTERVAL = 10000;
 const APPROVAL_POLL_INTERVAL = 400;
+const QUEUE_REFRESH_RETRIES = 2;
 const NATIVE_MESSAGE_TIMEOUT = 5000;
 const RESPONSE_DELIVERY_TIMEOUT = NATIVE_MESSAGE_TIMEOUT * 3;
 const MANUAL_SWITCH_TIMEOUT = 60 * 1000;
 const NATIVE_OPERATION_RELAY_TIMEOUT = 190 * 1000;
-const MAX_RESPONSE_READY_IDS = BigWalletBridgeWire.MAX_RESPONSE_READY_IDS;
 const WORKFLOW_VERSION = BigWalletBridgeWire.WORKFLOW_VERSION;
 const BUILD_VERSION = BigWalletBridgeWire.BUILD_VERSION;
 const UPDATE_RECOVERY_STORAGE_KEY = "workflowUpdateRecoveryNeeded";
@@ -26,16 +26,18 @@ var isCanonicalEthereumChainId = BigWalletBridgeWire.isCanonicalEthereumChainId;
 var isRequestToken = BigWalletBridgeWire.isRequestToken;
 var isPendingRequestAvailable = BigWalletBridgeWire.isPendingRequestAvailable;
 var isRecord = BigWalletBridgeWire.isRecord;
-var isValidRequestId = BigWalletBridgeWire.isValidRequestId;
 var withTimeout = BigWalletBridgeWire.withTimeout;
 const sendNativeMessage = BigWalletBridgeWire.createTrustedNativeMessageSender({
     sendRawNativeMessage: message => browser.runtime.sendNativeMessage("org.lil.wallet", message),
 });
 
-function canonicalJSONString(value) {
-    return JSON.stringify(value, (_, item) => isRecord(item)
-        ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
-        : item);
+function samePopupValue(left, right) {
+    if (left === right) { return true; }
+    if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+        Array.isArray(left) !== Array.isArray(right)) { return false; }
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length && keys.every(key =>
+        Object.hasOwn(right, key) && samePopupValue(left[key], right[key]));
 }
 
 function transactionEditorValues(editor) {
@@ -149,18 +151,22 @@ class PopupQueueController {
         this.scheduleRefresh();
     }
 
-    scheduleRefresh() {
-        if (this.isFresh || !this.canRefresh || this.refresh.kind !== "idle") { return; }
+    scheduleRefresh(retries = QUEUE_REFRESH_RETRIES) {
+        if (!this.canRefresh || this.refresh.kind !== "idle") { return; }
+        const retry = this.isFresh && (this.snapshot.rejection?.reason === "busy" || this.snapshot.completionPending);
+        if (this.isFresh && (!retry || retries === 0)) { return; }
         const scheduled = {kind: "scheduled", timer: null};
         scheduled.timer = setTimeout(() => {
             if (this.refresh !== scheduled) { return; }
             this.refresh = {kind: "idle"};
-            if (!this.isFresh && this.canRefresh) { void this.refreshQueue(); }
-        }, 0);
+            if (!this.canRefresh) { return; }
+            if (!this.isFresh) { void this.refreshQueue(); }
+            else if (retry) { void this.refreshQueue(retries - 1); }
+        }, retry ? this.snapshot.rejection?.retryAfterMilliseconds ?? 500 : 0);
         this.refresh = scheduled;
     }
 
-    refreshQueue() {
+    refreshQueue(retries = QUEUE_REFRESH_RETRIES) {
         if (this.refresh.kind === "running") { return this.refresh.promise; }
         if (!this.canRefresh) { return Promise.resolve(null); }
         if (this.refresh.kind === "scheduled") { clearTimeout(this.refresh.timer); }
@@ -183,19 +189,25 @@ class PopupQueueController {
                         }
                         Object.assign(this.tab, currentTab, {recoveryTab: null, recoveryChecked: false});
                     }
-                    this.snapshot = response?.nativeAdmissionRejected
-                        ? {kind: "failed", revision, rejection: response}
-                        : response
-                        ? {kind: "ready", revision, requests: response.requests}
-                        : {kind: "failed", revision};
-                    this.presentSnapshot();
+                    if (!response || response.nativeAdmissionRejected) {
+                        this.snapshot = {kind: "failed", revision, rejection: response};
+                    } else if (response.requests.length === 0 && response.completedResponses.length > 0) {
+                        this.snapshot = {kind: "failed", revision, completionPending: true};
+                    } else {
+                        this.snapshot = {kind: "ready", revision, requests: response.requests};
+                    }
+                    if (this.snapshot.completionPending && retries > 0 && this.presentation.kind !== "review") {
+                        this.showLoading();
+                    } else {
+                        this.presentSnapshot();
+                    }
                     return this.snapshot;
                 }
                 return null;
             } finally {
                 if (this.refresh === flight) { this.refresh = {kind: "idle"}; }
                 if (this.presentation.kind === "idle") { this.renderIdleControls(); }
-                this.scheduleRefresh();
+                this.scheduleRefresh(retries);
                 this.closeIfDrained();
             }
         })();
@@ -209,7 +221,7 @@ class PopupQueueController {
             const current = this.currentRequest.request;
             if (!requests || requests.some(request => request.id === current.id && request.requestToken === current.requestToken)) { return; }
         }
-        if (requests) { setPendingRequestBadge(requests.length); }
+        if (requests) { requestBadgeRefresh(); }
         if (!requests || requests.length === 0) {
             this.replacePresentation({kind: "idle", token: {}, operation: null, configurationFailed: false});
             void this.renderIdle();
@@ -222,6 +234,8 @@ class PopupQueueController {
             setText("queue-indicator", formatted(localized("queuePosition", "%1$@ of %2$@"), "1", String(requests.length)));
         }
         hide("screen-idle");
+        setText("idle-host", "");
+        setText("idle-connection", "");
         void controller.start();
     }
 
@@ -232,7 +246,7 @@ class PopupQueueController {
         if (!this.isReviewing(controller)) { return Promise.resolve(); }
         const transition = {kind: "reconciling", controller, promise: null};
         this.closeWhenDrained = true;
-        this.replacePresentation(transition);
+        this.showLoading(transition);
         transition.promise = (async () => {
             await this.refreshQueue();
             await this.checkUpdateRecovery();
@@ -340,8 +354,8 @@ class PopupQueueController {
             }
         } else if (configuration) {
             const lines = [];
-            if (configuration.ethereum?.address) { lines.push(configuration.ethereum.address); }
-            if (configuration.solana) { lines.push(configuration.solana.publicKey); }
+            if (configuration.ethereumAddress) { lines.push(configuration.ethereumAddress); }
+            if (configuration.solanaPublicKey) { lines.push(configuration.solanaPublicKey); }
             connectionText = lines.length > 0 ? lines.join("\n") : localized("notConnected", "Not connected");
         }
         setText("idle-connection", connectionText);
@@ -377,14 +391,10 @@ class PopupQueueController {
             this.renderIdleControls();
             return;
         }
-        const id = response?.id;
-        const valid = Number.isSafeInteger(id) && (
-            BigWalletBridgeWire.isManualSwitchAcknowledgement(response, id, tab.configurationKey) ||
-            BigWalletBridgeWire.isManualSwitchTerminalResponse(response, id));
-        const terminal = valid ? BigWalletBridgeWire.decodeNativeResponse(response, id) : null;
-        if (!valid || terminal?.kind === "error") {
+        const reply = decodeWireMessage("PopupSwitchReply", response);
+        if (reply?.kind !== "accepted" || reply.configurationKey !== tab.configurationKey) {
             this.presentation.operation = null;
-            setText("idle-connection", terminal?.error.message || localized("failedToLoad", "Failed to load"));
+            setText("idle-connection", reply?.message || localized("failedToLoad", "Failed to load"));
             this.renderIdleControls();
             return;
         }
@@ -392,8 +402,9 @@ class PopupQueueController {
         await this.refreshQueue();
     }
 
-    showLoading() {
-        this.replacePresentation({kind: "loading"});
+    showLoading(presentation = {kind: "loading"}) {
+        this.replacePresentation(presentation);
+        hide("working-overlay");
         hide("screen-idle");
         show("screen-loading");
     }
@@ -455,11 +466,10 @@ class PopupRequestController {
         this.request = request;
         this.presentation = {
             accounts: null, accountReviewToken: null,
-            chainId: null, hasDisplayedNetwork: false, networksKey: null, cluster: null,
+            chainId: null, hasDisplayedNetwork: false, networks: null, cluster: null,
             selectedNetwork: null, selectedNetworkPage: null, networkCatalogRevision: null,
             messageReviewToken: null, messagePage: null,
             displayedSliderValue: null,
-            lastStateJSON: null,
         };
         this.nativeState = null;
         this.presentedDecision = null;
@@ -581,7 +591,7 @@ class PopupRequestController {
             }
         }
         this.setInteraction(interaction);
-        const unchanged = canonicalJSONString(state) === this.presentation.lastStateJSON;
+        const unchanged = refresh && samePopupValue(state, this.nativeState);
         const revealNotice = state.review?.kind === "sendTransaction" && state.review.notice &&
             state.review.reviewToken !== this.state?.review?.reviewToken;
         this.nativeState = state;
@@ -612,7 +622,6 @@ class PopupRequestController {
         this.setInteraction({kind: "admissionRejected", rejection});
         this.renderState({
             id: this.request.id, state: "error", actions: [],
-            host: this.state?.host || this.request.host,
             error: admissionRejectionMessage(rejection),
         });
         this.updateInteractionControls();
@@ -766,13 +775,16 @@ class PopupRequestController {
     release() {
         this.stopRead();
         this.command = null;
-        setText("approval-announcement", "");
-        if (this.interaction.kind === "dragging") { ignoreSliderUntilRelease = true; }
+        this.setInteraction({kind: "retired"});
+        this.nativeState = null;
+        this.presentedDecision = null;
+        this.presentation = {};
+        this.awaitingApprovalFeedback = false;
+        clearReview();
     }
 
     renderState(state) {
         if (!this.isActive) { return; }
-        this.presentation.lastStateJSON = canonicalJSONString(state);
         show("screen-request");
         hide("screen-idle");
         const isBusy = shouldPollApprovalState(state);
@@ -847,13 +859,8 @@ class PopupRequestController {
             const selected = this.presentation.selectedNetwork;
             const networks = selected && !review.networks.some(network => network.chainId === selected.chainId)
                 ? [selected, ...review.networks] : review.networks;
-            const networksKey = JSON.stringify(networks.map(network => [
-                network.chainId,
-                network.name,
-                network.isCustom === true,
-            ]));
-            if (networksKey !== this.presentation.networksKey) {
-                this.presentation.networksKey = networksKey;
+            if (!samePopupValue(networks, this.presentation.networks)) {
+                this.presentation.networks = networks;
                 select.innerHTML = "";
                 const placeholder = document.createElement("option");
                 placeholder.value = "";
@@ -946,7 +953,7 @@ class PopupRequestController {
 
     renderCheckedList(containerId, items, rowClass, fillRow, isSelected, select, itemKey) {
         const container = document.getElementById(containerId);
-        container.innerHTML = "";
+        clearChoiceRows(container);
         for (const [index, item] of items.entries()) {
             const row = document.createElement("button");
             const selected = isSelected(item);
@@ -965,7 +972,7 @@ class PopupRequestController {
             check.textContent = selected ? "✓" : "";
             check.setAttribute("aria-hidden", "true");
             row.appendChild(check);
-            row.addEventListener("click", () => {
+            const rowClicked = () => {
                 if (!row.isConnected || !this.isActive || this.isSubmitting || this.interaction.kind !== "viewing") { return; }
                 select(item);
                 this.renderState(this.state);
@@ -976,7 +983,9 @@ class PopupRequestController {
                 if (replacement && typeof replacement.focus === "function") {
                     replacement.focus();
                 }
-            });
+            };
+            row.addEventListener("click", rowClicked);
+            rowListeners.set(row, rowClicked);
             container.appendChild(row);
         }
     }
@@ -996,9 +1005,10 @@ class PopupRequestController {
 
     approvalPayload(review) {
         if (review?.kind === "accountSelection") {
-            const selectedAccounts = this.presentation.accounts ?? [];
-            if (!selectedAccounts.length && !review.allowsEmptySelection) { return null; }
-            if (!selectedAccounts.some(account => account.coin === "ethereum")) { return {selectedAccounts}; }
+            const accounts = this.presentation.accounts ?? [];
+            if (!accounts.length && !review.allowsEmptySelection) { return null; }
+            const selectedAccounts = accounts.map(account => account.accountIndex);
+            if (!accounts.some(account => account.coin === "ethereum")) { return {selectedAccounts}; }
             const {chainId} = this.presentation;
             return isCanonicalEthereumChainId(chainId) ? {selectedAccounts, chainId} : null;
         }
@@ -1044,9 +1054,9 @@ class PopupRequestController {
         const rejectEnabled = this.allows("reject") && this.command?.kind !== "approveRequest";
         const reviewToken = review?.reviewToken;
         const {accounts, chainId, cluster} = this.presentation;
-        const identity = canonicalJSONString({kind, reviewToken, primaryEnabled, rejectEnabled, accounts, chainId, cluster});
-        if (identity !== this.presentedDecision?.identity) {
-            this.presentedDecision = {identity, kind, reviewToken, payload, primaryEnabled};
+        const identity = {kind, reviewToken, primaryEnabled, rejectEnabled, accounts, chainId, cluster};
+        if (!samePopupValue(identity, this.presentedDecision?.identity)) {
+            this.presentedDecision = {identity, kind, reviewToken, payload, primaryEnabled, press: Symbol()};
         }
 
         const approve = document.getElementById("button-approve");
@@ -1304,12 +1314,10 @@ class PopupRequestController {
     }
 
     renderTransportFailure() {
-        this.presentation.lastStateJSON = null;
         this.renderState({
             id: this.request.id,
             state: "error",
             actions: ["retry"],
-            host: this.state?.host,
             error: localized("failedToLoad", "Failed to load"),
         });
     }
@@ -1412,9 +1420,7 @@ function setText(id, text) {
 }
 
 function setOptionalText(textId, rowId, value) {
-    if (value) {
-        setText(textId, value);
-    }
+    setText(textId, value || "");
     setHidden(rowId, !value);
 }
 
@@ -1561,21 +1567,6 @@ function sameTabSnapshot(left, right) {
             sameUpdateRecoveryTab(left.activeTab, right.activeTab));
 }
 
-function notifyResponseReadyIds(ids) {
-    if (!Array.isArray(ids) || ids.length === 0) { return; }
-    const validIds = [...new Set(ids.filter(isValidRequestId))];
-    if (validIds.length === 0) { return; }
-    for (let index = 0; index < validIds.length; index += MAX_RESPONSE_READY_IDS) {
-        try {
-            Promise.resolve(browser.runtime.sendMessage({
-                subject: "responseReady",
-                ids: validIds.slice(index, index + MAX_RESPONSE_READY_IDS),
-                workflowVersion: WORKFLOW_VERSION,
-            })).catch(() => {});
-        } catch {}
-    }
-}
-
 async function readLatestConfiguration(tab) {
     const target = decodeWireMessage("PopupTabTarget", {tabId: tab.id, configurationKey: tab.configurationKey});
     if (!target) { return null; }
@@ -1593,18 +1584,14 @@ async function readLatestConfiguration(tab) {
         return null;
     }
     const outcome = await settleExtensionMessage(pending);
-    const response = outcome.status === "response"
-        ? BigWalletBridgeWire.decodePageResponse(outcome.response) : null;
-    return response?.kind === "configuration" ? response.state
-        : response?.kind === "configurationError" ? response : null;
+    return outcome.status === "response" ? decodeWireMessage("PopupConfigurationReply", outcome.response) : null;
 }
 
-function setPendingRequestBadge(count) {
+function requestBadgeRefresh() {
     if (currentPrivateBrowsing()) { return; }
     try {
         Promise.resolve(browser.runtime.sendMessage({
             subject: "updatePendingRequestBadge",
-            hasPendingRequests: count > 0,
             workflowVersion: WORKFLOW_VERSION,
         })).catch(() => {});
     } catch {}
@@ -1614,6 +1601,7 @@ function setPendingRequestBadge(count) {
 // so callers get null and leave the badge — the only remaining cue on platforms where the
 // popup cannot open itself — exactly as it was.
 async function fetchPendingResponse(captureTab) {
+    const attempts = new Map();
     while (true) {
         const outcome = await settleExtensionMessage(Promise.resolve().then(() =>
             nativeMessage("getPendingRequests", genId(), undefined, undefined, undefined, captureTab)));
@@ -1624,21 +1612,28 @@ async function fetchPendingResponse(captureTab) {
         if (!response) { return null; }
         applyStrings(response.strings);
         applyLayoutDirection(response.layoutDirection);
-        const appliedIDs = [];
-        for (const completed of response.completedResponses) {
-            const result = await applyCompletedResponse(completed);
-            if (result?.nativeAdmissionRejected) {
-                notifyResponseReadyIds(appliedIDs);
-                return result;
-            }
-            if (result === "failure") {
-                notifyResponseReadyIds(appliedIDs);
-                return null;
-            }
-            if (result === "applied") { appliedIDs.push(completed.id); }
+        if (!response.completedResponses.length) { return response; }
+        if (response.requests.length && response.completedResponses.some(item => attempts.has(item.requestToken))) {
+            return response;
         }
-        notifyResponseReadyIds(appliedIDs);
-        if (response.completedResponses.length === 0) { return response; }
+        let progress = false;
+        let busy;
+        for (const completed of response.completedResponses) {
+            const previous = attempts.get(completed.requestToken);
+            if (previous) {
+                if (previous.nativeAdmissionRejected) { busy = previous; }
+                continue;
+            }
+            const result = await applyCompletedResponse(completed);
+            if (result === "failure") { return null; }
+            attempts.set(completed.requestToken, result);
+            progress = true;
+            if (result.nativeAdmissionRejected) {
+                if (result.reason !== "busy") { return result; }
+                if (response.requests.length) { break; }
+            }
+        }
+        if (!progress) { return busy ?? response; }
     }
 }
 
@@ -1654,13 +1649,42 @@ function canRejectApprovalState(state) {
     return hasApprovalAction(state, "reject");
 }
 
-function accountIdentity(account) {
-    return {
-        walletId: account.walletId,
-        coin: account.coin,
-        address: account.address,
-        derivationPath: account.derivationPath
-    };
+function accountIdentity({accountIndex, coin, address}) {
+    return {accountIndex, coin, address};
+}
+
+const rowListeners = new WeakMap();
+
+function clearChoiceRows(container) {
+    for (const row of container.children) {
+        const listener = rowListeners.get(row);
+        if (listener) {
+            row.removeEventListener("click", listener);
+            rowListeners.delete(row);
+        }
+    }
+    container.innerHTML = "";
+}
+
+function clearReview() {
+    hide("screen-request");
+    for (const id of ["accounts-list", "clusters"]) { clearChoiceRows(document.getElementById(id)); }
+    for (const id of ["network-select", "signing-account", "tx-account", "tx-fee-lines"]) {
+        document.getElementById(id).innerHTML = "";
+    }
+    for (const id of [
+        "approval-announcement", "request-title", "request-host", "request-error", "queue-indicator",
+        "accounts-empty", "accounts-page", "networks-page", "message-page", "message-meta",
+        "tx-network", "tx-destination", "tx-manual-nonce", "tx-balance", "tx-value", "tx-data",
+        "tx-notice-title", "tx-notice-message", "chain-name", "chain-id", "chain-symbol",
+        "chain-decimals", "chain-rpc",
+    ]) { setText(id, ""); }
+    for (const id of Object.values(TRANSACTION_EDITOR_FIELDS)) { document.getElementById(id).value = ""; }
+    document.getElementById("network-select").value = "";
+    document.getElementById("tx-slider").setAttribute("aria-valuetext", "");
+    document.getElementById("tx-editor").open = false;
+    document.getElementById("button-approve").disabled = true;
+    document.getElementById("button-reject").disabled = true;
 }
 
 function sameAccount(left, right) {
@@ -1750,7 +1774,7 @@ function bindDecisionButton(id, decide) {
     let spaceDecision = null;
     const currentDecision = () => {
         const controller = popupQueue.currentRequest;
-        return controller?.isActive && !button.disabled ? controller.presentedDecision : null;
+        return controller?.isActive && !button.disabled ? controller.presentedDecision?.press : null;
     };
     const hitsButton = event => button.contains(event.target) &&
         button.contains(document.elementFromPoint(event.clientX, event.clientY));

@@ -67,6 +67,33 @@ final class NativeToolbarRoutingTests: XCTestCase {
         XCTAssertEqual(calls[0].reference.handle, calls[1].reference.handle)
     }
 
+    func testDocumentSwitchCanConfirmItsCompletionWithoutReleasingItOrTriggeringFocus() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        for manual in [true, false] {
+            let admitted = try await fixture.dispatch(fixture.message(manual: manual, id: manual ? 1 : 2), source: "site")
+            let handle = try await fixture.complete(admitted)
+            let count = fixture.log.values.withLock { $0.count }
+            var command: [String: Any] = [
+                "subject": "confirmResponse", "id": handle.id, "configurationKey": fixture.origin,
+                "requestToken": handle.requestToken, "workflowVersion": ExtensionBridge.workflowVersion,
+            ]
+            let status = try await fixture.dispatch(command, source: "site")
+            XCTAssertEqual(Set(status.keys), ["id", manual ? "ready" : "missing"])
+            XCTAssertEqual(status["id"] as? Int, handle.id)
+            if manual {
+                command["subject"] = "releaseResponse"
+                let denied = try await fixture.dispatch(command, source: "site")
+                XCTAssertEqual(denied["missing"] as? Bool, true)
+                guard case .found(let stored) = await fixture.bridge.load(handle: handle) else {
+                    return XCTFail("The toolbar switch still needs acknowledgement")
+                }
+                XCTAssertEqual(stored.phase, .responded)
+            }
+            XCTAssertEqual(fixture.log.values.withLock { $0.count }, count)
+        }
+    }
+
     func testCoalescedToolbarIntentSurvivesRejectionBeforeFocus() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -80,7 +107,12 @@ final class NativeToolbarRoutingTests: XCTestCase {
         }
         XCTAssertNil(snapshot.request)
         XCTAssertTrue(snapshot.isManualSwitch)
-        XCTAssertEqual(snapshots[handle]?.isManualSwitch, true)
+        XCTAssertEqual(snapshots[handle]?.phase, .responded)
+        guard case .missing = await fixture.bridge.prepareResponseDelivery(
+            handle: handle, configurationKey: fixture.origin, document: testDocumentIdentity
+        ) else { return XCTFail("A site cannot collect a worker-owned toolbar response") }
+        let status = await fixture.bridge.confirmResponseStatus(handle: handle, configurationKey: fixture.origin, access: .worker)
+        XCTAssertEqual(status, .ready)
 
         _ = try await fixture.focus(coalesced, source: "worker")
         let calls = fixture.log.values.withLock { $0 }

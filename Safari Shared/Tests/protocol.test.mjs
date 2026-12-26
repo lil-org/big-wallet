@@ -36,11 +36,11 @@ for (const fixture of fixtures) {
 
 test("protocol snapshots reject getters, cycles and inherited required fields", () => {
     let calls = 0;
-    const request = {subject: "openApp", id: 1, workflowVersion: 4};
+    const request = {subject: "openApp", id: 1, workflowVersion: 5};
     Object.defineProperty(request, "id", {get() { calls += 1; return 1; }});
     assert.equal(protocol.decode("NativeCommand", request), null);
     assert.equal(calls, 0);
-    assert.equal(protocol.decode("NativeCommand", Object.create({subject: "openApp", id: 1, workflowVersion: 4})), null);
+    assert.equal(protocol.decode("NativeCommand", Object.create({subject: "openApp", id: 1, workflowVersion: 5})), null);
     const response = {kind: "result", id: 1, name: null, provider: "ethereum", state: null, approvalCommitted: false, result: {}};
     response.result.self = response.result;
     assert.equal(protocol.decode("PageResponse", response), null);
@@ -115,6 +115,43 @@ test("response polls exclude bare readiness without narrowing other native statu
     assert.equal(protocol.maximumJSONDepth("NativeResponsePollReply"), 64);
 });
 
+test("worker response hints are site-scoped and distinct from configuration changes", () => {
+    const hint = {subject: "responsesReady", workflowVersion: protocol.constants.WORKFLOW_VERSION,
+        configurationKey: "https://wallet.example"};
+    assert.equal(protocol.isValid("WorkerToContent", hint), true);
+    assert.equal(protocol.isValid("ConfigurationInvalidated", hint), false);
+    for (const extra of [{id: 1}, {responsesReady: true}, {requestToken: "123e4567-e89b-12d3-a456-000000000001"}]) {
+        assert.equal(protocol.isValid("WorkerToContent", {...hint, ...extra}), false);
+    }
+});
+
+test("a notification take requires a canonical recovery cycle token", () => {
+    const command = {subject: "takeConfigurationNotifications", id: 1,
+        workflowVersion: protocol.constants.WORKFLOW_VERSION, includeRetries: true};
+    const token = "0123456789abcdef".repeat(2);
+    assert.equal(protocol.isValid("NativeCommand", {...command, cycleToken: token}), true);
+    assert.equal(protocol.isValid("NativeCommand", command), false);
+    for (const cycleToken of [token.slice(1), token + "0", token.toUpperCase(), null, 1]) {
+        assert.equal(protocol.isValid("NativeCommand", {...command, cycleToken}), false);
+    }
+});
+
+test("configuration notifications and their acknowledgements share a bounded batch size", () => {
+    const limit = protocol.constants.WORKFLOW_POLICY.maximumRetainedRequests;
+    const command = {subject: "acknowledgeConfigurationNotifications", id: 1, workflowVersion: protocol.constants.WORKFLOW_VERSION};
+    const token = "123e4567-e89b-12d3-a456-000000000001";
+    assert.equal(protocol.isValid("NativeCommand", {...command, tokens: [token], includeRetries: true}), false);
+    for (const count of [0, 1, limit, limit + 1]) {
+        const notifications = Array.from({length: count}, (_, index) => ({
+            configurationKey: `https://site-${index}.example`,
+            token: `123e4567-e89b-12d3-a456-${String(index).padStart(12, "0")}`,
+        }));
+        const tokens = notifications.map(item => item.token);
+        assert.equal(protocol.isValid("NativeConfigurationNotificationsReply", {id: 1, notifications}), count <= limit);
+        assert.equal(protocol.isValid("NativeCommand", {...command, tokens}), count > 0 && count <= limit);
+    }
+});
+
 test("generated RPC read policy preserves exact names and matches the definition", async () => {
     const definition = JSON.parse(await readFile(join(root, definitionPath), "utf8"));
     const methods = protocol.constants.RPC_POLICY.knownReadMethods;
@@ -162,6 +199,9 @@ test("generator is deterministic, detects stale output without writes, and valid
             value => { value.types.URL = {type: "string"}; value.types.Url = {type: "string"}; },
             value => { value.constants.WORKFLOW_VERSION = "invalid"; },
             value => { value.constants.WORKFLOW_POLICY.maximumRequests = -1; },
+            value => { value.constants.WORKFLOW_POLICY.maximumOrigins = 0; },
+            value => { delete value.constants.WORKFLOW_POLICY.approvalFields.solana.connect; },
+            value => { value.constants.WORKFLOW_POLICY.approvalFields.ethereum.ecRecover = ["message", "message"]; },
             value => { value.constants.RPC_POLICY.maximumRequestBytes = -1; },
             value => { delete value.constants.RPC_POLICY.maximumLifetimeMilliseconds; },
             value => { delete value.constants.RPC_POLICY.knownReadMethods; },

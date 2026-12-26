@@ -138,10 +138,9 @@
     "type": "SelectedAccount",
     "valid": true,
     "value": {
-      "walletId": "wallet-one",
       "address": "0x1212121212121212121212121212121212121212",
       "coin": "ethereum",
-      "derivationPath": "m/44'/60'/0'/0/0"
+      "accountIndex": 0
     }
   },
   {
@@ -197,12 +196,7 @@
     "valid": true,
     "value": {
       "selectedAccounts": [
-        {
-          "walletId": "wallet-one",
-          "address": "0x1212121212121212121212121212121212121212",
-          "coin": "ethereum",
-          "derivationPath": "m/44'/60'/0'/0/0"
-        }
+        0
       ],
       "chainId": "0x1"
     }
@@ -294,7 +288,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "openApp"
     }
   },
@@ -304,7 +298,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "openApp",
       "unexpected": true
     }
@@ -315,7 +309,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getRecoveryRequests"
     }
   },
@@ -325,7 +319,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getRecoveryRequests",
       "unexpected": true
     }
@@ -336,7 +330,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getPendingRequests"
     }
   },
@@ -346,7 +340,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getPendingRequests",
       "unexpected": true
     }
@@ -357,7 +351,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rpc",
       "body": "{\"jsonrpc\": \"2.0\", \"id\": 91, \"method\": \"vendor_method\", \"params\": {\"vendorExtra\": {\"unknown\": [null, true, 1.25, {\"__proto__\": \"literal\", \"toJSON\": \"literal\"}]}, \"transaction\": {\"customExtension\": 42}}}",
       "chainId": "0x1"
@@ -369,7 +363,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rpc",
       "body": "{\"jsonrpc\": \"2.0\", \"id\": 91, \"method\": \"vendor_method\", \"params\": {\"vendorExtra\": {\"unknown\": [null, true, 1.25, {\"__proto__\": \"literal\", \"toJSON\": \"literal\"}]}, \"transaction\": {\"customExtension\": 42}}}",
       "chainId": "0x1",
@@ -382,7 +376,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getLatestConfiguration",
       "configurationKey": "https://wallet.example"
     }
@@ -393,7 +387,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getLatestConfiguration",
       "configurationKey": "https://wallet.example",
       "unexpected": true
@@ -405,7 +399,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "disconnect",
       "configurationKey": "https://wallet.example",
       "provider": "ethereum",
@@ -425,7 +419,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "disconnect",
       "configurationKey": "https://wallet.example",
       "provider": "ethereum",
@@ -446,7 +440,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -459,7 +453,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -473,7 +467,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "acknowledgeResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091"
@@ -485,7 +479,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "acknowledgeResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -498,7 +492,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "showApproval",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091"
@@ -510,38 +504,11 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "showApproval",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "unexpected": true
-    }
-  },
-  {
-    "name": "native command pollResponse quiet",
-    "type": "NativeCommand",
-    "valid": true,
-    "value": {
-      "id": 91,
-      "workflowVersion": 4,
-      "subject": "pollResponse",
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "maintenance": "quiet"
-    }
-  },
-  {
-    "name": "extra native command pollResponse quiet",
-    "type": "NativeCommand",
-    "valid": false,
-    "value": {
-      "id": 91,
-      "workflowVersion": 4,
-      "subject": "pollResponse",
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "unexpected": true,
-      "maintenance": "quiet"
     }
   },
   {
@@ -550,7 +517,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -563,7 +530,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -577,7 +544,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091"
     }
@@ -588,7 +555,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "payload": {
@@ -602,7 +569,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "unexpected": true
@@ -614,7 +581,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "retryApproval",
       "requestToken": "00000000-0000-4000-8000-000000000091"
     }
@@ -625,7 +592,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "retryApproval",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "unexpected": true
@@ -637,7 +604,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rejectRequest",
       "requestToken": "00000000-0000-4000-8000-000000000091"
     }
@@ -648,7 +615,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rejectRequest",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "unexpected": true
@@ -660,7 +627,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "approveRequest",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -673,7 +640,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "approveRequest",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -687,18 +654,13 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "approveRequest",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
       "payload": {
         "selectedAccounts": [
-          {
-            "walletId": "wallet-one",
-            "address": "0x1212121212121212121212121212121212121212",
-            "coin": "ethereum",
-            "derivationPath": "m/44'/60'/0'/0/0"
-          }
+          0
         ],
         "chainId": "0x1"
       }
@@ -710,18 +672,13 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "approveRequest",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
       "payload": {
         "selectedAccounts": [
-          {
-            "walletId": "wallet-one",
-            "address": "0x1212121212121212121212121212121212121212",
-            "coin": "ethereum",
-            "derivationPath": "m/44'/60'/0'/0/0"
-          }
+          0
         ],
         "chainId": "0x1"
       },
@@ -734,7 +691,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "setTransactionSpeed",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -750,7 +707,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "setTransactionSpeed",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -767,7 +724,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "setTransactionSpeed",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -783,7 +740,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "setTransactionSpeed",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -800,7 +757,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyTransactionEdits",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -815,7 +772,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyTransactionEdits",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -831,7 +788,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyTransactionEdits",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -848,7 +805,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyTransactionEdits",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -866,7 +823,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyTransactionEdits",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -884,7 +841,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyTransactionEdits",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -903,7 +860,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "retryTransaction",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091"
@@ -915,7 +872,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "retryTransaction",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000091",
@@ -948,81 +905,30 @@
     }
   },
   {
-    "name": "external open payload SolanaRequestObject",
+    "name": "signing fields SolanaRequestObject",
     "type": "SolanaRequestObject",
     "valid": true,
     "value": {
-      "method": "signMessage",
       "params": {
         "message": "01",
-        "vendorExtension": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
-        }
+        "messageEncoding": "hex",
+        "display": "hex"
       }
     }
   },
   {
-    "name": "external open payload SolanaRequestBody",
+    "name": "signing fields SolanaRequestBody",
     "type": "SolanaRequestBody",
     "valid": true,
     "value": {
       "publicKey": "11111111111111111111111111111111",
       "object": {
-        "method": "signMessage",
         "params": {
           "message": "01",
-          "vendorExtension": {
-            "vendorExtra": {
-              "unknown": [
-                null,
-                true,
-                1.25,
-                {
-                  "__proto__": "literal",
-                  "toJSON": "literal"
-                }
-              ]
-            },
-            "transaction": {
-              "customExtension": 42
-            }
-          }
+          "messageEncoding": "hex",
+          "display": "hex"
         }
       }
-    }
-  },
-  {
-    "name": "manual configuration ethereum",
-    "type": "ManualProviderConfiguration",
-    "valid": true,
-    "value": {
-      "provider": "ethereum",
-      "results": [
-        "0x1212121212121212121212121212121212121212"
-      ],
-      "chainId": "0x1"
-    }
-  },
-  {
-    "name": "manual configuration solana",
-    "type": "ManualProviderConfiguration",
-    "valid": true,
-    "value": {
-      "provider": "solana",
-      "publicKey": "11111111111111111111111111111111"
     }
   },
   {
@@ -1032,23 +938,11 @@
     "value": {}
   },
   {
-    "name": "manual body 1",
+    "name": "manual requests cannot supply configuration",
     "type": "ManualRequestBody",
-    "valid": true,
+    "valid": false,
     "value": {
-      "latestConfigurations": [
-        {
-          "provider": "ethereum",
-          "results": [
-            "0x1212121212121212121212121212121212121212"
-          ],
-          "chainId": "0x1"
-        },
-        {
-          "provider": "solana",
-          "publicKey": "11111111111111111111111111111111"
-        }
-      ]
+      "latestConfigurations": []
     }
   },
   {
@@ -1109,7 +1003,7 @@
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1135,20 +1029,7 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "data": "0x01"
         }
       }
     }
@@ -1165,23 +1046,10 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "data": "0x01"
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1253,7 +1121,7 @@
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1279,20 +1147,7 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "raw": "{\"types\":{}}"
         }
       }
     }
@@ -1309,23 +1164,10 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "raw": "{\"types\":{}}"
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1351,20 +1193,8 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "message": "0x01",
+          "signature": "0x02"
         }
       }
     }
@@ -1381,23 +1211,11 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "message": "0x01",
+          "signature": "0x02"
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1422,22 +1240,7 @@
       "body": {
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
-        "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
-        }
+        "object": {}
       }
     }
   },
@@ -1452,24 +1255,9 @@
       "body": {
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
-        "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
-        }
+        "object": {}
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1545,7 +1333,7 @@
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1571,20 +1359,7 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "chainId": "0xa"
         }
       }
     }
@@ -1601,23 +1376,10 @@
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
         "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
+          "chainId": "0xa"
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1642,25 +1404,8 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "onlyIfTrusted": true
           }
         }
       }
@@ -1677,29 +1422,12 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "onlyIfTrusted": true
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1728,25 +1456,10 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
             "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "messageEncoding": "hex",
+            "display": "hex"
           }
         }
       }
@@ -1763,29 +1476,14 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
             "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "messageEncoding": "hex",
+            "display": "hex"
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1810,25 +1508,8 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "message": "2"
           }
         }
       }
@@ -1845,29 +1526,12 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "message": "2"
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1892,25 +1556,11 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "messages": [
+              "2",
+              "3"
+            ]
           }
         }
       }
@@ -1927,29 +1577,15 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
-            }
+            "messages": [
+              "2",
+              "3"
+            ]
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -1974,24 +1610,10 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
+            "transaction": "2",
+            "options": {
+              "skipPreflight": false
             }
           }
         }
@@ -2009,29 +1631,15 @@
       "body": {
         "publicKey": "11111111111111111111111111111111",
         "object": {
-          "method": "signMessage",
           "params": {
-            "message": "01",
-            "vendorExtension": {
-              "vendorExtra": {
-                "unknown": [
-                  null,
-                  true,
-                  1.25,
-                  {
-                    "__proto__": "literal",
-                    "toJSON": "literal"
-                  }
-                ]
-              },
-              "transaction": {
-                "customExtension": 42
-              }
+            "transaction": "2",
+            "options": {
+              "skipPreflight": false
             }
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -2051,7 +1659,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "provider": "unknown",
       "name": "switchAccount",
       "body": {},
@@ -2069,28 +1677,16 @@
     }
   },
   {
-    "name": "manual admission 1",
+    "name": "manual admission rejects configuration",
     "type": "DappRequest",
-    "valid": true,
+    "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "provider": "unknown",
       "name": "switchAccount",
       "body": {
-        "latestConfigurations": [
-          {
-            "provider": "ethereum",
-            "results": [
-              "0x1212121212121212121212121212121212121212"
-            ],
-            "chainId": "0x1"
-          },
-          {
-            "provider": "solana",
-            "publicKey": "11111111111111111111111111111111"
-          }
-        ]
+        "latestConfigurations": []
       },
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
@@ -2116,24 +1712,9 @@
       "body": {
         "address": "0x1212121212121212121212121212121212121212",
         "chainId": "0x1",
-        "object": {
-          "vendorExtra": {
-            "unknown": [
-              null,
-              true,
-              1.25,
-              {
-                "__proto__": "literal",
-                "toJSON": "literal"
-              }
-            ]
-          },
-          "transaction": {
-            "customExtension": 42
-          }
-        }
+        "object": {}
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -3555,68 +3136,20 @@
     }
   },
   {
-    "name": "recovery pending",
-    "type": "RecoveryRequest",
-    "valid": true,
-    "value": {
-      "id": 91,
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "manual": false,
-      "state": "pending"
-    }
-  },
-  {
-    "name": "recovery approved",
-    "type": "RecoveryRequest",
-    "valid": true,
-    "value": {
-      "id": 91,
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "manual": false,
-      "state": "approved"
-    }
-  },
-  {
-    "name": "recovery completed",
-    "type": "RecoveryRequest",
-    "valid": true,
-    "value": {
-      "id": 91,
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "manual": true,
-      "state": "completed"
-    }
-  },
-  {
     "name": "recovery list",
     "type": "NativeRecoveryReply",
     "valid": true,
     "value": {
       "id": 91,
-      "requests": [
+      "active": true,
+      "completedOrigins": [
+        "https://wallet.example"
+      ],
+      "manual": [
         {
           "id": 91,
           "configurationKey": "https://wallet.example",
-          "requestToken": "00000000-0000-4000-8000-000000000091",
-          "manual": false,
-          "state": "pending"
-        },
-        {
-          "id": 91,
-          "configurationKey": "https://wallet.example",
-          "requestToken": "00000000-0000-4000-8000-000000000091",
-          "manual": false,
-          "state": "approved"
-        },
-        {
-          "id": 91,
-          "configurationKey": "https://wallet.example",
-          "requestToken": "00000000-0000-4000-8000-000000000091",
-          "manual": true,
-          "state": "completed"
+          "requestToken": "00000000-0000-4000-8000-000000000091"
         }
       ]
     }
@@ -3627,8 +3160,118 @@
     "valid": true,
     "value": {
       "id": 91,
-      "requests": [],
-      "hasDeferredRequests": true
+      "hasDeferredRequests": true,
+      "active": false,
+      "completedOrigins": [],
+      "manual": []
+    }
+  },
+  {
+    "name": "recovery with pending configuration notifications",
+    "type": "NativeRecoveryReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "active": false,
+      "completedOrigins": [],
+      "manual": [],
+      "hasNotifications": true
+    }
+  },
+  {
+    "name": "recovery omits empty notification flag",
+    "type": "NativeRecoveryReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "active": false,
+      "completedOrigins": [],
+      "manual": [],
+      "hasNotifications": false
+    }
+  },
+  {
+    "name": "pending configuration notifications",
+    "type": "NativeConfigurationNotificationsReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "notifications": [
+        {
+          "configurationKey": "https://wallet.example",
+          "token": "00000000-0000-4000-8000-000000000091"
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty configuration notifications",
+    "type": "NativeConfigurationNotificationsReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "notifications": []
+    }
+  },
+  {
+    "name": "configuration notifications unavailable",
+    "type": "NativeConfigurationNotificationsReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "unavailable": true
+    }
+  },
+  {
+    "name": "configuration notifications mixed outcomes",
+    "type": "NativeConfigurationNotificationsReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "unavailable": true,
+      "notifications": []
+    }
+  },
+  {
+    "name": "configuration notification rejects missing token",
+    "type": "NativeConfigurationNotificationsReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "notifications": [
+        {
+          "configurationKey": "https://wallet.example"
+        }
+      ]
+    }
+  },
+  {
+    "name": "configuration notification rejects empty origin",
+    "type": "NativeConfigurationNotificationsReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "notifications": [
+        {
+          "configurationKey": "",
+          "token": "00000000-0000-4000-8000-000000000091"
+        }
+      ]
+    }
+  },
+  {
+    "name": "configuration notification excludes request identity",
+    "type": "NativeConfigurationNotificationsReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "notifications": [
+        {
+          "configurationKey": "https://wallet.example",
+          "token": "00000000-0000-4000-8000-000000000091",
+          "id": 91
+        }
+      ]
     }
   },
   {
@@ -3756,19 +3399,13 @@
         {
           "id": 91,
           "requestToken": "00000000-0000-4000-8000-000000000091",
-          "enqueueAttempt": "01010101010101010101010101010101",
-          "sequence": 1,
-          "host": "wallet.example",
-          "configurationKey": "https://wallet.example",
-          "provider": "ethereum",
-          "receivedAt": 1700000000.25
+          "configurationKey": "https://wallet.example"
         }
       ],
       "completedResponses": [
         {
           "id": 92,
           "requestToken": "00000000-0000-4000-8000-000000000092",
-          "host": "wallet.example",
           "configurationKey": "https://wallet.example"
         }
       ],
@@ -3787,19 +3424,13 @@
         {
           "id": 91,
           "requestToken": "00000000-0000-4000-8000-000000000091",
-          "enqueueAttempt": "01010101010101010101010101010101",
-          "sequence": 1,
-          "host": "wallet.example",
-          "configurationKey": "https://wallet.example",
-          "provider": "ethereum",
-          "receivedAt": 1700000000.25
+          "configurationKey": "https://wallet.example"
         }
       ],
       "completedResponses": [
         {
           "id": 92,
           "requestToken": "00000000-0000-4000-8000-000000000092",
-          "host": "wallet.example",
           "configurationKey": "https://wallet.example"
         }
       ],
@@ -4038,11 +3669,10 @@
             {
               "name": "Primary",
               "croppedAddress": "0x1111…1111",
-              "walletId": "wallet-1",
               "coin": "ethereum",
               "address": "0x1111111111111111111111111111111111111111",
-              "derivationPath": "m/44'/60'/0'/0/0",
-              "isSelected": true
+              "isSelected": true,
+              "accountIndex": 0
             }
           ],
           "canSelectNetwork": true,
@@ -4060,10 +3690,9 @@
           "accountPageCount": 1,
           "selectedAccounts": [
             {
-              "walletId": "wallet-1",
               "address": "0x1111111111111111111111111111111111111111",
               "coin": "ethereum",
-              "derivationPath": "m/44'/60'/0'/0/0"
+              "accountIndex": 0
             }
           ],
           "networkPage": 0,
@@ -4095,11 +3724,10 @@
             {
               "name": "Primary",
               "croppedAddress": "0x1111…1111",
-              "walletId": "wallet-1",
               "coin": "ethereum",
               "address": "0x1111111111111111111111111111111111111111",
-              "derivationPath": "m/44'/60'/0'/0/0",
-              "isSelected": true
+              "isSelected": true,
+              "accountIndex": 0
             }
           ],
           "canSelectNetwork": true,
@@ -4117,10 +3745,9 @@
           "accountPageCount": 1,
           "selectedAccounts": [
             {
-              "walletId": "wallet-1",
               "address": "0x1111111111111111111111111111111111111111",
               "coin": "ethereum",
-              "derivationPath": "m/44'/60'/0'/0/0"
+              "accountIndex": 0
             }
           ],
           "networkPage": 0,
@@ -4150,11 +3777,10 @@
           {
             "name": "Primary",
             "croppedAddress": "0x1111…1111",
-            "walletId": "wallet-1",
             "coin": "ethereum",
             "address": "0x1111111111111111111111111111111111111111",
-            "derivationPath": "m/44'/60'/0'/0/0",
-            "isSelected": true
+            "isSelected": true,
+            "accountIndex": 0
           }
         ],
         "canSelectNetwork": true,
@@ -4172,10 +3798,9 @@
         "accountPageCount": 1,
         "selectedAccounts": [
           {
-            "walletId": "wallet-1",
             "address": "0x1111111111111111111111111111111111111111",
             "coin": "ethereum",
-            "derivationPath": "m/44'/60'/0'/0/0"
+            "accountIndex": 0
           }
         ],
         "networkPage": 0,
@@ -4196,11 +3821,10 @@
         {
           "name": "Primary",
           "croppedAddress": "0x1111…1111",
-          "walletId": "wallet-1",
           "coin": "ethereum",
           "address": "0x1111111111111111111111111111111111111111",
-          "derivationPath": "m/44'/60'/0'/0/0",
-          "isSelected": true
+          "isSelected": true,
+          "accountIndex": 0
         }
       ],
       "canSelectNetwork": true,
@@ -4218,10 +3842,9 @@
       "accountPageCount": 1,
       "selectedAccounts": [
         {
-          "walletId": "wallet-1",
           "address": "0x1111111111111111111111111111111111111111",
           "coin": "ethereum",
-          "derivationPath": "m/44'/60'/0'/0/0"
+          "accountIndex": 0
         }
       ],
       "networkPage": 0,
@@ -4236,11 +3859,10 @@
     "value": {
       "name": "Primary",
       "croppedAddress": "0x1111…1111",
-      "walletId": "wallet-1",
       "coin": "ethereum",
       "address": "0x1111111111111111111111111111111111111111",
-      "derivationPath": "m/44'/60'/0'/0/0",
-      "isSelected": true
+      "isSelected": true,
+      "accountIndex": 0
     }
   },
   {
@@ -5505,27 +5127,21 @@
   },
   {
     "name": "popup pending 0",
-    "type": "PopupPendingRequest",
+    "type": "PopupQueueItem",
     "valid": true,
     "value": {
       "id": 91,
       "requestToken": "00000000-0000-4000-8000-000000000091",
-      "enqueueAttempt": "01010101010101010101010101010101",
-      "sequence": 1,
-      "host": "wallet.example",
-      "configurationKey": "https://wallet.example",
-      "provider": "ethereum",
-      "receivedAt": 1700000000.25
+      "configurationKey": "https://wallet.example"
     }
   },
   {
     "name": "popup completed 0",
-    "type": "PopupCompletedResponse",
+    "type": "PopupQueueItem",
     "valid": true,
     "value": {
       "id": 92,
       "requestToken": "00000000-0000-4000-8000-000000000092",
-      "host": "wallet.example",
       "configurationKey": "https://wallet.example"
     }
   },
@@ -5686,7 +5302,6 @@
       "response": {
         "kind": "configuration",
         "state": {
-          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "revisions": {
             "ethereum": 2,
             "solana": 3
@@ -5748,7 +5363,6 @@
         "name": "signPersonalMessage",
         "provider": "ethereum",
         "state": {
-          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "revisions": {
             "ethereum": 2,
             "solana": 3
@@ -5796,7 +5410,6 @@
         "name": "signPersonalMessage",
         "provider": "ethereum",
         "state": {
-          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "revisions": {
             "ethereum": 2,
             "solana": 3
@@ -5911,7 +5524,7 @@
     "type": "RuntimeDappRequest",
     "valid": true,
     "value": {
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "message-to-wallet",
       "message": {
         "id": 91,
@@ -5959,7 +5572,7 @@
     "type": "ContentToWorker",
     "valid": true,
     "value": {
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "message-to-wallet",
       "message": {
         "id": 91,
@@ -6008,7 +5621,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "disconnect",
       "provider": "ethereum",
       "attempt": "0123456789abcdef0123456789abcdef",
@@ -6028,7 +5641,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "disconnect",
       "provider": "ethereum",
       "attempt": "0123456789abcdef0123456789abcdef",
@@ -6048,7 +5661,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rpc",
       "body": "{\"vendorExtra\": {\"unknown\": [null, true, 1.25, {\"__proto__\": \"literal\", \"toJSON\": \"literal\"}]}, \"transaction\": {\"customExtension\": 42}}",
       "chainId": "0x1",
@@ -6061,7 +5674,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rpc",
       "body": "{\"vendorExtra\": {\"unknown\": [null, true, 1.25, {\"__proto__\": \"literal\", \"toJSON\": \"literal\"}]}, \"transaction\": {\"customExtension\": 42}}",
       "chainId": "0x1",
@@ -6074,7 +5687,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getResponse",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "documentSession": "0123456789abcdef0123456789abcdef"
@@ -6086,7 +5699,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getResponse",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "documentSession": "0123456789abcdef0123456789abcdef"
@@ -6098,7 +5711,7 @@
     "valid": true,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6108,7 +5721,7 @@
     "valid": true,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6118,7 +5731,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6128,7 +5741,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6138,7 +5751,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyCompletedResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -6154,7 +5767,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyCompletedResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -6170,8 +5783,7 @@
     "valid": true,
     "value": {
       "subject": "updatePendingRequestBadge",
-      "workflowVersion": 4,
-      "hasPendingRequests": true
+      "workflowVersion": 5
     }
   },
   {
@@ -6180,8 +5792,7 @@
     "valid": true,
     "value": {
       "subject": "updatePendingRequestBadge",
-      "workflowVersion": 4,
-      "hasPendingRequests": true
+      "workflowVersion": 5
     }
   },
   {
@@ -6190,7 +5801,7 @@
     "valid": true,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "target": {
         "tabId": 1,
         "configurationKey": "https://wallet.example"
@@ -6207,7 +5818,7 @@
     "valid": true,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "target": {
         "tabId": 1,
         "configurationKey": "https://wallet.example"
@@ -6219,72 +5830,78 @@
     }
   },
   {
-    "name": "ResponseReady0",
-    "type": "ResponseReady",
-    "valid": true,
-    "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "id": 91
-    }
-  },
-  {
-    "name": "worker content 0",
+    "name": "worker combines configuration and response wakeup",
     "type": "WorkerToContent",
     "valid": true,
     "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "id": 91
+      "subject": "configurationInvalidated",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5,
+      "responsesReady": true
     }
   },
   {
-    "name": "popup ready 0",
-    "type": "PopupToWorker",
-    "valid": true,
-    "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "id": 91
-    }
-  },
-  {
-    "name": "ResponseReady1",
-    "type": "ResponseReady",
-    "valid": true,
-    "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "ids": [
-        91,
-        92
-      ]
-    }
-  },
-  {
-    "name": "worker content 1",
+    "name": "worker response wakeup without configuration",
     "type": "WorkerToContent",
     "valid": true,
     "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
+      "subject": "responsesReady",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5
+    }
+  },
+  {
+    "name": "response wakeup for one site",
+    "type": "ResponsesReady",
+    "valid": true,
+    "value": {
+      "subject": "responsesReady",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5
+    }
+  },
+  {
+    "name": "response wakeup rejects empty site",
+    "type": "ResponsesReady",
+    "valid": false,
+    "value": {
+      "subject": "responsesReady",
+      "configurationKey": "",
+      "workflowVersion": 5
+    }
+  },
+  {
+    "name": "response wakeup excludes request IDs",
+    "type": "WorkerToContent",
+    "valid": false,
+    "value": {
+      "subject": "responsesReady",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5,
       "ids": [
-        91,
-        92
+        1
       ]
     }
   },
   {
-    "name": "popup ready 1",
-    "type": "PopupToWorker",
-    "valid": true,
+    "name": "response wakeup excludes configuration",
+    "type": "ResponsesReady",
+    "valid": false,
     "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "ids": [
-        91,
-        92
-      ]
+      "subject": "responsesReady",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5,
+      "state": {}
+    }
+  },
+  {
+    "name": "popup cannot issue response wakeup",
+    "type": "PopupToContent",
+    "valid": false,
+    "value": {
+      "subject": "responsesReady",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5
     }
   },
   {
@@ -6293,7 +5910,7 @@
     "valid": true,
     "value": {
       "subject": "configurationInvalidated",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -6303,7 +5920,7 @@
     "valid": true,
     "value": {
       "subject": "configurationInvalidated",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -6313,7 +5930,7 @@
     "valid": true,
     "value": {
       "subject": "workflowProbe",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nonce": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6323,7 +5940,7 @@
     "valid": true,
     "value": {
       "subject": "workflowProbe",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nonce": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6333,7 +5950,7 @@
     "valid": true,
     "value": {
       "subject": "workflowProbe",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nonce": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6343,7 +5960,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -6353,7 +5970,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -6363,7 +5980,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -6373,7 +5990,7 @@
     "valid": true,
     "value": {
       "subject": "workflowProbe",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nonce": "0123456789abcdef0123456789abcdef",
       "buildVersion": "1.0.99+148"
     }
@@ -6384,7 +6001,7 @@
     "valid": true,
     "value": {
       "subject": "pendingRequestAvailable",
-      "workflowVersion": 4
+      "workflowVersion": 5
     }
   },
   {
@@ -6393,7 +6010,7 @@
     "valid": true,
     "value": {
       "subject": "pendingRequestAvailable",
-      "workflowVersion": 4
+      "workflowVersion": 5
     }
   },
   {
@@ -6402,7 +6019,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchAcknowledged",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "id": 91,
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -6530,10 +6147,9 @@
     "type": "SelectedAccount",
     "valid": false,
     "value": {
-      "walletId": "wallet-one",
       "address": "0x1212121212121212121212121212121212121212",
       "coin": "unknown",
-      "derivationPath": "m/44'/60'/0'/0/0"
+      "accountIndex": 0
     }
   },
   {
@@ -6541,10 +6157,9 @@
     "type": "SelectedAccount",
     "valid": false,
     "value": {
-      "walletId": "wallet-one",
       "address": "0x1212121212121212121212121212121212121212",
       "coin": "multiple",
-      "derivationPath": "m/44'/60'/0'/0/0"
+      "accountIndex": 0
     }
   },
   {
@@ -6793,7 +6408,7 @@
           }
         }
       },
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "wallet.example",
       "configurationKey": "https://wallet.example",
       "enqueueAttempt": "0123456789abcdef0123456789abcdef",
@@ -6812,7 +6427,7 @@
     "name": "workflow version",
     "type": "WorkflowVersion",
     "valid": true,
-    "value": 4
+    "value": 5
   },
   {
     "name": "queue unavailable object",
@@ -6839,7 +6454,7 @@
     "type": "WorkerRequest",
     "valid": true,
     "value": {
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "message-to-wallet",
       "message": {
         "id": 91,
@@ -6888,7 +6503,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "disconnect",
       "provider": "ethereum",
       "attempt": "0123456789abcdef0123456789abcdef",
@@ -6908,7 +6523,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rpc",
       "body": "{\"vendorExtra\": {\"unknown\": [null, true, 1.25, {\"__proto__\": \"literal\", \"toJSON\": \"literal\"}]}, \"transaction\": {\"customExtension\": 42}}",
       "chainId": "0x1",
@@ -6921,7 +6536,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getResponse",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "documentSession": "0123456789abcdef0123456789abcdef"
@@ -6933,7 +6548,7 @@
     "valid": true,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6943,7 +6558,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -6953,7 +6568,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "applyCompletedResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -6969,8 +6584,7 @@
     "valid": true,
     "value": {
       "subject": "updatePendingRequestBadge",
-      "workflowVersion": 4,
-      "hasPendingRequests": true
+      "workflowVersion": 5
     }
   },
   {
@@ -6979,7 +6593,7 @@
     "valid": true,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "target": {
         "tabId": 1,
         "configurationKey": "https://wallet.example"
@@ -6991,49 +6605,24 @@
     }
   },
   {
-    "name": "WorkerRequest popup ready 0",
-    "type": "WorkerRequest",
-    "valid": true,
-    "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "id": 91
-    }
-  },
-  {
-    "name": "WorkerRequest popup ready 1",
-    "type": "WorkerRequest",
-    "valid": true,
-    "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "ids": [
-        91,
-        92
-      ]
-    }
-  },
-  {
-    "name": "ContentMessage worker content 0",
+    "name": "content combined configuration and response wakeup",
     "type": "ContentMessage",
     "valid": true,
     "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "id": 91
+      "subject": "configurationInvalidated",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5,
+      "responsesReady": true
     }
   },
   {
-    "name": "ContentMessage worker content 1",
+    "name": "content response wakeup without configuration",
     "type": "ContentMessage",
     "valid": true,
     "value": {
-      "subject": "responseReady",
-      "workflowVersion": 4,
-      "ids": [
-        91,
-        92
-      ]
+      "subject": "responsesReady",
+      "configurationKey": "https://wallet.example",
+      "workflowVersion": 5
     }
   },
   {
@@ -7042,7 +6631,7 @@
     "valid": true,
     "value": {
       "subject": "configurationInvalidated",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -7052,7 +6641,7 @@
     "valid": true,
     "value": {
       "subject": "workflowProbe",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nonce": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -7062,7 +6651,7 @@
     "valid": true,
     "value": {
       "subject": "workflowProbe",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nonce": "0123456789abcdef0123456789abcdef"
     }
   },
@@ -7072,7 +6661,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -7082,7 +6671,7 @@
     "valid": true,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://wallet.example"
     }
   },
@@ -7331,7 +6920,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091"
@@ -7343,7 +6932,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -7356,7 +6945,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -7369,7 +6958,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -7382,7 +6971,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -7396,7 +6985,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "pollResponse",
       "configurationKey": "https://wallet.example",
       "requestToken": "00000000-0000-4000-8000-000000000091",
@@ -7683,7 +7272,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "retryTransaction",
       "requestToken": "00000000-0000-4000-8000-000000000091"
     }
@@ -7694,7 +7283,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "retryTransaction",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000092",
@@ -8192,7 +7781,7 @@
     "value": {
       "subject": "rpc",
       "id": 1,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "chainId": "0x1",
       "body": "{}",
       "__bwContext": {
@@ -8217,7 +7806,7 @@
     "value": {
       "subject": "rpc",
       "id": 1,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "chainId": "0x1",
       "body": "{}",
       "__bwContext": {
@@ -8241,7 +7830,7 @@
     "type": "ContentToWorker",
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "host": "attacker.example",
       "documentSession": "0123456789abcdef0123456789abcdef"
     },
@@ -8252,7 +7841,7 @@
     "type": "ContentToWorker",
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "configurationKey": "https://attacker.example",
       "documentSession": "0123456789abcdef0123456789abcdef"
     },
@@ -8316,7 +7905,7 @@
     "type": "RuntimePopupConfigurationRequest",
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "target": {
         "tabId": 1,
         "configurationKey": "https://wallet.example"
@@ -8329,7 +7918,7 @@
     "type": "RuntimePopupConfigurationRequest",
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "target": {
         "tabId": 1,
         "configurationKey": "https://wallet.example"
@@ -8346,7 +7935,7 @@
     "type": "PopupToWorker",
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "target": {
         "tabId": 1,
         "configurationKey": "https://wallet.example"
@@ -8359,7 +7948,7 @@
     "type": "PopupToWorker",
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "target": {
         "tabId": 1,
         "configurationKey": "https://wallet.example"
@@ -8377,7 +7966,7 @@
     "valid": false,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": null
     }
   },
@@ -8387,7 +7976,7 @@
     "valid": false,
     "value": {
       "subject": "manualSwitchIntent",
-      "workflowVersion": 4
+      "workflowVersion": 5
     }
   },
   {
@@ -8396,7 +7985,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getResponse",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "documentSession": null
@@ -8408,7 +7997,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getResponse",
       "requestToken": "00000000-0000-4000-8000-000000000091"
     }
@@ -8419,7 +8008,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "disconnect",
       "provider": "ethereum",
       "attempt": "0123456789abcdef0123456789abcdef",
@@ -8439,7 +8028,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "disconnect",
       "provider": "ethereum",
       "attempt": "0123456789abcdef0123456789abcdef",
@@ -8458,7 +8047,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rpc",
       "body": "{\"vendorExtra\": {\"unknown\": [null, true, 1.25, {\"__proto__\": \"literal\", \"toJSON\": \"literal\"}]}, \"transaction\": {\"customExtension\": 42}}",
       "chainId": "0x1",
@@ -8471,7 +8060,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "rpc",
       "body": "{\"vendorExtra\": {\"unknown\": [null, true, 1.25, {\"__proto__\": \"literal\", \"toJSON\": \"literal\"}]}, \"transaction\": {\"customExtension\": 42}}",
       "chainId": "0x1"
@@ -8501,7 +8090,7 @@
     "type": "RuntimeDappRequest",
     "valid": false,
     "value": {
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "message-to-wallet",
       "message": {
         "id": 91,
@@ -8549,7 +8138,7 @@
     "type": "RuntimeDappRequest",
     "valid": false,
     "value": {
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "message-to-wallet",
       "message": {
         "id": 91,
@@ -8597,7 +8186,7 @@
     "valid": false,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "documentSession": null
     }
   },
@@ -8607,7 +8196,7 @@
     "valid": false,
     "value": {
       "subject": "getLatestConfiguration",
-      "workflowVersion": 4
+      "workflowVersion": 5
     }
   },
   {
@@ -8615,7 +8204,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "busy",
       "code": -32005,
@@ -8628,7 +8217,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "busy",
       "code": -32005,
@@ -8642,7 +8231,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "request_too_large",
       "code": -32005,
@@ -8655,7 +8244,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "request_too_complex",
       "code": -32005,
@@ -8668,7 +8257,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "unknown",
       "code": -32005,
@@ -8681,7 +8270,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "busy",
       "code": -32005,
@@ -8694,7 +8283,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "request_too_large",
       "code": -32005,
@@ -8708,7 +8297,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "busy",
       "code": -32005,
@@ -8722,7 +8311,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "nativeAdmissionRejected": true,
       "reason": "busy",
       "code": -32005,
@@ -8736,7 +8325,7 @@
     "type": "NativeAdmissionRejection",
     "value": {
       "id": 7,
-      "workflowVersion": 5,
+      "workflowVersion": 6,
       "nativeAdmissionRejected": true,
       "reason": "busy",
       "code": -32005,
@@ -8750,7 +8339,7 @@
     "valid": true,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000092",
@@ -8766,7 +8355,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000092",
@@ -8782,7 +8371,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000092",
@@ -8798,7 +8387,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000092",
@@ -8814,7 +8403,7 @@
     "valid": false,
     "value": {
       "id": 91,
-      "workflowVersion": 4,
+      "workflowVersion": 5,
       "subject": "getApprovalState",
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "reviewToken": "00000000-0000-4000-8000-000000000092",
@@ -8841,5 +8430,529 @@
       "messagePage": 2,
       "messagePageCount": 3
     }
+  },
+  {
+    "name": "public base ConfigurationSnapshot",
+    "type": "PublicConfiguration",
+    "valid": true,
+    "value": {
+      "revisions": {
+        "ethereum": 2,
+        "solana": 3
+      },
+      "ethereum": {
+        "address": "0x1212121212121212121212121212121212121212",
+        "chainId": "0x1"
+      },
+      "solana": {
+        "publicKey": "11111111111111111111111111111111"
+      }
+    }
+  },
+  {
+    "name": "reject private context base ConfigurationSnapshot",
+    "type": "PublicConfiguration",
+    "valid": false,
+    "value": {
+      "revisions": {
+        "ethereum": 2,
+        "solana": 3
+      },
+      "ethereum": {
+        "address": "0x1212121212121212121212121212121212121212",
+        "chainId": "0x1"
+      },
+      "solana": {
+        "publicKey": "11111111111111111111111111111111"
+      },
+      "context": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "name": "reject private ethereumNonceEpoch base ConfigurationSnapshot",
+    "type": "PublicConfiguration",
+    "valid": false,
+    "value": {
+      "revisions": {
+        "ethereum": 2,
+        "solana": 3
+      },
+      "ethereum": {
+        "address": "0x1212121212121212121212121212121212121212",
+        "chainId": "0x1"
+      },
+      "solana": {
+        "publicKey": "11111111111111111111111111111111"
+      },
+      "ethereumNonceEpoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "name": "public disconnected snapshot",
+    "type": "PublicConfiguration",
+    "valid": true,
+    "value": {
+      "revisions": {
+        "ethereum": 2,
+        "solana": 3
+      },
+      "ethereum": {
+        "address": "",
+        "chainId": "0x1"
+      },
+      "solana": null
+    }
+  },
+  {
+    "name": "reject private context disconnected snapshot",
+    "type": "PublicConfiguration",
+    "valid": false,
+    "value": {
+      "revisions": {
+        "ethereum": 2,
+        "solana": 3
+      },
+      "ethereum": {
+        "address": "",
+        "chainId": "0x1"
+      },
+      "solana": null,
+      "context": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "name": "reject private ethereumNonceEpoch disconnected snapshot",
+    "type": "PublicConfiguration",
+    "valid": false,
+    "value": {
+      "revisions": {
+        "ethereum": 2,
+        "solana": 3
+      },
+      "ethereum": {
+        "address": "",
+        "chainId": "0x1"
+      },
+      "solana": null,
+      "ethereumNonceEpoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "name": "public page response 0",
+    "type": "PublicPageResponse",
+    "valid": true,
+    "value": {
+      "kind": "configuration",
+      "state": {
+        "revisions": {
+          "ethereum": 2,
+          "solana": 3
+        },
+        "ethereum": {
+          "address": "0x1212121212121212121212121212121212121212",
+          "chainId": "0x1"
+        },
+        "solana": {
+          "publicKey": "11111111111111111111111111111111"
+        }
+      }
+    }
+  },
+  {
+    "name": "public page response 1",
+    "type": "PublicPageResponse",
+    "valid": true,
+    "value": {
+      "kind": "configurationError",
+      "error": {
+        "code": 4100,
+        "message": "Changed",
+        "data": {
+          "vendorExtra": {
+            "unknown": [
+              null,
+              true,
+              1.25,
+              {
+                "__proto__": "literal",
+                "toJSON": "literal"
+              }
+            ]
+          },
+          "transaction": {
+            "customExtension": 42
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "public page response 2",
+    "type": "PublicPageResponse",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "name": "signPersonalMessage",
+      "provider": "ethereum",
+      "state": {
+        "revisions": {
+          "ethereum": 2,
+          "solana": 3
+        },
+        "ethereum": {
+          "address": "0x1212121212121212121212121212121212121212",
+          "chainId": "0x1"
+        },
+        "solana": {
+          "publicKey": "11111111111111111111111111111111"
+        }
+      },
+      "kind": "result",
+      "result": {
+        "vendorExtra": {
+          "unknown": [
+            null,
+            true,
+            1.25,
+            {
+              "__proto__": "literal",
+              "toJSON": "literal"
+            }
+          ]
+        },
+        "transaction": {
+          "customExtension": 42
+        }
+      },
+      "approvalCommitted": false
+    }
+  },
+  {
+    "name": "public page response 3",
+    "type": "PublicPageResponse",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "name": "signPersonalMessage",
+      "provider": "ethereum",
+      "state": {
+        "revisions": {
+          "ethereum": 2,
+          "solana": 3
+        },
+        "ethereum": {
+          "address": "0x1212121212121212121212121212121212121212",
+          "chainId": "0x1"
+        },
+        "solana": {
+          "publicKey": "11111111111111111111111111111111"
+        }
+      },
+      "kind": "error",
+      "error": {
+        "code": 4100,
+        "message": "Changed",
+        "data": {
+          "vendorExtra": {
+            "unknown": [
+              null,
+              true,
+              1.25,
+              {
+                "__proto__": "literal",
+                "toJSON": "literal"
+              }
+            ]
+          },
+          "transaction": {
+            "customExtension": 42
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Solana request rejects nested id",
+    "type": "SolanaRequestObject",
+    "valid": false,
+    "value": {
+      "id": 1,
+      "params": {
+        "message": "01",
+        "messageEncoding": "hex",
+        "display": "hex"
+      }
+    }
+  },
+  {
+    "name": "Solana request rejects nested method",
+    "type": "SolanaRequestObject",
+    "valid": false,
+    "value": {
+      "method": "signMessage",
+      "params": {
+        "message": "01",
+        "messageEncoding": "hex",
+        "display": "hex"
+      }
+    }
+  },
+  {
+    "name": "Solana request rejects unrelated properties",
+    "type": "SolanaRequestObject",
+    "valid": false,
+    "value": {
+      "params": {
+        "context": {
+          "site": "example"
+        }
+      }
+    }
+  },
+  {
+    "name": "popup PopupConfigurationReply 0",
+    "type": "PopupConfigurationReply",
+    "valid": true,
+    "value": {
+      "kind": "configuration",
+      "ethereumAddress": "",
+      "solanaPublicKey": null
+    }
+  },
+  {
+    "name": "popup PopupConfigurationReply 1",
+    "type": "PopupConfigurationReply",
+    "valid": true,
+    "value": {
+      "kind": "configurationError",
+      "error": {
+        "code": -32005,
+        "message": "Busy"
+      }
+    }
+  },
+  {
+    "name": "popup PopupSwitchReply 0",
+    "type": "PopupSwitchReply",
+    "valid": true,
+    "value": {
+      "kind": "accepted",
+      "configurationKey": "https://wallet.example"
+    }
+  },
+  {
+    "name": "popup PopupSwitchReply 1",
+    "type": "PopupSwitchReply",
+    "valid": true,
+    "value": {
+      "kind": "error",
+      "message": "Unavailable"
+    }
+  },
+  {
+    "name": "native confirmResponse",
+    "type": "NativeCommand",
+    "value": {
+      "subject": "confirmResponse",
+      "id": 91,
+      "workflowVersion": 5,
+      "configurationKey": "https://wallet.example",
+      "requestToken": "00000000-0000-4000-8000-000000000091"
+    },
+    "valid": true
+  },
+  {
+    "name": "native releaseResponse",
+    "type": "NativeCommand",
+    "value": {
+      "subject": "releaseResponse",
+      "id": 91,
+      "workflowVersion": 5,
+      "configurationKey": "https://wallet.example",
+      "requestToken": "00000000-0000-4000-8000-000000000091"
+    },
+    "valid": true
+  },
+  {
+    "name": "worker takes new configuration notifications",
+    "type": "NativeCommand",
+    "valid": true,
+    "value": {
+      "subject": "takeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "cycleToken": "0123456789abcdef0123456789abcdef",
+      "includeRetries": false
+    }
+  },
+  {
+    "name": "worker includes notification retries",
+    "type": "NativeCommand",
+    "valid": true,
+    "value": {
+      "subject": "takeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "cycleToken": "0123456789abcdef0123456789abcdef",
+      "includeRetries": true
+    }
+  },
+  {
+    "name": "worker must select notification retry policy",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "takeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "cycleToken": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  {
+    "name": "worker notification retry policy rejects numbers",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "takeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "cycleToken": "0123456789abcdef0123456789abcdef",
+      "includeRetries": 1
+    }
+  },
+  {
+    "name": "worker cannot specify notification profile",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "takeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "cycleToken": "0123456789abcdef0123456789abcdef",
+      "includeRetries": true,
+      "profileIdentifier": "00000000-0000-4000-8000-000000000091"
+    }
+  },
+  {
+    "name": "worker notification take requires a cycle token",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "takeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "includeRetries": true
+    }
+  },
+  {
+    "name": "worker notification take rejects an uppercase cycle token",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "takeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "cycleToken": "0123456789ABCDEF0123456789ABCDEF",
+      "includeRetries": true
+    }
+  },
+  {
+    "name": "worker acknowledges delivered notifications",
+    "type": "NativeCommand",
+    "valid": true,
+    "value": {
+      "subject": "acknowledgeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "tokens": [
+        "00000000-0000-4000-8000-000000000091",
+        "00000000-0000-4000-8000-000000000092"
+      ]
+    }
+  },
+  {
+    "name": "notification acknowledgement cannot be empty",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "acknowledgeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "tokens": []
+    }
+  },
+  {
+    "name": "notification acknowledgement rejects invalid token",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "acknowledgeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "tokens": [
+        "00000000-0000-4000-8000-000000000091",
+        "site"
+      ]
+    }
+  },
+  {
+    "name": "notification acknowledgement cannot specify an origin",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "subject": "acknowledgeConfigurationNotifications",
+      "id": 91,
+      "workflowVersion": 5,
+      "tokens": [
+        "00000000-0000-4000-8000-000000000091"
+      ],
+      "configurationKey": "https://wallet.example"
+    }
+  },
+  {
+    "name": "native maintainProfile",
+    "type": "NativeCommand",
+    "value": {
+      "subject": "maintainProfile",
+      "id": 91,
+      "workflowVersion": 5
+    },
+    "valid": true
+  },
+  {
+    "name": "RuntimeResponseRequest release",
+    "type": "RuntimeResponseRequest",
+    "value": {
+      "subject": "releaseResponse",
+      "id": 91,
+      "workflowVersion": 5,
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef"
+    },
+    "valid": true
+  },
+  {
+    "name": "ContentToWorker release",
+    "type": "ContentToWorker",
+    "value": {
+      "subject": "releaseResponse",
+      "id": 91,
+      "workflowVersion": 5,
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef"
+    },
+    "valid": true
+  },
+  {
+    "name": "WorkerRequest release",
+    "type": "WorkerRequest",
+    "value": {
+      "subject": "releaseResponse",
+      "id": 91,
+      "workflowVersion": 5,
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef"
+    },
+    "valid": true
   }
 ]

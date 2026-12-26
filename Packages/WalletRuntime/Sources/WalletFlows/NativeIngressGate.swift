@@ -295,7 +295,8 @@ public final class NativeIngressGate: Sendable {
         case "rpc": return .rpc
         case "rejectRequest": return .rejection
         case "disconnect": return .revocation
-        case "acknowledgeResponse", "getPendingRequests", "getRecoveryRequests": return .completion
+        case "acknowledgeResponse", "confirmResponse", "releaseResponse", "getPendingRequests", "getRecoveryRequests",
+             "takeConfigurationNotifications", "acknowledgeConfigurationNotifications": return .completion
         case "pollResponse" where smallString(object.object(forKey: "maintenance")) == "none": return .completion
         default: return .ordinary
         }
@@ -319,7 +320,9 @@ public final class NativeIngressGate: Sendable {
         let lane: Lane = switch request.command {
         case .page(.rpc): .rpc
         case .page(.disconnect): .revocation
-        case .page(.acknowledgeResponse), .worker(.getRecoveryRequests), .popup(.getPendingRequests): .completion
+        case .page(.acknowledgeResponse), .page(.releaseResponse), .worker(.confirmResponse),
+             .worker(.takeConfigurationNotifications), .worker(.acknowledgeConfigurationNotifications),
+             .worker(.getRecoveryRequests), .popup(.getPendingRequests): .completion
         case .worker(.pollResponse(let identity)) where identity.maintenance == .none: .completion
         case .popup(.rejectRequest): .rejection
         default: .ordinary

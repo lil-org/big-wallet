@@ -1,13 +1,12 @@
 {
   "definitionVersion": 1,
   "constants": {
-    "WORKFLOW_VERSION": 4,
+    "WORKFLOW_VERSION": 5,
     "PAGE_TO_CONTENT_DIRECTION": "big-wallet-provider-v1",
     "CONTENT_TO_PAGE_DIRECTION": "big-wallet-content-v1",
     "PROVIDER_REPLACED_ERROR_CODE": 4900,
     "PROVIDER_REPLACED_MESSAGE": "Big Wallet provider was replaced",
     "NATIVE_CONTEXT_KEY": "__bwContext",
-    "MAX_RESPONSE_READY_IDS": 16,
     "MANUAL_SWITCH_INTENT_SUBJECT": "manualSwitchIntent",
     "MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT": "manualSwitchAcknowledged",
     "MAX_MANUAL_SWITCH_JSON_LENGTH": 262144,
@@ -107,11 +106,22 @@
     },
     "WORKFLOW_POLICY": {
       "maximumNativeChainIdHex": "7fffffffffffffff",
+      "maximumOrigins": 512,
       "maximumRequests": 8,
       "maximumRequestsPerHost": 4,
       "maximumRetainedRequests": 16,
       "requestTTLMilliseconds": 900000,
       "responseExpiryMilliseconds": 3600000,
+      "solanaSendOptionKeys": [
+        "bigWalletCluster",
+        "cluster",
+        "commitment",
+        "preflightCommitment",
+        "skipPreflight",
+        "mode",
+        "maxRetries",
+        "minContextSlot"
+      ],
       "selectionAccountCoins": [
         "ethereum",
         "solana"
@@ -120,7 +130,48 @@
         "mainnetBeta",
         "devnet",
         "testnet"
-      ]
+      ],
+      "approvalFields": {
+        "ethereum": {
+          "signTransaction": "all",
+          "signPersonalMessage": [
+            "data"
+          ],
+          "signTypedMessage": [
+            "raw"
+          ],
+          "ecRecover": [
+            "message",
+            "signature"
+          ],
+          "requestAccounts": [],
+          "addEthereumChain": "all",
+          "switchEthereumChain": [
+            "chainId"
+          ]
+        },
+        "solana": {
+          "connect": [
+            "onlyIfTrusted"
+          ],
+          "signMessage": [
+            "message",
+            "messageEncoding",
+            "display"
+          ],
+          "signTransaction": [
+            "message"
+          ],
+          "signAllTransactions": [
+            "messages"
+          ],
+          "signAndSendTransaction": [
+            "transaction",
+            "message",
+            "options"
+          ]
+        }
+      }
     },
     "RUNTIME_MESSAGE_SUBJECTS": {
       "worker": {
@@ -130,13 +181,13 @@
           "manualSwitchIntent",
           "getResponse",
           "getLatestConfiguration",
-          "disconnect"
+          "disconnect",
+          "releaseResponse"
         ],
         "popup": [
           "applyCompletedResponse",
           "getLatestConfiguration",
-          "updatePendingRequestBadge",
-          "responseReady"
+          "updatePendingRequestBadge"
         ]
       },
       "content": {
@@ -144,7 +195,7 @@
           "workflowProbe",
           "manualSwitchIntent",
           "configurationInvalidated",
-          "responseReady"
+          "responsesReady"
         ],
         "popup": [
           "workflowProbe",
@@ -299,18 +350,16 @@
     "SelectedAccount": {
       "type": "object",
       "required": {
-        "walletId": {
-          "type": "string"
-        },
         "address": {
           "type": "string"
         },
         "coin": {
           "ref": "Provider"
         },
-        "derivationPath": {
-          "type": "string",
-          "minLength": 1
+        "accountIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16383
         }
       },
       "optional": {}
@@ -322,8 +371,11 @@
         "selectedAccounts": {
           "type": "array",
           "items": {
-            "ref": "SelectedAccount"
-          }
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16383
+          },
+          "maxItems": 2
         },
         "chainId": {
           "type": "string"
@@ -523,7 +575,6 @@
             "maintenance": {
               "enum": [
                 "none",
-                "quiet",
                 "interactive"
               ]
             }
@@ -746,6 +797,109 @@
             }
           },
           "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "workflowVersion": {
+              "ref": "WorkflowVersion"
+            },
+            "subject": {
+              "const": "maintainProfile"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "workflowVersion": {
+              "ref": "WorkflowVersion"
+            },
+            "subject": {
+              "const": "takeConfigurationNotifications"
+            },
+            "cycleToken": {
+              "ref": "PrivateToken"
+            },
+            "includeRetries": {
+              "type": "boolean"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "workflowVersion": {
+              "ref": "WorkflowVersion"
+            },
+            "subject": {
+              "const": "acknowledgeConfigurationNotifications"
+            },
+            "tokens": {
+              "type": "array",
+              "items": {
+                "ref": "RequestToken"
+              },
+              "minItems": 1,
+              "maxItems": 16
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "workflowVersion": {
+              "ref": "WorkflowVersion"
+            },
+            "subject": {
+              "const": "confirmResponse"
+            },
+            "configurationKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "requestToken": {
+              "ref": "RequestToken"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "workflowVersion": {
+              "ref": "WorkflowVersion"
+            },
+            "subject": {
+              "const": "releaseResponse"
+            },
+            "configurationKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "requestToken": {
+              "ref": "RequestToken"
+            }
+          },
+          "optional": {}
         }
       ]
     },
@@ -776,14 +930,42 @@
       "type": "object",
       "required": {},
       "optional": {
-        "id": {
-          "ref": "RequestID"
-        },
         "params": {
-          "type": "json"
-        },
-        "method": {
-          "type": "string"
+          "type": "object",
+          "required": {},
+          "optional": {
+            "onlyIfTrusted": {
+              "type": "json"
+            },
+            "message": {
+              "type": "string"
+            },
+            "messageEncoding": {
+              "type": "string"
+            },
+            "display": {
+              "type": "string"
+            },
+            "transaction": {
+              "type": "string"
+            },
+            "messages": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "options": {
+              "type": "json"
+            }
+          }
         }
       }
     },
@@ -799,51 +981,10 @@
       },
       "optional": {}
     },
-    "ManualProviderConfiguration": {
-      "oneOf": [
-        {
-          "type": "object",
-          "required": {
-            "provider": {
-              "const": "ethereum"
-            },
-            "results": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "chainId": {
-              "type": "string"
-            }
-          },
-          "optional": {}
-        },
-        {
-          "type": "object",
-          "required": {
-            "provider": {
-              "const": "solana"
-            },
-            "publicKey": {
-              "type": "string"
-            }
-          },
-          "optional": {}
-        }
-      ]
-    },
     "ManualRequestBody": {
       "type": "object",
       "required": {},
-      "optional": {
-        "latestConfigurations": {
-          "type": "array",
-          "items": {
-            "ref": "ManualProviderConfiguration"
-          }
-        }
-      }
+      "optional": {}
     },
     "ProviderRequest": {
       "oneOf": [
@@ -1598,32 +1739,6 @@
         }
       ]
     },
-    "RecoveryRequest": {
-      "type": "object",
-      "required": {
-        "id": {
-          "ref": "RequestID"
-        },
-        "requestToken": {
-          "ref": "RequestToken"
-        },
-        "configurationKey": {
-          "type": "string",
-          "minLength": 1
-        },
-        "manual": {
-          "type": "boolean"
-        },
-        "state": {
-          "enum": [
-            "pending",
-            "approved",
-            "completed"
-          ]
-        }
-      },
-      "optional": {}
-    },
     "NativeRecoveryReply": {
       "oneOf": [
         {
@@ -1632,20 +1747,91 @@
             "id": {
               "ref": "RequestID"
             },
-            "requests": {
+            "active": {
+              "type": "boolean"
+            },
+            "completedOrigins": {
               "type": "array",
               "items": {
-                "ref": "RecoveryRequest"
+                "type": "string",
+                "minLength": 1
               },
               "minItems": 0,
               "maxItems": 16
+            },
+            "manual": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": {
+                  "id": {
+                    "ref": "RequestID"
+                  },
+                  "configurationKey": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "requestToken": {
+                    "ref": "RequestToken"
+                  }
+                },
+                "optional": {}
+              },
+              "minItems": 0,
+              "maxItems": 8
             }
           },
           "optional": {
             "hasDeferredRequests": {
               "const": true
+            },
+            "hasNotifications": {
+              "const": true
             }
           }
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "unavailable": {
+              "const": true
+            }
+          },
+          "optional": {}
+        }
+      ]
+    },
+    "NativeConfigurationNotificationsReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "notifications": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": {
+                  "configurationKey": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "token": {
+                    "ref": "RequestToken"
+                  }
+                },
+                "optional": {}
+              },
+              "minItems": 0,
+              "maxItems": 16
+            }
+          },
+          "optional": {}
         },
         {
           "type": "object",
@@ -1722,21 +1908,19 @@
         "croppedAddress": {
           "type": "string"
         },
-        "walletId": {
-          "type": "string"
-        },
         "address": {
           "type": "string"
         },
         "coin": {
           "ref": "Provider"
         },
-        "derivationPath": {
-          "type": "string",
-          "minLength": 1
-        },
         "isSelected": {
           "type": "boolean"
+        },
+        "accountIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16383
         }
       },
       "optional": {
@@ -2217,72 +2401,19 @@
         }
       ]
     },
-    "PopupPendingRequest": {
-      "type": "object",
-      "required": {
-        "id": {
-          "ref": "RequestID"
-        },
-        "host": {
-          "type": "string",
-          "minLength": 1
-        },
-        "receivedAt": {
-          "type": "number"
-        },
-        "sequence": {
-          "ref": "NonnegativeInteger"
-        },
-        "requestToken": {
-          "ref": "RequestToken"
-        },
-        "configurationKey": {
-          "type": "string",
-          "minLength": 1
-        },
-        "provider": {
-          "ref": "RequestProvider"
-        }
-      },
-      "optional": {
-        "enqueueAttempt": {
-          "ref": "PrivateToken"
-        }
-      }
-    },
-    "PopupCompletedResponse": {
-      "type": "object",
-      "required": {
-        "id": {
-          "ref": "RequestID"
-        },
-        "host": {
-          "type": "string",
-          "minLength": 1
-        },
-        "configurationKey": {
-          "type": "string",
-          "minLength": 1
-        },
-        "requestToken": {
-          "ref": "RequestToken"
-        }
-      },
-      "optional": {}
-    },
     "PopupQueue": {
       "type": "object",
       "required": {
         "requests": {
           "type": "array",
           "items": {
-            "ref": "PopupPendingRequest"
+            "ref": "PopupQueueItem"
           }
         },
         "completedResponses": {
           "type": "array",
           "items": {
-            "ref": "PopupCompletedResponse"
+            "ref": "PopupQueueItem"
           }
         }
       },
@@ -2498,7 +2629,7 @@
           ]
         },
         "response": {
-          "ref": "PageResponse"
+          "ref": "PublicPageResponse"
         },
         "providerGeneration": {
           "type": "string",
@@ -2510,45 +2641,6 @@
           "ref": "RequestID"
         }
       }
-    },
-    "ResponseReady": {
-      "oneOf": [
-        {
-          "type": "object",
-          "required": {
-            "workflowVersion": {
-              "ref": "WorkflowVersion"
-            },
-            "subject": {
-              "const": "responseReady"
-            },
-            "id": {
-              "ref": "RequestID"
-            }
-          },
-          "optional": {}
-        },
-        {
-          "type": "object",
-          "required": {
-            "workflowVersion": {
-              "ref": "WorkflowVersion"
-            },
-            "subject": {
-              "const": "responseReady"
-            },
-            "ids": {
-              "type": "array",
-              "items": {
-                "ref": "RequestID"
-              },
-              "minItems": 1,
-              "maxItems": 16
-            }
-          },
-          "optional": {}
-        }
-      ]
     },
     "PendingRequestAvailable": {
       "type": "object",
@@ -2570,6 +2662,26 @@
         },
         "subject": {
           "const": "configurationInvalidated"
+        },
+        "configurationKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "optional": {
+        "responsesReady": {
+          "const": true
+        }
+      }
+    },
+    "ResponsesReady": {
+      "type": "object",
+      "required": {
+        "workflowVersion": {
+          "ref": "WorkflowVersion"
+        },
+        "subject": {
+          "const": "responsesReady"
         },
         "configurationKey": {
           "type": "string",
@@ -2778,7 +2890,10 @@
           "ref": "WorkflowVersion"
         },
         "subject": {
-          "const": "getResponse"
+          "enum": [
+            "getResponse",
+            "releaseResponse"
+          ]
         },
         "id": {
           "ref": "RequestID"
@@ -2800,9 +2915,6 @@
         },
         "subject": {
           "const": "updatePendingRequestBadge"
-        },
-        "hasPendingRequests": {
-          "type": "boolean"
         }
       },
       "optional": {}
@@ -2864,9 +2976,6 @@
         },
         {
           "ref": "RuntimeBadgeUpdate"
-        },
-        {
-          "ref": "ResponseReady"
         }
       ]
     },
@@ -2882,7 +2991,7 @@
           "ref": "ConfigurationInvalidated"
         },
         {
-          "ref": "ResponseReady"
+          "ref": "ResponsesReady"
         }
       ]
     },
@@ -3143,11 +3252,225 @@
           "optional": {}
         }
       ]
+    },
+    "PublicConfiguration": {
+      "type": "object",
+      "required": {
+        "revisions": {
+          "ref": "Revisions"
+        },
+        "ethereum": {
+          "ref": "EthereumConfiguration"
+        },
+        "solana": {
+          "oneOf": [
+            {
+              "ref": "SolanaConfiguration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "optional": {}
+    },
+    "PublicPageResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": {
+            "kind": {
+              "const": "configuration"
+            },
+            "state": {
+              "ref": "PublicConfiguration"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "kind": {
+              "const": "configurationError"
+            },
+            "error": {
+              "ref": "ProviderError"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "name": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "provider": {
+              "ref": "Provider"
+            },
+            "state": {
+              "oneOf": [
+                {
+                  "ref": "PublicConfiguration"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "result"
+            },
+            "result": {
+              "type": "json"
+            },
+            "approvalCommitted": {
+              "type": "boolean"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "name": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "provider": {
+              "ref": "Provider"
+            },
+            "state": {
+              "oneOf": [
+                {
+                  "ref": "PublicConfiguration"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "error"
+            },
+            "error": {
+              "ref": "ProviderError"
+            }
+          },
+          "optional": {}
+        }
+      ]
+    },
+    "PopupQueueItem": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "RequestID"
+        },
+        "requestToken": {
+          "ref": "RequestToken"
+        },
+        "configurationKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "optional": {}
+    },
+    "PopupConfigurationReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": {
+            "kind": {
+              "const": "configuration"
+            },
+            "ethereumAddress": {
+              "type": "string"
+            },
+            "solanaPublicKey": {
+              "oneOf": [
+                {
+                  "ref": "SolanaPublicKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "kind": {
+              "const": "configurationError"
+            },
+            "error": {
+              "ref": "ProviderError"
+            }
+          },
+          "optional": {}
+        }
+      ]
+    },
+    "PopupSwitchReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": {
+            "kind": {
+              "const": "accepted"
+            },
+            "configurationKey": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "kind": {
+              "const": "error"
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "optional": {}
+        }
+      ]
     }
   },
   "depthReservations": {
     "NativeResponse": 1,
     "RPCResponse": 1,
-    "PageResponse": 1
+    "PageResponse": 1,
+    "PublicPageResponse": 1
   }
 }

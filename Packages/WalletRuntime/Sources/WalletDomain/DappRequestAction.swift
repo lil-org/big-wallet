@@ -92,6 +92,7 @@ public struct SignMessageAction: Sendable {
     public let walletId: String
     public let account: WalletAccount
     public let meta: String
+    package let metaID = UUID()
     public let payload: Payload
     public let solanaEndpoints: [Solana.Cluster: SolanaRPCEndpoint]
 

@@ -314,6 +314,71 @@ durability independently. Admission, popup, and signing validation perform these
 durable reads off the main actor and recheck cancellation and current ownership
 after awaiting them. Host publication metadata remains advisory.
 
+## Safari request storage
+
+Each Safari profile has one atomic file for permissions and request records.
+A worker or popup can restart while the requesting document remains live.
+The queue survives those process changes. Consent stays with the execution
+that obtained it. A fresh review requires a fresh decision.
+
+| Stage | What the store retains |
+| --- | --- |
+| Pending or claimed | Normalized input and bound account, request identity, owner, revisions and deadlines |
+| Broadcast prepared | The active binding and evidence needed to finish or reconcile the operation |
+| Completed | Bounded response and delivery metadata, without the active account descriptor or body |
+| Released ordinary response | A short-lived marker to prevent readmission and recognize duplicate receipts |
+
+The marker keeps the attempt, ID, token, original wall and elapsed times and digests
+for the owner and origin. It rejects reuse of the attempt even if the caller
+changes the request. It counts against the storage budget. Both wall time
+and elapsed time must pass the admission retry window before cleanup or
+storage pressure can discard the marker or the original completion.
+Once the one-hour response lifetime and the original wall-clock admission
+window both end, ordinary replies disappear from the popup and worker
+queues and cannot be delivered, even if a reboot delays record cleanup.
+Expired account switches no longer occupy queue slots or
+absorb new switch requests. A wall-clock correction back into the delivery
+window can still recover the original reply.
+Broadcasts keep their settlement and journal evidence. Queue acknowledgement
+alone never retires the reply. Once an Ethereum profile reply expires, the
+original document can still poll for a live journal receipt. A rejection
+before broadcast has no such receipt. After a reboot, the admission can
+still prevent replay after both delivery windows close. The popup and
+worker omit expired replies from completion listings while the admission
+remains protected.
+
+Configuration changes queue an independent notification in the same
+atomic write. The queue retains an origin, a change token, a creation date
+and the recovery cycles that attempted delivery. A site has at most one outstanding change.
+Each new change replaces the old token. Acknowledging or releasing a
+response has no effect on this queue.
+
+A worker takes up to 16 notifications per call and drains up to 512 in
+one recovery pass. Each change has three attempts across worker restarts.
+The store records up to two distinct cycle tokens and removes the entry
+on its third reservation. Repeated calls in a cycle skip the same change,
+even when other workers interleave. A crash after the store reserves an
+attempt consumes that attempt. Attempted notifications rotate behind
+other sites. Entries expire after an hour. Above 512 sites or 1 MiB of UTF-8
+origin keys, the queue evicts the oldest previously attempted entry
+first. If all entries are new, the oldest goes first. These limits are
+separate from the permission and response limits. Damaged advisory entries
+are discarded without resetting permissions or request history.
+
+A popup listing reads metadata for ordering. Helper routing observes the
+phase, site, delivery nonce and receipt without constructing a review.
+Loading a request for review or execution constructs its binding.
+
+Passive observation, recovery and mutation have separate entry points. A locked recovery validates the same snapshot that it uses for
+the initial ownership check. Publication invalidates the local decode cache,
+including when the outcome of a write is uncertain. Other processes check
+the current file bytes and profile identity before reusing a decoded value.
+
+When the last request and disconnect receipt expire, maintenance can remove a
+disconnected default origin whose revisions match those of an absent site.
+It preserves connected accounts, custom network choices and distinct
+revisions during routine cleanup. Storage pressure has its own eviction rules.
+
 ## Site permissions and revocation
 
 Native storage owns connected accounts, selected chains, and permission revisions, partitioned by Safari profile and origin. Permission changes and request results commit together.

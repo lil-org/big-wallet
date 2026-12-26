@@ -91,12 +91,12 @@ public struct PopupCommandResponse: Encodable, Sendable {
 public struct PopupQueueResponse: Encodable, Sendable {
     public enum LayoutDirection: String, Encodable, Sendable { case ltr, rtl }
 
-    public let requests: [PopupPendingRequest]
-    public let completedResponses: [PopupCompletedResponse]
+    public let requests: [PopupQueueItem]
+    public let completedResponses: [PopupQueueItem]
     public let strings: [String: String]
     public let layoutDirection: LayoutDirection
 
-    public init(requests: [PopupPendingRequest], completedResponses: [PopupCompletedResponse], strings: [String: String], layoutDirection: LayoutDirection) {
+    public init(requests: [PopupQueueItem], completedResponses: [PopupQueueItem], strings: [String: String], layoutDirection: LayoutDirection) {
         self.requests = requests
         self.completedResponses = completedResponses
         self.strings = strings
@@ -104,39 +104,15 @@ public struct PopupQueueResponse: Encodable, Sendable {
     }
 }
 
-public struct PopupPendingRequest: Encodable, Sendable {
+public struct PopupQueueItem: Encodable, Sendable {
     public let id: Int
-    public let host: String
-    public let receivedAt: Double
-    public let sequence: Int
     public let requestToken: String
-    public let enqueueAttempt: String
     public let configurationKey: String
-    public let provider: InpageProvider
 
-    public init(id: Int, host: String, receivedAt: Double, sequence: Int, requestToken: String, enqueueAttempt: String, configurationKey: String, provider: InpageProvider) {
+    public init(id: Int, requestToken: String, configurationKey: String) {
         self.id = id
-        self.host = host
-        self.receivedAt = receivedAt
-        self.sequence = sequence
         self.requestToken = requestToken
-        self.enqueueAttempt = enqueueAttempt
         self.configurationKey = configurationKey
-        self.provider = provider
-    }
-}
-
-public struct PopupCompletedResponse: Encodable, Sendable {
-    public let id: Int
-    public let host: String
-    public let configurationKey: String
-    public let requestToken: String
-
-    public init(id: Int, host: String, configurationKey: String, requestToken: String) {
-        self.id = id
-        self.host = host
-        self.configurationKey = configurationKey
-        self.requestToken = requestToken
     }
 }
 
@@ -271,34 +247,35 @@ public struct PopupDisplayAccount: Encodable, Sendable {
     }
 }
 
-public struct PopupSelectableAccount: Encodable, Sendable {
-    public var display: PopupDisplayAccount
-    public let walletId: String
+public struct PopupAccountChoice: Encodable, Sendable {
+    public let accountIndex: Int
     public let address: String
     public let coin: InpageProvider
-    public let derivationPath: String
+
+    public init(accountIndex: Int, address: String, coin: InpageProvider) {
+        self.accountIndex = accountIndex
+        self.address = address
+        self.coin = coin
+    }
+}
+
+public struct PopupSelectableAccount: Encodable, Sendable {
+    public var display: PopupDisplayAccount
+    public let choice: PopupAccountChoice
     public let isSelected: Bool
 
-    private enum CodingKeys: String, CodingKey, Sendable {
-        case walletId, address, coin, derivationPath, isSelected
-    }
+    private enum CodingKeys: String, CodingKey, Sendable { case isSelected }
 
     public func encode(to encoder: Encoder) throws {
         try display.encode(to: encoder)
+        try choice.encode(to: encoder)
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(walletId, forKey: .walletId)
-        try container.encode(address, forKey: .address)
-        try container.encode(coin, forKey: .coin)
-        try container.encode(derivationPath, forKey: .derivationPath)
         try container.encode(isSelected, forKey: .isSelected)
     }
 
-    public init(display: PopupDisplayAccount, walletId: String, address: String, coin: InpageProvider, derivationPath: String, isSelected: Bool) {
+    public init(display: PopupDisplayAccount, choice: PopupAccountChoice, isSelected: Bool) {
         self.display = display
-        self.walletId = walletId
-        self.address = address
-        self.coin = coin
-        self.derivationPath = derivationPath
+        self.choice = choice
         self.isSelected = isSelected
     }
 }
@@ -321,7 +298,7 @@ public struct PopupSelectionReview: Encodable, Sendable {
     public var accounts: [PopupSelectableAccount]
     public let accountPage: Int
     public let accountPageCount: Int
-    public let selectedAccounts: [InternalSafariRequest.SelectedAccount]
+    public let selectedAccounts: [PopupAccountChoice]
     public let networks: [PopupNetworkOption]?
     public let networkPage: Int
     public let networkPageCount: Int
@@ -336,7 +313,7 @@ public struct PopupSelectionReview: Encodable, Sendable {
     }
 
     public init(accounts: [PopupSelectableAccount], accountPage: Int = 0, accountPageCount: Int = 1,
-                selectedAccounts: [InternalSafariRequest.SelectedAccount] = [], networks: [PopupNetworkOption]?,
+                selectedAccounts: [PopupAccountChoice] = [], networks: [PopupNetworkOption]?,
                 networkPage: Int = 0, networkPageCount: Int = 1,
                 networkCatalogRevision: UUID,
                 canSelectNetwork: Bool, allowsEmptySelection: Bool, emptyMessage: String?, primaryTitle: String?) {

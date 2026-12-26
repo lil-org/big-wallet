@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import {deferred, normalized, nativeResult, nativeError, nativeAdmissionRejection} from "./test_helpers.mjs";
+import {deferred, normalized, nativeAdmissionRejection} from "./test_helpers.mjs";
 import {createPopupHarness, flushPopup, popupMarkup as markup} from "./popup_harness.mjs";
 
 const wireSource = (await Promise.all(["protocol.generated.js", "bridge_wire.js"].map(name =>
@@ -41,13 +41,15 @@ test("popup bounds extension messages and allows the full native approval relay"
 test("configuration reads carry trusted tab identity", async () => {
     const harness = popupHarness();
     await harness.boot();
+    assert.deepEqual(harness.workerMessages.filter(message => message.subject === "updatePendingRequestBadge"),
+        [{subject: "updatePendingRequestBadge", workflowVersion: 5}]);
     assert.deepEqual(harness.workerMessages.filter(message =>
         message.subject === "getLatestConfiguration"
     ), [{
         subject: "getLatestConfiguration",
         target: {tabId: 3, configurationKey: "https://wallet.example"},
         __bwContext: {source: "popup", privateBrowsing: false},
-        workflowVersion: 4,
+        workflowVersion: 5,
     }]);
 });
 
@@ -114,7 +116,7 @@ test("a recovered tab still requires reload when its content script predates the
         buildVersion: previousBuildVersion,
         nonce: message.nonce,
         subject: "workflowProbe",
-        workflowVersion: 4,
+        workflowVersion: 5,
     })});
     let lookups = 0;
     harness.browser.tabs.query = async () => {
@@ -200,7 +202,7 @@ test("queue invalidation displays pending approvals without waiting for idle rec
             buildVersion: previousBuildVersion,
             nonce: harness.tabMessages[0].message.nonce,
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
         });
         await flushPopup();
         assert.equal(harness.controller, controller);
@@ -220,7 +222,7 @@ test("a stale idle recovery probe cannot overwrite a newer tab check", async () 
         buildVersion: packagedBuildVersion,
         nonce: message.nonce,
         subject: "workflowProbe",
-        workflowVersion: 4,
+        workflowVersion: 5,
     }});
     await harness.boot();
     const nonce = harness.tabMessages[0].message.nonce;
@@ -233,7 +235,7 @@ test("a stale idle recovery probe cannot overwrite a newer tab check", async () 
     assert.equal(harness.queue.tab.recoveryTab, null);
     assert.equal(harness.get("idle-switch-account").disabled, false);
     const idle = harness.visibleSnapshot();
-    stale.resolve({buildVersion: previousBuildVersion, nonce, subject: "workflowProbe", workflowVersion: 4});
+    stale.resolve({buildVersion: previousBuildVersion, nonce, subject: "workflowProbe", workflowVersion: 5});
     await flushPopup();
     assert.deepEqual(harness.visibleSnapshot(), idle);
     assert.equal(harness.queue.tab.recoveryTab, null);
@@ -267,7 +269,7 @@ test("empty queue refreshes retain closure until the latest recovery check finis
                 buildVersion: packagedBuildVersion,
                 nonce: harness.tabMessages[index].message.nonce,
                 subject: "workflowProbe",
-                workflowVersion: 4,
+                workflowVersion: 5,
             });
             await flushPopup();
             assert.equal(harness.model.closed, step === 1 || index === 1 ? 1 : 0);
@@ -309,7 +311,7 @@ test("same-origin navigation preserves closure while requiring a fresh recovery 
                     buildVersion: index === 0 ? previousBuildVersion : packagedBuildVersion,
                     nonce: harness.tabMessages[index].message.nonce,
                     subject: "workflowProbe",
-                    workflowVersion: 4,
+                    workflowVersion: 5,
                 });
                 await flushPopup();
                 assert.equal(harness.model.closed, step === 1 || index === 1 ? 1 : 0);
@@ -353,7 +355,7 @@ test("an explicit status refresh cancels closure while an older recovery check i
             buildVersion: packagedBuildVersion,
             nonce: harness.tabMessages[index].message.nonce,
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
         });
         await flushPopup();
         assert.equal(harness.model.closed, 0);
@@ -384,7 +386,7 @@ test("a different active tab cancels closure while recovery checks finish", asyn
             buildVersion: packagedBuildVersion,
             nonce: harness.tabMessages[index].message.nonce,
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
         });
         await flushPopup();
         assert.equal(harness.model.closed, 0);
@@ -418,7 +420,7 @@ test("a late recovery check after draining cannot close a newer pending review",
         buildVersion: packagedBuildVersion,
         nonce: harness.tabMessages[0].message.nonce,
         subject: "workflowProbe",
-        workflowVersion: 4,
+        workflowVersion: 5,
     });
     await completion;
     await flushPopup();
@@ -468,7 +470,7 @@ test("popup labels preserve the verified origin for HTTP HTTPS and nondefault po
         await idle.boot();
         assert.equal(idle.get("idle-host").textContent, origin);
 
-        const request = {...pendingRequest(), host: new URL(origin).host, configurationKey: origin};
+        const request = {...pendingRequest(), configurationKey: origin};
         const review = popupHarness({requests: [request]});
         review.tab.url = "https://different-active-tab.example";
         review.setState(request, messageState(request));
@@ -496,10 +498,10 @@ test("popup approval and rejection use native directly", async () => {
     assert.deepEqual(harness.workerMessages, []);
     assert.deepEqual(harness.nativeMessages, [{
         subject: "approveRequest", id: 7, requestToken: request.requestToken,
-        reviewToken: requestToken(101), payload: {cluster: "devnet"}, workflowVersion: 4,
+        reviewToken: requestToken(101), payload: {cluster: "devnet"}, workflowVersion: 5,
         __bwContext: {source: "popup", privateBrowsing: false},
     }, {subject: "rejectRequest", id: 7, requestToken: request.requestToken,
-        workflowVersion: 4, __bwContext: {source: "popup", privateBrowsing: false}}]);
+        workflowVersion: 5, __bwContext: {source: "popup", privateBrowsing: false}}]);
 });
 
 test("malformed popup commands fail before privacy lookup or native transport", async () => {
@@ -617,7 +619,7 @@ test("update recovery checks the exact content build response", async () => {
         buildVersion: packagedBuildVersion,
         nonce: updateProbeNonce,
         subject: "workflowProbe",
-        workflowVersion: 4,
+        workflowVersion: 5,
     }});
     assert.equal(await current.probe(), null);
     assert.deepEqual(current.tabMessages, [{
@@ -625,7 +627,7 @@ test("update recovery checks the exact content build response", async () => {
         message: {
             nonce: updateProbeNonce,
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
         },
     }]);
     assert.deepEqual(current.permissionQueries, [{origins: ["https://wallet.example/*"]}]);
@@ -634,7 +636,7 @@ test("update recovery checks the exact content build response", async () => {
         buildVersion: previousBuildVersion,
         nonce: updateProbeNonce,
         subject: "workflowProbe",
-        workflowVersion: 4,
+        workflowVersion: 5,
     }});
     assert.equal(await oldBuild.probe(), oldBuild.tab);
     for (const response of [undefined, updateProbeTimeout]) {
@@ -646,13 +648,13 @@ test("update recovery checks the exact content build response", async () => {
             buildVersion: previousBuildVersion,
             nonce: "00000005000000060000000700000008",
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
         },
         {
             buildVersion: previousBuildVersion,
             nonce: updateProbeNonce,
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
             extra: true,
         },
     ]) {
@@ -679,7 +681,7 @@ async function idleRecoveryRefreshHarness(reload = async () => {}) {
         buildVersion: previousBuildVersion,
         nonce: message.nonce,
         subject: "workflowProbe",
-        workflowVersion: 4,
+        workflowVersion: 5,
     })});
     await harness.boot();
     harness.clearMessages();
@@ -764,7 +766,7 @@ test("queue notifications win the click probe without clearing recovery", async 
         buildVersion: packagedBuildVersion,
         nonce: raced.tabMessages.at(-1).message.nonce,
         subject: "workflowProbe",
-        workflowVersion: 4,
+        workflowVersion: 5,
     });
     await refresh;
     assert.deepEqual(raced.reloaded, []);
@@ -777,10 +779,8 @@ test("queue notifications win the click probe without clearing recovery", async 
 function completedResponse(id) {
     return {
         id,
-        host: "wallet.example",
         configurationKey: "https://wallet.example",
         requestToken: requestToken(id),
-
     };
 }
 
@@ -793,11 +793,15 @@ test("completed-response apply uses the exact worker contract", async () => {
     assert.equal(await harness.call("applyCompletedResponse", request), "missing");
     workerResponse = {id: 8, missing: true};
     assert.equal(await harness.call("applyCompletedResponse", request), "failure");
+    for (const invalid of [{applied: false}, {id: 7, missing: false}, {id: 7, missing: true, applied: true}]) {
+        workerResponse = invalid;
+        assert.equal(await harness.call("applyCompletedResponse", request), "failure");
+    }
     assert.deepEqual(harness.workerMessages[0], {
         subject: "applyCompletedResponse",
         id: request.id, configurationKey: request.configurationKey, requestToken: request.requestToken,
         __bwContext: {source: "popup", privateBrowsing: false},
-        workflowVersion: 4,
+        workflowVersion: 5,
     });
 });
 
@@ -915,10 +919,7 @@ function recoveredQueueHarness({failedID, includeCompletions = true, missingID} 
     }});
     vm.runInContext('popupQueue = new PopupQueueController(); popupQueue.presentation = {kind: "loading"};', harness.context);
     harness.model.completed = includeCompletions ? [completedResponse(1), completedResponse(2)] : [];
-    return Object.assign(harness, {applied, pending, firstApply,
-        notified: () => harness.workerMessages.filter(message => message.subject === "responseReady")
-            .flatMap(message => message.ids),
-    });
+    return Object.assign(harness, {applied, pending, firstApply});
 }
 
 test("recovered completions apply in FIFO order before rendering queued work", async () => {
@@ -932,7 +933,8 @@ test("recovered completions apply in FIFO order before rendering queued work", a
     await refresh;
     await flushPopup();
     assert.deepEqual(harness.applied, [1, 2]);
-    assert.deepEqual(harness.notified(), [1, 2]);
+    assert.deepEqual(harness.workerMessages.map(message => message.subject),
+        ["applyCompletedResponse", "applyCompletedResponse", "updatePendingRequestBadge"]);
     assert.equal(harness.controller.request.requestToken, harness.pending.requestToken);
 });
 
@@ -943,7 +945,7 @@ test("a failed recovered completion keeps the queue in failed-load state", async
     await refresh;
     await flushPopup();
     assert.deepEqual(harness.applied, [1, 2]);
-    assert.deepEqual(harness.notified(), [1]);
+    assert.deepEqual(harness.workerMessages.map(message => message.subject), ["applyCompletedResponse", "applyCompletedResponse"]);
     assert.equal(harness.controller, null);
     assert.equal(harness.queue.snapshot.kind, "failed");
     assert.equal(harness.get("idle-connection").textContent, "Failed to load");
@@ -955,7 +957,7 @@ test("an absent missing response disappears through authoritative queue refresh"
     await harness.queue.refreshQueue();
     await flushPopup();
     assert.deepEqual(harness.applied, []);
-    assert.deepEqual(harness.notified(), []);
+    assert.deepEqual(harness.workerMessages.map(message => message.subject), ["updatePendingRequestBadge"]);
     assert.equal(harness.controller.request.requestToken, harness.pending.requestToken);
 });
 
@@ -966,8 +968,146 @@ test("an evicted recovered completion is skipped without hiding queued work", as
     await refresh;
     await flushPopup();
     assert.deepEqual(harness.applied, [1, 2]);
-    assert.deepEqual(harness.notified(), [1]);
+    assert.deepEqual(harness.workerMessages.map(message => message.subject),
+        ["applyCompletedResponse", "applyCompletedResponse", "updatePendingRequestBadge"]);
     assert.equal(harness.controller.request.requestToken, harness.pending.requestToken);
+});
+
+test("a completion that stays listed after a missing reply cannot block the next review", async () => {
+    const pending = pendingRequest(7, 9);
+    let attempts = 0;
+    const harness = popupHarness({requests: [pending], worker: (message, fallback) => {
+        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+        if (++attempts > 1) { throw new Error("Repeated completion"); }
+        return {id: message.id, missing: true};
+    }});
+    harness.model.completed = [completedResponse(7)];
+    await harness.boot();
+    assert.equal(harness.controller.request.requestToken, pending.requestToken);
+    assert.equal(harness.model.completed.length, 1);
+    assert.equal(attempts, 1);
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject),
+        ["getPendingRequests", "getPendingRequests", "getApprovalState"]);
+});
+
+test("the popup drains different completions sharing a numeric ID", async () => {
+    const first = completedResponse(7);
+    const second = {...first, requestToken: requestToken(8)};
+    const harness = popupHarness({worker: (message, fallback) => {
+        const reply = fallback(message);
+        if (message.requestToken === first.requestToken) { harness.model.completed = [second]; }
+        return reply;
+    }});
+    harness.model.completed = [first];
+    await harness.boot();
+    assert.deepEqual(harness.workerMessages.filter(message => message.subject === "applyCompletedResponse")
+        .map(message => message.requestToken), [first.requestToken, second.requestToken]);
+    assert.equal(harness.queue.isEmpty, true);
+});
+
+test("a busy acknowledgement waits while the latest pending review is displayed", async () => {
+    const stale = pendingRequest(3, 3);
+    const pending = pendingRequest(3, 4);
+    const completed = [completedResponse(1), completedResponse(2)];
+    const harness = popupHarness({requests: [stale], worker: (message, fallback) => {
+        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+        if (harness.model.requests[0] === pending) { throw new Error("Retried a busy completion during the same refresh"); }
+        harness.model.requests = [pending];
+        return nativeAdmissionRejection(message.id);
+    }});
+    harness.model.completed = completed;
+    await harness.boot();
+    assert.deepEqual(harness.model.completed, completed);
+    assert.deepEqual(harness.workerMessages.filter(message => message.subject === "applyCompletedResponse")
+        .map(message => message.id), [1]);
+    assert.equal(harness.controller.request.requestToken, pending.requestToken);
+    assert.equal(harness.nativeMessages.at(-1).requestToken, pending.requestToken);
+    assert.equal(harness.get("button-approve").disabled, false);
+    assert.equal(harness.queue.refresh.kind, "idle");
+    harness.handlers.worker = null;
+    harness.model.requests = [];
+    await harness.controller.reconcile();
+    assert.deepEqual(harness.model.completed, []);
+    assert.equal(harness.model.closed, 1);
+    assert.equal(approvalMessages(harness).length, 0);
+});
+
+test("completion-only retries are bounded and keep account switching and automatic closure disabled", async () => {
+    for (const status of ["busy", "missing"]) {
+        const harness = await reviewedPopup();
+        harness.model.requests = [];
+        harness.model.completed = [completedResponse(1)];
+        let attempts = 0;
+        harness.handlers.worker = (message, fallback) => {
+            if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+            if (++attempts > 3) { throw new Error("Exceeded notification retry limit"); }
+            return status === "busy" ? nativeAdmissionRejection(message.id) : {id: message.id, missing: true};
+        };
+        await harness.controller.reconcile();
+        for (let attempt = 0; attempt < 2; attempt++) {
+            assert.equal(harness.queue.isEmpty, false);
+            assert.equal(harness.model.closed, 0);
+            assert.equal(harness.queue.canSwitchAccount, false);
+            assert.equal(harness.timers.get(harness.queue.refresh.timer).delay, 500);
+            await harness.fire(harness.queue.refresh.timer);
+        }
+        assert.equal(harness.queue.refresh.kind, "idle");
+        assert.equal(harness.queue.canSwitchAccount, false);
+        assert.equal(harness.model.closed, 0);
+        assert.equal(attempts, 3);
+        assert.equal(harness.get("idle-check-status").classList.contains("hidden"), false);
+        harness.handlers.worker = null;
+        await harness.get("idle-check-status").click();
+        assert.deepEqual(harness.model.completed, []);
+        assert.equal(harness.queue.canSwitchAccount, true);
+    }
+});
+
+test("each completion gets a turn on every retry pass while the popup drains", async () => {
+    const harness = await reviewedPopup();
+    harness.model.requests = [];
+    harness.model.completed = [completedResponse(1), {...completedResponse(2), configurationKey: "https://other.example"}];
+    const attempts = [];
+    harness.handlers.worker = (message, fallback) => {
+        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+        attempts.push(message.id);
+        if (attempts.length <= 4) { return nativeAdmissionRejection(message.id); }
+        return fallback(message);
+    };
+    await harness.controller.reconcile();
+    assert.deepEqual(attempts, [1, 2]);
+    await harness.fire(harness.queue.refresh.timer);
+    assert.deepEqual(attempts, [1, 2, 1, 2]);
+    await harness.fire(harness.queue.refresh.timer);
+    assert.deepEqual(attempts, [1, 2, 1, 2, 1, 2]);
+    assert.deepEqual(harness.model.completed, []);
+    assert.equal(harness.model.closed, 1);
+    assert.equal(approvalMessages(harness).length, 0);
+});
+
+test("a repeated missing token cannot hide a newly listed completion in the same pass", async () => {
+    const harness = await reviewedPopup();
+    harness.model.requests = [];
+    const first = completedResponse(1);
+    const second = completedResponse(2);
+    harness.model.completed = [first];
+    const attempts = [];
+    harness.handlers.worker = (message, fallback) => {
+        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+        attempts.push(message.id);
+        if (message.id === first.id) {
+            harness.model.completed = [first, second];
+            return {id: first.id, missing: true};
+        }
+        return fallback(message);
+    };
+    await harness.controller.reconcile();
+    assert.deepEqual(attempts, [1, 2]);
+    assert.deepEqual(harness.model.completed, [first]);
+    assert.equal(harness.model.closed, 0);
+    harness.model.completed = [];
+    await harness.fire(harness.queue.refresh.timer);
+    assert.equal(harness.model.closed, 1);
 });
 
 test("a reopened popup drains every outstanding completion across batches", async () => {
@@ -1013,7 +1153,7 @@ test("popup runtime policy rejects unauthorized notifications without queue or U
             id: harness.browser.runtime.id,
             url: harness.browser.runtime.getURL(""),
         };
-        const message = {subject: "pendingRequestAvailable", workflowVersion: 4};
+        const message = {subject: "pendingRequestAvailable", workflowVersion: 5};
         const senders = [
             null,
             {},
@@ -1034,8 +1174,8 @@ test("popup runtime policy rejects unauthorized notifications without queue or U
         denied.push(...[
             "rpc", "message-to-wallet", "getResponse", "getLatestConfiguration", "disconnect",
             "approveRequest", "applyCompletedResponse", "updatePendingRequestBadge",
-            "responseReady", "workflowProbe", "manualSwitchIntent", "configurationChanged", "unknown",
-        ].map(subject => ({sender: worker, message: {subject, workflowVersion: 4}})));
+            "responsesReady", "workflowProbe", "manualSwitchIntent", "configurationInvalidated", "unknown",
+        ].map(subject => ({sender: worker, message: {subject, workflowVersion: 5}})));
         denied.push(...[null, {...message, extra: true}, {...message, workflowVersion: 2}]
             .map(message => ({sender: worker, message})));
         const controller = harness.controller;
@@ -1270,16 +1410,7 @@ async function manualSwitchHarness(sendMessage) {
 }
 
 function manualSwitchAcknowledgement(overrides = {}) {
-    return {
-        approvalRequired: true,
-        configurationKey: "https://wallet.example",
-        id: 41,
-        requestToken: requestToken(41),
-        state: {context: "a".repeat(64), revisions: {ethereum: 0, solana: 0}, ethereum: {address: "", chainId: "0x1"}, solana: null},
-        subject: "manualSwitchAcknowledged",
-        workflowVersion: 4,
-        ...overrides,
-    };
+    return {kind: "accepted", configurationKey: "https://wallet.example", ...overrides};
 }
 
 test("manual Switch Account sends one exact stateless intent with a full native admission window", async () => {
@@ -1293,7 +1424,7 @@ test("manual Switch Account sends one exact stateless intent with a full native 
         message: {
             configurationKey: "https://wallet.example",
             subject: "manualSwitchIntent",
-            workflowVersion: 4,
+            workflowVersion: 5,
         },
     }]);
     assert.equal(harness.nativeMessages.length, 1);
@@ -1319,26 +1450,13 @@ test("manual Switch Account waits for native admission and completion draining",
     assert.equal(harness.timers.size, 0);
 });
 
-test("manual Switch Account accepts canonical native handles and terminal success", async () => {
-    const responses = [
-        manualSwitchAcknowledgement({approvalRequired: false, id: 17}),
-        manualSwitchAcknowledgement(),
-        nativeResult({
-            id: 41,
-            name: "switchAccount",
-            provider: "multiple",
-            result: null,
-            mutation: {kind: "accounts", updates: {}},
-        }),
-    ];
-    for (const response of responses) {
-        const harness = await manualSwitchHarness(async () => response);
-        await harness.get("idle-switch-account").click();
-        assert.equal(harness.nativeMessages.length, 1);
-        assert.equal(harness.nativeMessages[0].subject, "getPendingRequests");
-        assert.equal(harness.queue.isEmpty, true);
-        assert.notEqual(harness.get("idle-connection").textContent, "Failed to load");
-    }
+test("manual Switch Account refreshes the native queue on acceptance", async () => {
+    const harness = await manualSwitchHarness(async () => manualSwitchAcknowledgement());
+    await harness.get("idle-switch-account").click();
+    assert.equal(harness.nativeMessages.length, 1);
+    assert.equal(harness.nativeMessages[0].subject, "getPendingRequests");
+    assert.equal(harness.queue.isEmpty, true);
+    assert.notEqual(harness.get("idle-connection").textContent, "Failed to load");
 });
 
 test("manual Switch Account shows terminal errors and permits retry", async () => {
@@ -1348,7 +1466,7 @@ test("manual Switch Account shows terminal errors and permits retry", async () =
         {code: 4100, message: "Authorization changed while the request was pending"},
     ]) {
         const harness = await manualSwitchHarness(async attempt => attempt === 1
-            ? nativeError({id: 41, name: "switchAccount", provider: "multiple", error})
+            ? ({kind: "error", message: error.message})
             : manualSwitchAcknowledgement());
         await harness.get("idle-switch-account").click();
         assert.equal(harness.get("idle-connection").textContent, error.message);
@@ -1369,15 +1487,11 @@ test("an earlier idle configuration read cannot overwrite a manual Switch Accoun
     const harness = popupHarness({
         worker: (message, fallback) => message.subject === "getLatestConfiguration"
             ? configuration.promise : fallback(message),
-        tab: () => nativeError({id: 41, name: "switchAccount", provider: "multiple", error}),
+        tab: () => ({kind: "error", message: error.message}),
     });
     await harness.boot();
     await harness.get("idle-switch-account").click();
-    configuration.resolve({kind: "configuration", state: {
-        context: "a".repeat(64),
-        ethereum: {address: "", chainId: "0x1"}, solana: null,
-
-    }});
+    configuration.resolve({kind: "configuration", ethereumAddress: "", solanaPublicKey: null});
     await flushPopup();
     assert.equal(harness.get("idle-connection").textContent, error.message);
     assert.equal(harness.get("idle-switch-account").disabled, false);
@@ -1388,9 +1502,11 @@ test("manual Switch Account rejects undefined malformed and cross-key replies", 
         undefined,
         {id: 41, name: "switchAccount"},
         {admissionDeadline: Date.now() + 60_000, configurationKey: "https://wallet.example",
-            id: 41, subject: "manualSwitchInFlight", workflowVersion: 4},
+            id: 41, subject: "manualSwitchInFlight", workflowVersion: 5},
         manualSwitchAcknowledgement({configurationKey: "https://other.example"}),
         manualSwitchAcknowledgement({id: "41"}),
+        manualSwitchAcknowledgement({requestToken: requestToken(41)}),
+        {kind: "error", message: ""},
     ]) {
         const harness = await manualSwitchHarness(async () => response);
         await harness.get("idle-switch-account").click();
@@ -1427,7 +1543,7 @@ for (const recovery of ["queue failure", "extension update"]) {
                 buildVersion: previousBuildVersion,
                 nonce: message.nonce,
                 subject: "workflowProbe",
-                workflowVersion: 4,
+                workflowVersion: 5,
             }),
         });
         await harness.boot();
@@ -1460,20 +1576,18 @@ function commandReply(approval, status = "ok") {
 function pendingRequest(id = 7, token = 1) {
     return {
         configurationKey: "https://wallet.example",
-        host: "wallet.example",
         id,
-        provider: "ethereum",
-        receivedAt: Date.now(),
         requestToken: requestToken(token),
-
-        sequence: 0,
     };
+}
+
+function reviewIdentity(request) {
+    return {id: request.id, host: new URL(request.configurationKey).host};
 }
 
 function messageState(request = pendingRequest(), overrides = {}, envelope = {}) {
     return {
-        host: request.host,
-        id: request.id,
+        ...reviewIdentity(request),
         state: "review",
         actions: ["approve", "reject"],
         review: {
@@ -1491,23 +1605,21 @@ function messageState(request = pendingRequest(), overrides = {}, envelope = {})
 }
 
 function selectedIdentity(account) {
-    const {walletId, address, coin, derivationPath} = account;
-    return {walletId, address, coin, derivationPath};
+    const {accountIndex, address, coin} = account;
+    return {accountIndex, address, coin};
 }
 
 function selectionState(request = pendingRequest(), overrides = {}, envelope = {}) {
     const accounts = overrides.accounts ?? [{
         name: "Primary",
         croppedAddress: "1111…1111",
-        walletId: "wallet",
+        accountIndex: 0,
         address: "11111111111111111111111111111111",
         coin: "solana",
-        derivationPath: "m/44'/501'/0'",
         isSelected: true,
     }];
     return {
-        host: request.host,
-        id: request.id,
+        ...reviewIdentity(request),
         state: "review",
         actions: ["approve", "reject"],
         review: {
@@ -1531,8 +1643,7 @@ function selectionState(request = pendingRequest(), overrides = {}, envelope = {
 
 function transactionState(request = pendingRequest(), overrides = {}, envelope = {}) {
     return {
-        host: request.host,
-        id: request.id,
+        ...reviewIdentity(request),
         state: "review",
         actions: ["approve", "reject", "editTransaction", "setTransactionSpeed"],
         review: {
@@ -1572,13 +1683,11 @@ function popupHarness(options = {}) {
         if (message.subject === "getPendingRequests") {
             return {completedResponses: model.completed, requests: model.requests};
         }
-        return commandReply(states.get(message.requestToken) || messageState({
-            id: message.id, host: "wallet.example",
-        }));
+        return commandReply(states.get(message.requestToken) || messageState(pendingRequest(message.id)));
     };
     const defaultWorker = message => {
         if (message.subject === "getLatestConfiguration") {
-            return {kind: "configuration", state: {context: "a".repeat(64), ethereum: {address: "", chainId: "0x1"}, solana: null, revisions: {ethereum: 0, solana: 0}}};
+            return {kind: "configuration", ethereumAddress: "", solanaPublicKey: null};
         }
         if (message.subject === "applyCompletedResponse") {
             model.completed = model.completed.filter(item => item.requestToken !== message.requestToken);
@@ -1596,7 +1705,7 @@ function popupHarness(options = {}) {
             buildVersion: packagedBuildVersion,
             nonce: message.nonce,
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
         },
     });
     const {context, nativeMessages, timers} = harness;
@@ -1647,6 +1756,42 @@ async function reviewedPopup(stateFor = messageState) {
     return harness;
 }
 
+test("retiring a request clears its rendered data, choices and row listeners before the queue returns", async () => {
+    for (const stateFor of [
+        request => messageState(request, {clusters: [{value: "devnet", label: "Devnet", isSelected: true}],
+            requiresClusterSelection: false}),
+        selectionState,
+        request => transactionState(request, {dataInterpretation: "Transfer", manualNonce: "7", balance: "0.1 ETH"}),
+    ]) {
+        const harness = await reviewedPopup(stateFor);
+        const controller = harness.controller;
+        const rows = ["accounts-list", "clusters"].flatMap(id => [...harness.get(id).children]);
+        for (const row of rows) { assert.equal(row.listenerCount("click"), 1); }
+        const gate = deferred();
+        harness.handlers.native = () => gate.promise;
+        const pending = controller.reconcile();
+        assert.equal(controller.isActive, false);
+        assert.equal(controller.state, null);
+        assert.equal(controller.presentedDecision, null);
+        assert.deepEqual(normalized(controller.presentation), {});
+        for (const row of rows) {
+            assert.equal(row.listenerCount("click"), 0);
+            assert.equal(row.isConnected, false);
+        }
+        for (const id of ["accounts-list", "clusters", "signing-account", "tx-account", "tx-fee-lines", "network-select"]) {
+            assert.equal(harness.get(id).children.length, 0, id);
+        }
+        for (const id of ["request-host", "request-title", "message-meta", "tx-destination", "tx-balance", "tx-data", "tx-manual-nonce"]) {
+            assert.equal(harness.get(id).textContent, "", id);
+        }
+        assert.equal(harness.get("edit-nonce").value, "");
+        assert.equal(harness.get("edit-gas-price").value, "");
+        assert.equal(harness.get("tx-slider")["aria-valuetext"], "");
+        gate.resolve({requests: [], completedResponses: []});
+        await pending;
+    }
+});
+
 test("refreshed account names preserve the current picker selection", async () => {
     const harness = await reviewedPopup(selectionState);
     const reply = deferred();
@@ -1668,7 +1813,7 @@ test("refreshed account names preserve the current picker selection", async () =
 
 test("a replacement review clears the previous choice and never adopts the new suggestion", async () => {
     const first = selectionState().review.accounts[0];
-    const second = {...first, walletId: "second-wallet", name: "Second", isSelected: false};
+    const second = {...first, accountIndex: 2, name: "Second", isSelected: false};
     const reviewToken = requestToken(102);
     for (const location of ["visible", "off-page", "removed"]) {
         const harness = await reviewedPopup(request => selectionState(request, {
@@ -1708,13 +1853,13 @@ test("a replacement review clears the previous choice and never adopts the new s
         await harness.get("button-approve").click();
         const [approval] = approvalMessages(harness);
         assert.equal(approval.reviewToken, reviewToken);
-        assert.deepEqual(approval.payload.selectedAccounts, [selectedIdentity(location === "removed" ? first : second)]);
+        assert.deepEqual(approval.payload.selectedAccounts, [(location === "removed" ? first : second).accountIndex]);
     }
 });
 
 test("a replacement review requires a choice even when the first review had no accounts", async () => {
     const first = selectionState().review.accounts[0];
-    const second = {...first, walletId: "second-wallet", name: "Second"};
+    const second = {...first, accountIndex: 2, name: "Second"};
     const harness = await reviewedPopup(request => selectionState(request, {accounts: [], selectedAccounts: []}));
     const {request} = harness.controller;
     const show = (accounts, token) => harness.setState(request, selectionState(request, {
@@ -1744,12 +1889,12 @@ test("a replacement review requires a choice even when the first review had no a
     await approve.click();
     const [approval] = approvalMessages(harness);
     assert.equal(approval.reviewToken, requestToken(103));
-    assert.deepEqual(approval.payload.selectedAccounts, [selectedIdentity(second)]);
+    assert.deepEqual(approval.payload.selectedAccounts, [second.accountIndex]);
 });
 
 test("a review refresh needs a fresh network choice when the selected chain disappears", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
-        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40), isSelected: true};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const stateFor = (request, networks) => selectionState(request, {
@@ -1790,8 +1935,8 @@ test("a review refresh needs a fresh network choice when the selected chain disa
 });
 
 test("an untouched Ethereum network stays selected until it disappears and requires a new choice", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
-        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40), isSelected: true};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: false};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: true, isCustom: true};
     const stateFor = (request, networks) => selectionState(request, {
@@ -1828,8 +1973,8 @@ test("an untouched Ethereum network stays selected until it disappears and requi
 });
 
 test("removing the edited Ethereum network leaves a Solana-only selection available", async () => {
-    const ethereum = {name: "Ethereum", walletId: "wallet-e", coin: "ethereum", croppedAddress: "0x1111",
-        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const ethereum = {name: "Ethereum", accountIndex: 1, coin: "ethereum", croppedAddress: "0x1111",
+        address: "0x" + "1".repeat(40), isSelected: true};
     const solana = {...selectionState().review.accounts[0], isSelected: false};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
@@ -1848,7 +1993,7 @@ test("removing the edited Ethereum network leaves a Solana-only selection availa
     assert.equal(select.value, "");
     assert.equal(harness.get("button-approve").disabled, false);
     await harness.get("button-approve").click();
-    assert.deepEqual(approvalMessages(harness)[0].payload, {selectedAccounts: [selectedIdentity(solana)]});
+    assert.deepEqual(approvalMessages(harness)[0].payload, {selectedAccounts: [solana.accountIndex]});
 });
 
 test("a replacement review offers an explicit disconnect only when empty selection is allowed", async () => {
@@ -1918,7 +2063,7 @@ test("a late review refresh preserves the current page and selection", async () 
 
 test("paging during a late review read ignores its old page and displays recovered names", async () => {
     const initial = selectionState().review.accounts[0];
-    const second = {...initial, walletId: "second-wallet", isSelected: false};
+    const second = {...initial, accountIndex: 2, isSelected: false};
     const pageState = (request, page, ready) => selectionState(request, {
         accountPage: page,
         accountPageCount: 2,
@@ -1967,7 +2112,7 @@ test("a message review refresh keeps the chosen Solana cluster", async () => {
 
 test("full popup boot renders FIFO requests through the production controller", async () => {
     const first = pendingRequest(9, 1);
-    const second = {...pendingRequest(1, 2), sequence: 1};
+    const second = pendingRequest(1, 2);
     const harness = popupHarness({requests: [first, second]});
     harness.setState(first, messageState(first));
     harness.setState(second, messageState(second, {title: "Second request"}));
@@ -2090,14 +2235,14 @@ test("overloaded popup observation cannot enable a stale approval", async () => 
     assert.equal(approvalMessages(harness).length, 1);
 });
 
-test("queue and completion overload preserve queued work without clearing the badge", async () => {
+test("queue overload and permanent completion refusals preserve queued work without clearing the badge", async () => {
     for (const stage of ["queue", "completion"]) {
         const request = pendingRequest();
         const harness = popupHarness({requests: [request],
             native: (message, fallback) => message.subject === "getPendingRequests" && stage === "queue"
                 ? nativeAdmissionRejection(message.id) : fallback(message),
             worker: (message, fallback) => message.subject === "applyCompletedResponse"
-                ? nativeAdmissionRejection(message.id) : fallback(message),
+                ? nativeAdmissionRejection(message.id, "request_too_large") : fallback(message),
         });
         harness.model.completed = [completedResponse(2)];
         await harness.boot();
@@ -2105,10 +2250,42 @@ test("queue and completion overload preserve queued work without clearing the ba
         assert.equal(harness.queue.isEmpty, false);
         assert.equal(harness.model.closed, 0);
         assert.equal(harness.model.completed.length, 1);
-        assert.equal(harness.get("idle-connection").textContent, "Big Wallet is busy. Try again shortly.");
+        assert.equal(harness.get("idle-connection").textContent,
+            stage === "queue" ? "Big Wallet is busy. Try again shortly." : "Failed to load");
+        assert.equal(harness.queue.snapshot.rejection.reason, stage === "queue" ? "busy" : "request_too_large");
         assert.equal(harness.workerMessages.some(message => message.subject === "updatePendingRequestBadge"), false);
         assert.equal(harness.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 1);
     }
+});
+
+test("a busy completion rereads the queue and presents the next request without resubmitting a decision", async () => {
+    const next = pendingRequest(3, 3);
+    const harness = popupHarness({requests: [next], worker: (message, fallback) =>
+        message.subject === "applyCompletedResponse" ? nativeAdmissionRejection(message.id) : fallback(message)});
+    harness.model.completed = [completedResponse(2)];
+    harness.setState(next, messageState(next));
+    await harness.boot();
+    assert.equal(harness.queue.snapshot.kind, "ready");
+    assert.equal(harness.controller.request.requestToken, next.requestToken);
+    assert.equal(harness.queue.refresh.kind, "idle");
+    assert.deepEqual(harness.model.completed, [completedResponse(2)]);
+    assert.equal(harness.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 2);
+    assert.equal(harness.workerMessages.filter(message => message.subject === "applyCompletedResponse").length, 1);
+    assert.equal(approvalMessages(harness).length, 0);
+});
+
+test("persistent queue overload stops after bounded automatic reads and still offers manual refresh", async () => {
+    const harness = popupHarness({native: message => nativeAdmissionRejection(message.id)});
+    await harness.boot();
+    for (let retry = 0; retry < 2; retry++) {
+        assert.equal(harness.timers.get(harness.queue.refresh.timer).delay, 500);
+        await harness.fire(harness.queue.refresh.timer);
+    }
+    assert.equal(harness.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 3);
+    assert.equal(harness.queue.refresh.kind, "idle");
+    assert.equal(harness.queue.isEmpty, false);
+    assert.equal(harness.get("idle-check-status").disabled, false);
+    assert.equal(harness.model.closed, 0);
 });
 
 test("unknown approval display fields prevent approval until a valid refresh", async () => {
@@ -2252,7 +2429,7 @@ test("malformed image metadata never makes invalid approval content actionable",
 test("add-chain approval displays exact chain identity and currency settings", async () => {
     for (const currencyDecimals of [0, 24, 255]) {
         const harness = await reviewedPopup(request => ({
-            id: request.id, host: request.host, state: "review", actions: ["approve", "reject"],
+            ...reviewIdentity(request), state: "review", actions: ["approve", "reject"],
             review: {kind: "addChain", reviewToken: requestToken(101), title: "Add network",
                 chainName: "Custom", rpcURL: "https://rpc.example", chainId: "0x1234",
                 currencySymbol: "<ETH>", currencyDecimals},
@@ -2267,8 +2444,7 @@ test("add-chain approval displays exact chain identity and currency settings", a
 test("controller approval strips caller revisions and passwords at the native boundary", async () => {
     for (const kind of ["signMessage", "addChain"]) {
         const harness = await reviewedPopup(request => kind === "addChain" ? {
-            id: request.id,
-            host: request.host,
+            ...reviewIdentity(request),
             state: "review",
             actions: ["approve", "reject"],
             review: {
@@ -2297,7 +2473,7 @@ test("controller approval strips caller revisions and passwords at the native bo
             reviewToken: requestToken(101),
             payload: {},
             __bwContext: {source: "popup", privateBrowsing: false},
-            workflowVersion: 4,
+            workflowVersion: 5,
         }]);
         assert.equal(harness.followUpTimerId(), null);
         assert.equal(harness.controller.state.state, "review");
@@ -2318,7 +2494,7 @@ test("controller errors explicitly retry the visible request without entering th
     assert.deepEqual(harness.nativeMessages, [{
         subject: "retryApproval",
         id: controller.request.id,
-        workflowVersion: 4,
+        workflowVersion: 5,
         requestToken: controller.request.requestToken,
         __bwContext: {source: "popup", privateBrowsing: false},
     }]);
@@ -2453,9 +2629,8 @@ test("a completed decision immediately reconciles and acknowledges its durable r
     assert.deepEqual(harness.model.completed, []);
     assert.equal(harness.followUpTimerId(), null);
     assert.ok(harness.nativeMessages.every(message => ["approveRequest", "getPendingRequests"].includes(message.subject)));
-    assert.deepEqual(harness.workerMessages.filter(message =>
-        ["applyCompletedResponse", "responseReady"].includes(message.subject)
-    ).map(message => message.subject), ["applyCompletedResponse", "responseReady"]);
+    assert.deepEqual(harness.workerMessages.map(message => message.subject),
+        ["applyCompletedResponse", "updatePendingRequestBadge", "getLatestConfiguration"]);
 });
 
 test("same-origin navigation after approval preserves automatic closure", async () => {
@@ -2511,7 +2686,7 @@ test("unavailable approval storage retains the request instead of reconciling a 
 test("an open popup advances past a deferred transaction and restores its applied edits", async () => {
     const harness = await reviewedPopup(transactionState);
     const original = harness.controller.request;
-    const other = {...pendingRequest(original.id, 2), provider: "solana"};
+    const other = pendingRequest(original.id, 2);
     const edited = transactionState(original, {manualNonce: "7", editor: {
         usesEIP1559: false, nonce: "7", gasPriceGwei: "5", canResetNonce: true,
     }});
@@ -2559,7 +2734,6 @@ test("rejectable errors submit tokenless Reject without a refresh", async () => 
         id: controller.request.id,
         state: "error",
         actions: ["reject"],
-        host: controller.request.host,
         error: "Too much data to display",
     });
     assert.equal(harness.get("button-approve").disabled, true);
@@ -2572,7 +2746,7 @@ test("rejectable errors submit tokenless Reject without a refresh", async () => 
     assert.deepEqual(harness.nativeMessages, [{
         subject: "rejectRequest",
         id: controller.request.id,
-        workflowVersion: 4,
+        workflowVersion: 5,
         requestToken: controller.request.requestToken,
         __bwContext: {source: "popup", privateBrowsing: false},
     }]);
@@ -2582,12 +2756,11 @@ test("rejectable errors submit tokenless Reject without a refresh", async () => 
 
 test("secure setup errors allow Refresh and Cancel advances to the next request", async () => {
     const first = pendingRequest();
-    const second = {...pendingRequest(8, 2), sequence: 1};
+    const second = pendingRequest(8, 2);
     const harness = popupHarness({requests: [first, second]});
     const error = "Open Big Wallet to finish setting up secure approvals.";
     harness.setState(first, {
         id: first.id,
-        host: first.host,
         state: "error",
         actions: ["retry", "reject"],
         error,
@@ -2792,6 +2965,10 @@ test("missing-state reconciliation shares one authoritative queue refresh", asyn
     assert.equal(completion, repeated);
     assert.equal(harness.queue.presentation.kind, "reconciling");
     assert.equal(harness.queue.presentation.promise, completion);
+    assert.equal(harness.get("screen-loading").classList.contains("hidden"), false);
+    assert.equal(harness.get("working-overlay").classList.contains("hidden"), true);
+    assert.equal(harness.get("screen-request").classList.contains("hidden"), true);
+    assert.equal(harness.get("message-meta").textContent, "");
     assert.equal(controller.isActive, false);
     assert.equal(harness.queue.canRefresh, true);
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getPendingRequests"]);
@@ -2801,6 +2978,8 @@ test("missing-state reconciliation shares one authoritative queue refresh", asyn
     assert.equal(controller.isActive, false);
     assert.equal(harness.controller.request.requestToken, replacement.requestToken);
     assert.equal(harness.get("request-title").textContent, "Replacement B");
+    assert.equal(harness.get("screen-loading").classList.contains("hidden"), true);
+    assert.equal(harness.get("screen-request").classList.contains("hidden"), false);
     assert.equal(harness.model.closed, 0);
 });
 
@@ -2813,7 +2992,7 @@ test("update recovery renders pending approvals first and keeps a drained popup 
             buildVersion: previousBuildVersion,
             nonce: message.nonce,
             subject: "workflowProbe",
-            workflowVersion: 4,
+            workflowVersion: 5,
         }),
     });
     harness.setState(request, messageState(request));
@@ -2907,7 +3086,7 @@ test("keyboard slider input stays local and one terminal command adopts its rota
     assert.deepEqual(harness.nativeMessages, [{
         subject: "setTransactionSpeed",
         id: controller.request.id,
-        workflowVersion: 4,
+        workflowVersion: 5,
         requestToken: controller.request.requestToken,
         reviewToken: requestToken(101),
         payload: {interaction: "ended", value: 145},
@@ -3450,26 +3629,26 @@ test("a held account decision cannot switch between OK and Disconnect", async ()
         await assertChoiceRequiresNewPress(harness, async () => {
             await harness.get("accounts-list").children[0].click();
             assert.equal(harness.get("button-approve").textContent, initiallySelected ? "Disconnect" : "OK");
-        }, {selectedAccounts: initiallySelected ? [] : [selectedIdentity(account)]});
+        }, {selectedAccounts: initiallySelected ? [] : [account.accountIndex]});
     }
 });
 
 test("switching accounts during a press requires a new press even after switching back", async () => {
     const first = selectionState().review.accounts[0];
-    const second = {...first, walletId: "second-wallet", name: "Second", isSelected: false};
+    const second = {...first, accountIndex: 2, name: "Second", isSelected: false};
     for (const restore of [false, true]) {
         const harness = await reviewedPopup(request => selectionState(request, {accounts: [first, second]}));
         await assertChoiceRequiresNewPress(harness, async () => {
             const rows = harness.get("accounts-list");
             await rows.children[1].click();
             if (restore) { await rows.children[0].click(); }
-        }, {selectedAccounts: [selectedIdentity(restore ? first : second)]});
+        }, {selectedAccounts: [(restore ? first : second).accountIndex]});
     }
 });
 
 test("a held approval cannot move to a different Ethereum network", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
-        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40), isSelected: true};
     const networks = [{chainId: "0x1", name: "Ethereum", isSelected: true},
         {chainId: "0xa", name: "Optimism", isSelected: false}];
     const harness = await reviewedPopup(request => selectionState(request, {accounts: [account], canSelectNetwork: true, networks}));
@@ -3477,13 +3656,13 @@ test("a held approval cannot move to a different Ethereum network", async () => 
         const select = harness.get("network-select");
         select.value = "0xa";
         await select.emit("change");
-    }, {chainId: "0xa", selectedAccounts: [selectedIdentity(account)]});
+    }, {chainId: "0xa", selectedAccounts: [account.accountIndex]});
 });
 
 test("switching accounts while a network is missing cancels a held rejection", async () => {
-    const first = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
-        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
-    const second = {...first, walletId: "second-wallet", name: "Second", isSelected: false};
+    const first = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40), isSelected: true};
+    const second = {...first, accountIndex: 2, name: "Second", isSelected: false};
     const harness = await reviewedPopup(request => selectionState(request, {
         accounts: [first, second], canSelectNetwork: true, networks: [],
     }));
@@ -3731,7 +3910,7 @@ test("transaction Retry sends one payload-free command bound to the visible revi
     assert.deepEqual(harness.nativeMessages, [{
         subject: "retryTransaction",
         id: controller.request.id,
-        workflowVersion: 4,
+        workflowVersion: 5,
         requestToken: controller.request.requestToken,
         reviewToken: requestToken(101),
         __bwContext: {source: "popup", privateBrowsing: false},
@@ -3841,7 +4020,7 @@ test("each fee correction is revealed before reapproval without scrolling routin
         harness.handlers.native = (message, fallback) => {
             if (message.subject !== "approveRequest") { return fallback(message); }
             return commandReply(viaPolling
-                ? {id: controller.request.id, host: controller.request.host, state: "working", actions: []}
+                ? {id: controller.request.id, state: "working", actions: []}
                 : updated);
         };
 
@@ -3967,13 +4146,12 @@ test("transaction notices update without stealing focus or opening the editor", 
 test("account selection belongs to one controller and old rows cannot change its replacement", async () => {
     const accounts = [
         {name: "Ethereum", croppedAddress: "0x1234", address: "0x" + "1".repeat(40),
-            walletId: "wallet", coin: "ethereum", derivationPath: "m/44'/60'/0'/0/0", isSelected: false},
+            accountIndex: 1, coin: "ethereum", isSelected: false},
         {name: "Solana", croppedAddress: "So1234", address: "SolanaAddress",
-            walletId: "wallet", coin: "solana", derivationPath: "m/44'/501'/0'/0'", isSelected: false},
+            accountIndex: 0, coin: "solana", isSelected: false},
     ];
     const selectionState = (request, selected = null) => ({
-        id: request.id,
-        host: request.host,
+        ...reviewIdentity(request),
         state: "review",
         actions: ["approve", "reject"],
         review: {
@@ -4010,12 +4188,7 @@ test("account selection belongs to one controller and old rows cannot change its
     await harness.get("button-approve").click();
     assert.equal(approvalMessages(harness)[0].requestToken, replacement.requestToken);
     assert.deepEqual(approvalMessages(harness)[0].payload, {
-        selectedAccounts: [{
-            address: accounts[1].address,
-            coin: "solana",
-            derivationPath: accounts[1].derivationPath,
-            walletId: "wallet",
-        }],
+        selectedAccounts: [accounts[1].accountIndex],
     });
 });
 
@@ -4139,10 +4312,10 @@ test("a failed message page hides stale approval until the review is recovered",
 
 test("account paging preserves off-page selections and replaces only the selected coin", async () => {
     const solana = {...selectionState().review.accounts[0], isSelected: false};
-    const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", walletId: "wallet",
-        coin: "ethereum", address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", accountIndex: 1,
+        coin: "ethereum", address: "0x" + "1".repeat(40), isSelected: true};
     const replacement = {...ethereum, name: "Second Ethereum", address: "0x" + "2".repeat(40),
-        derivationPath: "m/44'/60'/0'/0/1", isSelected: false};
+        accountIndex: 2, isSelected: false};
     const stateFor = (request, accountPage = 0) => selectionState(request, {
         accounts: accountPage === 0 ? [solana] : [ethereum, replacement],
         accountPage, accountPageCount: 2, selectedAccounts: [selectedIdentity(ethereum)],
@@ -4170,13 +4343,13 @@ test("account paging preserves off-page selections and replaces only the selecte
     assert.equal(approvalMessages(harness).length, 0);
     await harness.get("button-approve").click();
     assert.deepEqual(approvalMessages(harness)[0].payload, {
-        chainId: "0x1", selectedAccounts: [selectedIdentity(solana), selectedIdentity(replacement)],
+        chainId: "0x1", selectedAccounts: [solana.accountIndex, replacement.accountIndex],
     });
 });
 
 test("network paging preserves the chosen chain independently of account pages and refreshes", async () => {
-    const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", walletId: "wallet",
-        coin: "ethereum", address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", accountIndex: 1,
+        coin: "ethereum", address: "0x" + "1".repeat(40), isSelected: true};
     const solana = {...selectionState().review.accounts[0], isSelected: false};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
@@ -4222,13 +4395,13 @@ test("network paging preserves the chosen chain independently of account pages a
     assert.equal(approvalMessages(harness).length, 0);
     await harness.get("button-approve").click();
     assert.deepEqual(approvalMessages(harness)[0].payload, {
-        chainId: custom.chainId, selectedAccounts: [selectedIdentity(ethereum)],
+        chainId: custom.chainId, selectedAccounts: [ethereum.accountIndex],
     });
 });
 
 test("a network catalog change clears an off-page chain without changing the page count or review token", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
-        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40), isSelected: true};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const other = {chainId: "0x2", name: "Other", isSelected: false};
@@ -4269,8 +4442,8 @@ test("a network catalog change clears an off-page chain without changing the pag
 });
 
 test("a changed network review clears an off-page chain choice", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", walletId: "wallet", coin: "ethereum",
-        address: "0x" + "1".repeat(40), derivationPath: "m/44'/60'/0'/0/0", isSelected: true};
+    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40), isSelected: true};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const stateFor = (request, networkPage, token = 101) => selectionState(request, {
@@ -4330,8 +4503,7 @@ test("network paging blocks duplicate actions and ignores replies for a replaced
 
 test("an off-page default is visible and removable before connecting", async () => {
     const solana = {...selectionState().review.accounts[0], isSelected: false};
-    const ethereum = {walletId: "wallet", coin: "ethereum", address: "0x" + "1".repeat(40),
-        derivationPath: "m/44'/60'/0'/0/0"};
+    const ethereum = {accountIndex: 1, coin: "ethereum", address: "0x" + "1".repeat(40)};
     const harness = await reviewedPopup(request => selectionState(request, {
         accounts: [solana], accountPageCount: 2, selectedAccounts: [ethereum],
         canSelectNetwork: true, networks: [{chainId: "0x1", name: "Ethereum", isSelected: true}],
@@ -4346,14 +4518,14 @@ test("an off-page default is visible and removable before connecting", async () 
     assert.equal(harness.get("button-approve").disabled, true);
     await harness.get("accounts-list").children[0].click();
     await harness.get("button-approve").click();
-    assert.deepEqual(approvalMessages(harness)[0].payload.selectedAccounts, [selectedIdentity(solana)]);
+    assert.deepEqual(approvalMessages(harness)[0].payload.selectedAccounts, [solana.accountIndex]);
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["approveRequest"]);
 });
 
 test("account focus follows the chosen identity when a pinned row disappears", async () => {
     const accounts = [1, 2, 3].map(index => ({
-        name: `Account ${index}`, croppedAddress: String(index), walletId: "wallet", coin: "ethereum",
-        address: "0x" + String(index).repeat(40), derivationPath: `m/44'/60'/0'/0/${index}`, isSelected: false,
+        name: `Account ${index}`, croppedAddress: String(index), accountIndex: index, coin: "ethereum",
+        address: "0x" + String(index).repeat(40), isSelected: false,
     }));
     for (const index of [0, 1]) {
         const harness = await reviewedPopup(request => selectionState(request, {
@@ -4426,7 +4598,7 @@ test("approval reads have one token-only shape for refresh and polling", async (
     assert.deepEqual(harness.nativeMessages, Array.from({length: 2}, () => ({
         subject: "getApprovalState",
         id: controller.request.id,
-        workflowVersion: 4,
+        workflowVersion: 5,
         requestToken: controller.request.requestToken,
         __bwContext: {source: "popup", privateBrowsing: false},
     })));
@@ -4439,7 +4611,7 @@ test("an empty required account selection refreshes without retrying", async () 
     assert.equal(harness.get("button-approve").disabled, false);
     await harness.get("button-approve").click();
     assert.deepEqual(harness.nativeMessages, [{
-        subject: "getApprovalState", id: request.id, workflowVersion: 4,
+        subject: "getApprovalState", id: request.id, workflowVersion: 5,
         requestToken: request.requestToken, __bwContext: {source: "popup", privateBrowsing: false},
     }]);
     assert.deepEqual(harness.workerMessages, []);
@@ -4606,20 +4778,9 @@ test("late idle switch replies preserve preparing and working requests", async (
             const title = harness.get("request-title").textContent;
             const connection = harness.get("idle-connection").textContent;
             if (succeeds) {
-                intent.resolve({
-                    approvalRequired: true,
-                    configurationKey: request.configurationKey,
-                    id: 8,
-                    requestToken: requestToken(2),
-
-                    subject: "manualSwitchAcknowledged",
-                    workflowVersion: 4,
-                });
+                intent.resolve(manualSwitchAcknowledgement());
             } else if (outcome === "terminal error") {
-                intent.resolve(nativeError({
-                    id: 8, name: "switchAccount", provider: "multiple",
-                    error: {code: -32603, message: "Too many account switches are pending. Finish one, then try again."},
-                }));
+                intent.resolve({kind: "error", message: "Too many account switches are pending. Finish one, then try again."});
             } else {
                 intent.reject(new Error("Late transport failure"));
             }
@@ -4781,7 +4942,7 @@ test("late idle status lookups probes and reloads cannot replace an active reque
                     buildVersion: previousBuildVersion,
                     nonce: message.nonce,
                     subject: "workflowProbe",
-                    workflowVersion: 4,
+                    workflowVersion: 5,
                 }),
             });
             await harness.boot();
@@ -4819,7 +4980,7 @@ test("late idle status lookups probes and reloads cannot replace an active reque
                     buildVersion: changed ? packagedBuildVersion : previousBuildVersion,
                     nonce: harness.tabMessages.at(-1).message.nonce,
                     subject: "workflowProbe",
-                    workflowVersion: 4,
+                    workflowVersion: 5,
                 });
             } else if (changed) {
                 gate.reject(new Error("Late reload failure"));
@@ -4848,7 +5009,7 @@ test("a new empty idle presentation releases Refresh without disturbing its next
                 buildVersion: previousBuildVersion,
                 nonce: message.nonce,
                 subject: "workflowProbe",
-                workflowVersion: 4,
+                workflowVersion: 5,
             });
             const harness = popupHarness({updateRecovery: true, tab: probe});
             await harness.boot();
@@ -5292,19 +5453,23 @@ test("clicks during a pending fee update are discarded and failure never approve
     }
 });
 
-test("idle connection text uses only the canonical decoded provider snapshot", async () => {
+test("idle connection text uses only the two display addresses", async () => {
     const harness = popupHarness({worker: (message, fallback) => message.subject === "getLatestConfiguration" ? {
         kind: "configuration",
-        state: {
-            context: "a".repeat(64),
-            revisions: {ethereum: 1, solana: 2},
-            ethereum: {address: "0x0000000000000000000000000000000000000001", chainId: "0x1"},
-            solana: {publicKey: "11111111111111111111111111111111"},
-        },
+        ethereumAddress: "0x0000000000000000000000000000000000000001",
+        solanaPublicKey: "11111111111111111111111111111111",
     } : fallback(message)});
     await harness.boot();
     assert.equal(harness.get("idle-connection").textContent,
         "0x0000000000000000000000000000000000000001\n11111111111111111111111111111111");
+});
+
+test("idle display rejects a response with private authority fields", async () => {
+    const harness = popupHarness({worker: (message, fallback) => message.subject === "getLatestConfiguration"
+        ? {kind: "configuration", ethereumAddress: "0x1234", solanaPublicKey: null, context: "a".repeat(64)}
+        : fallback(message)});
+    await harness.boot();
+    assert.equal(harness.get("idle-connection").textContent, "Failed to load");
 });
 
 test("idle configuration failures can be refreshed without switching accounts", async () => {
@@ -5338,12 +5503,8 @@ test("idle tab changes clear old addresses while configuration reads are pending
     const currentAddress = "0x0000000000000000000000000000000000000002";
     const configuration = address => ({
         kind: "configuration",
-        state: {
-            context: "a".repeat(64),
-            revisions: {ethereum: 1, solana: 0},
-            ethereum: {address, chainId: "0x1"},
-            solana: null,
-        },
+        ethereumAddress: address,
+        solanaPublicKey: null,
     });
     for (const outcome of ["response", "rejection", "timeout"]) {
         const stale = deferred();
@@ -5396,17 +5557,13 @@ test("idle tab changes clear old addresses while configuration reads are pending
     }
 });
 
-test("idle connection text ignores a chain-only Ethereum configuration", async () => {
+test("idle connection text handles missing addresses", async () => {
     const publicKey = "11111111111111111111111111111111";
     for (const solana of [null, {publicKey}]) {
         const harness = popupHarness({worker: (message, fallback) => message.subject === "getLatestConfiguration" ? {
             kind: "configuration",
-            state: {
-                context: "a".repeat(64),
-                revisions: {ethereum: 1, solana: solana ? 1 : 0},
-                ethereum: {address: "", chainId: "0x2"},
-                solana,
-            },
+            ethereumAddress: "",
+            solanaPublicKey: solana?.publicKey ?? null,
         } : fallback(message)});
         await harness.boot();
         assert.equal(harness.get("idle-connection").textContent,

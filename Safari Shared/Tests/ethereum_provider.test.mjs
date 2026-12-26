@@ -278,14 +278,14 @@ function applySolanaConfiguration(harness, {
 
 function grantEthereum(harness, id, address, chainId = harness.provider.chainId) {
     applyEthereumConfiguration(harness, address, chainId);
-    const state = {context: "a".repeat(64), revisions: {ethereum: harness.snapshot().nativeRevision, solana: 0},
+    const state = {revisions: {ethereum: harness.snapshot().nativeRevision, solana: 0},
         ethereum: {address, chainId}, solana: null};
     harness.applyDecodedEnvelope({id, name: "requestAccounts", kind: "result", result: address ? [address] : [], state});
 }
 
 function grantSolana(harness, id, publicKey) {
     applySolanaConfiguration(harness, {publicKey});
-    const state = {context: "a".repeat(64), revisions: {ethereum: 0, solana: harness.Solana.snapshot(harness.provider).nativeRevision},
+    const state = {revisions: {ethereum: 0, solana: harness.Solana.snapshot(harness.provider).nativeRevision},
         ethereum: {address: "", chainId: "0x1"}, solana: {publicKey}};
     harness.applyDecodedEnvelope(harness.provider, {id, name: "connect", kind: "result", result: {publicKey}, state});
 }
@@ -2646,7 +2646,7 @@ test("Ethereum normalizes external chain IDs without mutating caller data", asyn
             const request = harness.requests[0];
             assert.deepEqual(normalized(request.data), {
                 chainId: chainId.toLowerCase(),
-                chainName: input.chainName,
+                ...(method === "wallet_addEthereumChain" ? {chainName: input.chainName} : {}),
             });
             assert.equal(input.chainId, chainId);
             applyEthereumConfiguration(harness, "", chainId.toLowerCase());
@@ -2662,7 +2662,7 @@ test("Ethereum normalizes external chain IDs without mutating caller data", asyn
     }
 });
 
-test("queued Ethereum chain requests retain nested snapshots through dispatch", async () => {
+test("queued Ethereum chain requests retain only the fields needed by the operation", async () => {
     for (const method of ["wallet_addEthereumChain", "wallet_switchEthereumChain"]) {
         const harness = ethereumHarness();
         const input = {
@@ -2684,8 +2684,10 @@ test("queued Ethereum chain requests retain nested snapshots through dispatch", 
             applyEthereumConfiguration(harness);
             assert.deepEqual(normalized(harness.requests[0].data), {
                 chainId: "0xa",
-                rpcUrls: ["https://rpc.example"],
-                nativeCurrency: {name: "Test", symbol: "TEST", decimals: 18},
+                ...(method === "wallet_addEthereumChain" ? {
+                    rpcUrls: ["https://rpc.example"],
+                    nativeCurrency: {name: "Test", symbol: "TEST", decimals: 18},
+                } : {}),
             });
         } finally {
             for (const prototype of prototypes) { delete prototype.toJSON; }
@@ -3507,10 +3509,8 @@ test("Solana silent connect preserves non-enumerable and inherited options in qu
         defaults.onlyIfTrusted = false;
         if (!ready) { applySolanaConfiguration(harness); }
         assert.equal(reads, 1);
-        assert.deepEqual(harness.requests.map(request => normalized(request.body.object.params)), [
-            {onlyIfTrusted: true}, {silent: true, onlyIfTrusted: true}, {context: 1, onlyIfTrusted: true},
-            {onlyIfTrusted: true},
-        ]);
+        assert.deepEqual(harness.requests.map(request => normalized(request.body.object.params)),
+            pending.map(() => ({onlyIfTrusted: true})));
         for (const [index, request] of harness.requests.entries()) {
             harness.applyDecodedEnvelope(harness.provider, {
                 id: request.id, kind: "error", name: "connect", error: {code: 4100, message: "Not authorized"},
@@ -3588,9 +3588,8 @@ test("Solana reads an enumerable trust getter once when toJSON is not a serializ
         assert.deepEqual(reads, options.map(() => 1));
         assert.equal(serializerReads, 1);
         assert.equal(harness.requests.length, options.length);
-        for (const [index, request] of harness.requests.entries()) {
-            assert.deepEqual(normalized(request.body.object.params),
-                index === 1 ? {toJSON: null, onlyIfTrusted: true} : {onlyIfTrusted: true});
+        for (const request of harness.requests) {
+            assert.deepEqual(normalized(request.body.object.params), {onlyIfTrusted: true});
             grantSolana(harness, request.id, firstSolanaKey);
         }
         await Promise.all(connections);
@@ -4143,23 +4142,23 @@ test("Solana bounds message snapshots and preserves downstream resource errors",
     }
 });
 
-test("queued Solana connect and message requests retain admission snapshots", async () => {
+test("queued Solana requests retain only the operation inputs and use one request identity", async () => {
     const cases = [
         {method: "connect", params: undefined, expected: undefined},
         {
             method: "connect",
             params: {onlyIfTrusted: false, context: {values: [1]}},
-            expected: {onlyIfTrusted: false, context: {values: [1]}},
+            expected: {onlyIfTrusted: false},
         },
         {
             method: "signMessage",
             params: {message: new Uint8Array([1, 2]), display: "hex", context: {values: [1]}},
-            expected: {message: "0x0102", display: "hex", messageEncoding: "hex", context: {values: [1]}},
+            expected: {message: "0x0102", display: "hex", messageEncoding: "hex"},
         },
         {
             method: "signMessage",
             params: {message: "hello", display: "utf8", context: {values: [1]}},
-            expected: {message: "hello", display: "utf8", messageEncoding: "utf8", context: {values: [1]}},
+            expected: {message: "hello", display: "utf8", messageEncoding: "utf8"},
         },
     ];
     for (const {method, params, expected} of cases) {
@@ -4183,8 +4182,7 @@ test("queued Solana connect and message requests retain admission snapshots", as
         });
         assert.equal(harness.requests.length, 1, method);
         const request = harness.requests[0];
-        assert.equal(Object.hasOwn(request.body.object, "params"), expected !== undefined);
-        assert.deepEqual(structuredClone(request.body.object.params), expected);
+        assert.deepEqual(structuredClone(request.body.object), expected === undefined ? {} : {params: expected});
         harness.applyDecodedEnvelope(harness.provider, {
             id: request.id,
             kind: "error",
@@ -4195,7 +4193,7 @@ test("queued Solana connect and message requests retain admission snapshots", as
     }
 });
 
-test("Solana message dispatch removes non-cloneable values added by normalization hooks", async () => {
+test("Solana message normalization bypasses inherited setters", async () => {
     const harness = solanaHarness();
     let posted;
     harness.setRequestObserver(message => { posted = structuredClone(message); });
@@ -4226,7 +4224,7 @@ test("Solana message dispatch removes non-cloneable values added by normalizatio
         publicKey: firstSolanaKey,
         nativeRevision: 1,
     });
-    assert.equal(calls, 1);
+    assert.equal(calls, 0);
     assert.equal(harness.requests.length, 1);
     assert.deepEqual(posted.body.object.params, {message: "0x01", messageEncoding: "hex"});
     harness.applyDecodedEnvelope(harness.provider, {
@@ -4238,7 +4236,7 @@ test("Solana message dispatch removes non-cloneable values added by normalizatio
     await rejected;
 });
 
-test("queued Solana connect removes non-cloneable values added by dispatch hooks", async () => {
+test("queued Solana connect ignores inherited trust options at dispatch", async () => {
     const harness = solanaHarness();
     let posted;
     harness.setRequestObserver(message => { posted = structuredClone(message); });
@@ -4271,6 +4269,19 @@ test("queued Solana connect removes non-cloneable values added by dispatch hooks
     await rejected;
 });
 
+test("Solana captures binary message bytes before reading the display option", async () => {
+    const harness = connectedSolanaHarness(firstSolanaKey);
+    const message = new Uint8Array([1, 2]);
+    const result = harness.provider.request({method: "signMessage", params: {
+        message, get display() { message.fill(9); return "hex"; },
+    }});
+    const [request] = harness.requests;
+    assert.equal(request.body.object.params.message, "0x0102");
+    harness.applyDecodedEnvelope(harness.provider, {id: request.id, kind: "error", name: "signMessage",
+        error: {code: 4001, message: "Canceled"}});
+    await assert.rejects(result, error => error.code === 4001);
+});
+
 test("queued Solana generated payloads reuse normalized data without extra hooks", async () => {
     const cases = [
         {method: "signTransaction", params: {transaction: legacyTransaction(1).transaction}, expected: {message: "2"}},
@@ -4278,7 +4289,7 @@ test("queued Solana generated payloads reuse normalized data without extra hooks
         {method: "signAllTransactions", params: {transactions: [legacyTransaction(1).transaction]}, expected: {messages: ["2"]}},
         {method: "signAllTransactions", params: {transactions: [legacyTransaction(1).transaction], messages: ["2"]}, expected: {messages: ["2"]}},
         {method: "signAllTransactions", params: {messages: ["2"]}, expected: {messages: ["2"]}},
-        {method: "signAndSendTransaction", params: {transaction: "2", options: {skipPreflight: false}}, expected: {transaction: "2", options: {skipPreflight: false}}},
+        {method: "signAndSendTransaction", params: {transaction: "2", options: {skipPreflight: false, unused: {large: true}}}, expected: {transaction: "2", options: {skipPreflight: false}}},
     ];
     for (const {method, params, expected} of cases) {
         const authorization = {
@@ -6686,7 +6697,7 @@ test("the largest supported RPC result survives the content delivery envelope", 
     let result = "leaf";
     for (let depth = 0; depth < 62; depth += 1) { result = {nested: result}; }
     const native = protocol.build("RPCResponse", {id, jsonrpc: "2.0", result});
-    const response = protocol.build("PageResponse", terminalResponse({
+    const response = protocol.build("PublicPageResponse", terminalResponse({
         id, provider: "ethereum", name: null, result: native.result,
     }));
     harness.dispatch({kind: "rpc", id, response});
@@ -6698,7 +6709,6 @@ function configurationSnapshot(configurations, revisions = {ethereum: 0, solana:
     const ethereum = configurations.find(item => item.provider === "ethereum");
     const solana = configurations.find(item => item.provider === "solana");
     return {
-        context: "a".repeat(64),
         revisions,
         ethereum: {address: ethereum?.address ?? "", chainId: ethereum?.chainId ?? "0x1"},
         solana: solana ? {publicKey: solana.publicKey} : null,
@@ -6715,7 +6725,6 @@ function dispatchConfigurations(
     harness.dispatch({
         generation, kind: "response",
         response: {kind: "configuration", state: {
-            context: "a".repeat(64),
             revisions: {
                 ethereum: ethereumRevision ?? (current.ethereum.nativeRevision ?? -1) + 1,
                 solana: solanaRevision ?? (current.solana.nativeRevision ?? -1) + 1,
@@ -7165,7 +7174,7 @@ test("an unwritable Phantom namespace cannot abort provider activation", async (
 });
 
 function pageSnapshot({address = "", chainId = "0x1", publicKey = null, ethereum = 0, solana = 0} = {}) {
-    return {context: "a".repeat(64), revisions: {ethereum, solana}, ethereum: {address, chainId}, solana: publicKey ? {publicKey} : null};
+    return {revisions: {ethereum, solana}, ethereum: {address, chainId}, solana: publicKey ? {publicKey} : null};
 }
 
 function publishSnapshot(harness, state) {
@@ -7752,7 +7761,7 @@ test("inpage rejects missing and ambiguous terminals and bounds bridge arrays", 
         id: malformedMessage.message.id,
         kind: "response",
         response: terminalResponse({id: malformedMessage.message.id,
-            state: {context: "a".repeat(64), ethereum: null, solana: null},
+            state: {ethereum: null, solana: null},
             name: malformedMessage.message.name,
             provider: "ethereum",
             result: "0xhash"}),
@@ -7778,7 +7787,6 @@ test("inpage configuration descriptor reentry preserves the newer configuration"
         };
         const ethereum = {address: staleAddress, chainId: "0x2"};
         let response = {kind: "configuration", state: {
-            context: "a".repeat(64),
             ethereum: surface === "address" ? new Proxy(ethereum, {getOwnPropertyDescriptor: trap}) : ethereum,
             solana: null, revisions: {ethereum: 0, solana: 0},
         }};
@@ -7919,7 +7927,6 @@ test("invalid nested ingress cannot suppress a valid outer configuration", () =>
     let didReenter = false;
     const response = new Proxy({
         kind: "configuration", state: {
-            context: "a".repeat(64),
             ethereum: {address: "", chainId: "0x2"},
             solana: null, revisions: {ethereum: 0, solana: 0},
         },
@@ -7942,7 +7949,7 @@ test("invalid nested ingress cannot suppress a valid outer configuration", () =>
                         }], undefined)},
                 });
                 const throwingResponse = new Proxy({
-                    kind: "configuration", state: {context: "a".repeat(64), ethereum: null, solana: null, revisions: {ethereum: 0, solana: 0}},
+                    kind: "configuration", state: {ethereum: null, solana: null, revisions: {ethereum: 0, solana: 0}},
                 }, {
                     getOwnPropertyDescriptor(nestedTarget, nestedName) {
                         if (nestedName === "state") {
@@ -9188,5 +9195,87 @@ test("Solana signing bootstrap keeps its own configuration-only flag", async () 
         assert.equal(result.signature.length, 64);
     } finally {
         delete prototype.configurationOnly;
+    }
+});
+
+async function solanaMessageSentForReview(params) {
+    const harness = connectedSolanaHarness();
+    const result = harness.provider.request({method: "signMessage", params});
+    const [request] = harness.requests;
+    harness.applyDecodedEnvelope(harness.provider, {id: request.id, kind: "error", name: "signMessage",
+        error: {code: 4001, message: "Canceled"}});
+    await assert.rejects(result, error => error.code === 4001);
+    return normalized(request.body.object.params);
+}
+
+test("Solana SDK serialization sets the display once without changing the captured message or encoding", async () => {
+    for (const variant of ["plain", "getter", "override", "text"]) {
+        const text = variant === "text";
+        let calls = 0;
+        let reads = 0;
+        class Options {
+            constructor() {
+                this.message = text ? "41" : new Uint8Array([65]);
+                if (text || variant === "override") { this.display = "utf8"; }
+            }
+            toJSON(key) {
+                calls++;
+                assert.equal(key, "");
+                if (!text) { this.message.fill(66); }
+                return variant === "getter"
+                    ? {get display() { reads++; return "hex"; }, get context() { assert.fail("Unused context read"); }}
+                    : {display: "hex", message: "0x42", messageEncoding: "hex", context: "unused"};
+            }
+        }
+        const sent = await solanaMessageSentForReview(new Options());
+        assert.equal(calls, 1);
+        assert.equal(reads, variant === "getter" ? 1 : 0);
+        assert.deepEqual(sent, {
+            message: text ? "41" : "0x41", messageEncoding: text ? "utf8" : "hex", display: "hex",
+        }, variant);
+    }
+});
+
+test("Solana reads the updated display when the serializer returns its receiver", async () => {
+    let calls = 0;
+    const sent = await solanaMessageSentForReview({
+        message: "4142",
+        get context() { assert.fail("Unused context read"); },
+        toJSON(key) {
+            calls++;
+            assert.equal(key, "");
+            this.message = "43";
+            this.display = "hex";
+            return this;
+        },
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(sent, {message: "0x4142", messageEncoding: "hex", display: "hex"});
+});
+
+test("Solana serializes a nested display with its property key after capturing the bytes", async () => {
+    const message = Uint8Array.of(65);
+    const keys = [];
+    const sent = await solanaMessageSentForReview({
+        message,
+        get context() { assert.fail("Unused context read"); },
+        display: {toJSON(key) { keys.push(key); message.fill(66); return "hex"; }},
+    });
+    assert.deepEqual(keys, ["display"]);
+    assert.deepEqual(sent, {message: "0x41", messageEncoding: "hex", display: "hex"});
+});
+
+test("Solana captures string encoding first and reads the serialized display even when the getter is unchanged", async () => {
+    for (const serialize of [false, true]) {
+        let reads = 0;
+        let display = "utf8";
+        const options = {
+            message: "41",
+            get display() { reads++; return display; },
+        };
+        if (serialize) { options.toJSON = function () { display = "hex"; return this; }; }
+        const sent = await solanaMessageSentForReview(options);
+        assert.equal(reads, serialize ? 2 : 1);
+        assert.deepEqual(sent, {message: "41", messageEncoding: "utf8", display: serialize ? "hex" : "utf8"});
     }
 });

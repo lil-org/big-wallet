@@ -29,11 +29,11 @@ public actor NativeApprovalService {
             self.isToolbarAction = isToolbarAction
         }
 
-        public init(_ snapshot: ExtensionBridge.Snapshot, isToolbarAction: Bool = false) {
+        public init(_ observation: ExtensionBridge.DeliveryObservation, isToolbarAction: Bool = false) {
             self.init(
-                handle: snapshot.handle,
-                configurationKey: snapshot.configurationKey,
-                expectedNonce: snapshot.nativeDeliveryNonce,
+                handle: observation.handle,
+                configurationKey: observation.configurationKey,
+                expectedNonce: observation.nativeDeliveryNonce,
                 isToolbarAction: isToolbarAction
             )
         }
@@ -75,7 +75,7 @@ public actor NativeApprovalService {
 
     public struct Dependencies: Sendable {
         public let launcher: NativeAgentLauncher
-        public let load: @Sendable (RequestHandle) async -> ExtensionBridge.SnapshotResult
+        public let observeDelivery: @Sendable (RequestHandle) async -> ExtensionBridge.DeliveryObservationResult
         public let responseStatus: @Sendable (
             RequestHandle, String
         ) async -> ExtensionBridge.ResponseStatusResult
@@ -98,7 +98,7 @@ public actor NativeApprovalService {
 
         public init(
             launcher: NativeAgentLauncher,
-            load: @escaping @Sendable (RequestHandle) async -> ExtensionBridge.SnapshotResult,
+            observeDelivery: @escaping @Sendable (RequestHandle) async -> ExtensionBridge.DeliveryObservationResult,
             responseStatus: @escaping @Sendable (RequestHandle, String) async -> ExtensionBridge.ResponseStatusResult,
             maintainProfile: @escaping @Sendable (UUID?) async -> Void,
             clearReceipt: @escaping @Sendable (RequestHandle, NativeDeliveryReceipt) async -> ExtensionBridge.StoreMutationResult,
@@ -106,7 +106,7 @@ public actor NativeApprovalService {
             sleepUntil: @escaping @Sendable (UInt64) async -> Void
         ) {
             self.launcher = launcher
-            self.load = load
+            self.observeDelivery = observeDelivery
             self.responseStatus = responseStatus
             self.maintainProfile = maintainProfile
             self.clearReceipt = clearReceipt
@@ -170,15 +170,30 @@ public actor NativeApprovalService {
         guard intent == .focus,
               result == .unavailable || result == .missing,
               !Task.isCancelled else { return result }
-        switch await load(reference) {
-        case .found(let snapshot):
-            switch snapshot.state {
+        switch await observe(reference) {
+        case .found(let observation):
+            switch observation.phase {
             case .responded: return .responseReady
             case .approving: return .pending
             case .queued: return result
             }
         case .missing, .unavailable:
             return result
+        }
+    }
+
+    public func hasAbsentExecutionOwner(_ owners: [NativeDeliveryOwner]) async -> Bool {
+        let deadline = dependencies.deadline(after: launchTimeoutNanoseconds)
+        return await bounded(deadline: deadline, timeoutValue: false) { [dependencies] in
+            var observed = [NativeDeliveryOwner]()
+            for owner in owners where !observed.contains(owner) {
+                guard !Task.isCancelled, dependencies.uptime() < deadline else { return false }
+                observed.append(owner)
+                if case .absent = await dependencies.launcher.observe(owner: owner) {
+                    return !Task.isCancelled && dependencies.uptime() < deadline
+                }
+            }
+            return false
         }
     }
 
@@ -204,32 +219,32 @@ public actor NativeApprovalService {
             await dependencies.maintainProfile(reference.handle.profileIdentifier)
         }
         guard isPending(until: deadline) else { return .unavailable }
-        let snapshot: ExtensionBridge.Snapshot
-        switch await load(reference) {
-        case .found(let found): snapshot = found
+        let observation: ExtensionBridge.DeliveryObservation
+        switch await observe(reference) {
+        case .found(let found): observation = found
         case .missing: return .missing
         case .unavailable: return .unavailable
         }
         guard isPending(until: deadline) else { return .unavailable }
-        if snapshot.phase == .responded { return .responseReady }
+        if observation.phase == .responded { return .responseReady }
         switch intent {
         case .admission:
-            return await reconcileAdmission(snapshot, deadline: deadline, waitDeadline: waitDeadline)
+            return await reconcileAdmission(observation, deadline: deadline, waitDeadline: waitDeadline)
         case .maintenance(let allowDelivery):
-            return await reconcileMaintenance(snapshot, allowDelivery: allowDelivery, deadline: deadline)
+            return await reconcileMaintenance(observation, allowDelivery: allowDelivery, deadline: deadline)
         case .focus:
-            return await reconcileFocus(snapshot, deadline: deadline)
+            return await reconcileFocus(observation, deadline: deadline)
         }
     }
 
     private func reconcileAdmission(
-        _ snapshot: ExtensionBridge.Snapshot,
+        _ observation: ExtensionBridge.DeliveryObservation,
         deadline: UInt64,
         waitDeadline: UInt64?
     ) async -> NativeApprovalReconciliationResult {
-        let reference = RequestReference(snapshot)
+        let reference = RequestReference(observation)
         let inspectionDeadline: UInt64
-        if snapshot.hasActiveExecution {
+        if observation.phase == .approving {
             inspectionDeadline = deadline
         } else {
             guard let route = reference.route else { return .missing }
@@ -253,14 +268,13 @@ public actor NativeApprovalService {
     }
 
     private func reconcileMaintenance(
-        _ snapshot: ExtensionBridge.Snapshot,
+        _ observation: ExtensionBridge.DeliveryObservation,
         allowDelivery: Bool,
         deadline: UInt64
     ) async -> NativeApprovalReconciliationResult {
-        let reference = RequestReference(snapshot)
-        let quiet = !allowDelivery || (snapshot.request?.provider == .unknown &&
-            snapshot.request?.name == "switchAccount")
-        if quiet && !snapshot.hasActiveExecution { return .pending }
+        let reference = RequestReference(observation)
+        let quiet = !allowDelivery || observation.isManualSwitch
+        if quiet && observation.phase != .approving { return .pending }
         let ownership = await reconcileOwnership(
             reference,
             policy: quiet ? .manualRecovery : .delivery,
@@ -271,14 +285,14 @@ public actor NativeApprovalService {
         case .finished(.missing):
             switch await dependencies.responseStatus(reference.handle, reference.configurationKey) {
             case .pending, .ethereumTransfer: return .pending
-            case .ready: return .responseReady
+            case .ready, .readyWithNetworkChange: return .responseReady
             case .missing: return .missing
             case .unavailable: return .unavailable
             }
         case .finished(let result):
             return result
         case .needsDelivery:
-            guard !quiet, !snapshot.hasActiveExecution else { return .pending }
+            guard !quiet, observation.phase != .approving else { return .pending }
             guard let route = reference.route else { return .missing }
             let delivery = getOrStartDelivery(
                 route, reference: reference,
@@ -291,11 +305,11 @@ public actor NativeApprovalService {
     }
 
     private func reconcileFocus(
-        _ snapshot: ExtensionBridge.Snapshot,
+        _ observation: ExtensionBridge.DeliveryObservation,
         deadline: UInt64
     ) async -> NativeApprovalReconciliationResult {
-        let reference = RequestReference(snapshot)
-        var snapshot = snapshot
+        let reference = RequestReference(observation)
+        var observation = observation
         while isPending(until: deadline) {
             let ownership = await reconcileOwnership(reference, deadline: deadline)
             guard isPending(until: deadline) else { return .unavailable }
@@ -303,7 +317,7 @@ public actor NativeApprovalService {
             case .finished(let result):
                 return result
             case .needsDelivery:
-                guard !snapshot.hasActiveExecution else { return .pending }
+                guard observation.phase != .approving else { return .pending }
                 guard let route = reference.route else { return .missing }
                 let delivery = getOrStartDelivery(
                     route, reference: reference,
@@ -312,16 +326,16 @@ public actor NativeApprovalService {
                 let result = await delivery.task.value
                 return result == .pending ? .opened : result
             case .owned(let receipt, let runtime):
-                guard case .found(let current) = await load(reference) else { return .unavailable }
+                guard case .found(let current) = await observe(reference) else { return .unavailable }
                 guard isPending(until: deadline) else { return .unavailable }
-                switch current.state {
+                switch current.phase {
                 case .responded: return .responseReady
                 case .approving: return .pending
                 case .queued: break
                 }
                 guard current.nativeDeliveryReceipt != nil else { return .unavailable }
                 guard current.nativeDeliveryReceipt == receipt else {
-                    snapshot = current
+                    observation = current
                     continue
                 }
                 guard case .compatible(let currentRuntime) = await dependencies.launcher.observe(
@@ -339,18 +353,18 @@ public actor NativeApprovalService {
         !Task.isCancelled && dependencies.uptime() < deadline
     }
 
-    private func load(_ reference: RequestReference) async -> ExtensionBridge.SnapshotResult {
+    private func observe(_ reference: RequestReference) async -> ExtensionBridge.DeliveryObservationResult {
         guard !Task.isCancelled else { return .unavailable }
-        let result = await dependencies.load(reference.handle)
+        let result = await dependencies.observeDelivery(reference.handle)
         guard !Task.isCancelled else { return .unavailable }
-        guard case .found(let snapshot) = result else { return result }
-        guard snapshot.handle == reference.handle,
-              snapshot.configurationKey == reference.configurationKey,
-              reference.expectedNonce.map({ $0 == snapshot.nativeDeliveryNonce }) ?? true,
-              snapshot.nativeDeliveryReceipt.map({
-                  $0.nativeDeliveryNonce == snapshot.nativeDeliveryNonce
+        guard case .found(let observation) = result else { return result }
+        guard observation.handle == reference.handle,
+              observation.configurationKey == reference.configurationKey,
+              reference.expectedNonce.map({ $0 == observation.nativeDeliveryNonce }) ?? true,
+              observation.nativeDeliveryReceipt.map({
+                  $0.nativeDeliveryNonce == observation.nativeDeliveryNonce
               }) ?? true else { return .missing }
-        return .found(snapshot)
+        return .found(observation)
     }
 
     private func reconcileOwnership(
@@ -359,16 +373,16 @@ public actor NativeApprovalService {
         deadline: UInt64
     ) async -> Ownership {
         while isPending(until: deadline) {
-            let snapshot: ExtensionBridge.Snapshot
-            switch await load(reference) {
-            case .found(let found): snapshot = found
+            let observation: ExtensionBridge.DeliveryObservation
+            switch await observe(reference) {
+            case .found(let found): observation = found
             case .missing: return .finished(.missing)
             case .unavailable: return .finished(.unavailable)
             }
             guard isPending(until: deadline) else { return .finished(.unavailable) }
-            if snapshot.phase == .responded { return .finished(.responseReady) }
-            guard let receipt = snapshot.nativeDeliveryReceipt else { return .needsDelivery }
-            if policy == .manualRecovery && !snapshot.hasActiveExecution {
+            if observation.phase == .responded { return .finished(.responseReady) }
+            guard let receipt = observation.nativeDeliveryReceipt else { return .needsDelivery }
+            if policy == .manualRecovery && observation.phase != .approving {
                 return .finished(.unavailable)
             }
             let status = await dependencies.launcher.observe(owner: receipt.owner)
@@ -380,7 +394,7 @@ public actor NativeApprovalService {
                 guard policy != .manualRecovery,
                       let expected = await dependencies.launcher.verifiedExpectedRuntime(for: runtime),
                       isPending(until: deadline) else { return .finished(.unavailable) }
-                switch await load(reference) {
+                switch await observe(reference) {
                 case .found(let current):
                     if current.phase == .responded { return .finished(.responseReady) }
                     guard current.nativeDeliveryReceipt == receipt else { continue }
@@ -408,7 +422,7 @@ public actor NativeApprovalService {
             guard isPending(until: deadline) else { return .finished(.unavailable) }
             switch cleared {
             case .persisted:
-                switch await load(reference) {
+                switch await observe(reference) {
                 case .found(let current):
                     guard isPending(until: deadline) else { return .finished(.unavailable) }
                     if current.phase == .responded { return .finished(.responseReady) }

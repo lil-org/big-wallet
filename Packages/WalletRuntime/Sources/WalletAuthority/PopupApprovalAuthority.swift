@@ -530,39 +530,39 @@ public final class PopupApprovalAuthority {
     private func pendingRequestsResponse(
         profileIdentifier: UUID?
     ) async -> PopupAuthorityResponse {
-        let availableSnapshots: [RequestHandle: ExtensionBridge.Snapshot]
+        let availableEntries: [RequestHandle: ExtensionBridge.QueueEntry]
         let deferred: Set<RequestHandle>
         switch await store.list(profileIdentifier: profileIdentifier) {
-        case .available(let snapshots):
-            availableSnapshots = snapshots
+        case .available(let queue):
+            availableEntries = queue
             deferred = []
-        case .partial(let snapshots, let handles):
-            availableSnapshots = snapshots
+        case .partial(let queue, let handles):
+            availableEntries = queue
             deferred = handles
         case .unavailable: return .queueUnavailable
         }
-        let snapshots = availableSnapshots.values.sorted {
+        let queue = availableEntries.values.sorted {
             $0.createdAt == $1.createdAt
                 ? $0.sequence < $1.sequence
                 : $0.createdAt < $1.createdAt
         }
         let staleHandles = entries.compactMap { handle, entry -> RequestHandle? in
             guard handle.profileIdentifier == profileIdentifier,
-                  availableSnapshots[handle] == nil, !deferred.contains(handle),
+                  availableEntries[handle] == nil, !deferred.contains(handle),
                   entry.session?.hasActiveClaim != true else { return nil }
             return handle
         }
         staleHandles.forEach { discardEntry(handle: $0) }
 
-        var requests = [ExtensionBridge.Snapshot]()
-        var completedResponses = [ExtensionBridge.Snapshot]()
-        for snapshot in snapshots {
-            switch snapshot.phase {
+        var requests = [ExtensionBridge.QueueEntry]()
+        var completedResponses = [ExtensionBridge.QueueEntry]()
+        for item in queue {
+            switch item.phase {
             case .queued, .approving:
-                requests.append(snapshot)
+                requests.append(item)
             case .responded:
-                discardEntry(handle: snapshot.handle)
-                completedResponses.append(snapshot)
+                discardEntry(handle: item.handle)
+                completedResponses.append(item)
             }
         }
         return .queue(pending: requests, completed: completedResponses)
@@ -879,24 +879,20 @@ public final class PopupApprovalAuthority {
         session: PopupRequestSession,
         action: SelectAccountAction,
         draft: PopupReviewSnapshot.Selection,
-        selectedAccounts: [InternalSafariRequest.SelectedAccount],
+        selectedAccounts: [Int],
         chainId: String?
     ) async -> Bool {
         guard let reviewedCatalog = session.reviewCatalog else {
             return false
         }
         var accounts = [WalletAccountDescriptor]()
-        for selected in selectedAccounts {
-            guard let coin = WalletCoin.correspondingToInpageProvider(selected.coin) else {
+        for index in selectedAccounts {
+            guard reviewedCatalog.orderedAccounts.indices.contains(index) else {
                 session.setFeedback(.somethingWentWrong)
                 return true
             }
-            accounts.append(WalletAccountDescriptor(
-                walletID: selected.walletId,
-                coin: coin,
-                normalizedAddress: coin.normalizedAddress(selected.address),
-                derivationPath: selected.derivationPath
-            ))
+            let selected = reviewedCatalog.orderedAccounts[index]
+            accounts.append(WalletAccountDescriptor(walletID: selected.walletId, account: selected.account))
         }
         let reviewedNetwork: EthereumNetwork?
         if accounts.contains(where: { $0.coin == .ethereum }) {

@@ -7,7 +7,7 @@ import WalletRuntimeTestSupport
 
 @MainActor
 final class ResponseDeliveryPollerTests: XCTestCase {
-    private let modes: [ResponseMaintenance] = [.none, .quiet, .interactive]
+    private let modes: [ResponseMaintenance] = [.none, .interactive]
     private nonisolated let configurationKey = "https://wallet.example"
 
     private nonisolated static func unexpectedRecovery(_ handle: RequestHandle, _ key: String, _ access: NativeRequestContext.ResponseAccess) -> ExtensionBridge.ResponseReadResult {
@@ -17,8 +17,9 @@ final class ResponseDeliveryPollerTests: XCTestCase {
 
     func testEachModeForwardsTheExactIdentityAndPreparesOnlyAfterReadiness() async {
         let expectedConfigurationKey = configurationKey
-        let access = NativeRequestContext.ResponseAccess.document(.init(tabID: 7, frameID: 0,
-            documentID: nil, documentSession: String(repeating: "a", count: 32)))
+        let document = NativeRequestContext.DocumentIdentity(tabID: 7, frameID: 0,
+            documentID: nil, documentSession: String(repeating: "a", count: 32))
+        let access = NativeRequestContext.ResponseAccess.document(document)
         for mode in modes {
             let handle = makeHandle()
             let expected = delivery(handle)
@@ -46,10 +47,10 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                     calls.withValue { $0.append("maintain:\(receivedMode.rawValue)") }
                     return .ready
                 },
-                prepareDelivery: { receivedHandle, key, receivedAccess in
+                prepareDelivery: { receivedHandle, key, receivedDocument in
                     XCTAssertEqual(receivedHandle, handle)
                     XCTAssertEqual(key, expectedConfigurationKey)
-                    XCTAssertEqual(receivedAccess, access)
+                    XCTAssertEqual(receivedDocument, document)
                     calls.withValue { $0.append("prepare") }
                     return .response(expected)
                 },
@@ -57,7 +58,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             )
 
             let result = await poller.poll(
-                handle: handle, configurationKey: configurationKey, maintenance: mode, access: access
+                handle: handle, configurationKey: configurationKey, maintenance: mode, document: document
             )
 
             assertResult(result, equals: .response(expected))
@@ -86,22 +87,27 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                         XCTFail("A nonready request must not prepare delivery")
                         return .unavailable
                     },
-                    recoverMissing: Self.unexpectedRecovery
+                    recoverMissing: { _, _, access in
+                        XCTAssertEqual(access, .document(testDocumentIdentity))
+                        calls.withValue { $0.append("recover") }
+                        return .missing
+                    }
                 )
 
                 let result = await poller.poll(
-                    handle: makeHandle(), configurationKey: configurationKey, maintenance: mode, access: .worker
+                    handle: makeHandle(), configurationKey: configurationKey, maintenance: mode, document: testDocumentIdentity
                 )
 
                 assertResult(result, equals: expected)
-                XCTAssertEqual(calls.value, [statusCall(mode)])
+                XCTAssertEqual(calls.value, [statusCall(mode)] + (status == .pending ? [] : ["recover"]))
             }
         }
     }
 
     func testDocumentAccessIsCheckedBeforeEveryPollingSideEffect() async {
-        let access = NativeRequestContext.ResponseAccess.document(.init(tabID: 7, frameID: 0,
-            documentID: nil, documentSession: String(repeating: "a", count: 32)))
+        let document = NativeRequestContext.DocumentIdentity(tabID: 7, frameID: 0,
+            documentID: nil, documentSession: String(repeating: "a", count: 32))
+        let access = NativeRequestContext.ResponseAccess.document(document)
         for mode in modes {
             let calls = LockedTestValue([String]())
             let poller = ResponseDeliveryPoller(
@@ -120,16 +126,20 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 recoverMissing: { _, _, _ in calls.withValue { $0.append("recover") }; return .missing }
             )
             let result = await poller.poll(handle: makeHandle(), configurationKey: configurationKey,
-                maintenance: mode, access: access)
+                maintenance: mode, document: document)
             assertResult(result, equals: .missing)
             XCTAssertEqual(calls.value, [mode == .none ? "status" : "authorize", "recover"])
         }
     }
 
     func testPreparationCanDowngradeAnObservedReadyStatusInAnyMode() async {
+        let cases: [(ExtensionBridge.ResponseReadResult, ExtensionBridge.ResponseReadResult, Int)] = [
+            (.pending, .pending, 0), (.missing, .missing, 1), (.unavailable, .unavailable, 1), (.expired, .missing, 0),
+        ]
         for mode in modes {
-            for prepared in [ExtensionBridge.ResponseReadResult.pending, .missing, .unavailable] {
+            for (prepared, expected, recoveryCount) in cases {
                 let preparations = LockedTestValue(0)
+                let recoveries = LockedTestValue(0)
                 let poller = ResponseDeliveryPoller(
                     authorize: { _, _, _ in .authorized },
                     responseStatus: { _, _, _ in .ready },
@@ -138,15 +148,20 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                         preparations.withValue { $0 += 1 }
                         return prepared
                     },
-                    recoverMissing: Self.unexpectedRecovery
+                    recoverMissing: { _, _, access in
+                        XCTAssertEqual(access, .document(testDocumentIdentity))
+                        recoveries.increment()
+                        return .missing
+                    }
                 )
 
                 let result = await poller.poll(
-                    handle: makeHandle(), configurationKey: configurationKey, maintenance: mode, access: .worker
+                    handle: makeHandle(), configurationKey: configurationKey, maintenance: mode, document: testDocumentIdentity
                 )
 
-                assertResult(result, equals: prepared)
+                assertResult(result, equals: expected)
                 XCTAssertEqual(preparations.value, 1)
+                XCTAssertEqual(recoveries.value, recoveryCount)
             }
         }
     }
@@ -174,7 +189,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             let task = Task { @MainActor in
                 await gate.wait()
                 result = await poller.poll(
-                    handle: self.makeHandle(), configurationKey: self.configurationKey, maintenance: mode, access: .worker
+                    handle: self.makeHandle(), configurationKey: self.configurationKey, maintenance: mode, document: testDocumentIdentity
                 )
             }
             task.cancel()
@@ -188,7 +203,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
 
     func testCancellationDuringStatusOrMaintenanceDiscardsItsResultAndSkipsPreparation() async {
         for mode in modes {
-            for status in [ExtensionBridge.ResponseStatusResult.ready, .pending, .missing] {
+            for status in [ExtensionBridge.ResponseStatusResult.ready, .readyWithNetworkChange, .pending, .missing] {
                 let started = expectation(description: "status operation started")
                 let gate = TestGate<Void>()
                 let calls = LockedTestValue([String]())
@@ -215,7 +230,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 var result: ExtensionBridge.ResponseReadResult?
                 let task = Task { @MainActor in
                     result = await poller.poll(
-                        handle: self.makeHandle(), configurationKey: self.configurationKey, maintenance: mode, access: .worker
+                        handle: self.makeHandle(), configurationKey: self.configurationKey, maintenance: mode, document: testDocumentIdentity
                     )
                 }
                 await fulfillment(of: [started], timeout: 1)
@@ -252,7 +267,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             var result: ExtensionBridge.ResponseReadResult?
             let task = Task { @MainActor in
                 result = await poller.poll(
-                    handle: handle, configurationKey: self.configurationKey, maintenance: mode, access: .worker
+                    handle: handle, configurationKey: self.configurationKey, maintenance: mode, document: testDocumentIdentity
                 )
             }
             await fulfillment(of: [started], timeout: 1)
@@ -288,7 +303,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         }
         let handle = try enqueue(store: store, now: now.value)
         now.withValue { $0.addTimeInterval(151) }
-        let profileURL = root.appendingPathComponent("profiles-v9/default.state")
+        let profileURL = root.appendingPathComponent("profiles-v10/default.state")
         let originalData = try Data(contentsOf: profileURL)
         let originalPaths = try FileManager.default.subpathsOfDirectory(atPath: root.path).sorted()
         reads.value = []
@@ -296,8 +311,9 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         synchronizations.value = 0
         let poller = storePoller(store)
 
+        guard case .document(let document) = testDocumentResponseOwner else { return XCTFail("Expected document owner") }
         let result = await poller.poll(
-            handle: handle, configurationKey: configurationKey, maintenance: .none, access: .worker
+            handle: handle, configurationKey: configurationKey, maintenance: .none, document: document
         )
 
         assertResult(result, equals: .pending)
@@ -324,18 +340,19 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let completion = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
         XCTAssertEqual(completion, .persisted)
         let poller = storePoller(store)
+        guard case .document(let document) = testDocumentResponseOwner else { return XCTFail("Expected document owner") }
         synchronizations.value = 0
         failSynchronization.value = true
 
         let unavailable = await poller.poll(
-            handle: handle, configurationKey: configurationKey, maintenance: .none, access: .worker
+            handle: handle, configurationKey: configurationKey, maintenance: .none, document: document
         )
 
         assertResult(unavailable, equals: .unavailable)
         XCTAssertEqual(synchronizations.value, 1)
         failSynchronization.value = false
         let delivered = await poller.poll(
-            handle: handle, configurationKey: configurationKey, maintenance: .none, access: .worker
+            handle: handle, configurationKey: configurationKey, maintenance: .none, document: document
         )
         guard case .response(let response) = delivered else { return XCTFail("Expected durable response") }
         XCTAssertEqual(synchronizations.value, 2)
@@ -351,7 +368,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         }
         XCTAssertNil(acknowledged[handle])
         let replay = await poller.poll(
-            handle: handle, configurationKey: configurationKey, maintenance: .none, access: .worker
+            handle: handle, configurationKey: configurationKey, maintenance: .none, document: document
         )
         assertResult(replay, equals: delivered)
     }
@@ -362,7 +379,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let handle = try enqueue(store: store, now: now)
         let completion = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
         XCTAssertEqual(completion, .persisted)
-        let profileURL = root.appendingPathComponent("profiles-v9/default.state")
+        let profileURL = root.appendingPathComponent("profiles-v10/default.state")
         var profile = try XCTUnwrap(PropertyListSerialization.propertyList(
             from: Data(contentsOf: profileURL), format: nil
         ) as? [String: Any])
@@ -372,25 +389,29 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let restarted = ExtensionRequestFileStore(rootURL: root, directoryBoundary: root, dependencies: .init(messages: .testingEnglish, clock: { now }))
         guard case .document(let document) = testDocumentResponseOwner else { return XCTFail("Expected document fixture") }
         let original = NativeRequestContext.ResponseAccess.document(document)
-        let foreign = NativeRequestContext.ResponseAccess.document(.init(tabID: document.tabID, frameID: 0,
-            documentID: document.documentID, documentSession: String(repeating: "f", count: 32)))
+        let foreignDocument = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: 0,
+            documentID: document.documentID, documentSession: String(repeating: "f", count: 32))
+        let foreign = NativeRequestContext.ResponseAccess.document(foreignDocument)
         guard restarted.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: foreign) == .missing else {
             return XCTFail("SECURITY-MUTATION[response.document-owner]")
         }
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: foreign), equals: .missing)
+        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: foreignDocument), equals: .missing)
         XCTAssertEqual(restarted.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: foreign), .ownershipLost)
         XCTAssertEqual(try Data(contentsOf: profileURL), damaged)
         XCTAssertEqual(restarted.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: original), .authorized)
         XCTAssertEqual(try Data(contentsOf: profileURL), damaged)
-        let delivered = restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: original)
+        let delivered = restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document)
         guard case .response = delivered else { return XCTFail("Matching owner must still repair permissions and receive completion") }
         XCTAssertNotEqual(try Data(contentsOf: profileURL), damaged)
         XCTAssertEqual(restarted.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: original), .persisted)
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: original), equals: delivered)
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: foreign), equals: .missing)
+        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document), equals: delivered)
+        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: foreignDocument), equals: .missing)
         for access in [NativeRequestContext.ResponseAccess.worker, .popup] {
-            assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: access), equals: delivered)
+            XCTAssertEqual(restarted.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access), .ready)
         }
+        XCTAssertEqual(restarted.releaseResponse(handle: handle, configurationKey: configurationKey, access: foreign), .ownershipLost)
+        XCTAssertEqual(restarted.releaseResponse(handle: handle, configurationKey: configurationKey, access: original), .persisted)
+        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document), equals: .missing)
     }
 
     func testForeignDocumentReplayDoesNotRecoverExpiredRequests() throws {
@@ -399,9 +420,9 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let ingress = try makeIngress(store: store, now: now.value)
         guard case .accepted = store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil) else { return XCTFail("Expected admission") }
         now.withValue { $0.addTimeInterval(151) }
-        let profileURL = root.appendingPathComponent("profiles-v9/default.state")
+        let profileURL = root.appendingPathComponent("profiles-v10/default.state")
         let before = try Data(contentsOf: profileURL)
-        let foreign = ExtensionBridge.Ingress(request: ingress.request, canonicalData: ingress.canonicalData,
+        let foreign = ExtensionBridge.Ingress(request: ingress.request, canonicalPayload: ingress.canonicalPayload,
             fingerprint: ingress.fingerprint, authority: ingress.authority, replayOnly: ingress.replayOnly,
             responseOwner: .document(.init(tabID: 1, frameID: 0, documentID: nil, documentSession: String(repeating: "f", count: 32))),
             approvalWindow: ingress.approvalWindow)
@@ -415,7 +436,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let handle = try enqueue(store: store, now: now)
         let completion = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
         XCTAssertEqual(completion, .persisted)
-        let profileURL = root.appendingPathComponent("profiles-v9/default.state")
+        let profileURL = root.appendingPathComponent("profiles-v10/default.state")
         var profile = try XCTUnwrap(PropertyListSerialization.propertyList(
             from: Data(contentsOf: profileURL), format: nil
         ) as? [String: Any])
@@ -426,7 +447,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         try damaged.write(to: profileURL)
         let restarted = ExtensionRequestFileStore(rootURL: root, directoryBoundary: root, dependencies: .init(messages: .testingEnglish, clock: { now }))
         XCTAssertEqual(restarted.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: .worker), .unavailable)
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, access: .worker), equals: .unavailable)
+        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: testDocumentIdentity), equals: .unavailable)
         XCTAssertEqual(restarted.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: .worker), .retryablePersistenceFailure)
         XCTAssertEqual(try Data(contentsOf: profileURL), damaged)
     }
@@ -457,8 +478,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let revokedRevision = LockedTestValue<Int?>(nil)
         let poller = ResponseDeliveryPoller(
             authorize: { fixture.store.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
-            responseStatus: { handle, key, _ in
-                let status = fixture.store.responseStatus(handle: handle, configurationKey: key, access: .worker)
+            responseStatus: { handle, key, access in
+                let status = fixture.store.responseStatus(handle: handle, configurationKey: key, access: access)
                 XCTAssertEqual(status, .ready)
                 guard case .snapshot(let current) = fixture.store.configurationSnapshot(
                     configurationKey: key, profileIdentifier: handle.profileIdentifier
@@ -477,14 +498,15 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 XCTFail("Ordinary polling must not maintain requests")
                 return .unavailable
             },
-            prepareDelivery: { handle, key, _ in
-                fixture.store.prepareResponseDelivery(handle: handle, configurationKey: key, access: .worker)
+            prepareDelivery: { handle, key, document in
+                fixture.store.prepareResponseDelivery(handle: handle, configurationKey: key, document: document)
             },
             recoverMissing: { fixture.store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
         )
 
+        guard case .document(let document) = testDocumentResponseOwner else { return XCTFail("Expected document owner") }
         let result = await poller.poll(
-            handle: snapshot.handle, configurationKey: configurationKey, maintenance: .none, access: .worker
+            handle: snapshot.handle, configurationKey: configurationKey, maintenance: .none, document: document
         )
 
         guard case .response(let envelope) = result else { return XCTFail("Expected completed grant response") }
@@ -587,7 +609,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 XCTFail("Ordinary polling must not maintain requests")
                 return .unavailable
             },
-            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, access: $2) },
+            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
             recoverMissing: { store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
         )
     }

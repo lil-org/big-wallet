@@ -211,8 +211,7 @@ final class RuntimeCompositionTests: XCTestCase {
         }
         XCTAssertEqual(reads.withLock { $0 }, 2)
         guard case .response(let delivered) = await runtime.requests.prepareResponseDelivery(
-            id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: origin, document: testDocumentIdentity
         ) else { return XCTFail("Expected persisted unknown-chain response") }
         let response = try XCTUnwrap(delivered.json["response"] as? [String: Any])
         XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, 4902)
@@ -386,8 +385,7 @@ final class RuntimeCompositionTests: XCTestCase {
                 }
                 XCTAssertEqual(pending.phase, .queued)
                 guard case .pending = await runtime.requests.prepareResponseDelivery(
-                    id: handle.id, configurationKey: "https://completion.example", requestToken: handle.requestToken,
-                    profileIdentifier: nil, access: .worker
+                    handle: handle, configurationKey: "https://completion.example", document: testDocumentIdentity
                 ) else { return XCTFail("Removed custom target must not publish a success response") }
             }
         }
@@ -461,8 +459,7 @@ final class RuntimeCompositionTests: XCTestCase {
         XCTAssertEqual(unchanged.version, authority.version)
         XCTAssertEqual(unchanged.ethereumChainId, "0x1")
         guard case .pending = await bridge.prepareResponseDelivery(
-            id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: origin, document: testDocumentIdentity
         ) else { return XCTFail("Unavailable routing must not publish a terminal response") }
 
         available.withLock { $0 = true }
@@ -472,8 +469,7 @@ final class RuntimeCompositionTests: XCTestCase {
         )
         XCTAssertEqual(recovered, .persisted)
         guard case .response(let delivery) = await bridge.prepareResponseDelivery(
-            id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: handle, configurationKey: origin, document: testDocumentIdentity
         ), case .snapshot(let selected) = await bridge.configurationSnapshot(
             configurationKey: origin, profileIdentifier: nil
         ) else { return XCTFail("Recovered routing must complete the original request") }

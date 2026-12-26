@@ -78,10 +78,7 @@ final class PopupStringsTests: XCTestCase {
             accounts: (0..<count).map { index in
                 .init(
                     display: .init(name: name(index), croppedAddress: "0000...0000", icon: icon),
-                    walletId: "wallet-\(index)",
-                    address: "0x" + String(format: "%040x", index),
-                    coin: .ethereum,
-                    derivationPath: "m/44'/60'/0'/0/\(index)",
+                    choice: .init(accountIndex: index, address: "0x" + String(format: "%040x", index), coin: .ethereum),
                     isSelected: false
                 )
             },
@@ -301,7 +298,7 @@ final class PopupStringsTests: XCTestCase {
         let fixture = try ApprovedExecutionTestFixture()
         let snapshot = try fixture.enqueue(
             id: 91, name: "switchAccount", provider: .unknown,
-            body: ["latestConfigurations": []]
+            body: [:]
         )
         let action = DappRequestAction.switchAccount(SelectAccountAction(
             coinType: nil,
@@ -458,8 +455,12 @@ final class PopupStringsTests: XCTestCase {
             XCTAssertEqual(rendered["accountPage"] as? Int, page)
             XCTAssertEqual(rendered["accountPageCount"] as? Int, 126)
             XCTAssertEqual(selectedAccounts.map { $0["address"] as? String }, [selected.account.address])
+            XCTAssertEqual(selectedAccounts.map { $0["accountIndex"] as? Int }, [accounts.count])
             XCTAssertEqual(rows.count, page == 125 ? 1 : 32)
             for row in rows {
+                XCTAssertEqual(row["accountIndex"] as? Int, presentedAddresses.count + 1)
+                XCTAssertNil(row["walletId"])
+                XCTAssertNil(row["derivationPath"])
                 let name = try XCTUnwrap(row["name"] as? String)
                 XCTAssertEqual(name.unicodeScalars.count, 256)
                 presentedAddresses.append(try XCTUnwrap(row["address"] as? String))
@@ -864,14 +865,12 @@ final class PopupStringsTests: XCTestCase {
         let responses: [String: PopupResponse] = [
             "queue": .queue(.init(
                 requests: [.init(
-                    id: 91, host: "wallet.example", receivedAt: 1_700_000_000.25, sequence: 1,
+                    id: 91,
                     requestToken: "00000000-0000-4000-8000-000000000091",
-                    enqueueAttempt: String(repeating: "01", count: 16),
-                    configurationKey: "https://wallet.example", provider: .ethereum
+                    configurationKey: "https://wallet.example"
                 )],
                 completedResponses: [.init(
-                    id: 92, host: "wallet.example", configurationKey: "https://wallet.example",
-                    requestToken: reviewToken
+                    id: 92, requestToken: reviewToken, configurationKey: "https://wallet.example"
                 )], strings: ["ok": "OK"], layoutDirection: .ltr
             )),
             "missing": .command(.init(status: .ok(), approvalState: .init(id: 91, content: .missing))),
@@ -882,13 +881,10 @@ final class PopupStringsTests: XCTestCase {
             "selectAccount": reviewResponse(.accountSelection(.init(
                 accounts: [.init(
                     display: .init(name: "Primary", croppedAddress: "0x1111…1111", icon: nil),
-                    walletId: "wallet-1", address: "0x" + String(repeating: "1", count: 40), coin: .ethereum,
-                    derivationPath: "m/44'/60'/0'/0/0", isSelected: true
+                    choice: .init(accountIndex: 0, address: "0x" + String(repeating: "1", count: 40), coin: .ethereum),
+                    isSelected: true
                 )],
-                selectedAccounts: [.init(SpecificWalletAccount(walletId: "wallet-1", account: WalletAccount(
-                    address: "0x" + String(repeating: "1", count: 40), coin: .ethereum,
-                    derivation: .custom, derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: ""
-                )))],
+                selectedAccounts: [.init(accountIndex: 0, address: "0x" + String(repeating: "1", count: 40), coin: .ethereum)],
                 networks: [.init(chainId: "0x1", name: "Ethereum", isCustom: false, isSelected: true)],
                 networkCatalogRevision: UUID(uuidString: "00000000-0000-4000-8000-000000000093")!,
                 canSelectNetwork: true, allowsEmptySelection: false, emptyMessage: nil, primaryTitle: "Connect"

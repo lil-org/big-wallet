@@ -35,7 +35,6 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
                 )
                 switch result {
                 case .pending:
-                    guard case .document = access else { return .pending }
                     return await bridge.responseStatus(handle: handle, configurationKey: configurationKey, access: access)
                 case .opened: return .pending
                 case .responseReady: return .ready
@@ -47,10 +46,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
                 return await bridge.responseStatus(handle: handle, configurationKey: configurationKey, access: access)
 #endif
             },
-            prepareDelivery: { handle, configurationKey, access in
-                await bridge.prepareResponseDelivery(id: handle.id, configurationKey: configurationKey,
-                    requestToken: handle.requestToken, profileIdentifier: handle.profileIdentifier, access: access)
-            },
+            prepareDelivery: { await bridge.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
             recoverMissing: { await bridge.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
         )
 #if os(macOS)
@@ -72,7 +68,14 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
                 .unavailable
 #endif
             },
-            pollResponse: { await poller.poll(handle: $0, configurationKey: $1, maintenance: $2, access: $3) },
+            hasAbsentExecutionOwner: { owners in
+#if os(macOS)
+                await nativeApprovals.hasAbsentExecutionOwner(owners)
+#else
+                false
+#endif
+            },
+            pollResponse: { await poller.poll(handle: $0, configurationKey: $1, maintenance: $2, document: $3) },
             rpc: PublicRPCForwarder(service: SafariRPCService(limits: .live, clock: .live, serializeRequest: { try $0.serialize() }), client: services.safariRPC,
                 network: { networks.resolve(chainId: $0).resolvedNetwork }),
             popup: { request, profileIdentifier in

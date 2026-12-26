@@ -21,6 +21,10 @@ const extensionURL = "safari-web-extension://wallet/";
 const clone = value => value === undefined ? undefined : structuredClone(value);
 const never = () => new Promise(() => {});
 
+export function idleRecovery({id}) {
+    return {id, active: false, completedOrigins: [], manual: []};
+}
+
 export function nativeSiteContext(tab) {
     const url = new URL(tab.url);
     if (url.protocol === "file:") { url.search = ""; url.hash = ""; }
@@ -44,7 +48,7 @@ function publicBytes(value) {
     throw new LifecycleFailure("payload", "Dispatched Solana request has no original public bytes");
 }
 
-function publicRequestBody(operation, dispatchedState, wireID) {
+function publicRequestBody(operation, dispatchedState) {
     const {method, params} = operation.payload;
     const state = operation.publicState.address || operation.publicState.publicKey ? operation.publicState : dispatchedState;
     if (operation.provider === "ethereum") {
@@ -54,23 +58,34 @@ function publicRequestBody(operation, dispatchedState, wireID) {
             object = {raw: clone(params[1])}; address = params[0] || address;
         } else if (method === "eth_sendTransaction") { object = clone(params[0]); address = object.from || address; }
         else if (method === "personal_ecRecover") { object = {message: clone(params[0]), signature: params[1]}; }
+        else if (method === "wallet_switchEthereumChain") { object = {chainId: params[0].chainId.toLowerCase()}; }
+        else if (method === "wallet_requestPermissions" || method === "eth_requestAccounts") { object = {}; }
         else { object = clone(params?.[0] || {}); }
         return {address, chainId: state.chainId, object};
     }
     const encoded = value => typeof value === "string" ? value : base58.encode(publicBytes(value));
-    let normalized = clone(params);
-    if (method === "signMessage") {
+    let normalized;
+    if (method === "connect" && params !== undefined) {
+        normalized = params?.onlyIfTrusted === undefined ? {} : {onlyIfTrusted: params.onlyIfTrusted};
+    } else if (method === "signMessage") {
         const utf8 = typeof params.message === "string" && typeof params.display === "string" && params.display.toLowerCase() === "utf8";
         const message = utf8 ? params.message : typeof params.message === "string" ? "0x" + params.message.replace(/^0x/, "") :
             "0x" + publicBytes(params.message).toString("hex");
-        normalized = {...normalized, message, messageEncoding: utf8 ? "utf8" : "hex"};
+        normalized = {message, messageEncoding: utf8 ? "utf8" : "hex"};
+        if (typeof params.display === "string") { normalized.display = params.display; }
     } else if (method === "signTransaction") { normalized = {message: encoded(params.message)}; }
     else if (method === "signAllTransactions") { normalized = {messages: (params.messages ?? params.message).map(encoded)}; }
     else if (method === "signAndSendTransaction") {
-        normalized = params.transaction === undefined ? {message: encoded(params.message)} : {transaction: encoded(params.transaction)};
-        if (params.options !== undefined) { normalized.options = clone(params.options); }
+        normalized = params.transaction === undefined
+            ? {message: encoded(params.message)}
+            : {transaction: encoded(params.transaction)};
+        if (params.options && typeof params.options === "object" && !Array.isArray(params.options)) {
+            const supported = ["bigWalletCluster", "cluster", "commitment", "preflightCommitment",
+                "skipPreflight", "mode", "maxRetries", "minContextSlot"];
+            normalized.options = Object.fromEntries(Object.entries(params.options).filter(([key]) => supported.includes(key)));
+        }
     }
-    return {publicKey: state.publicKey, object: {id: wireID, method, ...(normalized === undefined ? {} : {params: normalized})}};
+    return {publicKey: state.publicKey, object: normalized === undefined ? {} : {params: normalized}};
 }
 
 export function requestNameForOperation(operation) {
@@ -94,7 +109,6 @@ function matchesOperationTransport(operation, envelope) {
         try { return JSON.parse(envelope.message.body).method === method; } catch { return false; }
     }
     if (envelope.kind !== "request") { return false; }
-    if (operation.provider === "solana") { return envelope.message.body?.object?.method === method; }
     return requestNameForOperation(operation) === envelope.message.name;
 }
 
@@ -145,7 +159,9 @@ export class BrowserLifecycle {
     }
     queue(owner, channel, phase, message, callback, replyTo) {
         const subject = message?.subject || message?.message?.name || message?.name || message?.kind;
-        const transientID = ["getLatestConfiguration", "getRecoveryRequests", "getPendingRequests", "workflowProbe", "configurationInvalidated", "responseReady", "response", "pendingRequestAvailable"].includes(subject);
+        const transientID = ["getLatestConfiguration", "getRecoveryRequests", "maintainProfile", "getPendingRequests",
+            "takeConfigurationNotifications", "acknowledgeConfigurationNotifications",
+            "workflowProbe", "configurationInvalidated", "responsesReady", "response", "pendingRequestAvailable"].includes(subject);
         const terminalPageReply = channel === "page" && phase === "reply" && message?.kind === "response" &&
             ["result", "error"].includes(message.response?.kind);
         const identity = replyTo || (terminalPageReply ?
@@ -326,7 +342,7 @@ export class BrowserLifecycle {
                         operation.wireID = value.message.id;
                         operation.wireKind = value.kind;
                         if (value.kind === "request") {
-                            try { operation.requestBody = publicRequestBody(operation, dispatchedState, value.message.id); }
+                            try { operation.requestBody = publicRequestBody(operation, dispatchedState); }
                             catch (error) { this.errors.push(error); }
                         }
                     }
@@ -460,9 +476,13 @@ export class BrowserLifecycle {
         const cached = document?.contentContext.bigWalletConfigurationState;
         const delivered = document?.deliveredConfiguration;
         if (!document?.alive || !expected || !cached || !delivered || delivered.providerGeneration !== cached.providerGeneration) { return false; }
-        if (expected.ethereumNonceEpoch !== undefined && cached.state.ethereumNonceEpoch !== expected.ethereumNonceEpoch) { return false; }
+        if (cached.state.context !== expected.context ||
+            expected.ethereumNonceEpoch !== undefined && cached.state.ethereumNonceEpoch !== expected.ethereumNonceEpoch) { return false; }
+        if (Object.hasOwn(delivered.state, "context") || Object.hasOwn(delivered.state, "ethereumNonceEpoch")) {
+            throw new LifecycleFailure("isolation", "The website received internal configuration metadata");
+        }
         for (const state of [cached.state, delivered.state]) {
-            if (state.context !== expected.context || state.revisions.ethereum < expected.revisions.ethereum ||
+            if (state.revisions.ethereum < expected.revisions.ethereum ||
                 state.revisions.solana < expected.revisions.solana) { return false; }
             if (state.revisions.ethereum === expected.revisions.ethereum &&
                 (state.ethereum.address.toLowerCase() !== expected.ethereum.address.toLowerCase() ||

@@ -38,6 +38,64 @@ test("native IPC multiplexes replies and leaves controls responsive while work i
     } finally { await worker.close(); }
 });
 
+test("automatic clock ticks service browser messages and wait for native commands and detached tasks between checkpoints", async () => {
+    for (const pendingCommand of [false, true]) {
+        const session = new LifecycleSession({seed: 1, mode: pendingCommand ? "popup" : "native", timeout: 3000});
+        const worker = child(`
+            let command;
+            lines.on('line', line => {
+                const call = JSON.parse(line);
+                if (call.operation === 'start') {
+                    command = call;
+                    if (!${pendingCommand}) {
+                        send({kind:'event', sequence:++sequence, event:'task', details:{id:'task-1',label:'approval',active:true}});
+                        send({kind:'reply', id:call.id, ok:true, result:{}});
+                    }
+                    send({kind:'event', sequence:++sequence, event:'checkpoint', details:{name:'signer.after'}});
+                } else if (call.operation === 'finish') {
+                    if (${pendingCommand}) { send({kind:'reply', id:command.id, ok:true, result:{}}); }
+                    else { send({kind:'event', sequence:++sequence, event:'task', details:{id:'task-1',label:'approval',active:false}}); }
+                    send({kind:'reply', id:call.id, ok:true, result:{}});
+                } else if (call.operation === 'clock') {
+                    send({kind:'reply', id:call.id, ok:true, result:{}});
+                }
+            });
+        `, {trace: event => session.record(event)});
+        session.children.set("fixture", worker);
+        try {
+            await worker.waitEvent(event => event.event === "ready");
+            let started, finishing;
+            session.scheduler.schedule(() => {
+                started = worker.command("start");
+            }, 0, "popup", "message");
+            const advancing = session.advance(1000);
+            await worker.waitEvent(event => event.details.name === "signer.after");
+            if (!pendingCommand) { await started; assert.equal(worker.pending.size, 0); }
+            assert.equal(worker.hasWork, true);
+            assert.equal(session.scheduler.monotonic, 0);
+            session.scheduler.schedule(() => { finishing = worker.command("finish"); }, 0, "popup", "message");
+            session.record({type: "browser-wire"});
+            await advancing;
+            await Promise.all([started, finishing]);
+            assert.equal(session.scheduler.monotonic, 1000);
+            assert.equal(worker.hasWork, false);
+            assert.equal(session.progressWaiters.size, 0);
+        } finally { await worker.close(); }
+    }
+});
+
+test("automatic advancement remains bounded for native work waiting on a fixture timer and explicit expiry jumps immediately", async () => {
+    const session = new LifecycleSession({seed: 1, mode: "popup", timeout: 1000});
+    session.children.set("fixture", {hasWork: true, command: async () => ({})});
+    const tick = session.advance(10);
+    assert.equal(session.scheduler.monotonic, 0);
+    await tick;
+    assert.equal(session.scheduler.monotonic, 10);
+    await session.advance(900001, {explicit: true});
+    assert.equal(session.scheduler.monotonic, 900011);
+    assert.equal(session.progressWaiters.size, 0);
+});
+
 for (const [name, response] of [
     ["foreign epoch", "send({kind:'reply',epoch:'old',id:call.id,ok:true,result:null});"],
     ["unknown id", "send({kind:'reply',id:call.id+100,ok:true,result:null});"],

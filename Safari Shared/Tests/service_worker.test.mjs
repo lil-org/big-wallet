@@ -5,7 +5,7 @@ import {webcrypto} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import {nativeResult, nativeError, nativeAdmissionRejection} from "./test_helpers.mjs";
+import {deferred, nativeResult, nativeError, nativeAdmissionRejection, notificationFixture} from "./test_helpers.mjs";
 
 const [wireSource, protocolSource, workerSource, sharedManifestSource, macManifestSource] =
     await Promise.all([
@@ -59,6 +59,7 @@ function makeHarness({
     createAlarm,
     getAlarm,
     dateNow,
+    monotonicNow = () => 0,
     storage = new Map,
     storageGet,
     native,
@@ -78,7 +79,7 @@ function makeHarness({
     storageBeforeSet,
     workerPrivateBrowsing = false,
 } = {}) {
-    const retainedSwitches = new Map;
+    const maintenanceMessages = [];
     const nativeMessages = [];
     const pollMessages = [];
     const recoveryMessages = [];
@@ -145,16 +146,10 @@ function makeHarness({
             onMessage: {addListener(value) { listener = value; }},
             onStartup: {addListener(value) { startupListener = value; }},
             sendNativeMessage(application, message) {
-                if (message.subject === "getRecoveryRequests") {
-                    recoveryMessages.push({application, message: clone(message)});
-                    return Promise.resolve(recoveryNative
-                        ? recoveryNative(message)
-                        : {id: message.id, requests: [...retainedSwitches.values()]}).then(response => {
-                            if (Array.isArray(response?.requests)) {
-                                for (const request of response.requests) { retainedSwitches.set(request.id, request); }
-                            }
-                            return response;
-                        });
+                if (["getRecoveryRequests", "maintainProfile"].includes(message.subject)) {
+                    const messages = message.subject === "getRecoveryRequests" ? recoveryMessages : maintenanceMessages;
+                    messages.push({application, message: clone(message)});
+                    return Promise.resolve(recoveryNative ? recoveryNative(message) : recoveryReply(message.id));
                 }
                 if (["getExecutionStatus", "executeNativeApproval"].includes(message.subject)) {
                     assert.fail("Worker must not drive native execution");
@@ -170,12 +165,7 @@ function makeHarness({
                 return Promise.resolve(message.subject === "acknowledgeResponse"
                     ? acknowledgeResponse(message)
                     : native ? native(message) : message.subject === "getLatestConfiguration"
-                        ? {id: message.id, state: snapshot()} : undefined).then(response => {
-                    if (response?.acknowledged === true || response?.missing === true) {
-                        retainedSwitches.delete(message.id);
-                    }
-                    return response;
-                });
+                        ? {id: message.id, state: snapshot()} : undefined);
             },
             sendMessage(message) {
                 runtimeMessages.push(clone(message));
@@ -245,8 +235,8 @@ function makeHarness({
                     ? Promise.resolve(sendTabMessage(id, message))
                     : Promise.resolve(message.subject === "workflowProbe" ? {
                         subject: "workflowProbe", nonce: message.nonce,
-                        buildVersion: packagedBuildVersion, workflowVersion: 4,
-                    } : undefined);
+                        buildVersion: packagedBuildVersion, workflowVersion: 5,
+                    } : message.subject === "configurationInvalidated" ? true : undefined);
             },
         },
     };
@@ -262,6 +252,7 @@ function makeHarness({
         crypto: webcrypto,
         console,
         Date: HarnessDate,
+        performance: {now: monotonicNow},
         importScripts(...names) {
             const sources = {"protocol.generated.js": protocolSource, "bridge_wire.js": wireSource};
             for (const name of names) {
@@ -308,6 +299,7 @@ function makeHarness({
         nativeMessages,
         pollMessages,
         recoveryMessages,
+        maintenanceMessages,
         popupCalls,
         runtimeMessages,
         runtimeDeliveries,
@@ -392,7 +384,7 @@ function request(id = 7, overrides = {}) {
             ...messageOverrides,
         },
         enqueueAttempt: attempt,
-        workflowVersion: 4,
+        workflowVersion: 5,
         ...requestOverrides,
     };
 }
@@ -408,7 +400,7 @@ test("worker relays exact native admission rejections without opening approval U
 
 test("worker maps native RPC overload to a correlated provider limit error", async () => {
     const harness = makeHarness({native: message => nativeAdmissionRejection(message.id)});
-    const response = await harness.dispatch({subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 4});
+    const response = await harness.dispatch({subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 5});
     assert.equal(response.id, 7);
     assert.equal(response.kind, "error");
     assert.equal(response.error.code, -32005);
@@ -437,7 +429,7 @@ test("poll and acknowledgement overload never publish successful completion", as
 function manualSwitchIntent(overrides = {}) {
     return {
         subject: "manualSwitchIntent",
-        workflowVersion: 4,
+        workflowVersion: 5,
         ...overrides,
     };
 }
@@ -449,16 +441,12 @@ function manualSwitchDenial(id, state) {
     })};
 }
 
-function recoveryDescriptor(overrides = {}) {
-    return {
-        id: 31,
-        configurationKey: "https://wallet.example",
-        requestToken,
-        manual: true,
-        state: "pending",
-        ...overrides,
-    };
+function recoveryReply(id, {active = false, manual = [], completedOrigins = [], ...fields} = {}) {
+    return {id, active, manual, completedOrigins, ...fields};
 }
+
+const manualCompletion = {id: 31, requestToken, configurationKey: "https://wallet.example"};
+const switchAccepted = {kind: "accepted", configurationKey: "https://wallet.example"};
 
 function contentSender(tab = {}) {
     return {
@@ -479,14 +467,14 @@ function popupSender(overrides = {}) {
     return {id: "extension-id", url: "safari-web-extension://extension-id/popup.html", ...overrides};
 }
 function configurationRequest() {
-    return {subject: "getLatestConfiguration", workflowVersion: 4};
+    return {subject: "getLatestConfiguration", workflowVersion: 5};
 }
 function popupConfigurationRequest(tabId = 9, configurationKey = "https://wallet.example") {
     return {...configurationRequest(), target: {tabId, configurationKey},
         __bwContext: {source: "popup", privateBrowsing: false}};
 }
 function responseRequest(subject = "getResponse") {
-    return {subject, id: 7, requestToken, workflowVersion: 4,
+    return {subject, id: 7, requestToken, workflowVersion: 5,
         ...(subject === "applyCompletedResponse" ? {configurationKey: "https://wallet.example",
             __bwContext: {source: "popup", privateBrowsing: false}} : {})};
 }
@@ -661,13 +649,12 @@ test("unreadable browser records cannot block configuration or account switching
                 const command = configurationSender === sender ? configurationRequest()
                     : popupConfigurationRequest(index + 9, origin);
                 assert.deepEqual(clone(await harness.dispatch(command, configurationSender)),
-                    {kind: "configuration", state: states.get(origin)});
+                    configurationSender === sender ? {kind: "configuration", state: states.get(origin)}
+                        : {kind: "configuration", ethereumAddress: states.get(origin).ethereum.address,
+                            solanaPublicKey: states.get(origin).solana?.publicKey ?? null});
             }
             const response = await harness.dispatch(manualSwitchIntent(), sender);
-            assert.equal(response.subject, "manualSwitchAcknowledged");
-            assert.equal(response.configurationKey, origin);
-            assert.equal(response.approvalRequired, true);
-            assert.deepEqual(clone(response.state), states.get(origin));
+            assert.deepEqual(clone(response), {kind: "accepted", configurationKey: origin});
         }
         assert.equal(harness.nativeMessages.filter(({message}) => message.name === "switchAccount").length, origins.length);
         assert.equal(harness.popupCalls.length, origins.length);
@@ -691,7 +678,7 @@ test("every bootstrap reaches native, including same-origin callers sharing a wo
 test("RPC carries immutable browser-derived site and document provenance", async () => {
     const harness = makeHarness({native: message => ({id: message.id, result: "0x1"})});
     const sender = {...contentSender(), origin: "https://wallet.example", documentId: "document-one"};
-    const pending = harness.dispatch({subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 4}, sender);
+    const pending = harness.dispatch({subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 5}, sender);
     sender.url = "https://changed.example";
     sender.tab.id = 99;
     sender.tab.incognito = true;
@@ -710,11 +697,11 @@ test("unknown content privacy never reaches native wallet operations", async () 
         const sender = contentSender({incognito});
         assert.equal((await harness.dispatch(configurationRequest(), sender)).kind, "configurationError");
         assert.equal((await harness.dispatch(request(), sender)).kind, "error");
-        assert.equal((await harness.dispatch({subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 4}, sender)).kind, "error");
+        assert.equal((await harness.dispatch({subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 5}, sender)).kind, "error");
         assert.equal(await harness.dispatch(responseRequest(), sender), undefined);
         assert.equal(await harness.dispatch(manualSwitchIntent(), sender), undefined);
         assert.equal(await harness.dispatch({subject: "disconnect", id: 7, provider: "ethereum", attempt,
-            authority: request().authority, workflowVersion: 4}, sender), undefined);
+            authority: request().authority, workflowVersion: 5}, sender), undefined);
         assert.deepEqual(harness.nativeMessages, []);
     }
     const harness = makeHarness();
@@ -936,20 +923,24 @@ test("private browsing never admits or returns a grant", async () => {
     }
 });
 
-test("completion polls once and only acknowledges an atomically committed native delivery", async () => {
+test("a committed response wakes the independent notification queue after acknowledgement", async () => {
+    const queue = notificationFixture();
     const state = snapshot({ethereum: ethereumState("0x01"), revisions: {ethereum: 1, solana: 0}});
     const harness = makeHarness({
-        pollNative: () => delivery(7, state, ["0x01"]),
-        tabs: [{id: 3, url: "https://wallet.example/a"}, {id: 4, url: "https://other.example"},
+        ...queue, pollNative: () => { queue.enqueue(firstChange); return delivery(7, state, ["0x01"]); },
+        tabs: [{id: 3, incognito: false, url: "https://wallet.example/a"}, {id: 4, url: "https://other.example"},
             {id: 5, url: "https://wallet.example/b", incognito: true}]});
     const response = await harness.dispatch(responseRequest());
     assert.deepEqual(clone(response.state), state);
     assert.deepEqual(clone(response.result), ["0x01"]);
-    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse", "acknowledgeResponse"]);
+    await settle();
+    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), [
+        "pollResponse", "acknowledgeResponse", "takeConfigurationNotifications", "acknowledgeConfigurationNotifications",
+    ]);
     assert.equal(harness.pollMessages[0].message.maintenance, "interactive");
     assert.deepEqual(harness.storageWrites, []);
     assert.deepEqual(harness.tabMessages, [{id: 3, message: {
-        subject: "configurationInvalidated", configurationKey: "https://wallet.example", workflowVersion: 4,
+        subject: "configurationInvalidated", configurationKey: "https://wallet.example", workflowVersion: 5,
     }}]);
 });
 
@@ -976,7 +967,7 @@ test("response delivery waits for its poll and acknowledgement before publishing
     const harness = makeHarness({
         pollNative: () => new Promise(resolve => { resolvePoll = resolve; }),
         acknowledgeResponse: () => new Promise(resolve => { resolveAcknowledgement = resolve; }),
-        tabs: [{id: 3, url: "https://wallet.example/dapp"}],
+        tabs: [{id: 3, incognito: false, url: "https://wallet.example/dapp"}],
     });
     await settle();
     const pending = harness.dispatch(responseRequest());
@@ -995,7 +986,7 @@ test("response delivery waits for its poll and acknowledgement before publishing
     resolveAcknowledgement({id: 7, acknowledged: true});
     assert.equal((await pending).kind, "result");
     assert.equal(harness.runtimeDeliveries.at(-1).replies.length, 1);
-    assert.equal(harness.tabMessages.length, 1);
+    assert.equal(harness.tabMessages.length, 0);
 });
 
 test("response polling forwards nonterminal statuses without acknowledgement", async () => {
@@ -1120,21 +1111,21 @@ test("a lost poll reply can be retried without acknowledging its late delivery",
     assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), [
         "pollResponse", "pollResponse", "acknowledgeResponse",
     ]);
-    assert.equal(harness.tabQueries(), 1);
+    assert.equal(harness.tabQueries(), 0);
 });
 
-test("acknowledged delivery survives a tab-query timeout", async () => {
-    const harness = makeHarness({
-        pollNative: () => delivery(),
+test("acknowledged delivery does not wait for a tab query timeout", async () => {
+    const queue = notificationFixture();
+    const harness = makeHarness({...queue,
+        pollNative: () => { queue.enqueue(firstChange); return delivery(); },
         queryTabs: () => new Promise(() => {}),
     });
     await settle();
-    const pending = harness.dispatch(responseRequest());
+    const result = await harness.dispatch(responseRequest());
+    assert.equal(result.kind, "result");
     await settle();
-    assert.equal(harness.nativeMessages.at(-1).message.subject, "acknowledgeResponse");
-    assert.deepEqual(harness.runtimeDeliveries.at(-1).replies, []);
     assert.equal(await harness.runTimer(1000), true);
-    assert.equal((await pending).kind, "result");
+    assert.equal(queue.pending.size, 1);
 });
 
 test("a lost combined reply can replay its acknowledged completion after worker restart", async () => {
@@ -1171,7 +1162,7 @@ test("delivery accepts only exact correlated acknowledgement or missing replies"
         });
         const response = await harness.dispatch(responseRequest());
         assert.equal(response?.kind, accepted ? "result" : undefined);
-        assert.equal(harness.tabQueries(), accepted ? 1 : 0);
+        assert.equal(harness.tabQueries(), 0);
     }
 });
 
@@ -1194,7 +1185,7 @@ test("disconnect relays the exact idempotent native CAS and invalidates only on 
     const state = snapshot({revisions: {ethereum: 2, solana: 0}});
     const harness = makeHarness({native: message => ({id: message.id, state, revoked: true})});
     const response = await harness.dispatch({subject: "disconnect", id: 7, provider: "ethereum", attempt,
-        authority: request().authority, workflowVersion: 4});
+        authority: request().authority, workflowVersion: 5});
     assert.equal(response.kind, "result");
     assert.equal(harness.nativeMessages.at(-1).message.attempt, attempt);
     assert.deepEqual(harness.nativeMessages.at(-1).message.authority, request().authority);
@@ -1206,147 +1197,685 @@ test("stale native disconnect returns current state without inventing authority"
     const state = snapshot({revisions: {ethereum: 2, solana: 0}});
     const harness = makeHarness({native: message => ({id: message.id, state, stale: true})});
     const response = await harness.dispatch({subject: "disconnect", id: 7, provider: "ethereum", attempt,
-        authority: request().authority, workflowVersion: 4});
+        authority: request().authority, workflowVersion: 5});
     assert.equal(response.error.code, 4100);
     assert.deepEqual(clone(response.state), state);
     assert.equal(harness.nativeMessages.length, 1);
 });
 
 test("popup completion does not accept browser revision or deadline authority", async () => {
-    const harness = makeHarness({native: () => delivery()});
+    const harness = makeHarness({native: message => ({id: message.id, ready: true})});
     const command = responseRequest("applyCompletedResponse");
     assert.deepEqual(clone(await harness.dispatch(command, popupSender())), {applied: true});
-    assert.equal(harness.pollMessages[0].message.maintenance, "none");
-    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse", "acknowledgeResponse"]);
+    assert.equal(harness.pollMessages.length, 0);
+    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["confirmResponse", "acknowledgeResponse"]);
     assert.equal(await harness.dispatch({...command, revisions: {ethereum: 0, solana: 0}}, popupSender()), undefined);
     assert.equal(await harness.dispatch({subject: "approveRequestWithCurrentRevisions"}, popupSender()), undefined);
 });
 
-test("startup and alarm recovery quietly maintain pending approved and manual requests without a live tab", async () => {
-    for (const descriptor of [recoveryDescriptor({manual: false}), recoveryDescriptor({manual: false, state: "approved"}),
-        recoveryDescriptor({state: "pending"}), recoveryDescriptor({state: "approved"})]) {
-        const harness = makeHarness({tabs: [],
-            recoveryNative: message => ({id: message.id, requests: [descriptor]}),
-            pollNative: message => ({id: message.id, pending: true})});
+test("recovery uses one status and one maintenance call regardless of active queue length", async () => {
+    const harness = makeHarness({tabs: [], recoveryNative: message => recoveryReply(message.id, {active: true})});
+    await settle();
+    await harness.fireAlarm();
+    assert.equal(harness.recoveryMessages.length, 2);
+    assert.deepEqual(harness.maintenanceMessages.map(value => value.message.subject), ["maintainProfile", "maintainProfile"]);
+    assert.deepEqual(harness.nativeMessages, []);
+    assert.equal(harness.tabQueries(), 0);
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    assert.deepEqual(harness.popupCalls, []);
+});
+
+test("recovery groups ready hints by site and acknowledges only manual switches", async () => {
+    const harness = makeHarness({
+        tabs: [{id: 3, incognito: false, url: "https://wallet.example/dapp"},
+            {id: 4, incognito: false, url: "https://other.example"},
+            {id: 5, incognito: true, url: "https://wallet.example/dapp"}],
+        recoveryNative: message => message.subject === "getRecoveryRequests"
+            ? recoveryReply(message.id, {active: true})
+            : recoveryReply(message.id, {manual: [manualCompletion], completedOrigins: [manualCompletion.configurationKey]}),
+    });
+    await settle();
+    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["acknowledgeResponse"]);
+    assert.equal(harness.nativeMessages[0].message.id, manualCompletion.id);
+    assert.equal(harness.tabQueries(), 1);
+    assert.deepEqual(harness.tabMessages, [{id: 3, message: {subject: "responsesReady",
+        configurationKey: manualCompletion.configurationKey, workflowVersion: 5}}]);
+    assert.equal(harness.badgeTexts.at(-1), "");
+});
+
+const firstChange = {configurationKey: manualCompletion.configurationKey, token: "123e4567-e89b-42d3-a456-426614174011"};
+const secondChange = {configurationKey: "https://other.example", token: "123e4567-e89b-42d3-a456-426614174012"};
+
+test("invalid completed and manual sites cannot block valid notifications, wakeups or badge updates", async () => {
+    const invalid = "https://unrelated.example:443";
+    const queue = notificationFixture([firstChange]);
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey},
+            {id: 2, incognito: false, url: secondChange.configurationKey},
+            {id: 3, incognito: false, url: "https://unrelated.example"}],
+        recoveryNative: message => ({...queue.recoveryNative(message), active: true,
+            completedOrigins: [invalid, secondChange.configurationKey],
+            manual: [{...manualCompletion, id: 32, configurationKey: invalid, requestToken: secondChange.token}, manualCompletion],
+        }),
+    });
+    await settle();
+    assert.equal(harness.badgeTexts.at(-1), "•");
+    assert.deepEqual(queue.acknowledged, [firstChange.token]);
+    const manual = harness.nativeMessages.filter(item => item.message.subject === "acknowledgeResponse");
+    assert.deepEqual(manual.map(item => item.message.id), [manualCompletion.id]);
+    assert.deepEqual(harness.tabMessages.map(({id, message}) => [id, message.subject]).sort(),
+        [[1, "configurationInvalidated"], [2, "responsesReady"]]);
+});
+
+test("every matching tab must confirm a refresh before the change is acknowledged", async () => {
+    for (const reply of [undefined, false, {refreshed: true}]) {
+        const queue = notificationFixture([firstChange]);
+        const harness = makeHarness({...queue,
+            tabs: [1, 2].map(id => ({id, incognito: false, url: firstChange.configurationKey})),
+            sendTabMessage: id => id === 1 || queue.attempts.length > 1 ? true : reply,
+        });
         await settle();
+        assert.deepEqual(queue.acknowledged, []);
         await harness.fireAlarm();
-        assert.equal(harness.recoveryMessages[0].message.subject, "getRecoveryRequests");
-        assert.deepEqual(harness.pollMessages.map(value => value.message.subject), ["pollResponse", "pollResponse"]);
-        assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance), ["quiet", "quiet"]);
-        assert.equal(harness.tabQueries(), 0);
-        assert.equal(harness.tabMessages.length, 0);
-        assert.deepEqual(harness.storageReads, []);
-        assert.deepEqual(harness.storageWrites, []);
-        assert.equal(await harness.runTimer(1000), false);
-        assert.equal(harness.badgeTexts.at(-1), "•");
-        assert.deepEqual(harness.popupCalls, []);
+        assert.deepEqual(queue.acknowledged, [firstChange.token]);
     }
 });
 
-test("recovery polls once and acknowledges only manual completions", async () => {
-    for (const manual of [false, true]) {
-        for (const state of ["pending", "approved", "completed"]) {
-            const descriptor = recoveryDescriptor({manual, state});
-            const harness = makeHarness({
-                badgeRejects: true,
-                tabs: [{id: 3, url: "https://wallet.example/dapp"}],
-                recoveryNative: message => ({id: message.id, requests: [descriptor]}),
-                pollNative: message => manual
-                    ? {id: message.id, state: snapshot(), response: nativeResult({
-                        id: message.id, name: "switchAccount", provider: "multiple", result: null,
-                    })} : delivery(message.id),
-            });
-            await settle();
-            assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), manual
-                ? ["pollResponse", "acknowledgeResponse"]
-                : state === "completed" ? [] : ["pollResponse"]);
-            assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance),
-                state === "completed" && !manual ? [] : [state === "completed" ? "none" : "quiet"]);
-            assert.deepEqual(harness.tabMessages.map(value => value.message.subject), manual
-                ? ["configurationInvalidated"] : ["configurationInvalidated", "responseReady"]);
-            if (!manual) { assert.deepEqual(harness.tabMessages[1].message.ids, [descriptor.id]); }
-            assert.deepEqual(harness.popupCalls, []);
-            assert.equal(harness.badgeTexts.at(-1), "");
+test("large revocations bound native reads and keep making progress around a slow read", async () => {
+    const sites = Array.from({length: 17}, (_, index) => "https://site-" + index + ".example");
+    const queue = notificationFixture(sites.map(configurationKey => ({configurationKey})));
+    const slow = deferred();
+    let active = 0, peak = 0;
+    const harness = makeHarness({...queue,
+        tabs: sites.map((url, index) => ({id: index + 1, incognito: false, url})),
+        native: async message => {
+            if (message.subject !== "getLatestConfiguration") { return queue.native(message); }
+            peak = Math.max(peak, ++active);
+            if (message.configurationKey === sites[0]) { await slow.promise; }
+            await Promise.resolve();
+            active--;
+            return {id: message.id, state: snapshot()};
+        },
+        sendTabMessage: async (id, {configurationKey}) => {
+            const reply = await harness.dispatch(configurationRequest(), contentSender({id, url: configurationKey}));
+            return reply.kind === "configuration";
+        },
+    });
+    await settle();
+    assert.equal(harness.tabMessages.length, 17);
+    const reads = harness.nativeMessages.filter(({message}) => message.subject === "getLatestConfiguration");
+    assert.deepEqual(reads.map(({message}) => message.configurationKey), sites);
+    assert.equal(active, 1);
+    assert.ok(peak > 1 && peak < 4);
+    slow.resolve();
+    await settle();
+    assert.equal(queue.pending.size, 0);
+});
+
+test("a worker restart cannot spend the last attempt on a site behind three unresponsive tabs", async () => {
+    const changes = [firstChange, secondChange];
+    const queue = notificationFixture(changes);
+    const delivered = [];
+    for (let wake = 1; wake <= 3; wake++) {
+        const harness = makeHarness({...queue,
+            tabs: [1, 2, 3, 4].map(id => ({id, incognito: false,
+                url: id === 4 ? secondChange.configurationKey : firstChange.configurationKey})),
+            sendTabMessage: id => {
+                if (id !== 4) { return new Promise(() => {}); }
+                delivered.push(wake);
+                return true;
+            },
+        });
+        await settle();
+        assert.equal(harness.tabMessages.length, 4);
+        if (wake === 3) {
+            assert.equal(await harness.runTimer(1000), true);
+            assert.equal(await harness.runTimer(1000), false);
         }
     }
+    assert.deepEqual(delivered, [1, 2, 3]);
+    assert.deepEqual(queue.acknowledged, [secondChange.token]);
 });
 
-test("manual recovery invalidates before a committed acknowledgement reply is lost", async () => {
-    const descriptor = recoveryDescriptor({state: "completed"});
-    let acknowledged = false;
-    let acknowledgements = 0;
-    const events = [];
-    const options = {
-        tabs: [{id: 3, url: "https://wallet.example/dapp"}],
-        recoveryNative: message => ({id: message.id, requests: acknowledged ? [] : [descriptor]}),
-        pollNative: message => ({id: message.id, state: snapshot(), response: nativeResult({
-            id: message.id, name: "switchAccount", provider: "multiple", result: null,
-        })}),
-        sendTabMessage: (_id, message) => { events.push(message.subject); },
-        acknowledgeResponse: () => {
-            events.push("acknowledgeResponse");
-            acknowledgements += 1;
-            acknowledged = true;
-            return undefined;
+test("a queued configuration read expires without dispatching later or blocking interactive reads", async () => {
+    const slow = deferred();
+    let now = 0;
+    const harness = makeHarness({monotonicNow: () => now, native: async message => {
+        if (message.__bwContext.source === "site") { await slow.promise; }
+        return {id: message.id, state: snapshot()};
+    }});
+    const active = [1, 2, 3].map(id => harness.dispatch(configurationRequest(), contentSender({id})));
+    const queued = harness.dispatch(configurationRequest(), contentSender({id: 4}));
+    assert.equal(harness.nativeMessages.length, 3);
+    assert.equal((await harness.dispatch(popupConfigurationRequest(), popupSender())).kind, "configuration");
+    now = 5000;
+    assert.equal(await harness.runTimer(5000), true);
+    assert.equal((await queued).kind, "configurationError");
+    slow.resolve();
+    await Promise.all(active);
+    assert.equal(harness.nativeMessages.length, 4);
+    assert.equal((await harness.dispatch(configurationRequest())).kind, "configuration");
+    assert.equal(harness.nativeMessages.length, 5);
+});
+
+test("queued reads have the remaining transport time even after the notification deadline", async () => {
+    let now = 0;
+    const pending = [];
+    const harness = makeHarness({monotonicNow: () => now, native: message => {
+        const gate = deferred();
+        pending.push(() => gate.resolve({id: message.id, state: snapshot()}));
+        return gate.promise;
+    }});
+    await settle();
+    const requests = Array.from({length: 10}, (_, i) =>
+        harness.dispatch(configurationRequest(), contentSender({id: i + 1})));
+    for (let wave = 0; wave < 4; wave++) {
+        assert.equal(pending.length, wave === 3 ? 1 : 3);
+        assert.equal(harness.timerDelays.at(-1), 5000 - now);
+        now += 1100;
+        for (const finish of pending.splice(0)) { finish(); }
+        await settle();
+    }
+    assert.ok((await Promise.all(requests)).every(reply => reply.kind === "configuration"));
+    assert.equal(await harness.runTimer(5000), false);
+});
+
+test("worker startup and its due alarm share one attempt even if the alarm arrives after startup completes", async () => {
+    for (const delayed of [false, true]) {
+        const queue = notificationFixture([firstChange]);
+        queue.native({id: 1, subject: "takeConfigurationNotifications", includeRetries: false, cycleToken: "a".repeat(32)});
+        const alarms = new Map([[recoveryAlarmName, {
+            name: recoveryAlarmName, periodInMinutes: 1, scheduledTime: Date.now(),
+        }]]);
+        let offline = true;
+        const harness = makeHarness({...queue, alarms,
+            tabs: [{id: 1, incognito: false, url: firstChange.configurationKey}],
+            sendTabMessage: async () => {
+                if (offline) { throw new Error("Tab loading"); }
+                return true;
+            },
+        });
+        if (delayed) { await settle(); }
+        await harness.fireAlarm();
+        assert.equal(harness.tabMessages.length, 1);
+        assert.equal(queue.pending.get(firstChange.configurationKey).attemptedCycles.size, 2);
+        offline = false;
+        await harness.fireAlarm();
+        assert.equal(harness.tabMessages.length, 2);
+        assert.deepEqual(queue.acknowledged, [firstChange.token]);
+    }
+});
+
+test("overlapping alarms discover new changes without retrying the change still in flight", async () => {
+    const queue = notificationFixture();
+    const first = deferred();
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey},
+            {id: 2, incognito: false, url: secondChange.configurationKey}],
+        sendTabMessage: id => id === 1 ? first.promise : true,
+    });
+    await settle();
+    queue.enqueue(firstChange);
+    const active = harness.fireAlarm();
+    await settle();
+    assert.deepEqual(queue.attempts, [firstChange.token]);
+    queue.enqueue(secondChange);
+    const joined = harness.fireAlarm();
+    first.reject(new Error("No receiver"));
+    await Promise.all([active, joined]);
+    assert.deepEqual(queue.attempts, [firstChange.token, secondChange.token]);
+    assert.deepEqual(queue.acknowledged, [secondChange.token]);
+    assert.deepEqual(harness.tabMessages.map(item => item.id), [1, 2]);
+});
+
+test("an alarm joining a new-change refresh waits for retries and skips the failed new change", async () => {
+    const queue = notificationFixture([firstChange]);
+    const fresh = deferred();
+    const retry = deferred();
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey},
+            {id: 2, incognito: false, url: secondChange.configurationKey}],
+        sendTabMessage: async id => {
+            if (id === 2) { return fresh.promise; }
+            if (queue.attempts.length === 1) { throw new Error("First send failed"); }
+            return retry.promise;
         },
+    });
+    await settle();
+    queue.enqueue(secondChange);
+    await harness.dispatch({subject: "updatePendingRequestBadge", workflowVersion: 5}, popupSender());
+    await settle();
+    assert.deepEqual(queue.attempts, [firstChange.token, secondChange.token]);
+    let done = false;
+    const alarm = harness.fireAlarm().then(() => { done = true; });
+    fresh.reject(new Error("Second site offline"));
+    await settle();
+    await settle();
+    assert.equal(done, false);
+    assert.deepEqual(queue.attempts, [firstChange.token, secondChange.token, firstChange.token]);
+    retry.resolve(true);
+    await alarm;
+    assert.deepEqual(queue.acknowledged, [firstChange.token]);
+    assert.deepEqual([...queue.pending.keys()], [secondChange.configurationKey]);
+    const takes = harness.nativeMessages.map(entry => entry.message).filter(m => m.subject === "takeConfigurationNotifications");
+    assert.deepEqual(takes.map(m => m.includeRetries), [true, false, true]);
+    assert.notEqual(takes[0].cycleToken, takes[1].cycleToken);
+    assert.equal(takes[1].cycleToken, takes[2].cycleToken);
+});
+
+test("a later alarm can retry a startup failure while follow-up refreshes are still running", async () => {
+    const queue = notificationFixture([firstChange]);
+    const refreshing = deferred();
+    let discoveries = 0;
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey}],
+        recoveryNative: async message => {
+            if (++discoveries === 2) { await refreshing.promise; }
+            return queue.recoveryNative(message);
+        },
+        sendTabMessage: async () => {
+            if (discoveries === 1) { throw new Error("No receiver yet"); }
+            return true;
+        },
+    });
+    const pending = harness.read("recoverRequests()");
+    await settle();
+    assert.equal(discoveries, 2);
+    assert.deepEqual(queue.attempts, [firstChange.token]);
+    const alarm = harness.fireAlarm();
+    refreshing.resolve();
+    await Promise.all([pending, alarm]);
+    assert.deepEqual(queue.attempts, [firstChange.token, firstChange.token]);
+    assert.deepEqual(queue.acknowledged, [firstChange.token]);
+});
+
+test("a full outbox drains in bounded pages with one tab query per wake and wire-sized acknowledgements", async () => {
+    const queue = notificationFixture();
+    const sites = Array.from({length: 512}, (_, index) => "https://site-" + index + ".example");
+    const tokens = sites.map(configurationKey => queue.enqueue({configurationKey}));
+    let offline = true;
+    const harness = makeHarness({...queue,
+        tabs: sites.map((url, index) => ({id: index + 1, incognito: false, url})),
+        sendTabMessage: async () => {
+            if (offline) { throw new Error("No receiver"); }
+            return true;
+        },
+    });
+    await settle();
+    assert.deepEqual(queue.attempts, tokens);
+    assert.equal(harness.tabQueries(), 1);
+    assert.equal(harness.tabMessages.length, sites.length);
+    assert.equal(harness.nativeMessages.length, 32);
+    offline = false;
+    await harness.fireAlarm();
+    assert.equal(harness.tabQueries(), 2);
+    assert.equal(harness.tabMessages.length, sites.length * 2);
+    assert.deepEqual(queue.attempts, [...tokens, ...tokens]);
+    assert.deepEqual(queue.acknowledged, tokens);
+    assert.equal(queue.pending.size, 0);
+    const messages = harness.nativeMessages.map(entry => entry.message);
+    assert.equal(messages.length, 96);
+    for (const offset of [0, 32]) {
+        const page = messages.slice(offset, offset + 32);
+        assert.equal(new Set(page.map(message => message.cycleToken)).size, 1);
+        assert.match(page[0].cycleToken, /^[0-9a-f]{32}$/);
+    }
+    assert.ok(messages.slice(64).every(message => message.subject === "acknowledgeConfigurationNotifications" &&
+        message.tokens.length === 16));
+});
+
+test("noncanonical sites cannot redirect notifications or hide healthy sites in this or the next batch", async () => {
+    const queue = notificationFixture([firstChange]);
+    for (let index = 0; index < 14; index++) { queue.enqueue({configurationKey: "https://site-" + index + ".example"}); }
+    const invalid = queue.enqueue({configurationKey: "https://other.example:443"});
+    const last = queue.enqueue({configurationKey: "https://last.example"});
+    const harness = makeHarness({...queue, tabs: [
+        {id: 1, incognito: false, url: firstChange.configurationKey},
+        {id: 2, incognito: false, url: "https://other.example"},
+        {id: 3, incognito: false, url: "https://last.example"},
+    ]});
+    await settle();
+    assert.deepEqual(harness.tabMessages.map(item => item.id), [1, 3]);
+    assert.equal(harness.tabQueries(), 1);
+    assert.equal(queue.acknowledged.length, 16);
+    assert.equal(queue.acknowledged[0], firstChange.token);
+    assert.equal(queue.acknowledged.at(-1), last);
+    assert.equal(queue.acknowledged.includes(invalid), false);
+    assert.deepEqual([...queue.pending.keys()], ["https://other.example:443"]);
+});
+
+test("only the failed site retries and a different site can acknowledge its configuration independently", async () => {
+    const queue = notificationFixture([firstChange, secondChange]);
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey},
+            {id: 2, incognito: false, url: firstChange.configurationKey},
+            {id: 3, incognito: false, url: secondChange.configurationKey}],
+        sendTabMessage: async id => {
+            if (id === 2 && queue.pending.size === 2) { throw new Error("Message channel unavailable"); }
+            return true;
+        },
+    });
+    await settle();
+    assert.deepEqual([...queue.pending.keys()], [firstChange.configurationKey]);
+    assert.deepEqual(harness.nativeMessages.at(-1).message.tokens, [secondChange.token]);
+    assert.deepEqual(harness.tabMessages.map(item => item.id), [1, 2, 3]);
+    await harness.fireAlarm();
+    assert.equal(queue.pending.size, 0);
+    assert.deepEqual(harness.nativeMessages.at(-1).message.tokens, [firstChange.token]);
+    assert.deepEqual(harness.tabMessages.map(item => item.id), [1, 2, 3, 1, 2]);
+    assert.equal(harness.tabQueries(), 2);
+    assert.ok(harness.nativeMessages.every(({message}) => message.__bwContext.source === "worker"));
+});
+
+test("retry rechecks tab privacy and origin after a synchronous send failure", async () => {
+    const site = {id: 1, incognito: false, url: firstChange.configurationKey};
+    const other = {...site, id: 2};
+    const queue = notificationFixture([firstChange]);
+    const harness = makeHarness({...queue, tabs: [site, other],
+        sendTabMessage: () => { throw new Error("Tab unavailable"); },
+    });
+    await settle();
+    assert.equal(queue.pending.size, 1);
+    site.incognito = true;
+    other.url = "https://other.example";
+    await harness.fireAlarm();
+    assert.deepEqual(harness.tabMessages.map(item => item.id), [1, 2]);
+    assert.equal(queue.pending.size, 0);
+});
+
+test("a failed tab has one attempt and two retries across cold starts even when response acknowledgement is busy", async () => {
+    const queue = notificationFixture([firstChange]);
+    const acknowledgementPasses = [];
+    let done = false;
+    const sends = [];
+    for (let pass = 1; pass <= 5; pass++) {
+        const harness = makeHarness({...queue,
+            tabs: [{id: 1, incognito: false, url: firstChange.configurationKey}],
+            recoveryNative: message => ({...queue.recoveryNative(message), manual: done ? [] : [manualCompletion]}),
+            sendTabMessage: async () => {
+                sends.push(pass);
+                throw new Error("No receiver");
+            },
+            acknowledgeResponse: message => {
+                acknowledgementPasses.push(pass);
+                if (pass <= 3) { return nativeAdmissionRejection(message.id); }
+                done = true;
+                return {id: message.id, acknowledged: true};
+            },
+        });
+        await settle();
+        assert.deepEqual(harness.storageWrites, []);
+    }
+    assert.deepEqual(sends, [1, 2, 3]);
+    assert.deepEqual(acknowledgementPasses, [1, 2, 3, 4]);
+});
+
+test("a badge refresh sends new changes without spending another site's retries", async () => {
+    const queue = notificationFixture([firstChange]);
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey},
+            {id: 2, incognito: false, url: secondChange.configurationKey}],
+        sendTabMessage: async id => {
+            if (id === 1) { throw new Error("Unavailable"); }
+            return true;
+        },
+    });
+    await settle();
+    queue.enqueue(secondChange);
+    await harness.dispatch({subject: "updatePendingRequestBadge", workflowVersion: 5}, popupSender());
+    await settle();
+    assert.deepEqual(harness.tabMessages.map(item => item.id), [1, 2]);
+    assert.equal(queue.pending.get(firstChange.configurationKey).attemptedCycles.size, 1);
+    await harness.fireAlarm();
+    assert.deepEqual(harness.tabMessages.map(item => item.id), [1, 2, 1]);
+});
+
+test("uncollected replies can wake their document without extending the configuration retry budget", async () => {
+    const queue = notificationFixture([firstChange]);
+    const {configurationKey} = firstChange;
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: configurationKey}],
+        recoveryNative: message => ({...queue.recoveryNative(message), completedOrigins: [configurationKey]}),
+        sendTabMessage: async () => { throw new Error("No receiver"); },
+    });
+    await settle();
+    await harness.fireAlarm();
+    await harness.fireAlarm();
+    await harness.fireAlarm();
+    const messages = harness.tabMessages.map(entry => entry.message);
+    assert.equal(messages.length, 4);
+    for (const message of messages.slice(0, 3)) {
+        assert.deepEqual(message, {subject: "configurationInvalidated", configurationKey, responsesReady: true, workflowVersion: 5});
+    }
+    assert.deepEqual(messages[3], {subject: "responsesReady", configurationKey, workflowVersion: 5});
+    assert.deepEqual(queue.attempts, Array(3).fill(firstChange.token));
+});
+
+test("a new change for the same site survives a late acknowledgement", async () => {
+    const queue = notificationFixture([firstChange]);
+    let finish;
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey}],
+        sendTabMessage: () => finish ? true : new Promise(resolve => { finish = resolve; }),
+    });
+    await settle();
+    queue.enqueue({...firstChange, token: secondChange.token});
+    finish(true);
+    await settle();
+    assert.deepEqual(harness.nativeMessages.at(-1).message.tokens, [firstChange.token]);
+    assert.equal(queue.pending.size, 1);
+    await harness.fireAlarm();
+    assert.deepEqual(harness.nativeMessages.at(-1).message.tokens, [secondChange.token]);
+    assert.equal(queue.pending.size, 0);
+});
+
+test("an ambiguous configuration acknowledgement retries the token batch without resending", async () => {
+    const queue = notificationFixture([firstChange]);
+    let acks = 0;
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey}],
+        native: message => {
+            const reply = queue.native(message);
+            if (message.subject === "acknowledgeConfigurationNotifications" && ++acks === 1) { return undefined; }
+            return reply;
+        },
+    });
+    await settle();
+    assert.equal(harness.tabMessages.length, 1);
+    assert.equal(acks, 2);
+    assert.deepEqual(harness.nativeMessages[1].message, harness.nativeMessages[2].message);
+    assert.equal(queue.pending.size, 0);
+});
+
+test("a stalled acknowledgement channel shares one timeout budget across batches", async () => {
+    const queue = notificationFixture();
+    const tokens = Array.from({length: 33}, (_, index) => queue.enqueue({configurationKey: "https://site-" + index + ".example"}));
+    let stalled = true;
+    const harness = makeHarness({...queue, native: message => {
+        if (stalled && message.subject === "acknowledgeConfigurationNotifications") { return new Promise(() => {}); }
+        return queue.native(message);
+    }});
+    await settle();
+    assert.deepEqual(queue.attempts, tokens);
+    const refresh = harness.read("recoverRequests()");
+    assert.equal(await harness.runTimer(5000), true);
+    assert.equal(await harness.runTimer(5000), true);
+    assert.equal(await harness.runTimer(5000), false);
+    await refresh;
+    assert.equal(harness.recoveryMessages.length, 2);
+    assert.equal(queue.pending.size, tokens.length);
+    stalled = false;
+    await harness.fireAlarm();
+    assert.deepEqual(queue.acknowledged, tokens);
+});
+
+test("tab timeouts do not hold the document reply or the popup acknowledgement", async () => {
+    const queue = notificationFixture([firstChange]);
+    let finish;
+    const harness = makeHarness({...queue,
+        tabs: [{id: 1, incognito: false, url: firstChange.configurationKey}],
+        native: message => message.subject === "confirmResponse" ? {id: message.id, ready: true} : queue.native(message),
+        pollNative: () => delivery(),
+        sendTabMessage: () => finish ? true : new Promise(resolve => { finish = resolve; }),
+    });
+    await settle();
+    assert.equal((await harness.dispatch(responseRequest())).kind, "result");
+    assert.deepEqual(clone(await harness.dispatch(responseRequest("applyCompletedResponse"), popupSender())), {applied: true});
+    assert.equal(await harness.runTimer(1000), true);
+    finish();
+    await settle();
+    assert.equal(queue.pending.size, 1);
+    await harness.fireAlarm();
+    assert.equal(queue.pending.size, 0);
+    assert.deepEqual(harness.tabMessages.map(item => item.message.subject),
+        ["configurationInvalidated", "responsesReady", "configurationInvalidated"]);
+});
+
+test("a tab query timeout leaves configuration changes queued independently of manual acknowledgements", async () => {
+    const queue = notificationFixture([firstChange, secondChange]);
+    let stalled = true;
+    let done = false;
+    const harness = makeHarness({...queue,
+        queryTabs: () => stalled ? new Promise(() => {}) : [firstChange, secondChange].map(({configurationKey}, index) =>
+            ({id: index + 1, incognito: false, url: configurationKey})),
+        recoveryNative: message => ({...queue.recoveryNative(message), manual: done ? [] : [manualCompletion]}),
+        acknowledgeResponse: message => { done = true; return {id: message.id, acknowledged: true}; },
+    });
+    await settle();
+    assert.equal(done, true);
+    assert.equal(await harness.runTimer(1000), true);
+    assert.equal(queue.pending.size, 2);
+    assert.deepEqual(harness.tabMessages, []);
+    stalled = false;
+    await harness.fireAlarm();
+    assert.deepEqual(harness.tabMessages.map(({message}) => message.configurationKey), [firstChange.configurationKey, secondChange.configurationKey]);
+    assert.equal(queue.pending.size, 0);
+    assert.equal(harness.nativeMessages.filter(({message}) => message.subject === "acknowledgeResponse").length, 1);
+});
+
+test("invalid notification batches cannot wake tabs or acknowledge changes", async () => {
+    for (const invalid of [id => ({id: id + 1, notifications: [firstChange]}), id => ({id, unavailable: true}),
+        id => ({id, notifications: [firstChange, {...secondChange, token: firstChange.token}]}),
+        id => ({id, notifications: [firstChange, {...firstChange, token: secondChange.token}]}),
+        id => ({id, notifications: [{...firstChange, configurationKey: "https://wallet.example/path"}]}),
+        id => ({id, notifications: [{...firstChange, extra: true}]}), id => nativeAdmissionRejection(id)]) {
+        const harness = makeHarness({
+            recoveryNative: message => recoveryReply(message.id, {hasNotifications: true}),
+            native: message => invalid(message.id),
+        });
+        await settle();
+        assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject), ["takeConfigurationNotifications"]);
+        assert.equal(harness.tabQueries(), 0);
+    }
+});
+
+test("a confirmed popup completion wakes only normal tabs for its site without waiting for tab discovery", async () => {
+    const tabs = deferred();
+    const command = responseRequest("applyCompletedResponse");
+    const harness = makeHarness({native: ({id}) => ({id, ready: true}), queryTabs: () => tabs.promise});
+    assert.deepEqual(clone(await harness.dispatch(command, popupSender())), {applied: true});
+    assert.equal(harness.tabQueries(), 1);
+    tabs.resolve([
+        {id: 1, incognito: false, url: command.configurationKey + "/dapp"},
+        {id: 2, incognito: true, url: command.configurationKey},
+        {id: 3, incognito: false, url: "https://other.example"},
+        {id: 4, url: command.configurationKey},
+    ]);
+    await settle();
+    assert.deepEqual(harness.tabMessages, [{id: 1, message: {
+        subject: "responsesReady", configurationKey: command.configurationKey, workflowVersion: 5,
+    }}]);
+    assert.deepEqual(harness.nativeMessages.map(entry => entry.message.subject), ["confirmResponse", "acknowledgeResponse"]);
+});
+
+test("only a confirmed popup completion can be acknowledged", async () => {
+    const command = responseRequest("applyCompletedResponse");
+    const {id} = command;
+    for (const response of [undefined, {id, unavailable: true}, {id, pending: true}, {id: id + 1, ready: true},
+        {id, ready: true, missing: true}]) {
+        const harness = makeHarness({native: () => response});
+        assert.equal(await harness.dispatch(command, popupSender()), undefined);
+        assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject), ["confirmResponse"]);
+        assert.equal(harness.tabQueries(), 0);
+    }
+    for (const response of [{id, missing: true}, nativeAdmissionRejection(id)]) {
+        const harness = makeHarness({native: () => response});
+        assert.deepEqual(clone(await harness.dispatch(command, popupSender())), response);
+        assert.equal(harness.tabQueries(), 0);
+    }
+    const harness = makeHarness({native: () => ({id, ready: true}), acknowledgeResponse: () => undefined});
+    assert.equal(await harness.dispatch(command, popupSender()), undefined);
+    assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject), ["confirmResponse", "acknowledgeResponse"]);
+    assert.equal(harness.tabQueries(), 0);
+});
+
+test("only content can release a response and the worker derives its site and document", async () => {
+    const harness = makeHarness({native: message => ({id: message.id, acknowledged: true})});
+    const command = responseRequest("releaseResponse");
+    await harness.dispatch(command, popupSender());
+    await harness.dispatch({...command, configurationKey: "https://other.example"});
+    assert.deepEqual(harness.nativeMessages, []);
+    await harness.dispatch(command);
+    const [release] = harness.nativeMessages;
+    assert.equal(release.message.subject, "releaseResponse");
+    assert.equal(release.message.__bwContext.document.documentSession, documentSession);
+    assert.equal(release.message.configurationKey, "https://wallet.example");
+    assert.equal(release.message.requestToken, command.requestToken);
+});
+
+test("a lost manual acknowledgement reply never repeats a delivered notification", async () => {
+    const queue = notificationFixture([firstChange]);
+    let acks = 0;
+    const options = {...queue,
+        tabs: [{id: 3, incognito: false, url: firstChange.configurationKey}],
+        recoveryNative: message => ({...queue.recoveryNative(message), manual: acks ? [] : [manualCompletion]}),
+        acknowledgeResponse: () => { acks++; return undefined; },
     };
     const harness = makeHarness(options);
     await settle();
-    assert.equal(acknowledgements, 1);
-    assert.deepEqual(events, ["configurationInvalidated", "acknowledgeResponse"]);
     await harness.fireAlarm();
     const restarted = makeHarness(options);
     await settle();
     await restarted.fireAlarm();
-    assert.equal(acknowledgements, 1);
-    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), [
-        "pollResponse", "acknowledgeResponse",
-    ]);
+    assert.equal(acks, 1);
     assert.deepEqual(harness.tabMessages.map(value => value.message.subject), ["configurationInvalidated"]);
     assert.deepEqual(restarted.nativeMessages, []);
     assert.deepEqual(restarted.tabMessages, []);
 });
 
-test("quiet recovery ignores nonterminal and malformed poll replies without delivery effects", async () => {
-    for (const manual of [false, true]) {
-        const descriptor = recoveryDescriptor({manual});
-        for (const response of [undefined, {id: descriptor.id, ready: true}, delivery(descriptor.id + 1),
-            ...["pending", "missing", "unavailable"].map(status => ({id: descriptor.id, [status]: true}))]) {
-            const harness = makeHarness({
-                recoveryNative: message => ({id: message.id, requests: [descriptor]}),
-                pollNative: () => response,
-            });
-            await settle();
-            assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse"]);
-            assert.deepEqual(harness.tabMessages, []);
-            assert.deepEqual(harness.popupCalls, []);
-            assert.equal(harness.badgeTexts.at(-1), response?.missing === true ? "" : "•");
-        }
+test("failed maintenance keeps the last discovery without inventing completions", async () => {
+    for (const result of [undefined, {id: 1, ready: true}, delivery(9), {id: 7, unavailable: true}]) {
+        const harness = makeHarness({recoveryNative: message => message.subject === "maintainProfile" ? result
+            : recoveryReply(message.id, {active: true})});
+        await settle();
+        assert.deepEqual(harness.nativeMessages, []);
+        assert.deepEqual(harness.tabMessages, []);
+        assert.equal(harness.badgeTexts.at(-1), "•");
     }
 });
 
 test("live content polls permit exact native redelivery at most once every thirty seconds", async () => {
     let now = 1_700_000_000_000;
-    const descriptor = recoveryDescriptor({id: 7, manual: false});
+    const descriptor = {...manualCompletion, id: 7};
     const harness = makeHarness({tabs: [], dateNow: () => now,
-        recoveryNative: message => ({id: message.id, requests: [descriptor]}),
+        recoveryNative: message => recoveryReply(message.id, {active: true}),
         pollNative: message => ({id: message.id, pending: true})});
     await settle();
     assert.deepEqual(clone(await harness.dispatch(responseRequest("getResponse"))), {id: 7, pending: true});
-    assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance), ["quiet", "interactive"]);
-    assert.deepEqual(harness.pollMessages[1].message, {
+    assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance), ["interactive"]);
+    assert.deepEqual(harness.pollMessages[0].message, {
         subject: "pollResponse", id: descriptor.id, requestToken: descriptor.requestToken,
-        configurationKey: descriptor.configurationKey, workflowVersion: 4,
+        configurationKey: descriptor.configurationKey, workflowVersion: 5,
         maintenance: "interactive", __bwContext: {source: "site", privateBrowsing: false,
             site: {host: "wallet.example", configurationKey: "https://wallet.example"}, document: {documentSession, tabId: 9, frameId: 0}},
     });
     now += 29_999;
     assert.deepEqual(clone(await harness.dispatch(responseRequest("getResponse"))), {id: 7, pending: true});
-    assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance), ["quiet", "interactive", "none"]);
+    assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance), ["interactive", "none"]);
     now += 1;
     assert.deepEqual(clone(await harness.dispatch(responseRequest("getResponse"))), {id: 7, pending: true});
-    assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance), ["quiet", "interactive", "none", "interactive"]);
-    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), Array(4).fill("pollResponse"));
+    assert.deepEqual(harness.pollMessages.map(value => value.message.maintenance), ["interactive", "none", "interactive"]);
+    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), Array(3).fill("pollResponse"));
     assert.deepEqual(harness.tabMessages, []);
 });
 
@@ -1369,46 +1898,35 @@ test("unauthorized and malformed status polls never enable native redelivery", a
     }
 });
 
-test("popup badge hints cannot override the native queue", async () => {
-    const completed = recoveryDescriptor({manual: false, state: "completed"});
-    let requests = [completed, recoveryDescriptor({id: 32, manual: false})];
-    const harness = makeHarness({tabs: [], recoveryNative: message => ({id: message.id, requests})});
+test("popup badge refresh reads the authoritative queue and rejects supplied counts", async () => {
+    let active = true;
+    const harness = makeHarness({recoveryNative: message => recoveryReply(message.id, {active})});
     await settle();
     assert.equal(harness.badgeTexts.at(-1), "•");
-    await harness.dispatch({subject: "updatePendingRequestBadge", hasPendingRequests: false, workflowVersion: 4}, popupSender());
+    active = false;
+    const refresh = {subject: "updatePendingRequestBadge", workflowVersion: 5};
+    await harness.dispatch({...refresh, hasPendingRequests: false}, popupSender());
     await settle();
     assert.equal(harness.badgeTexts.at(-1), "•");
-    for (const remaining of [[completed], []]) {
-        requests = remaining;
-        await harness.dispatch({subject: "updatePendingRequestBadge", hasPendingRequests: true, workflowVersion: 4}, popupSender());
-        await settle();
-        assert.equal(harness.badgeTexts.at(-1), "");
-    }
-    assert.deepEqual(harness.popupCalls, []);
+    await harness.dispatch(refresh, popupSender());
+    await settle();
+    assert.equal(harness.badgeTexts.at(-1), "");
 });
 
-test("deferred transactions set the badge at startup and keep it while other responses are delivered", async () => {
-    const completed = recoveryDescriptor({manual: false, state: "completed"});
-    let response = {requests: [], hasDeferredRequests: true};
+test("deferred transactions keep the badge while other responses are delivered", async () => {
+    let response = {hasDeferredRequests: true};
     const harness = makeHarness({
-        tabs: [{id: 3, url: "https://wallet.example/dapp"}],
-        recoveryNative: message => ({id: message.id, ...response}),
+        tabs: [{id: 3, incognito: false, url: "https://wallet.example/dapp"}],
+        recoveryNative: message => recoveryReply(message.id, response),
     });
     await settle();
     assert.equal(harness.badgeTexts.at(-1), "•");
-    response = {requests: [recoveryDescriptor({manual: false})]};
+    response = {completedOrigins: [manualCompletion.configurationKey], hasDeferredRequests: true};
     await harness.fireAlarm();
+    assert.equal(harness.tabMessages.length, 1);
+    assert.equal(harness.tabMessages[0].message.subject, "responsesReady");
     assert.equal(harness.badgeTexts.at(-1), "•");
-    response = {requests: [completed], hasDeferredRequests: true};
-    await harness.fireAlarm();
-    assert.deepEqual(harness.tabMessages.map(value => value.message.subject), ["configurationInvalidated", "responseReady"]);
-    assert.deepEqual(harness.tabMessages[1].message.ids, [completed.id]);
-    assert.equal(harness.badgeTexts.at(-1), "•");
-
-    response = {requests: [], hasDeferredRequests: true};
-    await harness.fireAlarm();
-    assert.equal(harness.badgeTexts.at(-1), "•");
-    response = {requests: []};
+    response = {};
     await harness.fireAlarm();
     assert.equal(harness.badgeTexts.at(-1), "");
 });
@@ -1419,7 +1937,7 @@ test("failed discovery preserves the last authoritative badge", async () => {
         if (outcome === "rejected") { return Promise.reject(new Error("native unavailable")); }
         if (outcome === "unavailable") { return {id: message.id, unavailable: true}; }
         if (outcome === "malformed") { return {id: message.id + 1, requests: []}; }
-        return {id: message.id, requests: outcome === "active" ? [recoveryDescriptor({manual: false})] : []};
+        return recoveryReply(message.id, {active: outcome === "active"});
     }});
     await settle();
     assert.equal(harness.badgeTexts.at(-1), "•");
@@ -1479,9 +1997,9 @@ test("private workers do not establish recovery alarms or query native requests"
 
 test("queue changes retain the fixed cadence without postponing an existing wakeup", async () => {
     let now = admissionDeadline - 900_000;
-    let requests = [recoveryDescriptor()];
+    let active = true;
     const harness = makeHarness({dateNow: () => now,
-        recoveryNative: message => ({id: message.id, requests})});
+        recoveryNative: message => recoveryReply(message.id, {active})});
     await settle();
     assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
     const scheduledTime = harness.alarms.get(recoveryAlarmName).scheduledTime;
@@ -1491,7 +2009,7 @@ test("queue changes retain the fixed cadence without postponing an existing wake
     await settle();
     assert.equal(harness.alarmCreates.length, creations);
     assert.equal(harness.alarms.get(recoveryAlarmName).scheduledTime, scheduledTime);
-    requests = [];
+    active = false;
     await harness.fireAlarm();
     assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
     const idleTime = harness.alarms.get(recoveryAlarmName).scheduledTime;
@@ -1504,20 +2022,20 @@ test("queue changes retain the fixed cadence without postponing an existing wake
 
 for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]]) {
     test(`${kind} admission keeps one-minute recovery without browser storage`, async () => {
-        let requests = [];
+        let active = false;
         const harness = makeHarness({
             storageGet: () => { throw new Error("browser storage unavailable"); },
             storageBeforeSet: () => { throw new Error("browser storage unavailable"); },
-            recoveryNative: message => ({id: message.id, requests}),
+            recoveryNative: message => recoveryReply(message.id, {active}),
             native: message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-                requests = [recoveryDescriptor({id: message.id, manual: kind === "manual"})];
+                active = true;
                 return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
             },
         });
         await settle();
         assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
-        assert.equal((await harness.dispatch(command())).requestToken, requestToken);
+        assert.deepEqual(clone(await harness.dispatch(command())), kind === "manual" ? switchAccepted : {id: 7, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()});
         await settle();
         assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
         assert.deepEqual(harness.storageReads, []);
@@ -1528,26 +2046,26 @@ for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]
         for (const failure of ["throw", "reject", "hang"]) {
             test(`${kind} admission and discovery continue when ${api} ${failure}s`, async () => {
                 let unavailable = true;
-                let requests = [recoveryDescriptor({manual: kind === "manual"})];
+                let active = true;
                 const harness = makeHarness({
                     [api]: (_name, value) => {
                         if (!unavailable) { return api === "getAlarm" ? value : undefined; }
                         if (failure === "throw") { throw new Error("alarm unavailable"); }
                         return failure === "reject" ? Promise.reject(new Error("alarm unavailable")) : new Promise(() => {});
                     },
-                    recoveryNative: message => ({id: message.id, requests}),
+                    recoveryNative: message => recoveryReply(message.id, {active}),
                     native: message => message.subject === "getLatestConfiguration"
                         ? {id: message.id, state: snapshot()}
                         : {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()},
                 });
                 await settle();
-                assert.equal((await harness.dispatch(command())).requestToken, requestToken);
+                assert.deepEqual(clone(await harness.dispatch(command())), kind === "manual" ? switchAccepted : {id: 7, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()});
                 assert.equal(harness.nativeMessages.filter(({message}) => !message.subject).length, 1);
                 assert.ok(harness.recoveryMessages.length >= 1);
-                assert.ok(harness.pollMessages.length >= 1);
+                assert.ok(harness.maintenanceMessages.length >= 1);
                 while (await harness.runTimer(5000)) {}
                 unavailable = false;
-                requests = [];
+                active = false;
                 harness.startup();
                 await settle();
                 assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
@@ -1558,29 +2076,30 @@ for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]
 
     test(`overlapping ${kind} admission and popup hints converge through coalesced recovery`, async () => {
         let finishDiscovery;
-        let requests = [];
+        let active = false;
         const harness = makeHarness({
             recoveryNative: message => finishDiscovery
-                ? {id: message.id, requests}
-                : new Promise(resolve => { finishDiscovery = () => resolve({id: message.id, requests: []}); }),
+                ? recoveryReply(message.id, {active})
+                : new Promise(resolve => { finishDiscovery = () => resolve(recoveryReply(message.id)); }),
             native: message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-                requests = [recoveryDescriptor({id: message.id, manual: kind === "manual"})];
+                active = true;
                 return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
             },
         });
         await settle();
         await harness.dispatch(command());
-        for (const hasPendingRequests of [false, true]) {
-            await harness.dispatch({subject: "updatePendingRequestBadge", hasPendingRequests, workflowVersion: 4}, popupSender());
+        for (let index = 0; index < 2; index += 1) {
+            await harness.dispatch({subject: "updatePendingRequestBadge", workflowVersion: 5}, popupSender());
         }
         finishDiscovery();
         await settle();
         assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
         assert.equal(harness.recoveryMessages.length, 2);
         assert.equal(harness.badgeTexts.at(-1), "•");
+        assert.equal(harness.maintenanceMessages.length, 1);
         await harness.fireAlarm();
-        assert.ok(harness.pollMessages.some(({message}) => message.id === requests[0].id));
+        assert.equal(harness.maintenanceMessages.length, 2);
         assert.equal(harness.alarms.get(recoveryAlarmName).periodInMinutes, 1);
         assert.deepEqual(harness.alarmClears, []);
     });
@@ -1588,13 +2107,13 @@ for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]
     for (const failure of ["timeout", "transport error", "lost reply"]) {
         test(`${kind} late admission is recovered after ${failure} and worker restart`, async () => {
             const alarms = new Map;
-            let requests = [];
+            let active = false;
             let commitAdmission;
             const dateNow = () => admissionDeadline - 900_000;
-            const recoveryNative = message => ({id: message.id, requests});
+            const recoveryNative = message => recoveryReply(message.id, {active});
             const first = makeHarness({alarms, dateNow, recoveryNative, native: message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-                commitAdmission = () => { requests = [recoveryDescriptor({id: message.id, manual: kind === "manual"})]; };
+                commitAdmission = () => { active = true; };
                 return failure === "timeout" ? new Promise(() => {})
                     : failure === "transport error" ? Promise.reject(new Error("native reply lost")) : undefined;
             }});
@@ -1608,9 +2127,8 @@ for (const [kind, command] of [["dapp", request], ["manual", manualSwitchIntent]
             assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 1);
             commitAdmission();
             await restarted.fireAlarm();
-            assert.equal(restarted.pollMessages.length, 1);
-            assert.equal(restarted.pollMessages[0].message.id, requests[0].id);
-            assert.equal(restarted.pollMessages[0].message.maintenance, "quiet");
+            assert.equal(restarted.maintenanceMessages.length, 1);
+            assert.equal(restarted.pollMessages.length, 0);
             assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 1);
             assert.equal(restarted.badgeTexts.at(-1), "•");
             assert.deepEqual(first.popupCalls, []);
@@ -1644,8 +2162,10 @@ test("clock jumps retain recovery and repair a far-future active alarm", async (
     await settle();
     assert.equal(alarms.get(recoveryAlarmName).scheduledTime, now + 60_000);
     assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 1);
+    const beforeAlarm = harness.recoveryMessages.length;
     now += 172_800_000;
     await harness.fireAlarm();
+    assert.equal(harness.recoveryMessages.length, beforeAlarm + 1);
     assert.equal(alarms.get(recoveryAlarmName).periodInMinutes, 1);
     assert.deepEqual(harness.alarmClears, []);
 });
@@ -1657,22 +2177,23 @@ test("manual switches bootstrap separately even when same-origin callers share t
         : {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: {...snapshot(), ...message.authority}}});
     const values = await Promise.all([harness.dispatch(manualSwitchIntent()), harness.dispatch(manualSwitchIntent(), contentSender({id: 10}))]);
     assert.equal(reads, 2);
-    assert.notEqual(values[0].state.context, values[1].state.context);
+    assert.deepEqual(clone(values), [switchAccepted, switchAccepted]);
     const switches = harness.nativeMessages.filter(value => value.message.name === "switchAccount");
     assert.equal(switches.length, 2);
+    assert.notEqual(switches[0].message.authority.context, switches[1].message.authority.context);
     assert.deepEqual(switches[0].message.body, {});
 });
 
 test("manual recovery consumes native completion without requiring the original tab", async () => {
-    const descriptor = recoveryDescriptor({state: "completed"});
-    const harness = makeHarness({tabs: [], recoveryNative: message => ({id: message.id, requests: [descriptor]}),
+    const descriptor = manualCompletion;
+    const harness = makeHarness({tabs: [], recoveryNative: message => recoveryReply(message.id, {manual: [descriptor]}),
         native: message => ({id: message.id, state: snapshot(), response: nativeResult({id: message.id, name: "switchAccount", provider: "multiple", result: null})})});
     await settle();
-    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse", "acknowledgeResponse"]);
+    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["acknowledgeResponse"]);
 });
 
 test("native RPC relays preserve error data and reject uncorrelated results", async () => {
-    const command = {subject: "rpc", id: 7, body: '{"method":"eth_call"}', chainId: "0x1", workflowVersion: 4};
+    const command = {subject: "rpc", id: 7, body: '{"method":"eth_call"}', chainId: "0x1", workflowVersion: 5};
     const error = {code: -32000, message: "revert", data: {reason: "0xab"}};
     const harness = makeHarness({native: () => ({id: 7, error})});
     assert.deepEqual(clone((await harness.dispatch(command)).error), error);
@@ -1681,7 +2202,7 @@ test("native RPC relays preserve error data and reject uncorrelated results", as
 });
 
 function rpcCommand(id, body = JSON.stringify({jsonrpc: "2.0", id, method: "eth_blockNumber"})) {
-    return {subject: "rpc", id, body, chainId: "0x1", workflowVersion: 4};
+    return {subject: "rpc", id, body, chainId: "0x1", workflowVersion: 5};
 }
 
 function rpcSender(origin, tabId = 9) {
@@ -1711,7 +2232,7 @@ test("worker RPC capacity is shared across same-origin tabs and bounded globally
     const full = await harness.dispatch(rpcCommand(1001), third);
     assert.deepEqual(clone(full.error.data), {reason: "busy", dispatched: false});
     assert.equal(pending.size, policy.maximumOutstandingRequests);
-    const configuration = await harness.dispatch({subject: "getLatestConfiguration", workflowVersion: 4}, first);
+    const configuration = await harness.dispatch({subject: "getLatestConfiguration", workflowVersion: 5}, first);
     assert.equal(configuration.kind, "configuration");
 
     pending.get(1)({id: 1, result: "first"});
@@ -1815,7 +2336,7 @@ test("released page bootstrap completes without reading grants before the reload
 test("toolbar requires released pages to reload before admitting a switch", async () => {
     for (const reply of [() => undefined, message => ({
         subject: "workflowProbe", nonce: message.nonce,
-        buildVersion: previousBuildVersion, workflowVersion: 4,
+        buildVersion: previousBuildVersion, workflowVersion: 5,
     })]) {
         const harness = makeHarness({configuredPopup: false,
             sendTabMessage: (_id, message) => reply(message),
@@ -1853,7 +2374,7 @@ test("toolbar discards a content probe after the tab navigates", async () => {
     const harness = makeHarness({configuredPopup: false,
         sendTabMessage: (_id, message) => new Promise(resolve => {
             finishProbe = () => resolve({subject: "workflowProbe", nonce: message.nonce,
-                buildVersion: packagedBuildVersion, workflowVersion: 4});
+                buildVersion: packagedBuildVersion, workflowVersion: 5});
         }),
         native: () => assert.fail("navigation must discard the toolbar intent"),
     });
@@ -1905,8 +2426,7 @@ for (const [name, invalidate] of [
                     resolve({id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()});
                 };
             });
-        }, recoveryNative: message => ({id: message.id,
-            requests: committed ? [recoveryDescriptor({id: admitted.id})] : []})});
+        }, recoveryNative: message => recoveryReply(message.id, {active: committed})});
         const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
         await settle();
         assert.equal(admitted.name, "switchAccount");
@@ -1919,8 +2439,8 @@ for (const [name, invalidate] of [
             .map(value => value.message.subject ?? value.message.name),
             ["getLatestConfiguration", "switchAccount"]);
         assert.deepEqual(harness.badgeDetails, badges);
-        assert.ok(harness.pollMessages.some(({message}) => message.id === admitted.id &&
-            message.requestToken === requestToken && message.maintenance === "quiet"));
+        assert.ok(harness.maintenanceMessages.length > 0);
+        assert.equal(harness.pollMessages.length, 0);
     });
 
     test(`toolbar does not retry focusing an admitted request after ${name}`, async () => {
@@ -1952,10 +2472,8 @@ test("toolbar does not readmit after its coalesced completion refresh becomes st
             if (++configurationReads === 1) { return {id: message.id, state: snapshot()}; }
             return new Promise(resolve => { finishRefresh = () => resolve({id: message.id, state: snapshot()}); });
         }
-        if (message.subject === "pollResponse") {
-            return {id: message.id, state: snapshot(), response: nativeError({
-                id: message.id, provider: "multiple", name: "switchAccount", error: {code: 4001, message: "Canceled"},
-            })};
+        if (message.subject === "confirmResponse") {
+            return {id: message.id, ready: true};
         }
         assert.equal(message.name, "switchAccount");
         return {id: message.id, admissionKind: "coalesced", approvalRequired: false, requestToken, state: snapshot()};
@@ -1989,11 +2507,11 @@ test("all runtime routes enforce their sender matrix before effects", async () =
         [request(), ["content"]], [configurationRequest(), ["content", "popup"]],
         [responseRequest(), ["content"]], [responseRequest("consumeResponse"), []],
         [responseRequest("applyCompletedResponse"), ["popup"]],
-        [{subject: "responseReady", ids: [7], workflowVersion: 4}, ["popup"]],
-        [{subject: "updatePendingRequestBadge", hasPendingRequests: true, workflowVersion: 4}, ["popup"]],
+        [responseRequest("releaseResponse"), ["content"]],
+        [{subject: "updatePendingRequestBadge", workflowVersion: 5}, ["popup"]],
         [manualSwitchIntent(), ["content"]],
         ...["approveRequest", "executeNativeApproval", "getExecutionStatus", "pollResponse",
-            "requestActive", "constructor", "__proto__"].map(subject => [{subject, workflowVersion: 4}, []]),
+            "requestActive", "constructor", "__proto__"].map(subject => [{subject, workflowVersion: 5}, []]),
     ];
     const senders = {content: contentSender(), popup: popupSender(),
         worker: {id: "extension-id", url: "safari-web-extension://extension-id/service_worker.js"}};
@@ -2032,19 +2550,18 @@ test("durable recovery survives a lost admission reply and worker restart", asyn
     await first.runTimer(5000);
     assert.equal(await lost, undefined);
     const second = makeHarness({alarms,
-        recoveryNative: message => ({id: message.id, requests: [recoveryDescriptor({manual: false, state: "completed"})]}),
-        tabs: [{id: 9, url: "https://wallet.example"}]});
+        recoveryNative: message => recoveryReply(message.id, {completedOrigins: ["https://wallet.example"]}),
+        tabs: [{id: 9, incognito: false, url: "https://wallet.example"}]});
     await settle();
     assert.equal(second.alarmCreates.length, 0);
-    assert.ok(second.tabMessages.some(value => value.message.subject === "responseReady"));
-    assert.ok(second.tabMessages.some(value => value.message.subject === "configurationInvalidated"));
+    assert.deepEqual(second.tabMessages.map(value => value.message.subject), ["responsesReady"]);
     assert.deepEqual(second.storageReads, []);
 });
 
 test("failed and malformed discovery retains recovery without executing or acknowledging", async () => {
     for (const recoveryNative of [() => {throw new Error("offline");}, () => undefined,
-        message => ({id: message.id, requests: [{...recoveryDescriptor(), revisions: {ethereum: 0, solana: 0}}]}),
-        message => ({id: message.id + 1, requests: [recoveryDescriptor()]})]) {
+        message => recoveryReply(message.id, {manual: [{...manualCompletion, revisions: {ethereum: 0, solana: 0}}]}),
+        message => recoveryReply(message.id + 1, {active: true})]) {
         const alarms = new Map([[recoveryAlarmName, {
             name: recoveryAlarmName, scheduledTime: Date.now() + 30_000, periodInMinutes: 1,
         }]]);
@@ -2130,7 +2647,7 @@ test("toolbar derives the request identity from the tab URL", async () => {
 test("RPC rejects malformed input and ambiguous native replies", async () => {
     for (const response of [undefined, {id: 8, result: true}, {id: 7, result: true, error: "also error"}, {id: 7}]) {
         const harness = makeHarness({native: () => response});
-        const command = {subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 4};
+        const command = {subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 5};
         assert.equal((await harness.dispatch(command)).kind, "error");
         const before = harness.nativeMessages.length;
         assert.equal((await harness.dispatch({...command, chainId: "0x01"})).kind, "error");
@@ -2156,8 +2673,7 @@ test("manual-switch admission accepts the native coalesced handle bound to the b
     const response = await harness.dispatch(manualSwitchIntent());
     assert.notEqual(attemptedID, retainedID);
     assert.deepEqual(clone(response), {
-        id: retainedID, approvalRequired: true, requestToken, state: snapshot(),
-        configurationKey: "https://wallet.example", subject: "manualSwitchAcknowledged", workflowVersion: 4,
+        kind: "accepted", configurationKey: "https://wallet.example",
     });
 });
 
@@ -2166,7 +2682,7 @@ test("a new manual switch drains the previous completion before admitting its ow
     let admissions = 0;
     const attempted = [];
     const harness = makeHarness({configuredPopup: false,
-        recoveryNative: message => ({id: message.id, requests: []}),
+        recoveryNative: message => recoveryReply(message.id),
         acknowledgeResponse: message => {
             assert.equal(message.id, retained.id);
             retained = null;
@@ -2174,10 +2690,8 @@ test("a new manual switch drains the previous completion before admitting its ow
         },
         native: message => {
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-            if (message.subject === "pollResponse") {
-                return {id: message.id, state: snapshot(), response: nativeResult({
-                    id: message.id, name: "switchAccount", provider: "multiple", result: null,
-                })};
+            if (message.subject === "confirmResponse") {
+                return {id: message.id, ready: true};
             }
             assert.equal(message.name, "switchAccount");
             attempted.push(message);
@@ -2193,16 +2707,36 @@ test("a new manual switch drains the previous completion before admitting its ow
     await settle();
     retained.approvalRequired = false;
     const second = await harness.dispatch(manualSwitchIntent());
-    assert.equal(second.approvalRequired, true);
-    assert.notEqual(second.id, first.id);
+    assert.deepEqual(clone(second), switchAccepted);
+    assert.deepEqual(clone(first), switchAccepted);
+    assert.notEqual(attempted[2].id, attempted[0].id);
     assert.equal(admissions, 2);
     assert.equal(attempted.length, 3);
     assert.notEqual(attempted[1].enqueueAttempt, attempted[2].enqueueAttempt);
     assert.equal(attempted[1].admissionDeadline, attempted[2].admissionDeadline);
     assert.deepEqual(harness.nativeMessages.map(value => value.message.subject || value.message.name), [
         "getLatestConfiguration", "switchAccount", "getLatestConfiguration", "switchAccount",
-        "pollResponse", "acknowledgeResponse", "getLatestConfiguration", "switchAccount",
+        "confirmResponse", "acknowledgeResponse", "getLatestConfiguration", "switchAccount",
     ]);
+});
+
+test("a coalesced manual switch can drain and admit a fresh selection while tab delivery is unavailable", async () => {
+    let admissions = 0;
+    const harness = makeHarness({
+        queryTabs: () => { throw new Error("Tab discovery unavailable"); },
+        native: message => {
+            if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
+            if (message.subject === "confirmResponse") { return {id: message.id, ready: true}; }
+            if (++admissions === 1) {
+                return {id: 19, admissionKind: "coalesced", approvalRequired: false, requestToken, state: snapshot()};
+            }
+            return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
+        },
+    });
+    assert.deepEqual(clone(await harness.dispatch(manualSwitchIntent())), switchAccepted);
+    assert.equal(harness.tabQueries(), 0);
+    assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject || message.name),
+        ["getLatestConfiguration", "switchAccount", "confirmResponse", "acknowledgeResponse", "getLatestConfiguration", "switchAccount"]);
 });
 
 test("a manual switch that completes its own admission does not open another request", async () => {
@@ -2212,7 +2746,7 @@ test("a manual switch that completes its own admission does not open another req
         admissions += 1;
         return {id: message.id, admissionKind: "new", approvalRequired: false, requestToken, state: snapshot()};
     }});
-    assert.equal((await harness.dispatch(manualSwitchIntent())).approvalRequired, false);
+    assert.deepEqual(clone(await harness.dispatch(manualSwitchIntent())), switchAccepted);
     assert.equal(admissions, 1);
 });
 
@@ -2221,7 +2755,7 @@ test("a coalesced manual completion is drained when separate intents generate th
     let admissions = 0;
     const attempted = [];
     const harness = makeHarness({dateNow: () => 1_700_000_000_000,
-        recoveryNative: message => ({id: message.id, requests: []}),
+        recoveryNative: message => recoveryReply(message.id),
         acknowledgeResponse: message => {
             assert.equal(message.requestToken, retained.requestToken);
             retained = null;
@@ -2229,10 +2763,8 @@ test("a coalesced manual completion is drained when separate intents generate th
         },
         native: message => {
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-            if (message.subject === "pollResponse") {
-                return {id: message.id, state: snapshot(), response: nativeResult({
-                    id: message.id, name: "switchAccount", provider: "multiple", result: null,
-                })};
+            if (message.subject === "confirmResponse") {
+                return {id: message.id, ready: true};
             }
             assert.equal(message.name, "switchAccount");
             attempted.push(message);
@@ -2249,10 +2781,11 @@ test("a coalesced manual completion is drained when separate intents generate th
     const first = await harness.dispatch(manualSwitchIntent());
     retained.approvalRequired = false;
     const second = await harness.dispatch(manualSwitchIntent());
-    assert.equal(attempted[1].id, first.id);
+    assert.equal(attempted[1].id, attempted[0].id);
     assert.notEqual(attempted[1].enqueueAttempt, attempted[0].enqueueAttempt);
-    assert.equal(second.approvalRequired, true);
-    assert.notEqual(second.requestToken, first.requestToken);
+    assert.deepEqual(clone(second), switchAccepted);
+    assert.deepEqual(clone(first), switchAccepted);
+    assert.equal(harness.nativeMessages.find(({message}) => message.subject === "acknowledgeResponse").message.requestToken, requestToken);
     assert.equal(admissions, 2);
     assert.equal(attempted.length, 3);
     assert.equal(harness.nativeMessages.filter(value => value.message.subject === "acknowledgeResponse").length, 1);
@@ -2276,10 +2809,8 @@ test("manual-switch completion draining is bounded and requires an acknowledged 
                 ? undefined : {id: message.id, acknowledged: true},
             native: message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
-                if (message.subject === "pollResponse") {
-                    return failure !== "unavailable" ? {id: message.id, state: snapshot(), response: nativeResult({
-                        id: message.id, name: "switchAccount", provider: "multiple", result: null,
-                    })} : {id: message.id, unavailable: true};
+                if (message.subject === "confirmResponse") {
+                    return failure !== "unavailable" ? {id: message.id, ready: true} : {id: message.id, unavailable: true};
                 }
                 admissions += 1;
                 return {id: 19, admissionKind: "coalesced", approvalRequired: false, requestToken, state: snapshot()};
@@ -2396,18 +2927,16 @@ test("toolbar presentation accepts an exact request already executing or complet
         for (const completionAvailable of [true, false]) {
             let completed = null;
             const harness = makeHarness({configuredPopup: false,
-                recoveryNative: message => ({id: message.id, requests: completed ? [completed] : []}),
+                recoveryNative: message => recoveryReply(message.id, {manual: completed && completionAvailable ? [completed] : []}),
                 acknowledgeResponse: message => { completed = null; return {id: message.id, acknowledged: true}; },
                 native: message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
                 if (message.subject === "showApproval") {
-                    if (status === "ready") { completed = recoveryDescriptor({id: message.id, state: "completed"}); }
+                    if (status === "ready") { completed = {...manualCompletion, id: message.id}; }
                     return {id: message.id, [status]: true};
                 }
-                if (message.subject === "pollResponse") {
-                    return completionAvailable ? {id: message.id, state: snapshot(), response: nativeError({
-                        id: message.id, name: "switchAccount", provider: "multiple", error: {code: 4001, message: "Canceled"},
-                    })} : {id: message.id, unavailable: true};
+                if (message.subject === "confirmResponse") {
+                    return completionAvailable ? {id: message.id, ready: true} : {id: message.id, unavailable: true};
                 }
                 assert.equal(message.name, "switchAccount");
                 return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
@@ -2415,7 +2944,7 @@ test("toolbar presentation accepts an exact request already executing or complet
             await harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
             await settle();
             assert.equal(harness.nativeMessages.filter(value => value.message.subject === "showApproval").length, 1);
-            assert.equal(harness.nativeMessages.some(value => value.message.subject === "pollResponse"), status === "ready");
+            assert.equal(harness.nativeMessages.some(value => value.message.subject === "acknowledgeResponse"), status === "ready" && completionAvailable);
             assert.equal(harness.nativeMessages.some(value => value.message.subject === "openApp"), false);
             assert.deepEqual(harness.badgeDetails.at(-1), {tabId: 3, text: null});
         }
@@ -2463,10 +2992,8 @@ test("toolbar opens a fresh selection after cancellation while the old presentat
             }
             return {id: message.id, opened: true};
         }
-        if (message.subject === "pollResponse") {
-            return {id: message.id, state: snapshot(), response: nativeError({
-                id: message.id, provider: "multiple", name: "switchAccount", error: {code: 4001, message: "Canceled"},
-            })};
+        if (message.subject === "confirmResponse") {
+            return {id: message.id, ready: true};
         }
         assert.equal(message.name, "switchAccount");
         admissions.push(clone(message));
@@ -2548,8 +3075,8 @@ test("manual-switch changed authority requires an explicit new intent", async ()
     const current = snapshot({revisions: {ethereum: 1, solana: 0}});
     const admissions = [];
     let reads = 0;
-    const harness = makeHarness({tabs: [{id: 3, url: "https://wallet.example/dapp"}],
-        recoveryNative: message => ({id: message.id, requests: []}),
+    const harness = makeHarness({tabs: [{id: 3, incognito: false, url: "https://wallet.example/dapp"}],
+        recoveryNative: message => recoveryReply(message.id),
         native: message => {
             if (message.subject === "getLatestConfiguration") {
                 return {id: message.id, state: ++reads === 1 ? initial : current};
@@ -2561,7 +3088,7 @@ test("manual-switch changed authority requires an explicit new intent", async ()
         },
     });
     const response = await harness.dispatch(manualSwitchIntent());
-    assert.deepEqual(clone(response), manualSwitchDenial(admissions[0].id, current).response);
+    assert.deepEqual(clone(response), {kind: "error", message: "Authorization changed while the request was pending"});
     assert.equal(admissions.length, 1);
     assert.equal(harness.popupCalls.length, 0);
     assert.ok(harness.tabMessages.some(value => value.message.subject === "configurationInvalidated"));
@@ -2571,7 +3098,7 @@ test("manual-switch changed authority requires an explicit new intent", async ()
     assert.equal(reads, 2);
     assert.notEqual(admissions[0].enqueueAttempt, admissions[1].enqueueAttempt);
     assert.deepEqual(clone(admissions[1].authority), {context: current.context, revisions: current.revisions});
-    assert.equal(retried.approvalRequired, true);
+    assert.deepEqual(clone(retried), switchAccepted);
 });
 
 test("manual-switch admission never retries ambiguous or unrelated terminal replies", async () => {
@@ -2624,7 +3151,7 @@ test("a lost coalesced reply cannot reopen a canceled selector without another c
     let openedSelections = 0;
     let loseCoalescedReply;
     const harness = makeHarness({configuredPopup: false,
-        recoveryNative: message => ({id: message.id, requests: []}),
+        recoveryNative: message => recoveryReply(message.id),
         acknowledgeResponse: message => {
             retained = null;
             return {id: message.id, acknowledged: true};
@@ -2632,10 +3159,8 @@ test("a lost coalesced reply cannot reopen a canceled selector without another c
         native: message => {
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: snapshot()}; }
             if (message.subject === "showApproval") { return {id: message.id, opened: true}; }
-            if (message.subject === "pollResponse") {
-                return {id: message.id, state: snapshot(), response: nativeError({
-                    id: message.id, provider: "multiple", name: "switchAccount", error: {code: 4001, message: "Canceled"},
-                })};
+            if (message.subject === "confirmResponse") {
+                return {id: message.id, ready: true};
             }
             assert.equal(message.name, "switchAccount");
             admissions.push(clone(message));
@@ -2680,7 +3205,7 @@ test("manual-switch changed authority is terminal even at its deadline", async (
         return manualSwitchDenial(message.id, snapshot({revisions: {ethereum: 1, solana: 0}}));
     }});
     const response = await harness.dispatch(manualSwitchIntent());
-    assert.equal(response.error.code, 4100);
+    assert.deepEqual(clone(response), {kind: "error", message: "Authorization changed while the request was pending"});
     assert.equal(admissions, 1);
 });
 
@@ -2695,14 +3220,12 @@ for (const sequence of [
         const admissions = [];
         let drains = 0;
         const harness = makeHarness({dateNow: () => 1_700_000_000_000,
-            recoveryNative: message => ({id: message.id, requests: []}),
+            recoveryNative: message => recoveryReply(message.id),
             native: message => {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
-                if (message.subject === "pollResponse") {
+                if (message.subject === "confirmResponse") {
                     drains += 1;
-                    return {id: message.id, state, response: nativeResult({
-                        id: message.id, name: "switchAccount", provider: "multiple", result: null,
-                    })};
+                    return {id: message.id, ready: true};
                 }
                 assert.equal(message.name, "switchAccount");
                 admissions.push(message);
@@ -2724,11 +3247,10 @@ for (const sequence of [
         assert.equal(drains, sequence[0] === "completed" ? 1 : 0);
         assert.equal(harness.nativeMessages.filter(value => value.message.subject === "acknowledgeResponse").length, drains);
         if (sequence.at(-1) === "accepted") {
-            assert.equal(response.approvalRequired, true);
-            assert.equal(response.id, admissions.at(-1).id);
+            assert.deepEqual(clone(response), switchAccepted);
             assert.equal(harness.popupCalls.length, 1);
         } else if (sequence.at(-1) === "stale") {
-            assert.equal(response.error.code, 4100);
+            assert.deepEqual(clone(response), {kind: "error", message: "Authorization changed while the request was pending"});
         } else {
             assert.equal(response, undefined);
         }
@@ -2745,10 +3267,8 @@ test("manual-switch completion refresh cannot extend an expired admission deadli
             if (reads === 2) { now = admissionDeadline; }
             return {id: message.id, state: snapshot()};
         }
-        if (message.subject === "pollResponse") {
-            return {id: message.id, state: snapshot(), response: nativeResult({
-                id: message.id, name: "switchAccount", provider: "multiple", result: null,
-            })};
+        if (message.subject === "confirmResponse") {
+            return {id: message.id, ready: true};
         }
         admissions += 1;
         return {id: 19, admissionKind: "coalesced", approvalRequired: false, requestToken, state: snapshot()};

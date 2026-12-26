@@ -14,12 +14,7 @@
     }
 
     function accountIdentityKey(account) {
-        return JSON.stringify([
-            account.walletId,
-            account.coin,
-            account.coin === "ethereum" ? account.address.toLowerCase() : account.address,
-            account.derivationPath,
-        ]);
+        return String(account.accountIndex);
     }
 
     function decodeQueue(value) {
@@ -30,10 +25,13 @@
         return review.accountPage < review.accountPageCount &&
             review.networkPage < review.networkPageCount &&
             hasUniqueValues(review.selectedAccounts, account => account.coin) &&
+            hasUniqueValues(review.selectedAccounts, accountIdentityKey) &&
             hasUniqueValues(review.accounts, accountIdentityKey) &&
-            hasUniqueValues(review.accounts.filter(account => account.isSelected), account => account.coin) &&
-            review.accounts.every(account => account.isSelected ===
-                review.selectedAccounts.some(selected => accountIdentityKey(selected) === accountIdentityKey(account))) &&
+            review.accounts.every(account => {
+                const selected = review.selectedAccounts.find(item => item.accountIndex === account.accountIndex);
+                return selected ? account.isSelected && account.coin === selected.coin && account.address === selected.address
+                    : !account.isSelected;
+            }) &&
             (review.canSelectNetwork || !review.accounts.some(account => account.coin === "ethereum")) &&
             (!review.canSelectNetwork || review.networks !== undefined) &&
             (!review.networks || hasUniqueValues(review.networks, network => network.chainId) &&

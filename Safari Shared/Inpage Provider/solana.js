@@ -287,7 +287,7 @@ function requireAuthorization(provider, authorization) {
 }
 
 async function bootstrapAuthorization(provider, expected) {
-    await registerOperation(provider, "connect", undefined, undefined, null, true);
+    await registerOperation(provider, "connect", undefined, null, true);
     const state = getProviderState(provider);
     if (!authorizationMatches(state, expected) ||
         state.runtime.phase === "retired" || state.transport.isCurrent() !== true) {
@@ -600,7 +600,7 @@ function createMetadata(method) {
         configurationOnly: false,
         connectionEpoch: 0,
         dispatched: false,
-        messages: null,
+        signatureCount: 1,
         method,
         respondWithBuffer: false,
     };
@@ -644,28 +644,40 @@ function connectOptions(params) {
     return {source: params, trust: undefined};
 }
 
+function messageDisplay(params, isStringMessage, capturedDisplay) {
+    const serialize = params.toJSON;
+    let display;
+    if (typeof serialize === "function") {
+        const options = applyFunction(serialize, params, [""]);
+        if (!options || typeof options !== "object" || isArrayNormally(options)) { return undefined; }
+        const field = getOwnPropertyDescriptorNormally(options, "display");
+        if (!field?.enumerable) { return undefined; }
+        display = options.display;
+    } else {
+        display = isStringMessage ? capturedDisplay : params.display;
+    }
+    if (display === undefined || typeof display === "string") { return display; }
+    return ownDataDescriptor(nativeJSONClone({__proto__: null, display}), "display")?.value;
+}
+
 function normalizeRequest(method, params) {
     const metadata = createMetadata(method);
     let normalizedParams;
     switch (method) {
         case "connect": {
             const {source, trust} = connectOptions(params);
-            normalizedParams = typeof source === "undefined"
-                ? undefined
-                : outboundDataSnapshot(source);
-            const serialized = ownDataDescriptor(normalizedParams, "onlyIfTrusted");
+            if (source === undefined) { break; }
+            const snapshot = outboundDataSnapshot(source);
+            const serialized = ownDataDescriptor(snapshot, "onlyIfTrusted");
             if (serialized && typeof serialized.value !== "boolean") {
                 throw new ProviderRpcError(-32602, "onlyIfTrusted must be a boolean");
             }
-            if (trust !== undefined) {
-                if (!normalizedParams || typeof normalizedParams !== "object" || isArrayNormally(normalizedParams) ||
-                    (serialized && serialized.value !== trust)) {
-                    throw new ProviderRpcError(-32602, "Invalid connection options");
-                }
-                definePropertyNormally(normalizedParams, "onlyIfTrusted", {
-                    __proto__: null, value: trust, enumerable: true,
-                });
+            if (trust !== undefined && (!snapshot || typeof snapshot !== "object" || isArrayNormally(snapshot) ||
+                (serialized && serialized.value !== trust))) {
+                throw new ProviderRpcError(-32602, "Invalid connection options");
             }
+            const onlyIfTrusted = trust ?? serialized?.value;
+            normalizedParams = trustedOutboundRecord(onlyIfTrusted === undefined ? {} : {onlyIfTrusted});
             break;
         }
         case "signMessage": {
@@ -674,20 +686,19 @@ function normalizeRequest(method, params) {
                 throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
             }
             const rawMessage = raw.message;
-            if (typeof rawMessage === "string" && rawMessage.length > maximumMessageStringLength) {
+            const isString = typeof rawMessage === "string";
+            if (isString && rawMessage.length > maximumMessageStringLength) {
                 throw new ProviderRpcError(4200, invalidSolanaMessageRequest);
             }
-            const signsUTF8 = typeof rawMessage === "string" &&
-                typeof raw.display === "string" &&
-                raw.display.toLowerCase() === "utf8";
-            const message = signsUTF8
-                ? rawMessage
-                : normalizedHexMessage(rawMessage);
-            const snapshot = outboundDataSnapshot(raw);
-            snapshot.message = message;
-            snapshot.messageEncoding = signsUTF8 ? "utf8" : "hex";
-            normalizedParams = snapshot;
-            metadata.messages = [snapshot.message];
+            const rawDisplay = isString ? raw.display : undefined;
+            const signsUTF8 = typeof rawDisplay === "string" && rawDisplay.toLowerCase() === "utf8";
+            const message = signsUTF8 ? rawMessage : normalizedHexMessage(rawMessage);
+            const display = messageDisplay(raw, isString, rawDisplay);
+            normalizedParams = trustedOutboundRecord({
+                message,
+                messageEncoding: signsUTF8 ? "utf8" : "hex",
+                ...(typeof display === "string" ? {display} : {}),
+            });
             metadata.respondWithBuffer = true;
             break;
         }
@@ -707,11 +718,9 @@ function normalizeRequest(method, params) {
                 }
                 normalizedParams = messagePayload(adapter.message);
                 metadata.adapters = [adapter];
-                metadata.messages = [adapter.message];
             } else if (typeof raw.message !== "undefined") {
                 const message = normalizedTransactionMessage(raw.message);
                 normalizedParams = messagePayload(message);
-                metadata.messages = [message];
             } else {
                 throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
             }
@@ -746,7 +755,6 @@ function normalizeRequest(method, params) {
                 }
                 normalizedParams = messagesPayload(messages);
                 metadata.adapters = adapters;
-                metadata.messages = messages;
             } else {
                 const values = hasMessages ? raw.messages : raw.message;
                 const messages = normalizedMessages(
@@ -754,8 +762,8 @@ function normalizeRequest(method, params) {
                     invalidSolanaTransactionBatchRequest
                 );
                 normalizedParams = messagesPayload(messages);
-                metadata.messages = messages;
             }
+            metadata.signatureCount = normalizedParams.messages.length;
             break;
         }
         case "signAndSendTransaction": {
@@ -777,11 +785,18 @@ function normalizeRequest(method, params) {
                     }
                 }
             }
-            if (typeof raw.options !== "undefined") {
-                normalized.options = outboundDataSnapshot(raw.options);
+            const suppliedOptions = raw.options;
+            if (suppliedOptions !== undefined) {
+                const options = outboundDataSnapshot(suppliedOptions);
+                if (options && typeof options === "object" && !isArrayNormally(options)) {
+                    const selected = createObjectNormally(null);
+                    for (const key of BigWalletProtocol.constants.WORKFLOW_POLICY.solanaSendOptionKeys) {
+                        if (hasOwnProperty(options, key)) { selected[key] = options[key]; }
+                    }
+                    normalized.options = trustedOutboundRecord(selected);
+                }
             }
             normalizedParams = trustedOutboundRecord(normalized);
-            metadata.messages = [normalized.transaction ?? normalized.message];
             break;
         }
         default:
@@ -791,20 +806,6 @@ function normalizeRequest(method, params) {
             );
     }
     return {metadata, params: normalizedParams};
-}
-
-function wirePayload(record) {
-    const payload = {
-        __proto__: null,
-        id: record.wireId,
-        method: record.metadata.method,
-    };
-    if (typeof record.payload.params !== "undefined") {
-        payload.params = record.payload.params;
-    }
-    return payload.method === "connect" || payload.method === "signMessage"
-        ? outboundDataSnapshot(payload)
-        : trustedOutboundRecord(payload);
 }
 
 function dispatchOperation(provider, record) {
@@ -842,7 +843,7 @@ function dispatchOperation(provider, record) {
     record.metadata.authorization = authorization;
     const message = {
         body: {
-            object: wirePayload(record),
+            object: record.payload,
             publicKey: authorization.publicKey || "",
         },
         id: record.wireId,
@@ -851,6 +852,7 @@ function dispatchOperation(provider, record) {
         provider: "solana",
         providerGeneration: state.generation,
     };
+    record.payload = undefined;
     if (!state.runtime.owns(record)) {
         return false;
     }
@@ -921,7 +923,6 @@ function disconnectOperation(provider, authorization) {
     try {
         record = state.runtime.register({
             metadata,
-            payload: {method: "disconnect"},
         });
     } catch (error) {
         return Promise.reject(error);
@@ -948,7 +949,7 @@ function disconnectOperation(provider, authorization) {
     return record.promise;
 }
 
-function registerOperation(provider, method, params, originalId, authorization, configurationOnly = false) {
+function registerOperation(provider, method, params, authorization, configurationOnly = false) {
     const state = getProviderState(provider);
     const connectionEpoch = state.connectionEpoch;
     if (state.runtime.phase === "retired") {
@@ -969,8 +970,7 @@ function registerOperation(provider, method, params, originalId, authorization, 
     }
     const record = state.runtime.register({
         metadata: normalized.metadata,
-        originalId,
-        payload: {method, params: normalized.params},
+        payload: trustedOutboundRecord(normalized.params === undefined ? {} : {params: normalized.params}),
     });
     if (state.runtime.phase === "ready") {
         dispatchOperation(provider, record);
@@ -992,8 +992,7 @@ function signedResult(
         rejectOperation(provider, record, new ProviderRpcError(4100, providerNotReadyMessage));
         return false;
     }
-    if (!metadata.messages ||
-        metadata.messages.length !== encodedSignatures.length) {
+    if (metadata.signatureCount !== encodedSignatures.length) {
         rejectOperation(
             provider,
             record,
@@ -1424,7 +1423,6 @@ class BigWalletSolana {
                 this,
                 shell.method,
                 payload?.params,
-                shell.id,
                 authorization
             );
         } catch (error) {

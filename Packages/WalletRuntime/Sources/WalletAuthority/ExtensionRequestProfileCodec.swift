@@ -11,15 +11,20 @@ struct ExtensionRequestProfileCodec: Sendable {
 
     private var cachedProfile: (data: Data, profile: ValidatedProfile)?
 
-    func bind(_ request: SafariRequest, data: Data, authority: RequestAuthoritySnapshot) -> (request: SafariRequest, payload: ExtensionRequestProfile.ActiveRequestPayload)? {
-        guard var raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        raw["authority"] = authority.version.json
-        if case .unknown = request.body {
-            raw["body"] = [String: Any]()
+    mutating func invalidate() {
+        cachedProfile = nil
+    }
+
+    static func bind(
+        _ ingress: ExtensionBridge.Ingress, authority: RequestAuthoritySnapshot
+    ) -> (request: SafariRequest, payload: ExtensionRequestProfile.ActiveRequestPayload)? {
+        let request = ingress.request
+        if ingress.authority != authority.version {
+            var raw = ingress.canonicalPayload.json
+            raw["authority"] = authority.version.json
+            guard ExtensionBridge.isPayloadWithinLimit(raw) else { return nil }
         }
-        guard let data = ExtensionBridge.payloadData(raw, options: [.sortedKeys]),
-              data.count <= ExtensionBridge.maximumPayloadBytes,
-              let body = raw["body"] as? [String: Any] else { return nil }
+        guard let body = ingress.canonicalPayload.objectValue(forKey: "body")?.json else { return nil }
         var bound = request
         bound.authority = authority.version
         bound.authorizedAccount = nil
@@ -47,7 +52,7 @@ struct ExtensionRequestProfileCodec: Sendable {
     }
 
     private func permissionsAreValid(_ profile: ProfileState) -> Bool {
-        guard !profile.permissionDecodingFailed,
+        guard profile.unreadableOriginKeys == nil,
               profile.origins.count <= ExtensionRequestProfile.maximumOrigins,
               (try? Self.encode(profile.origins).count).map({ $0 <= ExtensionRequestProfile.maximumAuthorityBytes }) == true,
               profile.origins.allSatisfy({ key, origin in
@@ -93,18 +98,24 @@ struct ExtensionRequestProfileCodec: Sendable {
               Dictionary(grouping: active, by: \.configurationKey).values.allSatisfy({
                   $0.count <= ExtensionBridge.maximumRequestsPerHost
               }),
-              Set(profile.records.map(\.requestToken)).count == profile.records.count,
-              Set(profile.records.map(\.nativeDeliveryNonce)).count ==
-                profile.records.count,
-              Set(profile.records.flatMap {
-                  [$0.requestToken, $0.nativeDeliveryNonce.value]
-              }).count == profile.records.count * 2,
-              Set(profile.records.map(\.enqueueAttempt)).count == profile.records.count else {
+              profile.releasedAttempts.count <= ExtensionBridge.maximumRetainedBytes / ExtensionRequestProfile.ReleasedAttempt.storageCharge else {
             return nil
+        }
+        var tokens = Set<UUID>()
+        var attempts = Set<String>()
+        var charges = [String: Int]()
+        for released in profile.releasedAttempts {
+            charges[released.originContext, default: 0] += ExtensionRequestProfile.ReleasedAttempt.storageCharge
+            guard released.isValid, tokens.insert(released.requestToken).inserted,
+                  attempts.insert(released.enqueueAttempt).inserted,
+                  charges[released.originContext, default: 0] <= ExtensionBridge.maximumRetainedBytesPerOrigin else { return nil }
         }
         let maximumLifetime = ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew
         for record in profile.records {
             guard record.profileIdentifier == expectedIdentifier,
+                  tokens.insert(record.requestToken).inserted,
+                  tokens.insert(record.nativeDeliveryNonce.value).inserted,
+                  attempts.insert(record.enqueueAttempt).inserted,
                   record.responseOwner.isValid,
                   !record.host.isEmpty,
                   record.authority.context == ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: record.configurationKey).version.context,
@@ -156,7 +167,8 @@ struct ExtensionRequestProfileCodec: Sendable {
             }
             if let payload = record.state.request {
                 let ethereumTransaction = payload.provider == .ethereum && payload.name == SafariRequest.Ethereum.Method.signTransaction.rawValue
-                guard record.approvalCutoff <= payload.request(for: record).admissionDeadline,
+                guard record.purpose == .init(provider: payload.provider, name: payload.name),
+                      record.approvalCutoff <= payload.request(for: record).admissionDeadline,
                       (record.nonceIssuanceGeneration != nil) == ethereumTransaction,
                       let object = payload.wireObject(for: record),
                       let data = ExtensionBridge.payloadData(object, options: [.sortedKeys]),
@@ -182,6 +194,7 @@ struct ExtensionRequestProfileCodec: Sendable {
             }
             if let responseData = record.state.responseData {
                 guard let decoded = Self.decodeResponseData(responseData, id: record.id),
+                      record.purpose == .init(provider: decoded.provider, name: decoded.name),
                       record.pendingEthereumSettlement?.settlement.matches(decoded, encoded: responseData) != false else { return nil }
             }
             switch record.state {
@@ -195,9 +208,7 @@ struct ExtensionRequestProfileCodec: Sendable {
     }
 
     static func responseJSON(_ data: Data, id: Int) -> [String: Any]? {
-        guard decodeResponseData(data, id: id) != nil,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return object
+        validatedResponse(data, id: id)?.json
     }
 
     static func checkpointHash(in response: [String: Any], allowResult: Bool = true) -> String? {
@@ -218,11 +229,15 @@ struct ExtensionRequestProfileCodec: Sendable {
     }
 
     static func decodeResponseData(_ data: Data, id: Int) -> ResponseToExtension? {
+        validatedResponse(data, id: id)?.response
+    }
+
+    private static func validatedResponse(_ data: Data, id: Int) -> (json: [String: Any], response: ResponseToExtension)? {
         guard data.count <= ExtensionBridge.maximumPayloadBytes,
               let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let decoded = ResponseToExtension(json: response),
               decoded.id == id else { return nil }
-        return decoded
+        return (response, decoded)
     }
 
     static func encode<Value: Encodable>(_ value: Value) throws -> Data {
@@ -233,7 +248,7 @@ struct ExtensionRequestProfileCodec: Sendable {
 
     struct DecodedProfile: Sendable {
         let profile: ExtensionRequestProfile
-        let requiresAuthorityPublication: Bool
+        let resetOrigins: [String]?
     }
 
     mutating func decodeProfile(
@@ -244,7 +259,7 @@ struct ExtensionRequestProfileCodec: Sendable {
         if let cachedProfile,
            cachedProfile.profile.state.profileIdentifier == expectedIdentifier,
            cachedProfile.data == data {
-            return DecodedProfile(profile: cachedProfile.profile, requiresAuthorityPublication: false)
+            return DecodedProfile(profile: cachedProfile.profile, resetOrigins: nil)
         }
         cachedProfile = nil
         guard let state = try? PropertyListDecoder().decode(ProfileState.self, from: data),
@@ -255,13 +270,17 @@ struct ExtensionRequestProfileCodec: Sendable {
               state.reclaimedAuthorityRevision <= state.authoritySequence else { return nil }
         if let profile = validate(state, expectedIdentifier: expectedIdentifier) {
             cachedProfile = (data, profile)
-            return DecodedProfile(profile: profile, requiresAuthorityPublication: false)
+            return DecodedProfile(profile: profile, resetOrigins: nil)
         }
         guard recoverAuthority, !permissionsAreValid(state),
               let repaired = resetAuthority(state, expectedIdentifier: expectedIdentifier) else {
             return nil
         }
-        return DecodedProfile(profile: repaired, requiresAuthorityPublication: true)
+        let priorKeys = state.unreadableOriginKeys ?? Array(state.origins.keys.prefix(ExtensionRequestProfile.maximumOrigins))
+        let dropped = priorKeys.filter {
+            ExtensionRequestProfile.validConfigurationKey($0) && repaired.state.origins[$0] == nil
+        }
+        return DecodedProfile(profile: repaired, resetOrigins: dropped.sorted() + repaired.state.origins.keys.sorted())
     }
 
     static func profileData(_ profile: ExtensionRequestProfile) -> Data? {

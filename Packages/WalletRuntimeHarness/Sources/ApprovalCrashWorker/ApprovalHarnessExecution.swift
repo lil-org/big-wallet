@@ -54,8 +54,11 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
     }
 
     func authorityIsCurrent(handle: RequestHandle) async -> Bool { await bridge.authorityIsCurrent(handle: handle) }
-    func list(profileIdentifier: UUID?) async -> ExtensionBridge.SnapshotsResult { await bridge.list(profileIdentifier: profileIdentifier) }
+    func list(profileIdentifier: UUID?) async -> ExtensionBridge.QueueResult { await bridge.list(profileIdentifier: profileIdentifier) }
     func load(handle: RequestHandle) async -> ExtensionBridge.SnapshotResult { await bridge.load(handle: handle) }
+    func observeDelivery(handle: RequestHandle) async -> ExtensionBridge.DeliveryObservationResult {
+        await bridge.observeDelivery(handle: handle)
+    }
 
     func claim(handle: RequestHandle, transactionReview: ExtensionBridge.TransactionNonceReview? = nil) async -> ExtensionBridge.ApprovalClaimResult {
         do { return try await perform("claim", handle: handle, extra: .object(["popupTransactionReview": .bool(transactionReview != nil)]),
@@ -226,8 +229,32 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
         }
     }
 
-    func listRecoveryRequests(profileIdentifier: UUID?) async -> ExtensionBridge.RecoveryRequestsResult {
-        await bridge.listRecoveryRequests(profileIdentifier: profileIdentifier)
+    func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult {
+        return await bridge.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access)
+    }
+
+    func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult {
+        return await bridge.releaseResponse(handle: handle, configurationKey: configurationKey, access: access)
+    }
+
+    func takeConfigurationNotifications(
+        profileIdentifier: UUID?,
+        includeRetries: Bool,
+        cycleToken: String
+    ) async -> [ConfigurationNotification]? {
+        await bridge.takeConfigurationNotifications(
+            profileIdentifier: profileIdentifier,
+            includeRetries: includeRetries,
+            cycleToken: cycleToken
+        )
+    }
+
+    func acknowledgeConfigurationNotifications(_ tokens: [UUID], profileIdentifier: UUID?) async -> ExtensionBridge.StoreMutationResult {
+        await bridge.acknowledgeConfigurationNotifications(tokens, profileIdentifier: profileIdentifier)
+    }
+
+    func listRecoveryRequests(profileIdentifier: UUID?, maintaining: Bool) async -> ExtensionBridge.RecoveryRequestsResult {
+        await bridge.listRecoveryRequests(profileIdentifier: profileIdentifier, maintaining: maintaining)
     }
 
     func authorizeResponseAccess(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseAccessResult {
@@ -240,11 +267,16 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
         } } catch { return .retryablePersistenceFailure }
     }
 
-    func prepareDelivery(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseReadResult {
-        do { return try await perform("delivery", handle: handle, successful: { if case .response = $0 { true } else { false } }) {
-            await self.bridge.prepareResponseDelivery(id: handle.id, configurationKey: configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: handle.profileIdentifier, access: access)
-        } } catch { return .unavailable }
+    func observeDelivery(handle: RequestHandle, result: ExtensionBridge.ResponseReadResult) async -> ExtensionBridge.ResponseReadResult {
+        switch result {
+        case .response, .journalReceipt:
+            do {
+                let delivered = try await perform("delivery", handle: handle) { result }
+                return Task.isCancelled ? .unavailable : delivered
+            } catch { return .unavailable }
+        case .pending, .missing, .expired, .unavailable:
+            return result
+        }
     }
 }
 

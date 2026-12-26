@@ -89,8 +89,7 @@ final class AuthorityMessageIsolationTests: XCTestCase {
             let completed = await writer.completeImmediate(handle: handle, resolution: .failure(error))
             XCTAssertEqual(completed, .persisted)
             guard case .response(let delivered) = await reader.prepareResponseDelivery(
-                id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
-                profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: origin, document: testDocumentIdentity
             ) else { return XCTFail("Expected persisted response") }
             let response = try XCTUnwrap(delivered.json["response"] as? [String: Any])
             let concreteError = try XCTUnwrap(response["error"] as? [String: Any])

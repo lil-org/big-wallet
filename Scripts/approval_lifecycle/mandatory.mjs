@@ -114,10 +114,15 @@ export async function approveOnce(session, request) {
 }
 
 async function success(session) {
+    const deliveredMessages = [];
+    const broadcasts = [];
     for (const provider of ["ethereum", "solana"]) {
         await session.connect(0, provider);
         for (const method of ["message", "transaction", "broadcast"]) {
-            await session.complete(session.request({tab: 0, provider, method}), {expectedSuccess: true});
+            const operation = session.request({tab: 0, provider, method});
+            await session.complete(operation, {expectedSuccess: true});
+            if (method === "message") { deliveredMessages.push(operation.handle); }
+            if (method === "broadcast") { broadcasts.push(operation.handle); }
         }
     }
     for (const tab of [1, 2, 3]) { await session.connect(tab, "ethereum"); }
@@ -150,6 +155,16 @@ async function success(session) {
         event.type === "checkpoint" && event.name === "completion.after" && event.handle && handleKey(event.handle) === handleKey(manual.handle)), {advance: true});
     session.oracle.requireCoverage(["consent", "signer.before", "signer.after", "broadcast.prepared", "broadcast.dispatch", "broadcast.accepted", "browser.fulfilled"]);
     await session.quiesce();
+    const records = new Map((await session.inspect()).map(record => [handleKey(record.handle), record]));
+    assert.equal(session.lastInspectionAvailable, true);
+    for (const handle of deliveredMessages) {
+        assert.equal(records.has(handleKey(handle)), false, "A delivered signing result must leave the active request store");
+    }
+    for (const handle of broadcasts) {
+        const stored = records.get(handleKey(handle));
+        assert.equal(stored?.broadcastCheckpointed, true, "A delivered broadcast must retain submission evidence");
+        assert.equal(stored.terminalResponse?.result, stored.transactionID);
+    }
 }
 
 function expectedCrashOutcome(provider, operation, checkpoint) {
@@ -457,7 +472,7 @@ async function consentReplay(session) {
         await session.restart("bridge");
         const reply = await session.child("bridge").command("native", {profileIdentifier: saved.handle.profileIdentifier,
             message: {subject: "approveRequest", id: saved.handle.id, requestToken: saved.handle.token,
-                reviewToken: saved.reviewToken, payload: saved.payload || {}, workflowVersion: 4,
+                reviewToken: saved.reviewToken, payload: saved.payload || {}, workflowVersion: 5,
                 __bwContext: {source: "popup", privateBrowsing: false}}});
         assert.equal(reply.status, "ignored", "A previous-process review must not become active again");
     }
@@ -506,7 +521,7 @@ async function revocationCrash(session) {
     await session.pumpUntil(() => [...session.gates.values()].some(gate => gate.details.name === "revocation.after"));
     await session.restart("bridge");
     const reply = await session.child("bridge").command("native", {profileIdentifier: profiles[0],
-        message: {subject: "getLatestConfiguration", id: 100, workflowVersion: 4,
+        message: {subject: "getLatestConfiguration", id: 100, workflowVersion: 5,
             configurationKey: new URL(session.tabs[0].url).origin, __bwContext: nativeSiteContext(session.tabs[0])}});
     assert.equal(reply.state?.ethereum?.address, "",
         "Published revocation must survive a crash before wallet mutation completes");
@@ -659,7 +674,7 @@ async function editedReview(session) {
     for (const nonce of ["3", null, "7"]) { await editNonce(nonce); }
     await session.child("bridge").command("native", {profileIdentifier: profiles[0], message: {
         subject: "approveRequest", id: request.handle.id, requestToken: request.handle.token,
-        reviewToken: original.review.reviewToken, payload: {}, workflowVersion: 4,
+        reviewToken: original.review.reviewToken, payload: {}, workflowVersion: 5,
         __bwContext: {source: "popup", privateBrowsing: false},
     }});
     await session.pump();
@@ -755,7 +770,7 @@ async function walletReconciliationAfterClockJump(session) {
     const mutationTask = waiting()[0].details.taskID;
     assert.equal(typeof mutationTask, "string");
     const later = session.scheduler.now + 180001;
-    await session.advance(180001);
+    await session.advance(180001, {explicit: true});
     await session.pumpUntil(() => waiting().some(event => event.details.clockMilliseconds >= later));
     assert.equal(settled, false, "A logical expiry must not turn a deliberately held fixture lease into a mutation failure");
     const fence = await child.fence();
@@ -787,7 +802,7 @@ async function walletReconciliationAfterClockJump(session) {
 async function admissionRollback(session) {
     await session.connect(0, "ethereum");
     const profileIdentifier = session.tabs[0].profile.id;
-    const profileFile = join(session.storeRoot, "bridge", "profiles-v9", requestProfileFile({profileIdentifier}));
+    const profileFile = join(session.storeRoot, "bridge", "profiles-v10", requestProfileFile({profileIdentifier}));
     const restoreProfile = (await readFile(profileFile)).toString("base64");
     const transport = session.browser.native;
     let first;

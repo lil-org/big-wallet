@@ -61,9 +61,9 @@ test("structural mutations preserve own prototype-named fields", () => {
     const revisions = fixtures.find(value => value.valid && value.type === "Revisions").value;
     assert.deepEqual(cases.find(value => value.name === "boundary:field:Revisions:ethereum:missing").value, {solana: revisions.solana});
     assert.equal(cases.find(value => value.name === "boundary:field:Revisions:ethereum:null").value.ethereum, null);
-    const ready = cases.filter(value => value.name.startsWith("boundary:response-ready:"));
-    assert.deepEqual(ready.map(value => [value.value.ids.length, value.expectedValid]),
-        [[0, false], [1, true], [15, true], [16, true], [17, false]]);
+    const ready = cases.filter(value => value.name.startsWith("boundary:recovery-origins:"));
+    assert.deepEqual(ready.map(value => [value.value.completedOrigins.length, value.expectedValid]),
+        [[0, true], [1, true], [15, true], [16, true], [17, false]]);
     assert.ok(cases.some(value => value.name.startsWith("boundary:array:PopupApprovalState.variant2.actions:") && value.value.actions.length === 1));
 });
 

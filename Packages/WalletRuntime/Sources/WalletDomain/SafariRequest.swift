@@ -35,6 +35,29 @@ public struct SafariRequest: Sendable {
         case ethereum(Ethereum)
         case solana(Solana)
 
+        package func admissionBody(_ body: [String: Any]) -> [String: Any] {
+            var result = body
+            switch self {
+            case .unknown:
+                return [:]
+            case .ethereum(let request):
+                switch request.method {
+                case .addEthereumChain, .signTransaction:
+                    return body
+                case .requestAccounts, .switchEthereumChain, .signPersonalMessage, .signTypedMessage, .ecRecover:
+                    result["object"] = request.parameters
+                }
+            case .solana(let request):
+                guard let object = body["object"] as? [String: Any],
+                      let parameters = object["params"] as? [String: Any] else {
+                    result["object"] = [String: Any]()
+                    return result
+                }
+                result["object"] = ["params": request.method.approvalParameters(parameters)]
+            }
+            return result
+        }
+
         public init?(provider: InpageProvider, name: String, json: [String: Any]) {
             switch provider {
             case .ethereum:

@@ -13,7 +13,7 @@
     const {
         WORKFLOW_VERSION, PAGE_TO_CONTENT_DIRECTION, CONTENT_TO_PAGE_DIRECTION,
         PROVIDER_REPLACED_ERROR_CODE, PROVIDER_REPLACED_MESSAGE, NATIVE_CONTEXT_KEY,
-        MAX_RESPONSE_READY_IDS, MANUAL_SWITCH_INTENT_SUBJECT,
+        MANUAL_SWITCH_INTENT_SUBJECT,
         MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT, MAX_MANUAL_SWITCH_JSON_LENGTH,
         WORKFLOW_POLICY, RPC_POLICY, RUNTIME_MESSAGE_SUBJECTS,
     } = protocol.constants;
@@ -52,6 +52,33 @@
 
     function isRecord(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+
+    function approvalBody({provider, name, body}) {
+        const fields = WORKFLOW_POLICY.approvalFields[provider][name];
+        if (fields === "all") { return body; }
+        const source = provider === "solana" ? body.object.params : body.object;
+        if (source === undefined) { return body; }
+        const selected = {};
+        if (isRecord(source)) {
+            for (const key of fields) {
+                if (hasOwn(source, key)) { selected[key] = source[key]; }
+            }
+        }
+        if (provider === "solana") {
+            if (hasOwn(selected, "options")) {
+                const options = selected.options;
+                delete selected.options;
+                if (isRecord(options)) {
+                    selected.options = {};
+                    for (const key of WORKFLOW_POLICY.solanaSendOptionKeys) {
+                        if (hasOwn(options, key)) { selected.options[key] = options[key]; }
+                    }
+                }
+            }
+            return {publicKey: body.publicKey, object: {params: selected}};
+        }
+        return {...body, object: selected};
     }
 
     function hasExactKeys(value, expectedKeys) {
@@ -308,11 +335,6 @@
                 terminal.result === null);
     }
 
-    function responseReadyIds(request) {
-        const decoded = decodeMessage("ResponseReady", request);
-        return decoded ? [...new Set(decoded.ids || [decoded.id])] : null;
-    }
-
     function isPendingRequestAvailable(request) { return isMessage("PendingRequestAvailable", request); }
 
     function isConfigurationInvalidated(request) {
@@ -365,7 +387,7 @@
                     }
                 }
                 if (type === "DappRequest") { payload.host = trustedContext.site.host; }
-                if (type === "DappRequest" || ["getLatestConfiguration", "disconnect", "pollResponse", "acknowledgeResponse", "showApproval"].includes(payload.subject)) {
+                if (type === "DappRequest" || ["getLatestConfiguration", "disconnect", "pollResponse", "acknowledgeResponse", "releaseResponse", "confirmResponse", "showApproval"].includes(payload.subject)) {
                     payload.configurationKey = trustedContext.site.configurationKey;
                 }
             }
@@ -386,7 +408,6 @@
     return Object.freeze({
         BUILD_VERSION,
         CONTENT_TO_PAGE_DIRECTION,
-        MAX_RESPONSE_READY_IDS,
         MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT,
         MANUAL_SWITCH_INTENT_SUBJECT,
         PAGE_TO_CONTENT_DIRECTION,
@@ -396,6 +417,7 @@
         WORKFLOW_POLICY,
         RPC_POLICY,
         WORKFLOW_VERSION,
+        approvalBody,
         authorizeRuntimeMessage,
         configurationIdentityForURL,
         decodeMessage,
@@ -429,7 +451,6 @@
         isRecord,
         isRequestToken,
         isValidRequestId,
-        responseReadyIds,
         withTimeout,
     });
 });

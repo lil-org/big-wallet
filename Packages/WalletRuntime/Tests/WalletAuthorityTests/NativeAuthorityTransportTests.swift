@@ -68,8 +68,8 @@ final class NativeAuthorityTransportTests: XCTestCase {
         }
     }
 
-    func testResponsePollingIsWorkerOwnedAndCannotChooseItsNativeAuthority() throws {
-        for mode in ["none", "quiet", "interactive"] {
+    func testResponsePollingCannotChooseItsNativeAuthority() throws {
+        for mode in ["none", "interactive"] {
             let body: [String: Any] = [
                 "subject": "pollResponse",
                 "configurationKey": "https://wallet.example",
@@ -154,47 +154,21 @@ final class NativeAuthorityTransportTests: XCTestCase {
         ]))
     }
 
-    func testSelectedAccountsRetainTheExactPopupWireShape() throws {
-        let selected: [String: Any] = [
-            "walletId": "selected-wallet",
-            "address": "0x" + String(repeating: "AB", count: 20),
-            "coin": "ethereum",
-            "derivationPath": "m/44'/60'/0'/0/1",
-        ]
-        func approval(_ selected: [String: Any]) throws -> InternalSafariRequest {
+    func testAccountSelectionUsesBoundedReviewIndices() throws {
+        func approval(_ choices: [Any]) throws -> InternalSafariRequest {
             try decode([
                 "subject": "approveRequest",
                 "requestToken": requestToken,
                 "reviewToken": requestToken,
-                "payload": ["selectedAccounts": [selected]],
+                "payload": ["selectedAccounts": choices],
             ])
         }
-        guard case .popup(.approveRequest(_, let payload)) = try approval(selected).command,
-              let account = payload.selectedAccounts?.first else {
+        guard case .popup(.approveRequest(_, let payload)) = try approval([15, 128]).command else {
             return XCTFail("Expected the popup account selection")
         }
-        XCTAssertEqual(account.walletId, selected["walletId"] as? String)
-        XCTAssertEqual(account.address, selected["address"] as? String)
-        XCTAssertEqual(account.coin, .ethereum)
-        XCTAssertEqual(account.derivationPath, selected["derivationPath"] as? String)
-
-        for field in selected.keys {
-            var missing = selected
-            missing.removeValue(forKey: field)
-            XCTAssertThrowsError(try approval(missing), field)
-            var wrongType = selected
-            wrongType[field] = 1
-            XCTAssertThrowsError(try approval(wrongType), field)
-        }
-        for field in ["walletID", "normalizedAddress", "publicKey"] {
-            var extra = selected
-            extra[field] = "unexpected"
-            XCTAssertThrowsError(try approval(extra), field)
-        }
-        for provider in [InpageProvider.unknown, .multiple] {
-            var unsupported = selected
-            unsupported["coin"] = provider.rawValue
-            XCTAssertThrowsError(try approval(unsupported))
+        XCTAssertEqual(payload.selectedAccounts, [15, 128])
+        for invalid: [Any] in [[true], [-1], [1.5], [16_384], [0, 1, 2], [["index": 1]], ["1"]] {
+            XCTAssertThrowsError(try approval(invalid))
         }
     }
 
@@ -284,16 +258,18 @@ final class NativeAuthorityTransportTests: XCTestCase {
         XCTAssertEqual(error.code, Int.max)
     }
 
-    func testRecoveryDiscoveryCannotSupplyAProfileOrGrant() throws {
+    func testRecoveryAndMaintenanceCannotSupplyAProfileOrGrant() throws {
         guard case .worker(.getRecoveryRequests) = try decode([
             "subject": "getRecoveryRequests",
+        ]).command, case .worker(.maintainProfile) = try decode([
+            "subject": "maintainProfile",
         ]).command else {
-            return XCTFail("Expected recovery discovery")
+            return XCTFail("Expected distinct discovery and maintenance commands")
         }
-        for key in ["profileIdentifier", "configurationKey", "authority"] {
-            XCTAssertThrowsError(try decode([
-                "subject": "getRecoveryRequests", key: "untrusted",
-            ]))
+        for subject in ["getRecoveryRequests", "maintainProfile"] {
+            for key in ["profileIdentifier", "configurationKey", "authority", "requestToken", "maintenance", "allowDelivery"] {
+                XCTAssertThrowsError(try decode(["subject": subject, key: "untrusted"]))
+            }
         }
     }
 
@@ -358,9 +334,9 @@ final class NativeAuthorityTransportTests: XCTestCase {
         let admission = DappRequestAdmission(store: bridge, requestProcessor: requestProcessorForTesting())
         let disposition = await admission.materialize(handle: handle)
         XCTAssertEqual(disposition, .responseReady)
-        guard case .response(let envelope) = await bridge.prepareResponseDelivery(
-            id: handle.id, configurationKey: origin,
-            requestToken: handle.requestToken, profileIdentifier: nil, access: .worker
+        guard case .document(let owner) = testDocumentResponseOwner,
+              case .response(let envelope) = await bridge.prepareResponseDelivery(
+            handle: handle, configurationKey: origin, document: owner
         ) else { return XCTFail("Expected completed recovery") }
         let terminal = try XCTUnwrap(envelope["response"] as? [String: Any])
         let expectedAddress = WalletCrypto.addressFromPublicKeyData(key.publicKeyData(coin: .ethereum), coin: .ethereum)

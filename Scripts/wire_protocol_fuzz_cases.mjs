@@ -335,10 +335,10 @@ export function generateCases({definition, fixtures, seed = 0xb16b00b5, iteratio
         }
     }
     for (const length of [0, 1, 15, 16, 17]) {
-        add(`boundary:response-ready:${length}`, "ResponseReady", {
-            subject: "responseReady", ids: Array.from({length}, (_, index) => index + 1),
-            workflowVersion: definition.constants.WORKFLOW_VERSION,
-        }, length > 0 && length <= 16);
+        add(`boundary:recovery-origins:${length}`, "NativeRecoveryReply", {
+            id: 1, active: false, manual: [],
+            completedOrigins: Array.from({length}, (_, index) => `https://site-${index}.example`),
+        }, length <= 16);
     }
     for (const type of ["RPCResponse", "NativeResponse", "PageResponse"]) {
         if (!Object.hasOwn(definition.types, type)) { continue; }

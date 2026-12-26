@@ -9,6 +9,16 @@ struct ExtensionRequestProfile: Sendable {
     var state: State
     var deferredEthereumRequests = Set<RequestHandle>()
     var ethereumRequestsWithoutEvidence = Set<RequestHandle>()
+    private(set) var expiredResponses = Set<RequestHandle>()
+
+    func shouldListCompletion(_ record: Record) -> Bool {
+        !record.state.isActive && !record.responseAcknowledged &&
+            !deferredEthereumRequests.contains(record.handle) && !expiredResponses.contains(record.handle)
+    }
+
+    func isOutstandingManualSwitch(_ record: Record) -> Bool {
+        record.purpose == .manualSwitch && (record.state.isActive || shouldListCompletion(record))
+    }
 
     func request(for record: Record) -> SafariRequest? {
         guard let payload = record.state.request else { return nil }
@@ -36,11 +46,12 @@ struct ExtensionRequestProfile: Sendable {
         let name: String
         let provider: InpageProvider
         let admissionDeadlineMilliseconds: Int
+        let authorizedAccount: WalletAccountDescriptor?
         let bodyData: Data
         let body: SafariRequest.Body
 
         private enum CodingKeys: String, CodingKey, Sendable {
-            case name, provider, admissionDeadlineMilliseconds, bodyData
+            case name, provider, admissionDeadlineMilliseconds, authorizedAccount, bodyData
         }
 
         init?(request: SafariRequest, body: [String: Any]) {
@@ -48,6 +59,7 @@ struct ExtensionRequestProfile: Sendable {
             name = request.name
             provider = request.provider
             admissionDeadlineMilliseconds = request.admissionDeadlineMilliseconds
+            authorizedAccount = request.authorizedAccount
             self.bodyData = bodyData
             self.body = request.body
         }
@@ -57,6 +69,7 @@ struct ExtensionRequestProfile: Sendable {
             name = try values.decode(String.self, forKey: .name)
             provider = try values.decode(InpageProvider.self, forKey: .provider)
             admissionDeadlineMilliseconds = try values.decode(Int.self, forKey: .admissionDeadlineMilliseconds)
+            authorizedAccount = try values.decodeIfPresent(WalletAccountDescriptor.self, forKey: .authorizedAccount)
             bodyData = try values.decode(Data.self, forKey: .bodyData)
             guard admissionDeadlineMilliseconds > 0,
                   admissionDeadlineMilliseconds <= 9_007_199_254_740_991,
@@ -79,7 +92,7 @@ struct ExtensionRequestProfile: Sendable {
                 enqueueAttempt: record.enqueueAttempt,
                 admissionDeadlineMilliseconds: admissionDeadlineMilliseconds,
                 authority: record.authority,
-                authorizedAccount: record.authorizedAccount
+                authorizedAccount: authorizedAccount
             )
         }
 
@@ -111,12 +124,21 @@ struct ExtensionRequestProfile: Sendable {
         var reclaimedAuthorityRevision: Int
         var origins: [String: OriginState]
         var mutationReceipts: [MutationReceipt]
+        var notifications: ConfigurationOutbox
         var records: [Record]
-        var permissionDecodingFailed = false
+        var releasedAttempts: [ReleasedAttempt]
+        var unreadableOriginKeys: [String]?
+
+        private struct OriginKey: CodingKey {
+            let stringValue: String
+            var intValue: Int? { nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { return nil }
+        }
 
         private enum CodingKeys: String, CodingKey, Sendable {
             case schemaVersion, workflowVersion, profileIdentifier, authorityEpoch, revocationCursor
-            case authoritySequence, reclaimedAuthorityRevision, origins, mutationReceipts, records
+            case authoritySequence, reclaimedAuthorityRevision, origins, mutationReceipts, notifications, records, releasedAttempts
         }
 
         init(
@@ -133,7 +155,9 @@ struct ExtensionRequestProfile: Sendable {
             reclaimedAuthorityRevision = 0
             origins = [:]
             mutationReceipts = []
+            notifications = ConfigurationOutbox()
             records = []
+            releasedAttempts = []
         }
 
         init(from decoder: Decoder) throws {
@@ -146,12 +170,15 @@ struct ExtensionRequestProfile: Sendable {
             authoritySequence = try values.decode(Int.self, forKey: .authoritySequence)
             reclaimedAuthorityRevision = try values.decode(Int.self, forKey: .reclaimedAuthorityRevision)
             mutationReceipts = try values.decode([MutationReceipt].self, forKey: .mutationReceipts)
+            notifications = try values.decode(ConfigurationOutbox.self, forKey: .notifications)
             records = try values.decode([Record].self, forKey: .records)
+            releasedAttempts = try values.decode([ReleasedAttempt].self, forKey: .releasedAttempts)
             if let decodedOrigins = try? values.decode([String: OriginState].self, forKey: .origins) {
                 origins = decodedOrigins
             } else {
                 origins = [:]
-                permissionDecodingFailed = true
+                let container = try? values.nestedContainer(keyedBy: OriginKey.self, forKey: .origins)
+                unreadableOriginKeys = container?.allKeys.prefix(maximumOrigins).map(\.stringValue) ?? []
             }
         }
     }
@@ -163,6 +190,102 @@ struct ExtensionRequestProfile: Sendable {
         var revisions: ProviderRevisions
     }
 
+    struct ConfigurationOutbox: Codable, Sendable {
+        private struct Entry: Codable, Sendable {
+            let configurationKey: String
+            let token: UUID
+            let createdAt: Date
+            var attemptedCycles: [String] = []
+
+            var hasValidAttempts: Bool {
+                attemptedCycles.count < ConfigurationOutbox.maximumAttempts &&
+                    Set(attemptedCycles).count == attemptedCycles.count &&
+                    attemptedCycles.allSatisfy { WireProtocol.validate(.privateToken, value: $0) }
+            }
+        }
+
+        private static let maximumAttempts = 3
+        private static let maximumKeyBytes = 1_024 * 1_024
+        static let maximumEncodedBytes = 2 * maximumKeyBytes + maximumOrigins * 256
+        private var entries: [Entry] = []
+        private enum CodingKeys: String, CodingKey { case entries }
+
+        init() {}
+
+        init(from decoder: Decoder) {
+            // Advisory hints must not make valid permissions or requests unreadable.
+            guard let values = try? decoder.container(keyedBy: CodingKeys.self),
+                  var rows = try? values.nestedUnkeyedContainer(forKey: .entries) else { return }
+            var seenKeys = Set<String>()
+            var seenTokens = Set<UUID>()
+            var bytes = 0
+            while !rows.isAtEnd && rows.currentIndex < maximumOrigins {
+                guard let row = try? rows.superDecoder() else { break }
+                guard let entry = try? Entry(from: row),
+                      entry.hasValidAttempts, entry.createdAt.timeIntervalSince1970.isFinite,
+                      Self.validNotificationKey(entry.configurationKey),
+                      bytes + entry.configurationKey.utf8.count <= Self.maximumKeyBytes,
+                      !seenKeys.contains(entry.configurationKey), !seenTokens.contains(entry.token) else { continue }
+                entries.append(entry)
+                bytes += entry.configurationKey.utf8.count
+                seenKeys.insert(entry.configurationKey)
+                seenTokens.insert(entry.token)
+            }
+        }
+
+        var isEmpty: Bool { entries.isEmpty }
+
+        private static func validNotificationKey(_ key: String) -> Bool {
+            guard let url = ExtensionRequestProfile.validatedConfigurationURL(key) else { return false }
+            switch url.scheme {
+            case "http": return url.port != 80
+            case "https": return url.port != 443
+            default: return true
+            }
+        }
+
+        mutating func enqueue(_ configurationKey: String, at now: Date) {
+            guard Self.validNotificationKey(configurationKey) else { return }
+            entries.removeAll { $0.configurationKey == configurationKey }
+            var bytes = entries.reduce(configurationKey.utf8.count) { $0 + $1.configurationKey.utf8.count }
+            while entries.count >= maximumOrigins || bytes > Self.maximumKeyBytes {
+                guard let victim = entries.indices.min(by: { left, right in
+                    let a = entries[left], b = entries[right]
+                    if a.attemptedCycles.isEmpty != b.attemptedCycles.isEmpty { return !a.attemptedCycles.isEmpty }
+                    return a.createdAt < b.createdAt
+                }) else { return }
+                bytes -= entries.remove(at: victim).configurationKey.utf8.count
+            }
+            entries.append(Entry(configurationKey: configurationKey, token: UUID(), createdAt: now))
+        }
+
+        mutating func expire(at now: Date) -> Bool {
+            let count = entries.count
+            entries.removeAll { now.timeIntervalSince($0.createdAt) >= ExtensionBridge.responseExpiry }
+            return count != entries.count
+        }
+
+        mutating func take(includeRetries: Bool, cycleToken: String) -> [ConfigurationNotification] {
+            let batch = Array(entries.lazy.filter {
+                $0.attemptedCycles.isEmpty || (includeRetries && !$0.attemptedCycles.contains(cycleToken))
+            }.prefix(ExtensionBridge.maximumRetainedRequests))
+            guard !batch.isEmpty else { return [] }
+            let selected = Set(batch.map(\.token))
+            entries.removeAll { selected.contains($0.token) }
+            for var entry in batch where entry.attemptedCycles.count + 1 < Self.maximumAttempts {
+                entry.attemptedCycles.append(cycleToken)
+                entries.append(entry)
+            }
+            return batch.map { ConfigurationNotification(configurationKey: $0.configurationKey, token: $0.token) }
+        }
+
+        mutating func acknowledge(_ tokens: Set<UUID>) -> Bool {
+            let count = entries.count
+            entries.removeAll { tokens.contains($0.token) }
+            return count != entries.count
+        }
+    }
+
     struct MutationReceipt: Codable, Sendable {
         let configurationKey: String
         let provider: InpageProvider
@@ -171,7 +294,53 @@ struct ExtensionRequestProfile: Sendable {
         let createdAt: Date
     }
 
+    struct ReleasedAttempt: Codable, Sendable {
+        static let storageCharge = 512
+
+        let id: Int
+        let requestToken: UUID
+        let enqueueAttempt: String
+        let admissionCreatedAt: Date
+        let admissionContinuousTime: TimeInterval
+        let originContext: String
+        let ownerDigest: Data
+
+        var isValid: Bool {
+            WireProtocol.validate(.requestID, value: id) &&
+                ExtensionBridge.isValidEnqueueAttempt(enqueueAttempt) &&
+                admissionCreatedAt.timeIntervalSince1970.isFinite &&
+                admissionContinuousTime.isFinite && admissionContinuousTime >= 0 &&
+                WireProtocol.validate(.authorityContext, value: originContext) &&
+                ownerDigest.count == SHA256.Digest.byteCount
+        }
+
+        func expired(at now: ClockSample) -> Bool {
+            now.passedRetryWindow(admittedAt: admissionCreatedAt, continuousTime: admissionContinuousTime)
+        }
+    }
+
     struct Record: Codable, Sendable {
+        enum Purpose: String, Codable, Sendable {
+            case ordinary, manualSwitch, broadcast, networkAddition
+
+            init(provider: InpageProvider, name: String) {
+                switch (provider, name) {
+                case (.unknown, "switchAccount"), (.multiple, "switchAccount"): self = .manualSwitch
+                case (.ethereum, "signTransaction"), (.solana, "signAndSendTransaction"): self = .broadcast
+                case (.ethereum, "addEthereumChain"): self = .networkAddition
+                default: self = .ordinary
+                }
+            }
+        }
+
+        var phase: RequestPhase {
+            switch state {
+            case .pending: .queued
+            case .claimed, .broadcastPrepared: .approving
+            case .completed: .responded
+            }
+        }
+
         struct NativeApproval: Codable, Sendable {
             let approvedAt: Date
             let receipt: NativeDeliveryReceipt
@@ -269,12 +438,13 @@ struct ExtensionRequestProfile: Sendable {
         let enqueueAttempt: String
         let requestToken: UUID
         let responseOwner: NativeRequestContext.ResponseOwner
+        let purpose: Purpose
         let host: String
         let configurationKey: String
         let requestFingerprint: Data
         let authority: RequestAuthorityVersion
         let nonceIssuanceGeneration: UInt64?
-        let authorizedAccount: WalletAccountDescriptor?
+        var authorizedAccount: WalletAccountDescriptor? { state.request?.authorizedAccount }
         var revisions: ProviderRevisions { authority.revisions }
         let admissionCreatedAt: Date
         let admissionContinuousTime: TimeInterval
@@ -436,6 +606,13 @@ struct ExtensionRequestProfile: Sendable {
             case recorded, alreadyRecorded, notCompleted
         }
 
+        func storedResponseExpired(at now: ClockSample) -> Bool {
+            guard pendingEthereumSettlement == nil, recoveredReceipt == nil,
+                  case .completed(let since, _, _) = state else { return false }
+            return now.wall.timeIntervalSince(since) >= ExtensionBridge.responseExpiry &&
+                now.passedWallRetryWindow(admittedAt: admissionCreatedAt)
+        }
+
         mutating func acknowledgeResponse() -> Acknowledgment {
             guard case .completed(let since, let response, let acknowledged) = state else { return .notCompleted }
             guard !acknowledged else { return .alreadyRecorded }
@@ -484,10 +661,11 @@ struct ExtensionRequestProfile: Sendable {
 
     enum AuthorityStatus: Sendable { case current, stale, inconsistentGrant }
 
-    static let profileSchemaVersion = 9
+    static let profileSchemaVersion = 10
     static let maximumProfileBytes =
-        ExtensionBridge.maximumRetainedBytes + ExtensionRequestProfile.maximumAuthorityBytes + ExtensionRequestProfile.maximumMutationReceiptBytes + 64 * 1024
-    static let maximumOrigins = 512
+        ExtensionBridge.maximumRetainedBytes + maximumAuthorityBytes + maximumMutationReceiptBytes +
+            ConfigurationOutbox.maximumEncodedBytes + 64 * 1024
+    static let maximumOrigins = WireProtocol.maximumOrigins
     static let maximumAuthorityBytes = 1_024 * 1_024
     static let maximumMutationReceipts = 256
     static let maximumMutationReceiptBytes = 256 * 1_024
@@ -522,12 +700,16 @@ struct ExtensionRequestProfile: Sendable {
     }
 
     static func validConfigurationKey(_ value: String) -> Bool {
-        guard value.utf8.count <= 4_096, let url = URL(string: value) else { return false }
+        validatedConfigurationURL(value) != nil
+    }
+
+    private static func validatedConfigurationURL(_ value: String) -> URL? {
+        guard value.utf8.count <= 4_096, let url = URL(string: value) else { return nil }
         let host: String
         if url.scheme == "file" { host = value }
         else if let separator = value.range(of: "://") { host = String(value[separator.upperBound...]) }
-        else { return false }
-        return ExtensionBridge.isValidIdentity(host: host, configurationKey: value)
+        else { return nil }
+        return ExtensionBridge.isValidIdentity(host: host, configurationKey: value) ? url : nil
     }
 
     static func revisions(ethereum: Int, solana: Int) -> ProviderRevisions {
@@ -622,10 +804,28 @@ struct ExtensionRequestProfile: Sendable {
         profile.origins[configurationKey] = .init(revisions: revisions(
             ethereum: profile.reclaimedAuthorityRevision, solana: profile.reclaimedAuthorityRevision
         ))
-        return makeRoomForAuthority(in: &profile, excluding: configurationKey)
+        return makeRoomForAuthority(in: &profile, excluding: configurationKey, now: now)
     }
 
-    static func makeRoomForAuthority(in profile: inout State, excluding configurationKey: String? = nil) -> Bool {
+    @discardableResult
+    private mutating func pruneDefaultOrigins() -> Bool {
+        let fallback = state.reclaimedAuthorityRevision
+        let candidates = state.origins.compactMap { key, origin -> String? in
+            guard origin.ethereumAccount == nil, origin.solanaAccount == nil,
+                  origin.ethereumChainId == "0x1",
+                  origin.revisions.ethereum == fallback, origin.revisions.solana == fallback else { return nil }
+            return key
+        }
+        guard !candidates.isEmpty else { return false }
+        let pinned = Set(state.records.map(\.configurationKey) + state.mutationReceipts.map(\.configurationKey))
+        let count = state.origins.count
+        for key in candidates where !pinned.contains(key) {
+            state.origins.removeValue(forKey: key)
+        }
+        return state.origins.count != count
+    }
+
+    static func makeRoomForAuthority(in profile: inout State, excluding configurationKey: String? = nil, now: Date) -> Bool {
         if authorityFits(profile.origins) { return true }
         let referenced = Set(profile.records.map(\.configurationKey) + profile.mutationReceipts.map(\.configurationKey))
         let removable = profile.origins.filter { key, origin in
@@ -635,7 +835,9 @@ struct ExtensionRequestProfile: Sendable {
         guard !removable.isEmpty, let revision = nextRevision(in: &profile) else { return false }
         profile.reclaimedAuthorityRevision = revision
         for key in removable {
-            profile.origins.removeValue(forKey: key)
+            if let removed = profile.origins.removeValue(forKey: key), removed.ethereumChainId != "0x1" {
+                profile.notifications.enqueue(key, at: now)
+            }
             if authorityFits(profile.origins) { return true }
         }
         return false
@@ -760,57 +962,17 @@ struct ExtensionRequestProfile: Sendable {
             origin.solanaAccount = nil
             origin.revisions = Self.revisions(ethereum: origin.revisions.ethereum, solana: revision)
         }
+        if state.origins[record.configurationKey]?.revisions != origin.revisions {
+            state.notifications.enqueue(record.configurationKey, at: now)
+        }
         self.state.origins[record.configurationKey] = origin
-        guard Self.makeRoomForAuthority(in: &state, excluding: record.configurationKey) else { return false }
+        guard Self.makeRoomForAuthority(in: &state, excluding: record.configurationKey, now: now) else { return false }
         return invalidateStaleRequests(configurationKey: record.configurationKey, excluding: record.handle, now: now, responses: responses)
     }
 
     static func canonicalChainID(_ value: String) -> Bool {
         guard let id = Int(hexString: value), id > 0 else { return false }
         return String.hex(id, withPrefix: true) == value
-    }
-
-    static func manualSwitchRequestsFit(
-        _ requests: [ManualSwitchRequest]
-    ) -> Bool {
-        guard requests.count <= ExtensionBridge.maximumRequests else { return false }
-        let descriptors = requests.map { request in
-            var descriptor = request.json
-            descriptor["state"] = ManualSwitchRequestState.completed.rawValue
-            return descriptor
-        }
-        return ExtensionBridge.payloadData([
-            "id": Int.min,
-            "requests": descriptors,
-        ]).map { $0.count <= ExtensionBridge.maximumManualSwitchResponseBytes } ?? false
-    }
-
-    static func isManualSwitch(_ record: Record, in profile: ExtensionRequestProfile) -> Bool {
-        if let request = profile.request(for: record) {
-            return request.name == "switchAccount" && request.provider == .unknown
-        }
-        return record.state.responseData.flatMap {
-            ExtensionRequestProfileCodec.decodeResponseData($0, id: record.id)
-        }?.name == "switchAccount"
-    }
-
-    static func manualSwitchRequest(_ record: Record) -> ManualSwitchRequest {
-        let state: ManualSwitchRequestState
-        switch record.state {
-        case .completed:
-            state = .completed
-        case .claimed, .broadcastPrepared:
-            state = .approved
-        case .pending:
-            state = .pending
-        }
-        return .init(
-            handle: record.handle,
-            host: record.host,
-            configurationKey: record.configurationKey,
-            revisions: record.revisions,
-            state: state
-        )
     }
 
     mutating func interruptNativeRecord(
@@ -912,12 +1074,16 @@ struct ExtensionRequestProfile: Sendable {
 
     static func makeRoomForAdmission(
         _ incoming: Record,
+        releasedAttempts: [ReleasedAttempt],
         in records: inout [Record],
-        now: Date
+        now: ClockSample
     ) -> [RequestHandle]? {
         guard let incomingBytes = retainedStorageBytes(incoming) else { return nil }
-        var totalBytes = incomingBytes
+        var totalBytes = incomingBytes + releasedAttempts.count * ReleasedAttempt.storageCharge
         var originBytes = incomingBytes
+        for attempt in releasedAttempts where attempt.originContext == incoming.authority.context {
+            originBytes += ReleasedAttempt.storageCharge
+        }
         var candidates = [(record: Record, bytes: Int, since: Date, index: Int)]()
         for (index, record) in records.enumerated() {
             guard let bytes = retainedStorageBytes(record) else { return nil }
@@ -925,9 +1091,9 @@ struct ExtensionRequestProfile: Sendable {
             if record.configurationKey == incoming.configurationKey {
                 originBytes += bytes
             }
-            if case .completed(let since, let response, let acknowledged) = record.state,
+            if case .completed(let since, _, let acknowledged) = record.state,
                canRetireAdmissionRecord(record, now: now),
-               acknowledged || ExtensionRequestProfileCodec.decodeResponseData(response, id: record.id)?.name != "switchAccount" {
+               acknowledged || record.purpose != .manualSwitch {
                 candidates.append((record, bytes, since, index))
             }
         }
@@ -964,14 +1130,27 @@ struct ExtensionRequestProfile: Sendable {
         guard let data = try? ExtensionRequestProfileCodec.encode(metadata) else {
             return nil
         }
-        return data.count + (record.state.isActive
-            ? ExtensionBridge.maximumStoredRecordBytes + 32 * 1024
-            : 0)
+        guard record.state.isActive else { return data.count }
+        let reservation = data.count + ExtensionBridge.maximumStoredRecordBytes + 32 * 1024
+        guard let account = record.authorizedAccount else { return reservation }
+        guard let accountSize = try? ExtensionRequestProfileCodec.encode(account).count else { return nil }
+        return reservation + accountSize
     }
 
-    static func canRetireAdmissionRecord(_ record: Record, now: Date) -> Bool {
-        let retryWindow = ExtensionBridge.requestTTL + Self.futureSkew
-        return record.pendingEthereumSettlement == nil && record.admissionCreatedAt.addingTimeInterval(retryWindow) <= now
+    static func canRetireAdmissionRecord(_ record: Record, now: ClockSample) -> Bool {
+        record.pendingEthereumSettlement == nil &&
+            now.passedRetryWindow(admittedAt: record.admissionCreatedAt, continuousTime: record.admissionContinuousTime)
+    }
+
+    mutating func releaseResponse(at index: Int, ownerDigest: Data, now: ClockSample) {
+        let record = state.records.remove(at: index)
+        let released = ReleasedAttempt(
+            id: record.id, requestToken: record.requestToken, enqueueAttempt: record.enqueueAttempt,
+            admissionCreatedAt: record.admissionCreatedAt, admissionContinuousTime: record.admissionContinuousTime,
+            originContext: record.authority.context, ownerDigest: ownerDigest
+        )
+        if !released.expired(at: now) { state.releasedAttempts.append(released) }
+        pruneDefaultOrigins()
     }
 
     static func receiptMatches(
@@ -991,8 +1170,19 @@ struct ExtensionRequestProfile: Sendable {
     }
 
     struct ClockSample {
+        private static let retryWindow = ExtensionBridge.requestTTL + ExtensionBridge.admissionDeadlineFutureSkew
+
         let continuous: TimeInterval
         let wall: Date
+
+        func passedWallRetryWindow(admittedAt: Date) -> Bool {
+            wall.timeIntervalSince(admittedAt) >= Self.retryWindow
+        }
+
+        func passedRetryWindow(admittedAt: Date, continuousTime: TimeInterval) -> Bool {
+            let start = continuous < continuousTime ? 0 : continuousTime
+            return continuous.isFinite && continuous - start >= Self.retryWindow && passedWallRetryWindow(admittedAt: admittedAt)
+        }
     }
 
     mutating func maintain(
@@ -1058,21 +1248,27 @@ struct ExtensionRequestProfile: Sendable {
                     return nil
                 }
                 kept.append(record)
-            case .completed(let since, _, _):
+            case .completed:
                 let expired: Bool
                 if var retention = record.recoveredReceipt {
-                    expired = (try? recoveredReceiptExpired(&retention, record, now)) == true
+                    guard let receiptExpired = try? recoveredReceiptExpired(&retention, record, now) else {
+                        deferredEthereumRequests.insert(record.handle)
+                        kept.append(record)
+                        continue
+                    }
+                    expired = receiptExpired
                     if retention != record.recoveredReceipt {
                         record.recoveredReceipt = retention
                         changed = true
                     }
                 } else {
-                    expired = now.timeIntervalSince(since) >= ExtensionBridge.responseExpiry
+                    expired = record.storedResponseExpired(at: startedAt)
                 }
-                if expired, ExtensionRequestProfile.canRetireAdmissionRecord(record, now: now) {
+                if expired, ExtensionRequestProfile.canRetireAdmissionRecord(record, now: startedAt) {
                     changed = true
                     locksToRemove.append(record.handle)
                 } else {
+                    if expired { expiredResponses.insert(record.handle) }
                     kept.append(record)
                 }
             case .claimed, .broadcastPrepared:
@@ -1081,6 +1277,10 @@ struct ExtensionRequestProfile: Sendable {
         }
         self.state.records = kept
         changed = Self.expireMutationReceipts(in: &state, now: now) || changed
+        changed = state.notifications.expire(at: now) || changed
+        let previousCount = state.releasedAttempts.count
+        state.releasedAttempts.removeAll { $0.expired(at: startedAt) }
+        changed = pruneDefaultOrigins() || previousCount != state.releasedAttempts.count || changed
         return Maintenance(changed: changed, operationLocksToRemove: locksToRemove)
     }
 
@@ -1130,6 +1330,7 @@ struct ExtensionRequestProfile: Sendable {
                 origin.revisions = Self.revisions(ethereum: origin.revisions.ethereum, solana: revision)
             }
             self.state.origins[key] = origin
+            state.notifications.enqueue(key, at: now)
             changedOrigins.append(key)
         }
         for key in changedOrigins {
@@ -1157,15 +1358,16 @@ struct ExtensionRequestProfile: Sendable {
         return changed
     }
 
-    mutating func admit(
-        _ record: Record,
-        now: Date
-    ) -> [RequestHandle]? {
-        guard let retiredHandles = Self.makeRoomForAdmission(record, in: &state.records, now: now) else {
+    mutating func admit(_ record: Record) -> [RequestHandle]? {
+        let now = ClockSample(continuous: record.admissionContinuousTime, wall: record.admissionCreatedAt)
+        guard let retiredHandles = Self.makeRoomForAdmission(
+            record, releasedAttempts: state.releasedAttempts, in: &state.records, now: now
+        ) else {
             return nil
         }
         state.records.append(record)
-        Self.expireMutationReceipts(in: &state, now: now)
+        Self.expireMutationReceipts(in: &state, now: now.wall)
+        if !retiredHandles.isEmpty { pruneDefaultOrigins() }
         return retiredHandles
     }
 
@@ -1188,6 +1390,7 @@ struct ExtensionRequestProfile: Sendable {
             origin.revisions = Self.revisions(ethereum: origin.revisions.ethereum, solana: revision)
         }
         state.origins[configurationKey] = origin
+        state.notifications.enqueue(configurationKey, at: now)
         state.mutationReceipts.append(.init(
             configurationKey: configurationKey, provider: provider,
             attempt: attempt, expected: expected, createdAt: now
@@ -1196,7 +1399,7 @@ struct ExtensionRequestProfile: Sendable {
             (try? ExtensionRequestProfileCodec.encode(state.mutationReceipts).count).map({ $0 > Self.maximumMutationReceiptBytes }) == true {
             state.mutationReceipts.removeFirst()
         }
-        guard Self.makeRoomForAuthority(in: &state, excluding: configurationKey) else { return false }
+        guard Self.makeRoomForAuthority(in: &state, excluding: configurationKey, now: now) else { return false }
         return invalidateStaleRequests(configurationKey: configurationKey, excluding: nil, now: now, responses: responses)
     }
 
@@ -1220,7 +1423,7 @@ struct ExtensionRequestProfile: Sendable {
         state.reclaimedAuthorityRevision = revision
         let disconnected = OriginState(revisions: Self.revisions(ethereum: revision, solana: revision))
         state.origins = Dictionary(uniqueKeysWithValues: referencedOrigins.map { ($0, disconnected) })
-        state.permissionDecodingFailed = false
+        state.unreadableOriginKeys = nil
         return state
     }
 }

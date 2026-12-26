@@ -3,34 +3,8 @@
 import Foundation
 
 public struct InternalSafariRequest: Decodable, Sendable {
-    public struct SelectedAccount: Codable, Sendable {
-        public let walletId: String
-        public let address: String
-        public let coin: InpageProvider
-        public let derivationPath: String
-
-        public init(_ account: SpecificWalletAccount) {
-            walletId = account.walletId
-            address = account.account.address
-            coin = account.account.coin.correspondingInpageProvider
-            derivationPath = account.account.derivationPath
-        }
-
-        public init(from decoder: Decoder) throws {
-            try self.init(validatedJSON: WireProtocol.object(.selectedAccount, from: decoder).json)
-        }
-
-        fileprivate init(validatedJSON: [String: Any]) throws {
-            let fields = NativeRequestFields(validatedJSON)
-            walletId = try fields.value("walletId")
-            address = try fields.value("address")
-            coin = try fields.enumValue("coin")
-            derivationPath = try fields.value("derivationPath")
-        }
-    }
-
     public struct ApprovalPayload: Decodable, Sendable {
-        public let selectedAccounts: [SelectedAccount]?
+        public let selectedAccounts: [Int]?
         public let chainId: String?
         public let cluster: Solana.Cluster?
 
@@ -40,8 +14,7 @@ public struct InternalSafariRequest: Decodable, Sendable {
 
         fileprivate init(validatedJSON: [String: Any]) throws {
             let fields = NativeRequestFields(validatedJSON)
-            let accounts: [[String: Any]]? = try fields.optional("selectedAccounts")
-            selectedAccounts = try accounts?.map(SelectedAccount.init(validatedJSON:))
+            selectedAccounts = try fields.optional("selectedAccounts")
             chainId = try fields.optional("chainId")
             cluster = try fields.optionalEnumValue("cluster")
         }
@@ -139,16 +112,6 @@ public struct InternalSafariRequest: Decodable, Sendable {
         }
     }
 
-    public struct ResponseAcknowledgmentIdentity: Sendable {
-        public let configurationKey: String
-        public let token: RequestToken
-
-        public init(configurationKey: String, token: RequestToken) {
-            self.configurationKey = configurationKey
-            self.token = token
-        }
-    }
-
     public struct PopupIdentity: Sendable {
         public let token: RequestToken
         public let reviewToken: UUID?
@@ -163,12 +126,17 @@ public struct InternalSafariRequest: Decodable, Sendable {
         case rpc(body: String, chainId: String)
         case getLatestConfiguration(configurationKey: String)
         case disconnect(DisconnectIdentity)
-        case acknowledgeResponse(ResponseAcknowledgmentIdentity)
-        case showApproval(ResponseAcknowledgmentIdentity)
+        case acknowledgeResponse(ResponseIdentity)
+        case releaseResponse(ResponseIdentity)
+        case showApproval(ResponseIdentity)
     }
 
     public enum WorkerCommand: Sendable {
         case getRecoveryRequests
+        case maintainProfile
+        case takeConfigurationNotifications(includeRetries: Bool, cycleToken: String)
+        case acknowledgeConfigurationNotifications([UUID])
+        case confirmResponse(ResponseIdentity)
         case pollResponse(ResponsePollIdentity)
     }
 
@@ -244,11 +212,25 @@ public struct InternalSafariRequest: Decodable, Sendable {
             )))
         case "getRecoveryRequests":
             command = .worker(.getRecoveryRequests)
-        case "acknowledgeResponse", "showApproval":
-            let identity = try ResponseAcknowledgmentIdentity(
-                configurationKey: fields.value("configurationKey"), token: fields.token()
-            )
-            command = .page(subject == "showApproval" ? .showApproval(identity) : .acknowledgeResponse(identity))
+        case "maintainProfile":
+            command = .worker(.maintainProfile)
+        case "takeConfigurationNotifications":
+            command = .worker(try .takeConfigurationNotifications(
+                includeRetries: fields.value("includeRetries"), cycleToken: fields.value("cycleToken")
+            ))
+        case "acknowledgeConfigurationNotifications":
+            let raw: [String] = try fields.value("tokens")
+            let tokens = raw.compactMap(WireIdentity.lowercaseUUID)
+            guard Set(tokens).count == raw.count else { throw fields.invalid("tokens") }
+            command = .worker(.acknowledgeConfigurationNotifications(tokens))
+        case "confirmResponse", "releaseResponse", "acknowledgeResponse", "showApproval":
+            let identity = try fields.responseIdentity()
+            switch subject {
+            case "confirmResponse": command = .worker(.confirmResponse(identity))
+            case "releaseResponse": command = .page(.releaseResponse(identity))
+            case "showApproval": command = .page(.showApproval(identity))
+            default: command = .page(.acknowledgeResponse(identity))
+            }
         case "getPendingRequests":
             command = .popup(.getPendingRequests)
         case "rejectRequest":

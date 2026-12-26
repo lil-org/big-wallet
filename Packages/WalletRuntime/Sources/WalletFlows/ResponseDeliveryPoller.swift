@@ -13,7 +13,7 @@ public struct ResponseDeliveryPoller: Sendable {
         RequestHandle, String, ResponseMaintenance, NativeRequestContext.ResponseAccess
     ) async -> ExtensionBridge.ResponseStatusResult
     private let prepareDelivery: @Sendable (
-        RequestHandle, String, NativeRequestContext.ResponseAccess
+        RequestHandle, String, NativeRequestContext.DocumentIdentity
     ) async -> ExtensionBridge.ResponseReadResult
     private let recoverMissing: @Sendable (
         RequestHandle, String, NativeRequestContext.ResponseAccess
@@ -30,7 +30,7 @@ public struct ResponseDeliveryPoller: Sendable {
             RequestHandle, String, ResponseMaintenance, NativeRequestContext.ResponseAccess
         ) async -> ExtensionBridge.ResponseStatusResult,
         prepareDelivery: @escaping @Sendable (
-            RequestHandle, String, NativeRequestContext.ResponseAccess
+            RequestHandle, String, NativeRequestContext.DocumentIdentity
         ) async -> ExtensionBridge.ResponseReadResult,
         recoverMissing: @escaping @Sendable (
             RequestHandle, String, NativeRequestContext.ResponseAccess
@@ -47,9 +47,10 @@ public struct ResponseDeliveryPoller: Sendable {
         handle: RequestHandle,
         configurationKey: String,
         maintenance: ResponseMaintenance,
-        access: NativeRequestContext.ResponseAccess
+        document: NativeRequestContext.DocumentIdentity
     ) async -> ExtensionBridge.ResponseReadResult {
         guard !Task.isCancelled else { return .unavailable }
+        let access = NativeRequestContext.ResponseAccess.document(document)
         let status: ExtensionBridge.ResponseStatusResult
         if maintenance == .none {
             status = await responseStatus(handle, configurationKey, access)
@@ -69,11 +70,10 @@ public struct ResponseDeliveryPoller: Sendable {
         case .ethereumTransfer: delivery = .pending
         case .missing: delivery = .missing
         case .unavailable: delivery = .unavailable
-        case .ready:
-            delivery = await prepareDelivery(handle, configurationKey, access)
+        case .ready, .readyWithNetworkChange:
+            delivery = await prepareDelivery(handle, configurationKey, document)
         }
         guard !Task.isCancelled else { return .unavailable }
-        guard case .document = access else { return delivery }
         switch delivery {
         case .missing, .unavailable: break
         case .pending where status == .ethereumTransfer: break

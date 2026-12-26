@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {EXPLORATION_BOUNDS, ScheduleExplorer, exploreSchedules, minimizeSchedule, validateSchedule} from "../../Scripts/approval_lifecycle/explorer.mjs";
 import {LifecycleFailure} from "../../Scripts/approval_lifecycle/scheduler.mjs";
-import {systematicScenarios, systematicWorkload, validateSystematicScenario} from "../../Scripts/approval_lifecycle/systematic.mjs";
+import {retiredSigningCheckpoint, systematicScenarios, systematicWorkload, validateSystematicScenario} from "../../Scripts/approval_lifecycle/systematic.mjs";
 import {parseOptions} from "../../Scripts/approval_lifecycle/scenarios.mjs";
 
 const action = (id, actor = id, run = async () => {}, fault = false) => ({id, actor, run, fault});
@@ -119,6 +119,25 @@ test("exact replay rejects changed enablement, actors, fault flags, added and om
     const empty = new ScheduleExplorer({exact: true});
     await assert.rejects(empty.step([action("unexpected")]), error => error.invariant === "replay-schedule");
     assert.equal(await empty.step([]), false);
+});
+
+test("revocation can retire the scheduled signer checkpoint only for its own request and gate", () => {
+    const rule = {label: "systematic:signing-revocation:request0:1", name: "signer.after"};
+    const handle = {profileIdentifier: "primary", id: 3, token: "request0"};
+    const checkpoint = {event: "checkpoint", gate: "primary-gate", details: {
+        gateKey: `${rule.label}|${rule.name}|1`, handle, succeeded: false,
+    }};
+    const retire = gate => ({event: "gateRetired", details: {gate}});
+    for (const events of [
+        [checkpoint], [checkpoint, retire("other-gate")],
+        [{...checkpoint, details: {...checkpoint.details, handle: {...handle, profileIdentifier: "other"}}}, retire(checkpoint.gate)],
+        [{...checkpoint, details: {...checkpoint.details, gateKey: "systematic:signing-revocation:request0:0|signer.before|1"}},
+            retire(checkpoint.gate)],
+        [{...checkpoint, gate: undefined}, retire(checkpoint.gate)],
+    ]) {
+        assert.equal(retiredSigningCheckpoint({events}, rule, handle), false);
+    }
+    assert.equal(retiredSigningCheckpoint({events: [checkpoint, retire(checkpoint.gate)]}, rule, handle), true);
 });
 
 test("exploration prefixes may continue while recorded replay remains exact", async () => {

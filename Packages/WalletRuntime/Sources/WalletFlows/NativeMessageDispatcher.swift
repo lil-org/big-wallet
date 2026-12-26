@@ -43,9 +43,9 @@ public struct NativeMessageDispatcher: Sendable {
             self.isToolbarAction = isToolbarAction
         }
 
-        public init(_ snapshot: ExtensionBridge.Snapshot, isToolbarAction: Bool = false) {
-            self.init(handle: snapshot.handle, configurationKey: snapshot.configurationKey,
-                expectedNonce: snapshot.nativeDeliveryNonce, isToolbarAction: isToolbarAction)
+        public init(_ observation: ExtensionBridge.DeliveryObservation, isToolbarAction: Bool = false) {
+            self.init(handle: observation.handle, configurationKey: observation.configurationKey,
+                expectedNonce: observation.nativeDeliveryNonce, isToolbarAction: isToolbarAction)
         }
     }
 
@@ -71,8 +71,9 @@ public struct NativeMessageDispatcher: Sendable {
         public let reconcile: @Sendable (
             ApprovalReference, ReconciliationIntent
             ) async -> NativeApprovalReconciliationResult
+        public let hasAbsentExecutionOwner: @Sendable ([NativeDeliveryOwner]) async -> Bool
         public let pollResponse: @Sendable (
-            RequestHandle, String, ResponseMaintenance, NativeRequestContext.ResponseAccess
+            RequestHandle, String, ResponseMaintenance, NativeRequestContext.DocumentIdentity
         ) async -> ExtensionBridge.ResponseReadResult
         public let rpc: any PublicRPCForwarding
         public let popup: @Sendable (InternalSafariRequest, UUID?) async -> PopupResponse
@@ -84,7 +85,8 @@ public struct NativeMessageDispatcher: Sendable {
             bridge: any NativeMessageBridge,
             materialize: @escaping @Sendable (RequestHandle) async -> DappAdmissionDisposition,
             reconcile: @escaping @Sendable ( ApprovalReference, ReconciliationIntent ) async -> NativeApprovalReconciliationResult,
-            pollResponse: @escaping @Sendable (RequestHandle, String, ResponseMaintenance, NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseReadResult,
+            hasAbsentExecutionOwner: @escaping @Sendable ([NativeDeliveryOwner]) async -> Bool = { _ in false },
+            pollResponse: @escaping @Sendable (RequestHandle, String, ResponseMaintenance, NativeRequestContext.DocumentIdentity) async -> ExtensionBridge.ResponseReadResult,
             rpc: any PublicRPCForwarding,
             popup: @escaping @Sendable (InternalSafariRequest, UUID?) async -> PopupResponse,
             privatePopup: @escaping @Sendable (InternalSafariRequest) async -> PopupResponse,
@@ -94,6 +96,7 @@ public struct NativeMessageDispatcher: Sendable {
             self.bridge = bridge
             self.materialize = materialize
             self.reconcile = reconcile
+            self.hasAbsentExecutionOwner = hasAbsentExecutionOwner
             self.pollResponse = pollResponse
             self.rpc = rpc
             self.popup = popup
@@ -165,21 +168,57 @@ public struct NativeMessageDispatcher: Sendable {
     ) async throws -> WireProtocol.ValidatedObject {
         let profileIdentifier = context.profileIdentifier
         switch command {
-        case .getRecoveryRequests:
-            switch await dependencies.bridge.listRecoveryRequests(profileIdentifier: profileIdentifier) {
-            case .available(let requests):
-                return try Self.encode(["id": request.id, "requests": requests.map(\.json)], as: .nativeRecoveryReply)
-            case .partial(let requests):
-                return try Self.encode(["id": request.id, "requests": requests.map(\.json), "hasDeferredRequests": true], as: .nativeRecoveryReply)
-            case .unavailable:
+        case .getRecoveryRequests, .maintainProfile:
+            let maintaining: Bool
+            if case .maintainProfile = command { maintaining = true } else { maintaining = false }
+            var result = await dependencies.bridge.listRecoveryRequests(profileIdentifier: profileIdentifier, maintaining: maintaining)
+            if maintaining, policy == .native {
+                let owners: [NativeDeliveryOwner]
+                switch result {
+                case .available(let requests, _), .partial(let requests, _):
+                    owners = requests.compactMap { request in
+                        guard request.phase == .approving, request.handle.profileIdentifier == profileIdentifier else { return nil }
+                        return request.nativeDeliveryReceipt?.owner
+                    }
+                case .unavailable: return try Self.status(.unavailable, id: request.id)
+                }
+                if !owners.isEmpty {
+                    let ownerExited = await dependencies.hasAbsentExecutionOwner(owners)
+                    guard !Task.isCancelled else { return try Self.status(.unavailable, id: request.id) }
+                    if ownerExited {
+                        // Only locked recovery can retire a claim after rechecking its operation lock.
+                        result = await dependencies.bridge.listRecoveryRequests(profileIdentifier: profileIdentifier, maintaining: false)
+                    }
+                }
+            }
+            return try Self.recoveryReply(result, id: request.id)
+        case .takeConfigurationNotifications(let includeRetries, let cycleToken):
+            guard let batch = await dependencies.bridge.takeConfigurationNotifications(
+                profileIdentifier: profileIdentifier,
+                includeRetries: includeRetries,
+                cycleToken: cycleToken
+            ) else {
                 return try Self.status(.unavailable, id: request.id)
             }
+            let notifications = batch.map { ["configurationKey": $0.configurationKey, "token": $0.token.uuidString.lowercased()] }
+            return try Self.encode(["id": request.id, "notifications": notifications], as: .nativeConfigurationNotificationsReply)
+        case .acknowledgeConfigurationNotifications(let tokens):
+            let result = await dependencies.bridge.acknowledgeConfigurationNotifications(tokens, profileIdentifier: profileIdentifier)
+            return try Self.acknowledgement(result, id: request.id)
+        case .confirmResponse(let identity):
+            let handle = RequestHandle(id: request.id, token: identity.token, profileIdentifier: profileIdentifier)
+            let status = await dependencies.bridge.confirmResponseStatus(
+                handle: handle, configurationKey: identity.configurationKey, access: context.responseAccess
+            )
+            if status == .readyWithNetworkChange { dependencies.invalidateNetworkCache() }
+            return try Self.status(status, id: request.id)
         case .pollResponse(let identity):
+            guard case .site(_, let document) = context.source else { throw Error.invalidMessage }
             let handle = RequestHandle(
                 id: request.id, token: identity.response.token, profileIdentifier: profileIdentifier
             )
             let result = await dependencies.pollResponse(
-                handle, identity.response.configurationKey, identity.maintenance, context.responseAccess
+                handle, identity.response.configurationKey, identity.maintenance, document
             )
             let response: [String: Any]
             switch result {
@@ -190,7 +229,6 @@ public struct NativeMessageDispatcher: Sendable {
                 }
                 response = delivery.json
             case .journalReceipt(let receipt):
-                guard case .document = context.responseAccess else { throw Error.invalidMessage }
                 return try Self.encode(receipt.json, as: .nativeResponse)
             case .pending: response = ["id": request.id, "pending": true]
             case .expired, .missing: response = ["id": request.id, "missing": true]
@@ -198,6 +236,37 @@ public struct NativeMessageDispatcher: Sendable {
             }
             return try Self.encode(response, as: .nativeResponsePollReply)
         }
+    }
+
+    private static func recoveryReply(
+        _ result: ExtensionBridge.RecoveryRequestsResult, id: Int
+    ) throws -> WireProtocol.ValidatedObject {
+        let requests: [RecoveryRequest]
+        var reply: [String: Any] = ["id": id]
+        switch result {
+        case .available(let items, let hasNotifications), .partial(let items, let hasNotifications):
+            requests = items
+            if case .partial = result { reply["hasDeferredRequests"] = true }
+            if hasNotifications { reply["hasNotifications"] = true }
+        case .unavailable: return try status(.unavailable, id: id)
+        }
+        var origins = Set<String>()
+        var manual = [[String: Any]]()
+        var active = false
+        for item in requests {
+            if item.phase != .responded {
+                active = true
+            } else if item.manual {
+                manual.append(["id": item.handle.id, "requestToken": item.handle.requestToken,
+                               "configurationKey": item.configurationKey])
+            } else {
+                origins.insert(item.configurationKey)
+            }
+        }
+        reply["active"] = active
+        reply["completedOrigins"] = origins.sorted()
+        reply["manual"] = manual
+        return try encode(reply, as: .nativeRecoveryReply)
     }
 
     private func handleDapp(
@@ -342,10 +411,11 @@ public struct NativeMessageDispatcher: Sendable {
             case .missing: throw Error.invalidMessage
             case .unavailable: throw Error.bridgeUnavailable
             }
-            guard case .found(let snapshot) = await dependencies.bridge.load(handle: handle),
-                  snapshot.configurationKey == identity.configurationKey else { throw Error.invalidMessage }
-            let isToolbarAction = context.source == .worker && snapshot.isManualSwitch
-            switch await dependencies.reconcile(.init(snapshot, isToolbarAction: isToolbarAction), .focus) {
+            guard case .found(let observation) = await dependencies.bridge.observeDelivery(handle: handle),
+                  observation.handle == handle,
+                  observation.configurationKey == identity.configurationKey else { throw Error.invalidMessage }
+            let isToolbarAction = context.source == .worker && observation.isManualSwitch
+            switch await dependencies.reconcile(.init(observation, isToolbarAction: isToolbarAction), .focus) {
             case .opened:
                 return try Self.encode(["id": request.id, "opened": true], as: .nativeOpenReply)
             case .pending:
@@ -355,16 +425,32 @@ public struct NativeMessageDispatcher: Sendable {
             case .missing, .unavailable:
                 return try Self.encode(["id": request.id, "opened": false], as: .nativeOpenReply)
             }
-        case .acknowledgeResponse(let identity):
+        case .acknowledgeResponse(let identity), .releaseResponse(let identity):
             let handle = RequestHandle(id: request.id, token: identity.token, profileIdentifier: profileIdentifier)
-            switch await dependencies.bridge.acknowledgeResponse(handle: handle, configurationKey: identity.configurationKey, access: context.responseAccess) {
-            case .persisted:
-                return try Self.encode(["id": request.id, "acknowledged": true], as: .nativeAcknowledgementReply)
-            case .ownershipLost:
-                return try Self.status(.missing, id: request.id)
-            case .retryablePersistenceFailure:
-                throw Error.bridgeUnavailable
+            let result: ExtensionBridge.StoreMutationResult
+            if case .releaseResponse = command {
+                result = await dependencies.bridge.releaseResponse(
+                    handle: handle, configurationKey: identity.configurationKey, access: context.responseAccess
+                )
+            } else {
+                result = await dependencies.bridge.acknowledgeResponse(
+                    handle: handle, configurationKey: identity.configurationKey, access: context.responseAccess
+                )
             }
+            return try Self.acknowledgement(result, id: request.id)
+        }
+    }
+
+    private static func acknowledgement(
+        _ result: ExtensionBridge.StoreMutationResult, id: Int
+    ) throws -> WireProtocol.ValidatedObject {
+        switch result {
+        case .persisted:
+            return try encode(["id": id, "acknowledged": true], as: .nativeAcknowledgementReply)
+        case .ownershipLost:
+            return try status(.missing, id: id)
+        case .retryablePersistenceFailure:
+            throw Error.bridgeUnavailable
         }
     }
 
@@ -401,7 +487,7 @@ public struct NativeMessageDispatcher: Sendable {
         let key: String
         switch status {
         case .pending, .ethereumTransfer: key = "pending"
-        case .ready: key = "ready"
+        case .ready, .readyWithNetworkChange: key = "ready"
         case .missing: key = "missing"
         case .unavailable: key = "unavailable"
         }

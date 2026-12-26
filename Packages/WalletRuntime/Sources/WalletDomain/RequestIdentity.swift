@@ -111,37 +111,6 @@ public struct RequestHandle: Hashable, Sendable {
 
 public enum RequestPhase: String, Codable, Sendable { case queued, approving, responded }
 
-public enum ManualSwitchRequestState: String, Sendable {
-    case pending, approved, completed
-}
-
-public struct ManualSwitchRequest: Equatable, Sendable {
-    public let handle: RequestHandle
-    public let host: String
-    public let configurationKey: String
-    public let revisions: ProviderRevisions
-    public let state: ManualSwitchRequestState
-
-    public var json: [String: Any] {
-        [
-            "id": handle.id,
-            "host": host,
-            "configurationKey": configurationKey,
-            "requestToken": handle.requestToken,
-            "revisions": revisions.json,
-            "state": state.rawValue,
-        ]
-    }
-
-    public init(handle: RequestHandle, host: String, configurationKey: String, revisions: ProviderRevisions, state: ManualSwitchRequestState) {
-        self.handle = handle
-        self.host = host
-        self.configurationKey = configurationKey
-        self.revisions = revisions
-        self.state = state
-    }
-}
-
 public struct ProviderRevisions: Codable, Equatable, Sendable {
     public let ethereum: Int
     public let solana: Int
@@ -234,22 +203,30 @@ public struct RequestAuthoritySnapshot: Sendable {
     }
 }
 
+public struct ConfigurationNotification: Sendable, Equatable {
+    public let configurationKey: String
+    public let token: UUID
+
+    public init(configurationKey: String, token: UUID) {
+        self.configurationKey = configurationKey
+        self.token = token
+    }
+}
+
 public struct RecoveryRequest: Sendable {
     public let handle: RequestHandle
     public let configurationKey: String
     public let manual: Bool
-    public let state: ManualSwitchRequestState
+    public let phase: RequestPhase
+    package let nativeDeliveryReceipt: NativeDeliveryReceipt?
 
-    public var json: [String: Any] {
-        ["id": handle.id, "requestToken": handle.requestToken,
-         "configurationKey": configurationKey, "manual": manual, "state": state.rawValue]
-    }
-
-    public init(handle: RequestHandle, configurationKey: String, manual: Bool, state: ManualSwitchRequestState) {
+    public init(handle: RequestHandle, configurationKey: String, manual: Bool, phase: RequestPhase,
+                nativeDeliveryReceipt: NativeDeliveryReceipt?) {
         self.handle = handle
         self.configurationKey = configurationKey
         self.manual = manual
-        self.state = state
+        self.phase = phase
+        self.nativeDeliveryReceipt = nativeDeliveryReceipt
     }
 }
 

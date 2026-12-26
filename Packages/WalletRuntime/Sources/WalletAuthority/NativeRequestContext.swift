@@ -178,9 +178,13 @@ public struct NativeRequestContext: Sendable {
             return source == .worker
         case .popup:
             return source == .popup
-        case .worker(.getRecoveryRequests):
+        case .worker(.getRecoveryRequests), .worker(.maintainProfile),
+             .worker(.takeConfigurationNotifications), .worker(.acknowledgeConfigurationNotifications):
             return source == .worker
+        case .worker(.confirmResponse(let identity)):
+            return matches(configurationKey: identity.configurationKey)
         case .worker(.pollResponse(let identity)):
+            guard case .site = source else { return false }
             return matches(configurationKey: identity.response.configurationKey)
         case .page(let command):
             switch command {
@@ -190,6 +194,9 @@ public struct NativeRequestContext: Sendable {
             case .getLatestConfiguration(let configurationKey):
                 return matches(configurationKey: configurationKey)
             case .disconnect(let identity):
+                guard case .site = source else { return false }
+                return matches(configurationKey: identity.configurationKey)
+            case .releaseResponse(let identity):
                 guard case .site = source else { return false }
                 return matches(configurationKey: identity.configurationKey)
             case .acknowledgeResponse(let identity):
@@ -224,8 +231,16 @@ public protocol NativeMessageBridge: Sendable {
         expected: RequestAuthorityVersion,
         profileIdentifier: UUID?
     ) async -> ExtensionBridge.AuthorityMutationResult
-    func listRecoveryRequests(profileIdentifier: UUID?) async -> ExtensionBridge.RecoveryRequestsResult
-    func load(handle: RequestHandle) async -> ExtensionBridge.SnapshotResult
+    func listRecoveryRequests(profileIdentifier: UUID?, maintaining: Bool) async -> ExtensionBridge.RecoveryRequestsResult
+    func takeConfigurationNotifications(
+        profileIdentifier: UUID?,
+        includeRetries: Bool,
+        cycleToken: String
+    ) async -> [ConfigurationNotification]?
+    func acknowledgeConfigurationNotifications(_ tokens: [UUID], profileIdentifier: UUID?) async -> ExtensionBridge.StoreMutationResult
+    func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult
+    func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult
+    func observeDelivery(handle: RequestHandle) async -> ExtensionBridge.DeliveryObservationResult
     func authorizeResponseAccess(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseAccessResult
     func acknowledgeResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult
 }

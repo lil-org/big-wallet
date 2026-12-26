@@ -220,20 +220,92 @@ final class WireProtocolTests: XCTestCase {
         }
     }
 
-    func testApprovalMappingPreservesSelectionAndAbsentOptionals() throws {
-        let accounts: [[String: Any]] = [
-            ["walletId": "first", "address": "0xABcd", "coin": "ethereum", "derivationPath": "m/44'/60'/0'/0/1"],
-            ["walletId": "second", "address": "CaseSensitive", "coin": "solana", "derivationPath": "m/44'/501'/0'/0'"],
+    func testRecoverySummaryAndStatusContractsExcludeDeliveryFields() throws {
+        let origin = "https://wallet.example"
+        let item = PopupQueueItem(id: 17, requestToken: UUID().uuidString.lowercased(), configurationKey: origin)
+        let encoded = try JSONEncoder().encode(item)
+        let reference = try Self.decodeObject(.popupQueueItem, from: encoded).json
+        XCTAssertEqual(Set(reference.keys), ["id", "requestToken", "configurationKey"])
+        let summary: [String: Any] = [
+            "id": 1, "active": true, "completedOrigins": [origin], "manual": [reference], "hasDeferredRequests": true,
         ]
+        XCTAssertTrue(WireProtocol.validate(.nativeRecoveryReply, value: summary))
+        let hint: [String: Any] = ["subject": "responsesReady", "configurationKey": origin,
+                                   "workflowVersion": WireProtocol.workflowVersion]
+        XCTAssertTrue(WireProtocol.validate(.responsesReady, value: hint))
+        XCTAssertTrue(WireProtocol.validate(.workerToContent, value: hint))
+        XCTAssertFalse(WireProtocol.validate(.configurationInvalidated, value: hint))
+        XCTAssertFalse(WireProtocol.validate(.popupToContent, value: hint))
+        let ready: [String: Any] = ["id": 17, "ready": true]
+        XCTAssertTrue(WireProtocol.validate(.nativeStatus, value: ready))
+        XCTAssertFalse(WireProtocol.validate(.nativeResponsePollReply, value: ready))
+        for field in ["response", "state", "authority", "requestToken"] {
+            var extendedHint = hint
+            extendedHint[field] = item.requestToken
+            XCTAssertFalse(WireProtocol.validate(.workerToContent, value: extendedHint), field)
+            var invalid = summary
+            invalid[field] = item.requestToken
+            XCTAssertFalse(WireProtocol.validate(.nativeRecoveryReply, value: invalid), field)
+            var status = ready
+            status[field] = item.requestToken
+            XCTAssertFalse(WireProtocol.validate(.nativeStatus, value: status), field)
+        }
+        for field in ["host", "provider", "enqueueAttempt", "response"] {
+            var invalid = reference
+            invalid[field] = "unrelated"
+            XCTAssertFalse(WireProtocol.validate(.popupQueueItem, value: invalid), field)
+            var modified = summary
+            modified["manual"] = [invalid]
+            XCTAssertFalse(WireProtocol.validate(.nativeRecoveryReply, value: modified), field)
+        }
+        var oversized = summary
+        oversized["manual"] = Array(repeating: reference, count: WireProtocol.maximumRequests + 1)
+        XCTAssertFalse(WireProtocol.validate(.nativeRecoveryReply, value: oversized))
+        oversized = summary
+        oversized["completedOrigins"] = Array(repeating: origin, count: WireProtocol.maximumRetainedRequests + 1)
+        XCTAssertFalse(WireProtocol.validate(.nativeRecoveryReply, value: oversized))
+    }
+
+    func testWorkerConfigurationNotificationsUseDistinctBoundedTokens() throws {
+        let cycle = String(repeating: "0123456789abcdef", count: 2)
+        var command: [String: Any] = ["id": 1, "workflowVersion": WireProtocol.workflowVersion,
+                                     "subject": "takeConfigurationNotifications", "cycleToken": cycle]
+        for includeRetries in [true, false] {
+            command["includeRetries"] = includeRetries
+            let take = try InternalSafariRequest(wire: XCTUnwrap(WireProtocol.object(.nativeCommand, value: command)))
+            guard case .worker(.takeConfigurationNotifications(let received, let cycleToken)) = take.command else {
+                return XCTFail("Expected a notification batch request")
+            }
+            XCTAssertEqual(received, includeRetries)
+            XCTAssertEqual(cycleToken, cycle)
+        }
+        command.removeValue(forKey: "cycleToken")
+        XCTAssertNil(WireProtocol.object(.nativeCommand, value: command))
+        command.removeValue(forKey: "includeRetries")
+        command["subject"] = "acknowledgeConfigurationNotifications"
+        let ids = (0..<WireProtocol.maximumRetainedRequests).map { _ in UUID() }
+        let tokens = ids.map { $0.uuidString.lowercased() }
+        command["tokens"] = tokens
+        let ack = try InternalSafariRequest(wire: XCTUnwrap(WireProtocol.object(.nativeCommand, value: command)))
+        guard case .worker(.acknowledgeConfigurationNotifications(let received)) = ack.command else {
+            return XCTFail("Expected a notification acknowledgement")
+        }
+        XCTAssertEqual(received, ids)
+        command["tokens"] = [tokens[0], tokens[0]]
+        let duplicate = try XCTUnwrap(WireProtocol.object(.nativeCommand, value: command))
+        XCTAssertThrowsError(try InternalSafariRequest(wire: duplicate))
+        command["tokens"] = tokens + [UUID().uuidString.lowercased()]
+        XCTAssertNil(WireProtocol.object(.nativeCommand, value: command))
+    }
+
+    func testApprovalMappingPreservesSelectionAndAbsentOptionals() throws {
+        let accounts = [41, 0]
         let body: [String: Any] = ["selectedAccounts": accounts, "chainId": "0xA", "cluster": "devnet"]
         guard case .popup(.approveRequest(_, let payload)) = try popupCommand("approveRequest", payload: body).command else {
             return XCTFail("Expected approval")
         }
         let mapped = try XCTUnwrap(payload.selectedAccounts)
-        XCTAssertEqual(mapped.map(\.walletId), ["first", "second"])
-        XCTAssertEqual(mapped.map(\.address), ["0xABcd", "CaseSensitive"])
-        XCTAssertEqual(mapped.map(\.coin), [.ethereum, .solana])
-        XCTAssertEqual(mapped.map(\.derivationPath), accounts.compactMap { $0["derivationPath"] as? String })
+        XCTAssertEqual(mapped, accounts)
         XCTAssertEqual(payload.chainId, "0xA")
         XCTAssertEqual(payload.cluster, .devnet)
 
@@ -331,7 +403,6 @@ final class WireProtocolTests: XCTestCase {
             }
             for value in invalid { XCTAssertThrowsError(try decodeJSON(type, value), message.rawValue) }
         }
-        try check(InternalSafariRequest.SelectedAccount.self, message: .selectedAccount)
         try check(InternalSafariRequest.ApprovalPayload.self, message: .approvalPayload, invalid: [["cluster": "mainnet"]])
         try check(InternalSafariRequest.TransactionSpeedPayload.self, message: .transactionSpeedPayload, invalid: [
             ["interaction": "ended", "value": true], ["interaction": "ended", "value": NSNull()],
@@ -416,7 +487,7 @@ final class WireProtocolTests: XCTestCase {
 
     func testValidatedSolanaPayloadRetainsBooleanDomainValidation() throws {
         let fixture = try XCTUnwrap(fixtures().first {
-            $0.message == .dappRequest && $0.valid && ($0.value as? [String: Any])?["provider"] as? String == "solana"
+            $0.message == .dappRequest && $0.valid && ($0.value as? [String: Any])?["name"] as? String == "connect"
         })
         let source = try XCTUnwrap(fixture.value as? [String: Any])
         let values: [Any?] = [nil, true, false, 1, 0, "true", NSNull()]

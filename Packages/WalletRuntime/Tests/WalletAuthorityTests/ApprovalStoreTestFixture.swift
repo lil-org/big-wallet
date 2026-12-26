@@ -8,9 +8,10 @@ import WalletDomain
 import WalletRuntimeTestSupport
 #endif
 
-let testDocumentResponseOwner = NativeRequestContext.ResponseOwner.document(.init(
+let testDocumentIdentity = NativeRequestContext.DocumentIdentity(
     tabID: 1, frameID: 0, documentID: nil, documentSession: "0123456789abcdef0123456789abcdef"
-))
+)
+let testDocumentResponseOwner = NativeRequestContext.ResponseOwner.document(testDocumentIdentity)
 
 final class LockedTestValue<Value: Sendable>: Sendable {
     private let state: Mutex<Value>
@@ -1086,7 +1087,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
 
     func operationLockURL(handle: RequestHandle) -> URL {
         let profile = handle.profileIdentifier?.uuidString.lowercased() ?? "default"
-        return rootURL.appendingPathComponent("operation-locks-v9", isDirectory: true)
+        return rootURL.appendingPathComponent("operation-locks-v10", isDirectory: true)
             .appendingPathComponent("\(profile)-\(handle.requestToken).lock")
     }
 
@@ -1267,8 +1268,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
     nonisolated(nonsending) func response(handle: RequestHandle) async -> [String: Any]? {
         guard let snapshot = try? await snapshot(handle: handle),
               case .response(let response) = await bridge.prepareResponseDelivery(
-                id: handle.id, configurationKey: snapshot.configurationKey,
-                requestToken: handle.requestToken, profileIdentifier: handle.profileIdentifier, access: .worker
+                handle: handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
               ) else { return nil }
         return response["response"] as? [String: Any]
     }
@@ -1310,7 +1310,7 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
         continuation?.resolve(result)
     }
 
-    func list(profileIdentifier: UUID?) async -> ExtensionBridge.SnapshotsResult {
+    func list(profileIdentifier: UUID?) async -> ExtensionBridge.QueueResult {
         guard !isClosing else { return .unavailable }
         activeOperations += 1
         defer { finishOperation() }

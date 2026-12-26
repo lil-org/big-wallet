@@ -1141,34 +1141,42 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let clock = TestClock(uptimeNanoseconds: 0)
         let (bridge, request, handle, nonce) = try await makeTimedAdmission(clock: clock)
         let start = clock.date
-        let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce, store: bridge,
-            environment: nativeApprovalEnvironmentForTesting(
-                now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
-                wait: { _ in try? await TestDeferred<Void>().value() },
-                prepare: { binding, _ in self.approvalPreparation(binding) },
-                attemptNativeDecision: { consent in
-                    clock.advance(by: 2_000_000_000)
-                    guard case .claimed(let claim) = await bridge.claimNativeExecution(consent: consent) else {
-                        XCTFail("A fresh approval must still be claimable")
-                        return .responseReady
+        weak var pausedCoordinator: NativeApprovalCoordinator?
+        do {
+            let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce, store: bridge,
+                environment: nativeApprovalEnvironmentForTesting(
+                    now: { clock.date }, monotonicClock: { clock.instant }, authorityID: NativeApprovalTestAuthorization.authorityID,
+                    wait: { _ in try? await TestDeferred<Void>().value() },
+                    prepare: { binding, _ in self.approvalPreparation(binding) },
+                    attemptNativeDecision: { consent in
+                        clock.advance(by: 2_000_000_000)
+                        guard case .claimed(let claim) = await bridge.claimNativeExecution(consent: consent) else {
+                            XCTFail("A fresh approval must still be claimable")
+                            return .responseReady
+                        }
+                        XCTAssertEqual(claim.executionDeadline, start.addingTimeInterval(5))
+                        XCTAssertEqual(claim.deadline.remaining(at: clock.date), .seconds(3))
+                        XCTAssertTrue(claim.adoptForExecution())
+                        let result = await bridge.returnToReview(claim: claim, consent: consent)
+                        XCTAssertEqual(result, .persisted)
+                        return .reviewRequired
                     }
-                    XCTAssertEqual(claim.executionDeadline, start.addingTimeInterval(5))
-                    XCTAssertEqual(claim.deadline.remaining(at: clock.date), .seconds(3))
-                    XCTAssertTrue(claim.adoptForExecution())
-                    let result = await bridge.returnToReview(claim: claim, consent: consent)
-                    XCTAssertEqual(result, .persisted)
-                    return .reviewRequired
-                }
-            ))
-        coordinator.start(nativeDeliveryOwner: nativeOwner(runtime: UUID()))
-        await waitForState(coordinator, .awaitingAuthentication)
-        clock.setDate(request.admissionDeadline.addingTimeInterval(-5))
-        XCTAssertTrue(coordinator.canResumeAuthentication)
-        clock.setDate(start)
-        coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
-        await waitForState(coordinator, .reviewing)
-        coordinator.approveAccounts([], ethereumNetwork: nil, review: try presentedReview(coordinator))
-        await waitForState(coordinator, .paused)
+                ))
+            coordinator.start(nativeDeliveryOwner: nativeOwner(runtime: UUID()))
+            await waitForState(coordinator, .awaitingAuthentication)
+            clock.setDate(request.admissionDeadline.addingTimeInterval(-5))
+            XCTAssertTrue(coordinator.canResumeAuthentication)
+            clock.setDate(start)
+            coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
+            await waitForState(coordinator, .reviewing)
+            coordinator.approveAccounts([], ethereumNetwork: nil, review: try presentedReview(coordinator))
+            await waitForState(coordinator, .paused)
+            pausedCoordinator = coordinator
+        }
+        await waitForCondition { pausedCoordinator == nil }
+        guard case .found(let pending) = await bridge.load(handle: handle), pending.phase == .queued else {
+            return XCTFail("The request must be back in review before its elapsed deadline")
+        }
         clock.advanceUptime(by: 3_000_000_000)
         guard case .found(let terminal) = await bridge.load(handle: handle), case .responded = terminal.state else {
             return XCTFail("The returned request must retain the helper's shorter elapsed deadline")

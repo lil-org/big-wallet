@@ -275,8 +275,7 @@ final class SafariApprovalVaultTests: XCTestCase {
         ) else { return XCTFail("Expected unchanged repeated completion") }
         XCTAssertEqual(unchanged.version, granted.version)
         guard case .response(let delivery) = await bridge.prepareResponseDelivery(
-            id: permit.handle.id, configurationKey: permit.request.configurationKey,
-            requestToken: permit.handle.requestToken, profileIdentifier: nil, access: .worker
+            handle: permit.handle, configurationKey: permit.request.configurationKey, document: testDocumentIdentity
         ), let response = delivery.json["response"] as? [String: Any] else {
             return XCTFail("Expected successful grant response")
         }
@@ -302,8 +301,7 @@ final class SafariApprovalVaultTests: XCTestCase {
         guard case .found(let pending) = await bridge.load(handle: snapshot.handle),
               case .queued(_, .unowned) = pending.state,
               case .pending = await bridge.prepareResponseDelivery(
-                id: snapshot.handle.id, configurationKey: origin, requestToken: snapshot.handle.requestToken,
-                profileIdentifier: nil, access: .worker
+                handle: snapshot.handle, configurationKey: origin, document: testDocumentIdentity
               ), case .snapshot(let unchanged) = await bridge.configurationSnapshot(
                 configurationKey: origin, profileIdentifier: nil
               ) else { return XCTFail("Contention must leave the original request pending") }
@@ -315,8 +313,7 @@ final class SafariApprovalVaultTests: XCTestCase {
         guard case .snapshot(let switched) = await bridge.configurationSnapshot(
             configurationKey: origin, profileIdentifier: nil
         ), case .response(let delivery) = await bridge.prepareResponseDelivery(
-            id: snapshot.handle.id, configurationKey: origin, requestToken: snapshot.handle.requestToken,
-            profileIdentifier: nil, access: .worker
+            handle: snapshot.handle, configurationKey: origin, document: testDocumentIdentity
         ), let response = delivery.json["response"] as? [String: Any] else {
             return XCTFail("Expected the same request to finish after contention")
         }
@@ -372,8 +369,7 @@ final class SafariApprovalVaultTests: XCTestCase {
             XCTAssertNil(authority.ethereumAccount)
             if revoke {
                 guard case .response(let delivery) = await bridge.prepareResponseDelivery(
-                    id: permit.handle.id, configurationKey: permit.request.configurationKey,
-                    requestToken: permit.handle.requestToken, profileIdentifier: nil, access: .worker
+                    handle: permit.handle, configurationKey: permit.request.configurationKey, document: testDocumentIdentity
                 ), let response = delivery.json["response"] as? [String: Any],
                    let error = response["error"] as? [String: Any] else {
                     return XCTFail("Expected the persisted revocation rejection")
@@ -497,7 +493,7 @@ final class SafariApprovalVaultTests: XCTestCase {
             let result = baseIO.readSnapshot(url, maximumBytes)
             let shouldInvalidate = control.withLock { state in
                 guard state.profileReadArmed, !state.fired,
-                      url.deletingLastPathComponent().lastPathComponent == "profiles-v9" else { return false }
+                      url.deletingLastPathComponent().lastPathComponent == "profiles-v10" else { return false }
                 state.fired = true
                 state.profileReadArmed = false
                 return true
@@ -571,10 +567,7 @@ final class SafariApprovalVaultTests: XCTestCase {
                 "requestToken": handle.requestToken, "workflowVersion": ExtensionBridge.workflowVersion]
             if let token {
                 raw["reviewToken"] = token.uuidString.lowercased()
-                raw["payload"] = ["chainId": "0x1", "selectedAccounts": [[
-                    "walletId": account.walletID, "address": account.normalizedAddress,
-                    "coin": "ethereum", "derivationPath": account.derivationPath,
-                ]]]
+                raw["payload"] = ["chainId": "0x1", "selectedAccounts": [0]]
             }
             return try InternalSafariRequest(wire: XCTUnwrap(WireProtocol.object(.nativeCommand, value: raw)))
         }
@@ -588,8 +581,7 @@ final class SafariApprovalVaultTests: XCTestCase {
 
         func delivery(_ handle: RequestHandle) async throws -> [String: Any] {
             guard case .response(let value) = await observer.prepareResponseDelivery(
-                id: handle.id, configurationKey: origin, requestToken: handle.requestToken,
-                profileIdentifier: nil, access: .worker
+                handle: handle, configurationKey: origin, document: testDocumentIdentity
             ) else { throw CocoaError(.coderInvalidValue) }
             return try XCTUnwrap(value.json["response"] as? [String: Any])
         }

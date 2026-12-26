@@ -45,17 +45,38 @@ final class PublicFlowBoundaryTests: XCTestCase {
         XCTAssertEqual(recorded, ["privatePopup"])
     }
 
+    func testDeferredAndUnavailableRecoveryCannotAppearAsAnEmptyProfile() async throws {
+        let gate = NativeIngressGate()
+        let calls = Calls()
+        for subject in ["getRecoveryRequests", "maintainProfile"] {
+            let admission = try gate.admit(transport(subject: subject, source: "worker"), profileIdentifier: UUID())
+            defer { admission.finish() }
+            let partial = makeDispatcher(policy: .native, calls: calls, bridge: UnavailableBridge(recovery: .partial([])))
+            let summary = try await partial.dispatch(admission)
+            XCTAssertEqual(summary.payload.contract, .nativeRecoveryReply)
+            XCTAssertEqual(summary.json["active"] as? Bool, false)
+            XCTAssertEqual(summary.json["hasDeferredRequests"] as? Bool, true)
+            XCTAssertEqual(summary.json["completedOrigins"] as? [String], [])
+            let unavailable = makeDispatcher(policy: .native, calls: calls)
+            let failure = try await unavailable.dispatch(admission)
+            XCTAssertEqual(Set(failure.json.keys), ["id", "unavailable"])
+            XCTAssertEqual(failure.json["unavailable"] as? Bool, true)
+        }
+        let recorded = await calls.values
+        XCTAssertTrue(recorded.isEmpty)
+    }
+
     func testDappDispatchKeepsTheAdmittedRequestAndTransportContextAfterInputMutation() async throws {
         let calls = Calls()
         let dispatcher = makeDispatcher(policy: .native, calls: calls, bridge: UnavailableBridge(onEnqueue: {
             await calls.record(request: $0.request, profile: $1, privateBrowsing: $2)
         }))
         let profile = UUID()
-        let parameters = NSMutableDictionary(dictionary: ["label": "original"])
+        let parameters = NSMutableDictionary(dictionary: ["data": "0x01", "label": "unused"])
         let body = NSMutableDictionary(dictionary: ["address": "", "chainId": "0x1"])
         body["object"] = parameters
         let raw = NSMutableDictionary(dictionary: [
-            "id": 37, "name": "requestAccounts", "provider": "ethereum", "body": body,
+            "id": 37, "name": "signPersonalMessage", "provider": "ethereum", "body": body,
             "host": "wallet.example", "configurationKey": "https://wallet.example",
             "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
             "approvalWindow": ["deadline": 2_000_000_000_000, "remaining": 900_000],
@@ -70,7 +91,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         let gate = NativeIngressGate()
         let admission = try gate.admit(raw, profileIdentifier: profile)
         defer { admission.finish() }
-        parameters["label"] = "changed"
+        parameters["data"] = "0x02"
         body["address"] = "changed"
         raw["id"] = 99
         raw["host"] = "other.example"
@@ -91,7 +112,8 @@ final class PublicFlowBoundaryTests: XCTestCase {
         XCTAssertFalse(received.privateBrowsing)
         guard case .ethereum(let ethereum) = received.request.body else { return XCTFail("Expected the admitted Ethereum request") }
         XCTAssertEqual(ethereum.address, "")
-        XCTAssertEqual(ethereum.parameters?["label"] as? String, "original")
+        XCTAssertEqual(ethereum.parameters?["data"] as? String, "0x01")
+        XCTAssertNil(ethereum.parameters?["label"])
         XCTAssertEqual(gate.statistics.ordinary, 1)
     }
 
@@ -320,6 +342,7 @@ private struct UnavailableRPC: PublicRPCForwarding {
 
 private struct UnavailableBridge: NativeMessageBridge {
     var enqueueResult: ExtensionBridge.EnqueueResult = .unavailable
+    var recovery: ExtensionBridge.RecoveryRequestsResult = .unavailable
     var onEnqueue: @Sendable (ExtensionBridge.Ingress, UUID?, Bool) async -> Void = { _, _, _ in }
 
     func enqueue(ingress: ExtensionBridge.Ingress, profileIdentifier: UUID?, privateBrowsing: Bool) async -> ExtensionBridge.EnqueueResult {
@@ -329,8 +352,16 @@ private struct UnavailableBridge: NativeMessageBridge {
     func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityReadResult { .unavailable }
     func revoke(configurationKey: String, provider: InpageProvider, attempt: String, expected: RequestAuthorityVersion,
                 profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityMutationResult { .unavailable }
-    func listRecoveryRequests(profileIdentifier: UUID?) async -> ExtensionBridge.RecoveryRequestsResult { .unavailable }
-    func load(handle: RequestHandle) async -> ExtensionBridge.SnapshotResult { .unavailable }
+    func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult { .unavailable }
+    func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult { .retryablePersistenceFailure }
+    func takeConfigurationNotifications(
+        profileIdentifier: UUID?,
+        includeRetries: Bool,
+        cycleToken: String
+    ) async -> [ConfigurationNotification]? { nil }
+    func acknowledgeConfigurationNotifications(_ tokens: [UUID], profileIdentifier: UUID?) async -> ExtensionBridge.StoreMutationResult { .retryablePersistenceFailure }
+    func listRecoveryRequests(profileIdentifier: UUID?, maintaining: Bool) async -> ExtensionBridge.RecoveryRequestsResult { recovery }
+    func observeDelivery(handle: RequestHandle) async -> ExtensionBridge.DeliveryObservationResult { .unavailable }
     func authorizeResponseAccess(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseAccessResult { .unavailable }
     func acknowledgeResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult { .retryablePersistenceFailure }
 }

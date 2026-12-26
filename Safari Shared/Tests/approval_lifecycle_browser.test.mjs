@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import {BrowserLifecycle, nativeSiteContext} from "../../Scripts/approval_lifecycle/browser.mjs";
+import {BrowserLifecycle, idleRecovery, nativeSiteContext} from "../../Scripts/approval_lifecycle/browser.mjs";
 import {LifecycleFailure, Scheduler} from "../../Scripts/approval_lifecycle/scheduler.mjs";
-import {deferred} from "./test_helpers.mjs";
+import {deferred, nativeAdmissionRejection, notificationFixture} from "./test_helpers.mjs";
 import {createRequire} from "node:module";
 
 const require = createRequire(new URL("../Inpage Provider/package.json", import.meta.url));
@@ -13,7 +13,7 @@ const base58 = base58Module.default || base58Module;
 const state = {context: "a".repeat(64), revisions: {ethereum: 0, solana: 0}, ethereum: {address: "", chainId: "0x1"}, solana: null};
 function bootstrap(message) {
     if (message.subject === "getLatestConfiguration") { return {id: message.id, state}; }
-    if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+    if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
     throw new Error(`Unexpected bootstrap command ${message.subject}`);
 }
 
@@ -35,6 +35,412 @@ test("composed harness boots actual provider, content and worker scripts across 
         assert.equal(tab.document.pageWindow.solana.isBigWallet, true);
         assert.equal(tab.document.pageWindow.navigator.wallets.length, 1);
         assert.notEqual(tab.document.pageWindow, tab.document.contentWindow);
+    } finally { browser.close(); }
+});
+
+test("worker recovery maintains the active profile and wakes only documents from completed origins", async () => {
+    const scheduler = new Scheduler();
+    const native = [];
+    const trace = [];
+    const origin = "https://wallet.example";
+    let active = false;
+    const browser = new BrowserLifecycle({scheduler, trace: event => trace.push(event), native: message => {
+        native.push(message);
+        if (message.subject === "getRecoveryRequests") { return {...idleRecovery(message), active}; }
+        if (message.subject === "maintainProfile") { return {...idleRecovery(message), completedOrigins: [origin]}; }
+        return bootstrap(message);
+    }});
+    try {
+        const first = browser.openTab();
+        const other = browser.openTab({url: "https://other.example/"});
+        await scheduler.until(() => [first, other].every(tab => browser.configurationReady(tab.id, state)));
+        await scheduler.drain();
+        native.length = trace.length = 0;
+        active = true;
+        browser.wake();
+        await scheduler.drain();
+        browser.check();
+        assert.deepEqual(native.map(message => message.subject), ["getRecoveryRequests", "maintainProfile"]);
+        const wakeups = trace.filter(event => event.channel === "tab" && event.phase === "request");
+        assert.deepEqual(wakeups.map(event => event.message), [{
+            subject: "responsesReady", configurationKey: origin, workflowVersion: 5,
+        }]);
+    } finally { browser.close(); }
+});
+
+test("a tab that exhausted its local configuration reads recovers the revocation on the next alarm", async () => {
+    const scheduler = new Scheduler();
+    const outbox = notificationFixture([], bootstrap);
+    const address = "0x" + "1".repeat(40);
+    let current = {...state, revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x1"}};
+    let busy = false;
+    let rejected = 0;
+    const browser = new BrowserLifecycle({scheduler, native: message => {
+        if (message.subject === "getLatestConfiguration") {
+            if (busy) {
+                rejected++;
+                return nativeAdmissionRejection(message.id);
+            }
+            return {id: message.id, state: current};
+        }
+        if (message.subject === "getRecoveryRequests") { return outbox.recoveryNative(message); }
+        return outbox.native(message);
+    }});
+    try {
+        const tab = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(tab.id, current));
+        await scheduler.drain();
+        const provider = tab.document.pageWindow.ethereum;
+        assert.equal(provider.selectedAddress, address);
+        current = {...state, revisions: {ethereum: 2, solana: 0}};
+        const token = outbox.enqueue({configurationKey: new URL(tab.url).origin});
+        busy = true;
+        browser.wake();
+        await scheduler.drain();
+        await scheduler.advance(1000);
+        await scheduler.advance(5000);
+        assert.equal(rejected, 3);
+        assert.deepEqual(outbox.acknowledged, []);
+        assert.deepEqual(outbox.attempts, [token]);
+        busy = false;
+        await scheduler.advance(54_000);
+        browser.wake();
+        await scheduler.drain();
+        browser.check();
+        assert.equal(provider.selectedAddress, null);
+        assert.deepEqual(outbox.attempts, [token, token]);
+        assert.deepEqual(outbox.acknowledged, [token]);
+    } finally { browser.close(); }
+});
+
+test("revoking seventeen sites reaches the last tab in one wake without retrying the first failed delivery", async () => {
+    const scheduler = new Scheduler();
+    const outbox = notificationFixture([], bootstrap);
+    const sites = Array.from({length: 17}, (_, index) => `https://site-${index}.example`);
+    const address = "0x" + "1".repeat(40);
+    let current = {...state, revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x1"}};
+    const browser = new BrowserLifecycle({scheduler, native: message => {
+        if (message.subject === "getLatestConfiguration") { return {id: message.id, state: current}; }
+        if (message.subject === "getRecoveryRequests") { return outbox.recoveryNative(message); }
+        return outbox.native(message);
+    }});
+    try {
+        const first = browser.openTab({url: sites[0] + "/dapp"});
+        const last = browser.openTab({url: sites.at(-1) + "/dapp"});
+        await scheduler.until(() => [first, last].every(tab => browser.configurationReady(tab.id, current)));
+        await scheduler.drain();
+        const send = browser.toContent.bind(browser);
+        browser.toContent = (id, message, ...rest) => {
+            if (id === first.id && message.subject === "configurationInvalidated") {
+                return Promise.reject(new Error("Receiver unavailable"));
+            }
+            return send(id, message, ...rest);
+        };
+        current = {...state, revisions: {ethereum: 2, solana: 0}};
+        const tokens = sites.map(configurationKey => outbox.enqueue({configurationKey}));
+        browser.wake();
+        await scheduler.drain();
+        browser.check();
+        assert.equal(browser.configurationReady(last.id, current), true);
+        assert.equal(last.document.pageWindow.ethereum.selectedAddress, null);
+        assert.equal(first.document.pageWindow.ethereum.selectedAddress, address);
+        assert.deepEqual(outbox.attempts, tokens);
+        assert.deepEqual([...outbox.pending.keys()], [sites[0]]);
+
+        browser.toContent = send;
+        await scheduler.advance(60_000);
+        browser.wake();
+        await scheduler.drain();
+        browser.check();
+        assert.equal(browser.configurationReady(first.id, current), true);
+        assert.deepEqual(outbox.attempts, [...tokens, tokens[0]]);
+        assert.equal(outbox.pending.size, 0);
+    } finally { browser.close(); }
+});
+
+test("an acknowledged account switch still reaches the original document after a missed hint and worker restart", async () => {
+    const scheduler = new Scheduler();
+    const outbox = notificationFixture([], bootstrap);
+    const switchItem = {id: 8, requestToken: "123e4567-e89b-42d3-a456-426614174000",
+        configurationKey: "https://wallet.example"};
+    const account = address => ({...state, ethereum: {address: "0x" + address.repeat(40), chainId: "0x1"},
+        revisions: {ethereum: Number(address), solana: 0}});
+    let current = account("1");
+    let pending = false;
+    const acknowledged = [];
+    const browser = new BrowserLifecycle({scheduler, native: message => {
+        if (message.subject === "getLatestConfiguration") { return {id: message.id, state: current}; }
+        if (message.subject === "getRecoveryRequests") {
+            return {...outbox.recoveryNative(message), manual: pending ? [switchItem] : []};
+        }
+        if (message.subject === "acknowledgeResponse") {
+            acknowledged.push(message.requestToken);
+            pending = false;
+            return {id: message.id, acknowledged: true};
+        }
+        return outbox.native(message);
+    }});
+    try {
+        const tab = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(tab.id, current));
+        await scheduler.drain();
+        const provider = tab.document.pageWindow.ethereum;
+        const original = provider.selectedAddress;
+        current = account("2");
+        pending = true;
+        const notification = outbox.enqueue({configurationKey: switchItem.configurationKey});
+        browser.addFault({channel: "tab", subject: "configurationInvalidated", action: "drop"});
+        browser.wake();
+        await scheduler.drain();
+        await scheduler.advance(1000);
+        assert.equal(browser.faults.length, 0);
+        assert.equal(provider.selectedAddress, original);
+        assert.deepEqual(acknowledged, [switchItem.requestToken]);
+        assert.deepEqual(outbox.attempts, [notification]);
+        assert.deepEqual(outbox.acknowledged, []);
+        browser.restartWorker();
+        await scheduler.drain();
+        browser.check();
+        assert.equal(provider.selectedAddress, current.ethereum.address);
+        assert.deepEqual(acknowledged, [switchItem.requestToken]);
+        assert.deepEqual(outbox.attempts, [notification, notification]);
+        assert.deepEqual(outbox.acknowledged, [notification]);
+        assert.equal(tab.profile.storage.size, 0);
+    } finally { browser.close(); }
+});
+
+function popupCompletion({initial, name, result}) {
+    const scheduler = new Scheduler();
+    const outbox = notificationFixture([], bootstrap);
+    const item = {requestToken: "123e4567-e89b-42d3-a456-426614174000", configurationKey: "https://wallet.example"};
+    let current = initial, ready = false, acknowledged = false, released = false;
+    const deliveries = [];
+    const browser = new BrowserLifecycle({scheduler, mode: "popup", native: message => {
+        const {id, subject} = message;
+        if (!subject) {
+            item.id = id;
+            return {id, requestToken: item.requestToken, admissionKind: "new", approvalRequired: true, state: initial};
+        }
+        const active = !ready && item.id !== undefined;
+        const completed = ready && !acknowledged && !released;
+        if (subject === "getLatestConfiguration") { return {id, state: current}; }
+        if (subject === "getRecoveryRequests" || subject === "maintainProfile") {
+            return {...outbox.recoveryNative(message), active, completedOrigins: completed ? [item.configurationKey] : []};
+        }
+        if (subject === "getPendingRequests") {
+            return {requests: active ? [item] : [], completedResponses: completed ? [item] : []};
+        }
+        if (subject === "getApprovalState") { return {status: "ok", approval: {id, state: "working", actions: []}}; }
+        if (subject === "confirmResponse") {
+            deliveries.push("confirmed");
+            return {id, ready: true};
+        }
+        if (subject === "pollResponse") {
+            if (!ready) { return {id, pending: true}; }
+            deliveries.push("polled");
+            return {id, state: current, response: {
+                id, provider: "ethereum", name, kind: "result", approvalCommitted: true, result,
+            }};
+        }
+        if (subject === "acknowledgeResponse") {
+            deliveries.push(message.__bwContext.source);
+            acknowledged = true;
+            return {id, acknowledged: true};
+        }
+        if (subject === "releaseResponse") {
+            deliveries.push("released");
+            released = true;
+            return {id, acknowledged: true};
+        }
+        return outbox.native(message);
+    }});
+    function complete(updatedConfiguration) {
+        ready = true;
+        if (updatedConfiguration) {
+            current = updatedConfiguration;
+            return outbox.enqueue({configurationKey: item.configurationKey});
+        }
+    }
+    return {browser, scheduler, outbox, deliveries, complete};
+}
+
+test("popup confirmation wakes the document for a signature before its next poll without a configuration change", async () => {
+    const address = "0x" + "1".repeat(40);
+    const connected = {...state, revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x1"}};
+    const signature = "0x" + "11".repeat(65);
+    const {browser, scheduler, deliveries, complete, outbox} = popupCompletion({
+        initial: connected, name: "signPersonalMessage", result: signature,
+    });
+    try {
+        const owner = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(owner.id, connected));
+        const operation = browser.request(owner.id, "ethereum", {method: "personal_sign", params: ["0x01", address]});
+        await scheduler.drain();
+        browser.closePopup();
+        await scheduler.advance(100);
+        assert.equal(operation.status, "pending");
+        complete();
+        await browser.openPopup();
+        await scheduler.drain();
+        browser.check();
+        assert.equal(operation.status, "fulfilled");
+        assert.equal(operation.result, signature);
+        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        await scheduler.advance(1000);
+        browser.check();
+        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        assert.deepEqual(outbox.attempts, []);
+    } finally { browser.close(); }
+});
+
+test("a grant reaches a second document after the popup confirms and the owner releases its response", async () => {
+    const address = "0x" + "1".repeat(40);
+    const connected = {...state, revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x1"}};
+    const {browser, scheduler, deliveries, complete, outbox} = popupCompletion({
+        initial: state, name: "requestAccounts", result: [address],
+    });
+    try {
+        const owner = browser.openTab();
+        const sibling = browser.openTab({url: "https://wallet.example/other"});
+        await scheduler.until(() => [owner, sibling].every(tab => browser.configurationReady(tab.id, state)));
+        const operation = browser.request(owner.id, "ethereum", {method: "eth_requestAccounts"});
+        await scheduler.drain();
+        browser.closePopup();
+        await scheduler.advance(500);
+        assert.equal(operation.status, "pending");
+        const send = browser.toContent.bind(browser);
+        let unreachable = true;
+        let missed = 0;
+        browser.toContent = (id, message, ...rest) => {
+            if (unreachable && id === sibling.id && message.subject === "configurationInvalidated") {
+                missed++;
+                return new Promise(() => {});
+            }
+            return send(id, message, ...rest);
+        };
+        const token = complete(connected);
+        await browser.openPopup();
+        await scheduler.drain();
+        browser.check();
+        assert.equal(missed, 1);
+        assert.equal(operation.status, "fulfilled");
+        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        assert.equal(browser.configurationReady(owner.id, connected), true);
+        assert.equal(sibling.document.pageWindow.ethereum.selectedAddress, null);
+        await scheduler.advance(1000);
+        assert.deepEqual(outbox.attempts, [token]);
+        assert.deepEqual(outbox.acknowledged, []);
+        unreachable = false;
+        browser.wake();
+        await scheduler.drain();
+        browser.check();
+        assert.equal(browser.configurationReady(sibling.id, connected), true);
+        assert.deepEqual(outbox.attempts, [token, token]);
+        assert.deepEqual(outbox.acknowledged, [token]);
+        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        assert.equal(owner.profile.storage.size, 0);
+    } finally { browser.close(); }
+});
+
+test("unreachable tabs cannot stall popup completion batches or reset the native retry budget", async () => {
+    const scheduler = new Scheduler();
+    const outbox = notificationFixture([], bootstrap);
+    const sites = ["https://wallet.example", "https://other.example"];
+    const outstanding = [];
+    const acknowledged = [];
+    const batchSizes = [];
+    const browser = new BrowserLifecycle({scheduler, mode: "popup", native: message => {
+        const {id, subject} = message;
+        if (subject === "getRecoveryRequests") {
+            return {...outbox.recoveryNative(message), completedOrigins: [...new Set(outstanding.map(item => item.configurationKey))]};
+        }
+        if (subject === "getPendingRequests") {
+            const completedResponses = outstanding.slice(0, 16);
+            batchSizes.push(completedResponses.length);
+            return {requests: [], completedResponses};
+        }
+        if (subject === "confirmResponse") { return {id, ready: true}; }
+        if (subject === "acknowledgeResponse") {
+            const first = outstanding.shift();
+            assert.equal(message.requestToken, first.requestToken);
+            acknowledged.push(id);
+            return {id, acknowledged: true};
+        }
+        return outbox.native(message);
+    }});
+    try {
+        const tabs = sites.map(site => browser.openTab({url: site + "/dapp"}));
+        await scheduler.until(() => tabs.every(tab => browser.configurationReady(tab.id, state)));
+        await scheduler.drain();
+        const ids = Array.from({length: 18}, (_, index) => index + 1);
+        for (const id of ids) {
+            outstanding.push({id, configurationKey: sites[id % 2],
+                requestToken: "123e4567-e89b-42d3-a456-" + String(id).padStart(12, "0")});
+        }
+        const tokens = sites.map(configurationKey => outbox.enqueue({configurationKey}));
+        const sends = [];
+        browser.toContent = (id, message) => {
+            if (message.subject === "configurationInvalidated") { sends.push(message.configurationKey); }
+            return new Promise(() => {});
+        };
+        browser.wake();
+        await scheduler.drain();
+        const popup = await browser.openPopup();
+        await scheduler.drain();
+        browser.check();
+        assert.deepEqual(batchSizes, [16, 2, 0]);
+        assert.deepEqual(acknowledged, ids);
+        assert.deepEqual(sends, sites);
+        assert.equal(browser.popupQueueIdleAndEmpty(), true);
+        assert.equal(popup.harness.get("idle-switch-account").disabled, false);
+        assert.equal(browser.popupQueueRefreshAvailable(), false);
+        for (let index = 0; index < 4; index++) {
+            browser.restartWorker();
+            await scheduler.drain();
+        }
+        browser.check();
+        assert.deepEqual(outbox.attempts, [...tokens, ...tokens, ...tokens]);
+        assert.deepEqual(outbox.acknowledged, []);
+        assert.deepEqual(sends, [...sites, ...sites, ...sites]);
+        assert.deepEqual(acknowledged, ids);
+        assert.equal(tabs[0].profile.storage.size, 0);
+    } finally { browser.close(); }
+});
+
+test("only a document that receives an ordinary result asks native storage to release it", async () => {
+    const scheduler = new Scheduler();
+    const messages = [];
+    const trace = [];
+    const requestToken = "123e4567-e89b-42d3-a456-426614174000";
+    const browser = new BrowserLifecycle({scheduler, trace: event => trace.push(event), native: message => {
+        const {id, subject} = message;
+        if (!subject) { return {id, requestToken, admissionKind: "new", approvalRequired: false, state}; }
+        if (["pollResponse", "acknowledgeResponse", "releaseResponse"].includes(subject)) {
+            messages.push(message);
+            if (subject === "pollResponse") {
+                return {id, state, response: {id, kind: "error", name: "requestAccounts", provider: "ethereum",
+                    approvalCommitted: false, authorizationFailure: false, error: {code: 4001, message: "Rejected"}}};
+            }
+            return {id, acknowledged: true};
+        }
+        return bootstrap(message);
+    }});
+    try {
+        const tab = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(tab.id, state));
+        const request = browser.request(tab.id, "ethereum", {method: "eth_requestAccounts"});
+        await scheduler.until(() => request.status !== "pending" && messages.some(message => message.subject === "releaseResponse"),
+            {advance: true});
+        browser.check();
+        assert.equal(request.error.code, 4001);
+        assert.deepEqual(messages.map(message => message.subject), ["pollResponse", "acknowledgeResponse", "releaseResponse"]);
+        for (const message of messages) {
+            assert.equal(message.requestToken, requestToken);
+            assert.deepEqual(message.__bwContext, nativeSiteContext(tab));
+        }
+        const posted = trace.findIndex(event => event.channel === "page" && event.message.response?.kind === "error");
+        const released = trace.findIndex(event => event.channel === "runtime" && event.message.subject === "releaseResponse");
+        assert.ok(posted >= 0 && released > posted);
     } finally { browser.close(); }
 });
 
@@ -106,7 +512,7 @@ for (const kind of ["result", "error"]) {
             current = replacement;
             if (kind === "result") {
                 const invalidation = tab.profile.worker.context.browser.tabs.sendMessage(tab.id, {
-                    subject: "configurationInvalidated", configurationKey: new URL(tab.url).origin, workflowVersion: 4,
+                    subject: "configurationInvalidated", configurationKey: new URL(tab.url).origin, workflowVersion: 5,
                 });
                 await scheduler.drain();
                 await invalidation;
@@ -347,7 +753,7 @@ for (const url of ["https://wallet.example/second", "https://other.example/page"
                     return false;
                 });
             }
-            const probe = {subject: "workflowProbe", nonce: "a".repeat(32), workflowVersion: 4};
+            const probe = {subject: "workflowProbe", nonce: "a".repeat(32), workflowVersion: 5};
             for (const tab of [second, first]) {
                 let response;
                 const pending = popup.harness.browser.tabs.sendMessage(tab.id, probe).then(value => { response = value; });
@@ -633,7 +1039,7 @@ test("queued signing and disconnect calls keep distinct transport identities whi
     const connected = {...state, revisions: {ethereum: 0, solana: 1}, solana: {publicKey: "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk"}};
     const browser = new BrowserLifecycle({scheduler, trace: value => trace.push(value), native: async message => {
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state: connected}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         return new Promise(() => {});
     }});
     try {
@@ -658,7 +1064,7 @@ test("overlapping calls of the same method retain FIFO payload identities after 
     const connected = {...state, revisions: {ethereum: 1, solana: 0}, ethereum: {address, chainId: "0x1"}};
     const browser = new BrowserLifecycle({scheduler, trace: value => trace.push(value), native: async message => {
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state: connected}; }
-        if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+        if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         return new Promise(() => {});
     }});
     try {
@@ -685,7 +1091,7 @@ test("locally rejected signing calls cannot consume a later request's transport 
         const settlements = [];
         const browser = new BrowserLifecycle({scheduler, onSettlement: operation => settlements.push(operation), native: async message => {
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: connected}; }
-            if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+            if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
             assert.equal(message.name, "signPersonalMessage");
             nativeRequests.push(message);
             return {id: message.id, state: connected, response: {
@@ -728,7 +1134,7 @@ test("signing expectations preserve the public Ethereum payload and account befo
         const scheduler = new Scheduler;
         const browser = new BrowserLifecycle({scheduler, native: async message => {
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: connected}; }
-            if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+            if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
             return new Promise(() => {});
         }});
         try {
@@ -756,22 +1162,24 @@ test("Solana signing expectations normalize original public bytes without trusti
     const connected = {...state, revisions: {ethereum: 0, solana: 1}, solana: {publicKey}};
     const bytes = Uint8Array.from([1, 2, 3]);
     const message = base58.encode(bytes);
+    const transaction = Uint8Array.from([1, ...new Uint8Array(64), ...bytes]);
     const cases = [
-        [{method: "signMessage", params: {message: "010203", display: "hex"}}, {message: "0x010203", display: "hex", messageEncoding: "hex"}],
+        [{method: "signMessage", params: {message: "010203", display: "hex", context: {unused: true}}}, {message: "0x010203", display: "hex", messageEncoding: "hex"}],
         [{method: "signMessage", params: {message: "hello", display: "UTF8"}}, {message: "hello", display: "UTF8", messageEncoding: "utf8"}],
         ...[bytes, bytes.buffer].map(message => [{method: "signMessage", params: {message}}, {message: "0x010203", messageEncoding: "hex"}]),
         ...[message, bytes, bytes.buffer].map(value => [{method: "signTransaction", params: {message: value}}, {message}]),
         [{method: "signAllTransactions", params: {message: [message, bytes]}}, {messages: [message, message]}],
         [{method: "signAllTransactions", params: {messages: [bytes.buffer, message]}}, {messages: [message, message]}],
-        ...[message, bytes, bytes.buffer].map(transaction => [{method: "signAndSendTransaction", params: {transaction, options: {skipPreflight: false}}},
+        ...[message, bytes, bytes.buffer].map(transaction => [{method: "signAndSendTransaction", params: {transaction, options: {skipPreflight: false, unrelated: true}}},
             {transaction: message, options: {skipPreflight: false}}]),
+        [{method: "signAndSendTransaction", params: {transaction, message}}, {transaction: base58.encode(transaction)}],
         [{method: "signAndSendTransaction", params: {message: bytes}}, {message}],
     ];
     for (const afterReadiness of [false, true]) {
         const scheduler = new Scheduler;
         const browser = new BrowserLifecycle({scheduler, native: async message => {
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: connected}; }
-            if (message.subject === "getRecoveryRequests") { return {id: message.id, requests: []}; }
+            if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
             return new Promise(() => {});
         }});
         try {
@@ -789,7 +1197,7 @@ test("Solana signing expectations normalize original public bytes without trusti
                 const operation = browser.request(tab.id, "solana", payload);
                 await scheduler.until(() => operation.requestBody);
                 browser.check();
-                assert.deepEqual(operation.requestBody, {publicKey, object: {id: operation.wireID, method: payload.method, params: expectedParams}});
+                assert.deepEqual(operation.requestBody, {publicKey, object: {params: expectedParams}});
             }
         } finally { browser.close(); }
     }

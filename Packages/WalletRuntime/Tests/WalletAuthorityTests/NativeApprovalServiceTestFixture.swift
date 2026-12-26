@@ -30,7 +30,7 @@ func launcherTestDependencies(
 @MainActor
 func approvalServiceTestDependencies(
     launcher: NativeAgentLauncher? = nil,
-    load: @escaping @MainActor (RequestHandle) async -> ExtensionBridge.SnapshotResult = { _ in .missing },
+    observeDelivery: @escaping @MainActor (RequestHandle) async -> ExtensionBridge.DeliveryObservationResult = { _ in .missing },
     responseStatus: @escaping @MainActor (RequestHandle, String) async -> ExtensionBridge.ResponseStatusResult = { _, _ in .missing },
     maintainProfile: @escaping @MainActor (UUID?) async -> Void = { _ in },
     clearReceipt:
@@ -44,7 +44,7 @@ func approvalServiceTestDependencies(
 ) -> NativeApprovalService.Dependencies {
     .init(
         launcher: launcher ?? NativeAgentLauncher(dependencies: launcherTestDependencies()),
-        load: { await load($0) },
+        observeDelivery: { await observeDelivery($0) },
         responseStatus: { await responseStatus($0, $1) },
         maintainProfile: { await maintainProfile($0) },
         clearReceipt: { await clearReceipt($0, $1) },
@@ -60,7 +60,7 @@ final class NativeApprovalServiceTestFixture {
     private var activeCallbacks = 0 { didSet { changed() } }
     let bundleURL: URL
     let clock = TestClock()
-    var snapshots = [RequestHandle: ExtensionBridge.Snapshot]() { didSet { changed() } }
+    var snapshots = [RequestHandle: ExtensionBridge.DeliveryObservation]() { didSet { changed() } }
     var processes = [Int32: AmbientRuntimeIdentity]() { didSet { changed() } }
     var unidentifiedProcesses = [Int32: NativeAgentLauncher.RuntimeHelper]() { didSet { changed() } }
     var launches = [(target: NativeAgentLauncher.HelperTarget, route: NativeAgentRoute, time: UInt64)]() { didSet { changed() } }
@@ -69,11 +69,12 @@ final class NativeApprovalServiceTestFixture {
     var validations = [URL]() { didSet { changed() } }
     var loads = [(RequestHandle, UInt64)]() { didSet { changed() } }
     var maintainedProfiles = [UUID?]() { didSet { changed() } }
+    var observedProcesses = [Int32]()
     var responseStatusReads = [RequestHandle]() { didSet { changed() } }
-    var responses = [RequestHandle: [String: Any]]() { didSet { changed() } }
+    var interrupted = Set<RequestHandle>() { didSet { changed() } }
     var onResponseStatus: (@MainActor (RequestHandle, String) async -> ExtensionBridge.ResponseStatusResult)?
     var onValidate: (@MainActor (URL) async -> Bool)?
-    var onLoad: (@MainActor (RequestHandle) async -> ExtensionBridge.SnapshotResult)?
+    var onLoad: (@MainActor (RequestHandle) async -> ExtensionBridge.DeliveryObservationResult)?
     var onLaunch:
         ((NativeAgentLauncher.HelperTarget, NativeAgentRoute, @escaping (Bool) -> Void) -> Void)?
     var onQuit: ((Int32) -> Bool)?
@@ -128,60 +129,37 @@ final class NativeApprovalServiceTestFixture {
             })
     }
 
-    func request(id: Int = 1, manual: Bool = false) throws -> ExtensionBridge.Snapshot {
-        let body: [String: Any] = manual ? ["latestConfigurations": []] : ["address": ""]
-        let request = try XCTUnwrap(
-            SafariRequest(json: [
-                "id": id, "name": manual ? "switchAccount" : "requestAccounts",
-                "provider": manual ? "unknown" : "ethereum",
-                "host": "wallet.example", "configurationKey": "https://wallet.example",
-                "enqueueAttempt": String(format: "%032x", id),
-                "admissionDeadline": Int(
-                    clock.date.addingTimeInterval(900).timeIntervalSince1970 * 1_000),
-                "workflowVersion": ExtensionBridge.workflowVersion,
-                "body": body,
-            ]))
-        let snapshot = ExtensionBridge.Snapshot(
+    func request(id: Int = 1, manual: Bool = false) -> ExtensionBridge.DeliveryObservation {
+        let observation = ExtensionBridge.DeliveryObservation(
             handle: .init(id: id, token: .init(value: UUID()), profileIdentifier: nil),
-            state: .queued(request: request, approval: .unowned),
-            nativeDeliveryNonce: .init(value: UUID()), host: request.host,
-            configurationKey: request.configurationKey,
-            revisions: ProviderRevisions(rawValue: ["ethereum": 0, "solana": 0])!,
-            createdAt: clock.date, enqueueAttempt: request.enqueueAttempt, sequence: id
+            configurationKey: "https://wallet.example", phase: .queued, isManualSwitch: manual,
+            nativeDeliveryNonce: .init(value: UUID()), nativeDeliveryReceipt: nil
         )
-        snapshots[snapshot.handle] = snapshot
-        return snapshot
+        snapshots[observation.handle] = observation
+        return observation
     }
 
-    func setState(_ state: ExtensionBridge.Snapshot.State, for snapshot: ExtensionBridge.Snapshot) {
-        snapshots[snapshot.handle] = .init(
-            handle: snapshot.handle, state: state, nativeDeliveryNonce: snapshot.nativeDeliveryNonce,
-            host: snapshot.host, configurationKey: snapshot.configurationKey,
-            revisions: snapshot.revisions, createdAt: snapshot.createdAt,
-            enqueueAttempt: snapshot.enqueueAttempt, sequence: snapshot.sequence, isManualSwitch: snapshot.isManualSwitch
+    func setState(
+        _ phase: RequestPhase, for observation: ExtensionBridge.DeliveryObservation,
+        receipt: NativeDeliveryReceipt? = nil
+    ) {
+        snapshots[observation.handle] = .init(
+            handle: observation.handle, configurationKey: observation.configurationKey,
+            phase: phase, isManualSwitch: observation.isManualSwitch,
+            nativeDeliveryNonce: observation.nativeDeliveryNonce, nativeDeliveryReceipt: receipt
         )
     }
 
     func deliver(
-        _ snapshot: ExtensionBridge.Snapshot, runtime: AmbientRuntimeIdentity? = nil,
+        _ observation: ExtensionBridge.DeliveryObservation, runtime: AmbientRuntimeIdentity? = nil,
         executing: Bool = false
     ) {
         let runtime = runtime ?? self.runtime()
         processes[runtime.processIdentifier] = runtime
         let receipt = NativeDeliveryReceipt(
-            nativeDeliveryNonce: snapshot.nativeDeliveryNonce, owner: runtime.nativeDeliveryOwner!
+            nativeDeliveryNonce: observation.nativeDeliveryNonce, owner: runtime.nativeDeliveryOwner!
         )
-        let approval = ExtensionBridge.Snapshot.NativeApproval(
-            receipt: receipt, approvedAt: clock.date,
-            executionContext: snapshots[snapshot.handle]?.nativeExecutionContext
-        )
-        setState(
-            executing
-                ? .approving(request: snapshot.request!, nativeApproval: approval)
-                : .queued(
-                    request: snapshot.request!, approval: .delivered(receipt)
-                ),
-            for: snapshot)
+        setState(executing ? .approving : .queued, for: observation, receipt: receipt)
     }
 
     var launcherDependencies: NativeAgentLauncher.Dependencies {
@@ -200,7 +178,10 @@ final class NativeApprovalServiceTestFixture {
                 return self.processes.keys.sorted().compactMap(self.helper)
                     + Array(self.unidentifiedProcesses.values)
             },
-            helper: helper,
+            helper: { pid in
+                self.observedProcesses.append(pid)
+                return self.helper(pid)
+            },
             identity: { self.processes[$0] },
             launch: { target, url in
                 guard !self.isClosing, let route = NativeAgentRoute(url: url) else { return false }
@@ -222,13 +203,13 @@ final class NativeApprovalServiceTestFixture {
     var dependencies: NativeApprovalService.Dependencies {
         approvalServiceTestDependencies(
             launcher: NativeAgentLauncher(dependencies: launcherDependencies),
-            load: { handle in
+            observeDelivery: { handle in
                 guard !self.isClosing else { return .missing }
                 self.activeCallbacks += 1
                 defer { self.activeCallbacks -= 1 }
                 self.loads.append((handle, self.clock.uptimeNanoseconds))
                 if let onLoad = self.onLoad { return await onLoad(handle) }
-                return self.snapshots[handle].map(ExtensionBridge.SnapshotResult.found) ?? .missing
+                return self.snapshots[handle].map(ExtensionBridge.DeliveryObservationResult.found) ?? .missing
             },
             responseStatus: { handle, key in
                 guard !self.isClosing else { return .missing }
@@ -246,16 +227,14 @@ final class NativeApprovalServiceTestFixture {
                 defer { self.activeCallbacks -= 1 }
                 self.clears.append(receipt)
                 if let onClear = self.onClear { return await onClear(handle, receipt) }
-                guard let snapshot = self.snapshots[handle], snapshot.nativeDeliveryReceipt == receipt,
-                    let request = snapshot.request
-                else { return .ownershipLost }
-                if snapshot.nativeApproval != nil {
-                    self.responses[handle] = ResponseToExtension(
-                        for: request, payload: .error(.approvalInterrupted)
-                    ).json(messages: .testingEnglish)
-                    self.setState(.responded, for: snapshot)
+                guard let current = self.snapshots[handle], current.nativeDeliveryReceipt == receipt else {
+                    return .ownershipLost
+                }
+                if current.phase == .approving {
+                    self.interrupted.insert(handle)
+                    self.setState(.responded, for: current)
                 } else {
-                    self.setState(.queued(request: request, approval: .unowned), for: snapshot)
+                    self.setState(.queued, for: current)
                 }
                 return .persisted
             },
@@ -270,7 +249,7 @@ final class NativeApprovalServiceTestFixture {
 
     func maintain(
         _ service: NativeApprovalService,
-        _ snapshot: ExtensionBridge.Snapshot,
+        _ snapshot: ExtensionBridge.DeliveryObservation,
         allowDelivery: Bool = true
     ) async -> NativeApprovalReconciliationResult {
         await service.reconcile(
@@ -279,7 +258,7 @@ final class NativeApprovalServiceTestFixture {
         )
     }
 
-    func route(_ snapshot: ExtensionBridge.Snapshot) -> NativeAgentRoute {
+    func route(_ snapshot: ExtensionBridge.DeliveryObservation) -> NativeAgentRoute {
         .approval(
             workflowVersion: ExtensionBridge.workflowVersion, handle: snapshot.handle,
             nativeDeliveryNonce: snapshot.nativeDeliveryNonce)

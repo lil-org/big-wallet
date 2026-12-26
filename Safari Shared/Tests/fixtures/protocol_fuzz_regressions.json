@@ -2,8 +2,14 @@
   {
     "name": "regression:canonical-unicode-keys-in-solana-request",
     "type": "ProviderRequest",
-    "json": "{\"id\":0,\"provider\":\"solana\",\"name\":\"signAndSendTransaction\",\"body\":{\"publicKey\":\"\",\"object\":{\"params\":{\"🧪\":[{\"é\":true,\"é\":null}]}}}}",
+    "json": "{\"id\":0,\"provider\":\"solana\",\"name\":\"signAndSendTransaction\",\"body\":{\"publicKey\":\"\",\"object\":{\"params\":{\"options\":{\"🧪\":[{\"é\":true,\"é\":null}]}}}}}",
     "expectedValid": false
+  },
+  {
+    "name": "regression:distinct-unicode-keys-in-solana-request",
+    "type": "ProviderRequest",
+    "json": "{\"id\":0,\"provider\":\"solana\",\"name\":\"signAndSendTransaction\",\"body\":{\"publicKey\":\"\",\"object\":{\"params\":{\"options\":{\"🧪\":[{\"e\":true,\"é\":null}]}}}}}",
+    "expectedValid": true
   },
   {
     "name": "regression:signed-zero-request-id",

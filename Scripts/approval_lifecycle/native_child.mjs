@@ -9,6 +9,7 @@ export class NativeChild {
         this.trace = trace;
         this.onEvent = onEvent;
         this.pending = new Map;
+        this.activeTasks = new Set;
         this.waiters = new Set;
         this.events = [];
         this.gates = new Set;
@@ -93,6 +94,11 @@ export class NativeChild {
             if (typeof message.details?.gate !== "string") { throw new Error("Malformed gate retirement"); }
             this.gates.delete(message.details.gate);
         }
+        if (message.event === "task") {
+            const {id, active} = message.details;
+            if (active) { this.activeTasks.add(id); }
+            else { this.activeTasks.delete(id); }
+        }
         if (message.gate !== undefined) {
             if (typeof message.gate !== "string" || this.gates.has(message.gate)) { throw new Error("Invalid or duplicate native gate"); }
             this.gates.add(message.gate);
@@ -112,6 +118,9 @@ export class NativeChild {
         if (this.exited || this.expectedExit) { throw new LifecycleFailure("process-restarted", "Native process is no longer available", {epoch: this.epoch}); }
         this.trace({type: "native-out", role: this.role, ...message});
         this.process.stdin.write(JSON.stringify(message) + "\n");
+    }
+    get hasWork() {
+        return !this.exited && !this.expectedExit && (this.pending.size > 0 || this.activeTasks.size > 0);
     }
     command(operation, payload = {}, options = {}) {
         return this.request("command", operation, payload, options);

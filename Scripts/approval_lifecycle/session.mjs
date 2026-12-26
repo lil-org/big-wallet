@@ -26,6 +26,7 @@ export class LifecycleSession {
         this.mode = options.mode;
         this.seed = options.seed;
         this.trace = [];
+        this.progressWaiters = new Set;
         this.decisions = [];
         this.faultTargets = {};
         this.actionIndex = -1;
@@ -39,6 +40,7 @@ export class LifecycleSession {
         this.admissions = new Map;
         this.nativeTimers = new Map;
         this.nativeRequests = new Map;
+        this.releasedResponses = new Set;
         this.approvalSerial = 0;
         this.popupApprovals = new Map;
         this.popupNonceEdits = new Map;
@@ -55,6 +57,7 @@ export class LifecycleSession {
     }
     record(event) {
         this.trace.push({index: this.trace.length, time: this.scheduler.now, ...event});
+        for (const wake of this.progressWaiters) { wake(); }
         if (event.type === "browser-wire" && event.fault?.sourceAction !== undefined) {
             this.faultTargets[event.fault.sourceAction] = event.transportKey;
             this.coverage.add(`action:${event.fault.action}`);
@@ -127,6 +130,10 @@ export class LifecycleSession {
         const args = {message, profileIdentifier};
         if (observation?.popupApprovalLabel) { args.popupApprovalLabel = observation.popupApprovalLabel; }
         const promise = this.child("bridge").command("native", args, {timeout: 60000}).then(reply => {
+            if (message.subject === "releaseResponse" && message.__bwContext?.source === "site" &&
+                isDeepStrictEqual(reply, {id: message.id, acknowledged: true})) {
+                this.releasedResponses.add(handleKey({id: message.id, token: message.requestToken, profileIdentifier}));
+            }
             if (observation?.edit && reply?.status === "ok" && !reply.editsError) {
                 const {handle, token, value} = observation.edit;
                 const request = this.nativeRequests.get(handleKey(handle));
@@ -628,7 +635,9 @@ export class LifecycleSession {
                     .filter(value => value > this.scheduler.monotonic).sort((a, b) => a - b)[0];
                 if (nearest !== undefined) {
                     const remaining = nearest - this.scheduler.monotonic;
-                    await this.advance(browserOnly ? remaining : Math.min(250, remaining));
+                    await this.advance(browserOnly ? remaining : Math.min(250, remaining), {
+                        stop: () => predicate() || performance.now() >= deadline,
+                    });
                 }
             }
         }
@@ -772,6 +781,25 @@ export class LifecycleSession {
         await this.pumpUntil(() => this.browser.configurationReady(tab.id, reply.state), {advance: true});
         await this.pump();
     }
+    async requestForCheckpoint(action) {
+        const method = action.checkpoint === "broadcast.prepared" ? "broadcast" : "message";
+        const deadline = performance.now() + this.options.timeout;
+        for (let attempt = 0; ; attempt++) {
+            await this.pump();
+            await this.yieldToNative(1000, () => this.background.size === 0);
+            const operation = this.request({...action, method});
+            await this.pumpUntil(() => operation.handle || operation.status !== "pending", {
+                advance: true, timeout: Math.max(0, deadline - performance.now()),
+            });
+            if (operation.handle && operation.status === "pending") { return operation; }
+            const refusal = operation.error;
+            if (attempt >= 2 || performance.now() >= deadline || operation.handle || operation.status !== "rejected" ||
+                refusal?.code !== -32005 || refusal.data?.reason !== "busy" || refusal.data.dispatched !== false) {
+                throw new LifecycleFailure("coverage", "Native gate request ended before review", {action, operation});
+            }
+            await this.advance(500);
+        }
+    }
     async holdNative(action) {
         const phase = this.scheduler.phase;
         await this.quiesce({rejectReviews: true});
@@ -781,16 +809,21 @@ export class LifecycleSession {
         if (!(this.snapshots.get(tab.profile.id)?.accounts || []).some(account => account.coin === action.provider)) {
             await this.child("bridge").command("wallet", {action: "restore", walletID: this.account(action.provider).walletID});
         }
-        await this.refreshTab(action.tab);
         await this.connect(action.tab, action.provider);
         if (action.provider === "ethereum" && tab.document.pageWindow.ethereum.chainId !== "0x1") {
             await this.complete(this.browser.request(tab.id, "ethereum", {method: "wallet_switchEthereumChain", params: [{chainId: "0x1"}]}), {expectedSuccess: true});
+        }
+        if (action.provider === "ethereum" && action.checkpoint === "broadcast.prepared") {
+            const {chainId, selectedAddress: address} = tab.document.pageWindow.ethereum;
+            const nonce = this.rpc.nonces.transactionCount(chainId, address, "pending");
+            const remaining = this.oracle.remainingNonceHold({chainId, address, nonce});
+            if (remaining > 0) { await this.advance(Math.ceil(remaining) + 1, {explicit: true}); }
         }
         const owner = this.child(this.mode === "native" ? "approval" : "bridge");
         const early = this.mode === "native" && action.checkpoint === "authentication.before";
         const arm = () => owner.command("checkpoints", {rules: [{name: action.checkpoint, action: "hold", occurrence: 1}]});
         if (early) { await arm(); }
-        const operation = this.request({...action, method: action.checkpoint === "broadcast.prepared" ? "broadcast" : "message"});
+        const operation = await this.requestForCheckpoint(action);
         if (!early) {
             const deadline = performance.now() + this.options.timeout;
             let request;
@@ -824,6 +857,11 @@ export class LifecycleSession {
         if (this.mode === "popup") {
             await this.browser.openPopup(profileIdentifier);
             await this.pump();
+            if (decision === "retry" && this.browser.popupQueueRefreshAvailable(profileIdentifier)) {
+                this.trackPopup(this.browser.clickPopup(profileIdentifier, "idle-check-status"), profileIdentifier);
+                this.coverage.add("action:retry");
+                return true;
+            }
             let state = this.browser.popupState(profileIdentifier);
             const displayed = this.browser.popupRequest(profileIdentifier);
             if (!this.browser.popupReviewing(profileIdentifier) || displayed?.id !== request.handle.id ||
@@ -853,13 +891,15 @@ export class LifecycleSession {
             if (decision === "approve") {
                 const presentation = this.browser.popupPresentation(profileIdentifier);
                 const payload = {};
+                let selectedAccounts;
                 if (state.review.kind === "accountSelection") {
-                    payload.selectedAccounts = presentation.accounts ?? [];
-                    if (payload.selectedAccounts.some(account => account.coin === "ethereum")) { payload.chainId = presentation.chainId; }
+                    selectedAccounts = presentation.accounts ?? [];
+                    payload.selectedAccounts = selectedAccounts.map(account => account.accountIndex);
+                    if (selectedAccounts.some(account => account.coin === "ethereum")) { payload.chainId = presentation.chainId; }
                 } else if (state.review.kind === "signMessage" && presentation.cluster) { payload.cluster = presentation.cluster; }
                 const label = `popup-approval-${++this.approvalSerial}`;
                 const manualNonce = state.review.kind === "sendTransaction" ? this.popupApprovalNonce(request.handle, state.review) : undefined;
-                this.oracle.approvalIntent({handle: request.handle, label, selectedAccounts: payload.selectedAccounts,
+                this.oracle.approvalIntent({handle: request.handle, label, selectedAccounts,
                     manualNonce, popupReviewToken: state.review.reviewToken});
                 intent = {handle: structuredClone(request.handle), label, payload, review: structuredClone(state.review)};
                 this.popupApprovals.set(popup.owner, intent);
@@ -916,7 +956,33 @@ export class LifecycleSession {
         this.coverage.add(`action:${decision}`);
         return true;
     }
-    async advance(milliseconds) {
+    async yieldToNative(milliseconds, stop) {
+        if (!this.children.size) { return; }
+        const deadline = performance.now() + milliseconds;
+        const hasWork = () => [...this.children.values()].some(child => child.hasWork);
+        // Only idle time can be fast-forwarded. Native lock retries and work between checkpoints use real time.
+        if (this.scheduler.pending({ready: true}).length) { await this.scheduler.drain(); }
+        while (hasWork() && !stop?.()) {
+            this.check();
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) { return; }
+            await new Promise(resolve => {
+                const wake = () => {
+                    clearTimeout(timer);
+                    this.progressWaiters.delete(wake);
+                    resolve();
+                };
+                const timer = setTimeout(wake, remaining);
+                this.progressWaiters.add(wake);
+            });
+            await this.scheduler.drain();
+        }
+    }
+    async advance(milliseconds, {explicit = false, stop} = {}) {
+        if (!explicit && milliseconds > 0) {
+            await this.yieldToNative(milliseconds, stop);
+            if (stop?.()) { return; }
+        }
         if (this.scheduler.replay) {
             await this.pump();
             const expected = this.scheduler.expected;
@@ -1033,7 +1099,7 @@ export class LifecycleSession {
             break;
         }
         case "expire":
-        case "clockBackward": await this.advance(action.milliseconds); break;
+        case "clockBackward": await this.advance(action.milliseconds, {explicit: true}); break;
         case "disconnect": {
             const provider = action.selector % 2 ? "solana" : "ethereum";
             this.browser.request(tab.id, provider, provider === "solana" ? {method: "disconnect"} : {method: "wallet_revokePermissions", params: [{eth_accounts: {}}]});
@@ -1067,7 +1133,7 @@ export class LifecycleSession {
                 if (this.mode === "native") { this.track(this.child("approval").command("decide", {handle: saved.handle, decision: "approve", revision: saved.revision ?? -1})); }
                 else { this.track(this.child("bridge").command("native", {profileIdentifier: saved.handle.profileIdentifier,
                     message: {subject: "approveRequest", id: saved.handle.id, requestToken: saved.handle.token,
-                        reviewToken: saved.reviewToken, payload: saved.payload || {}, workflowVersion: 4,
+                        reviewToken: saved.reviewToken, payload: saved.payload || {}, workflowVersion: 5,
                         __bwContext: {source: "popup", privateBrowsing: false}}})); }
             }
             break;
@@ -1135,8 +1201,11 @@ export class LifecycleSession {
         await this.barrier("action-end");
     }
     async complete(operation, {approve = true, expectedSuccess = false, maximum = 100} = {}) {
+        const settled = () => operation.status !== "pending";
         for (let turn = 0; turn < maximum && operation.status === "pending"; turn += 1) {
             await this.pump();
+            await this.yieldToNative(250, settled);
+            if (settled()) { break; }
             const requests = await this.inspect();
             if (approve) {
                 const request = requests.find(request => request.provider === operation.provider && request.handle.profileIdentifier === operation.profileIdentifier &&
@@ -1146,13 +1215,14 @@ export class LifecycleSession {
                 }
             }
             await this.pump();
-            if (operation.status === "pending") { await this.advance(1000); }
+            if (!settled()) { await this.advance(1000, {stop: settled}); }
         }
         if (operation.status === "pending") { throw new LifecycleFailure("progress", "A live browser request did not finish after faults stopped", {operation, snapshots: [...this.snapshots]}); }
         if (expectedSuccess && operation.status !== "fulfilled") { throw new LifecycleFailure("coverage", "Required known-success request failed", {operation, snapshots: [...this.snapshots]}); }
         return operation;
     }
     async connect(tab = 0, provider = "ethereum") {
+        await this.refreshTab(tab);
         const operation = this.request({tab, provider, method: "connect"});
         await this.complete(operation, {expectedSuccess: true});
         return operation;
@@ -1182,7 +1252,8 @@ export class LifecycleSession {
             for (const [promise, isCurrent] of this.backgroundLifetimes) {
                 if (!isCurrent()) { this.background.delete(promise); this.backgroundLifetimes.delete(promise); }
             }
-            const pendingBrowser = [...this.browser.operations.values()].some(operation => operation.status === "pending");
+            const pendingBrowser = [...this.browser.operations.values()].some(operation => operation.status === "pending") ||
+                (this.tabs ?? []).some(tab => tab.alive && tab.document?.contentContext?.bigWalletRequests?.size);
             const nativeIsSettled = requests.every(request => {
                 if (["responded", "completed"].includes(request.phase)) { return true; }
                 if (request.phase !== "queued" || rejectReviews) { return false; }
@@ -1190,6 +1261,7 @@ export class LifecycleSession {
                 const current = this.browser.popupRequest(request.handle.profileIdentifier);
                 return current?.id === request.handle.id && current.requestToken === request.handle.token &&
                     this.browser.popupReviewing(request.handle.profileIdentifier) &&
+                    !["observe", "retryApproval"].includes(this.browser.popupPrimaryAction(request.handle.profileIdentifier)) &&
                     typeof this.browser.popupState(request.handle.profileIdentifier)?.review?.reviewToken === "string";
             });
             if (!pendingBrowser && nativeIsSettled && this.background.size === 0 && this.lastInspectionAvailable &&
@@ -1222,9 +1294,10 @@ export class LifecycleSession {
                 }
                 const terminalProfile = profiles.find(profileIdentifier => {
                     const current = this.browser.popupRequest(profileIdentifier);
-                    return current && requests.some(request => request.handle.profileIdentifier === profileIdentifier &&
-                        request.handle.id === current.id && request.handle.token === current.requestToken &&
-                        ["responded", "completed"].includes(request.phase));
+                    if (!current) { return false; }
+                    const key = handleKey({id: current.id, token: current.requestToken, profileIdentifier});
+                    const record = requests.find(request => handleKey(request.handle) === key);
+                    return record ? ["responded", "completed"].includes(record.phase) : this.releasedResponses.has(key);
                 });
                 if (terminalProfile !== undefined) {
                     this.browser.closePopup(terminalProfile);
@@ -1241,8 +1314,13 @@ export class LifecycleSession {
                     continue;
                 }
                 if (!["responded", "completed"].includes(request.phase)) {
-                    const observing = this.mode === "popup" && this.browser.popupPrimaryAction(request.handle.profileIdentifier) === "observe";
-                    await this.decide({}, observing ? "retry" : "reject", request);
+                    const action = this.mode === "popup" ? this.browser.popupPrimaryAction(request.handle.profileIdentifier) : null;
+                    if (action === "observe") {
+                        await this.decide({}, "retry", request);
+                    } else {
+                        const rejected = await this.decide({}, "reject", request);
+                        if (!rejected && action === "retryApproval") { await this.decide({}, "retry", request); }
+                    }
                 }
             }
             if (this.background.size === 0) {

@@ -45,6 +45,13 @@ export function systematicWorkload(profile) {
     return {requests: profile === "extended" ? 3 : 2, faults: profile === "extended" ? 2 : 1};
 }
 
+export function retiredSigningCheckpoint(child, rule, handle) {
+    const key = `${rule.label}|${rule.name}|1`;
+    const checkpoint = child.events.find(event => event.event === "checkpoint" && event.gate &&
+        event.details.gateKey === key && event.details.handle && handleKey(event.details.handle) === handleKey(handle));
+    return !!checkpoint && child.events.some(event => event.event === "gateRetired" && event.details.gate === checkpoint.gate);
+}
+
 export async function runSystematic(session, scenario, explorer) {
     validateSystematicScenario(scenario);
     const template = templates.find(value => value.name === scenario.systematic.template);
@@ -153,21 +160,33 @@ export async function runSystematic(session, scenario, explorer) {
         event.details.boundary === terminalBoundary && event.details.handle &&
         handleKey(event.details.handle) === handleKey(primary.operation.handle)) : tasks[0].finished();
     const primaryFinished = () => tasks[0].finished() && boundaryFinished() && !primary.entries.some((_, index) => parked(primary, index));
+    const signingRevoked = () => interfered && template.interference === "revoke";
+    // Revocation can retire a signer's gate before the driver observes it. Its checkpoint still belongs to the schedule.
+    const boundaryReached = index => index < primary.entries.length && (parked(primary, index) ||
+        signingRevoked() && retiredSigningCheckpoint(owner, primary.entries[index], primary.operation.handle));
     while (ownerStep < template.gates.length || !interfered || !restarted) {
-        if (ownerStep < template.gates.length && !primaryFinished() && !parked(primary, ownerStep)) {
-            await session.pumpUntil(() => primaryFinished() || parked(primary, ownerStep) !== undefined, {advance: true});
+        if (ownerStep < template.gates.length && !boundaryReached(ownerStep)) {
+            await session.pumpUntil(() => primaryFinished() || boundaryReached(ownerStep), {advance: true});
+            if (!boundaryReached(ownerStep)) {
+                if (signingRevoked()) { throw new LifecycleFailure("coverage", "Revoked signer omitted its scheduled checkpoint", {ownerStep}); }
+                ownerStep = template.gates.length;
+            }
         }
-        if (primaryFinished() && !parked(primary, ownerStep)) { ownerStep = template.gates.length; }
         const actions = [];
         if (ownerStep < template.gates.length) {
             const index = ownerStep;
-            actions.push({id: `request0:advance:${index}:${template.gates[index]}`, actor: "request0", run: async () => {
+            const action = signingRevoked() ? "observe-revoked" : "advance";
+            actions.push({id: `request0:${action}:${index}:${template.gates[index]}`, actor: "request0", run: async () => {
                 const gate = parked(primary, index);
-                if (!gate) { throw new LifecycleFailure("coverage", "Primary request lost its acknowledged boundary"); }
-                owner.release(gate.event.gate); session.gates.delete(`${owner.epoch}:${gate.event.gate}`);
+                if (gate) {
+                    owner.release(gate.event.gate);
+                    session.gates.delete(`${owner.epoch}:${gate.event.gate}`);
+                } else if (!boundaryReached(index)) {
+                    throw new LifecycleFailure("coverage", "Primary request lost its acknowledged boundary");
+                }
                 ownerStep += 1;
-                await session.pumpUntil(() => primaryFinished() || ownerStep < template.gates.length && parked(primary, ownerStep) !== undefined, {advance: true});
-                session.record({type: "systematic-boundary", index, taskFinished: primaryFinished(), fence: await owner.fence()});
+                await session.pumpUntil(() => primaryFinished() || boundaryReached(ownerStep), {advance: true});
+                session.record({type: "systematic-boundary", index, alreadyRetired: !gate, taskFinished: primaryFinished(), fence: await owner.fence()});
             }});
         }
         if (!interfered) {
