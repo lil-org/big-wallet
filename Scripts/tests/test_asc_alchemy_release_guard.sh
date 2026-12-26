@@ -169,18 +169,22 @@ chmod 700 \
 (
   source "$toolchain_script"
   HOME="$test_root/empty home"
+  unset NVM_DIR
   HOMEBREW_PREFIX="$test_root/empty homebrew"
   PATH="$preferred_tool_directory:/usr/bin:/bin"
   inpage_provider_prepare_tool_path "$preferred_tool_repository"
-  [[ "$(command -v node)" == "$preferred_tool_directory/node" ]]
-) || fail "tool discovery replaced the caller-selected pinned runtime"
+  [[ "$(command -v node)" == "$preferred_tool_directory/node" ]] \
+    || fail "tool discovery replaced the caller-selected pinned runtime"
+)
 
 unpinned_tool_directory="$test_root/unpinned tools"
+unpinned_tool_repository="$test_root/unpinned tool repository"
 pinned_tool_repository="$test_root/pinned tool repository"
 pinned_homebrew_prefix="$test_root/pinned homebrew"
 pinned_tool_directory="$pinned_homebrew_prefix/opt/node@24/bin"
 mkdir -p \
   "$unpinned_tool_directory" \
+  "$unpinned_tool_repository" \
   "$pinned_tool_repository/Workers/alchemy-jwt" \
   "$pinned_tool_directory"
 printf '%s\n' "24.18.0" \
@@ -239,19 +243,39 @@ chmod 700 \
 (
   source "$toolchain_script"
   HOME="$test_root/empty home"
+  unset NVM_DIR
   HOMEBREW_PREFIX="$pinned_homebrew_prefix"
   PATH="$unpinned_tool_directory:/usr/bin:/bin"
   inpage_provider_prepare_tool_path "$pinned_tool_repository"
-  [[ "${PATH%%:*}" == "$unpinned_tool_directory" ]]
-  [[ "$(inpage_provider_run_node --version)" == "v24.18.0" ]]
-  [[ "$(inpage_provider_run_npm --version)" == "11.16.0" ]]
-  [[ "$(inpage_provider_run_npm run child-node)" == "v24.18.0" ]]
-  [[ "$(asc)" == "caller-selected-asc" ]]
-  inpage_provider_prepare_tool_path "$test_root/missing repository"
-  [[ "$(inpage_provider_run_node --version)" == "v26.5.0" ]]
-  [[ "$(inpage_provider_run_npm --version)" == "11.17.0" ]]
-  [[ "$(asc)" == "caller-selected-asc" ]]
-) || fail "tool discovery did not select the repository-pinned Homebrew runtime"
+  [[ "${PATH%%:*}" == "$unpinned_tool_directory" &&
+     "$(inpage_provider_run_node --version)" == "v24.18.0" &&
+     "$(inpage_provider_run_npm --version)" == "11.16.0" &&
+     "$(inpage_provider_run_npm run child-node)" == "v24.18.0" &&
+     "$(asc)" == "caller-selected-asc" ]] \
+    || fail "tool discovery did not select the repository-pinned Homebrew runtime"
+  inpage_provider_prepare_tool_path "$unpinned_tool_repository"
+  [[ "$(inpage_provider_run_node --version)" == "v26.5.0" &&
+     "$(inpage_provider_run_npm --version)" == "11.17.0" &&
+     "$(asc)" == "caller-selected-asc" ]] \
+    || fail "tool discovery did not restore the caller-selected runtime without a pin"
+)
+
+xcode_home="$test_root/xcode home"
+nvm_versions="$xcode_home/.nvm/versions/node"
+nvm_bin="$nvm_versions/v26.14.0/bin"
+mkdir -p "$nvm_bin" "$nvm_versions/v26.9.0/bin" "$nvm_versions/v27.0.0/bin"
+cp -p "$unpinned_tool_directory"/{node,npm} "$nvm_versions/v26.9.0/bin/"
+cp -p "$unpinned_tool_directory/node" "$nvm_versions/v27.0.0/bin/"
+ln -s "$(command -v node)" "$nvm_bin/node"
+ln -s "$(command -v npm)" "$nvm_bin/npm"
+/usr/bin/env -i HOME="$xcode_home" PATH=/usr/bin:/bin /bin/sh -eu -c '
+  . "$1"
+  inpage_provider_prepare_tool_path "$2"
+  [ "$(command -v node)" = "$3/node" ]
+  [ "$(command -v npm)" = "$3/npm" ]
+  require_inpage_provider_toolchain
+' sh "$toolchain_script" "$unpinned_tool_repository" "$nvm_bin" \
+  || fail "Xcode could not find the newest complete nvm installation without the Worker pin"
 
 tracked_kid="$(jq -r '.env.ALCHEMY_JWT_EXPECTED_KID // empty' "$workflow_file")"
 tracked_worker_version="$(jq -r '.env.ALCHEMY_JWT_EXPECTED_WORKER_VERSION // empty' "$workflow_file")"

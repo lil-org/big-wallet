@@ -69,8 +69,8 @@ inpage_provider_find_pinned_node_directory() {
 
     if [ -n "${HOME:-}" ]; then
         for inpage_provider_node_directory in \
-            "$HOME/.nvm/versions/node/v$inpage_provider_expected_node_version/bin" \
-            "$HOME/.nvm/versions/node/$inpage_provider_expected_node_version/bin" \
+            "${NVM_DIR:-$HOME/.nvm}/versions/node/v$inpage_provider_expected_node_version/bin" \
+            "${NVM_DIR:-$HOME/.nvm}/versions/node/$inpage_provider_expected_node_version/bin" \
             "$HOME/.asdf/installs/nodejs/$inpage_provider_expected_node_version/bin" \
             "$HOME/.local/share/mise/installs/node/$inpage_provider_expected_node_version/bin" \
             "$HOME/.volta/tools/image/node/$inpage_provider_expected_node_version/bin"
@@ -108,6 +108,16 @@ inpage_provider_find_pinned_node_directory() {
     return 1
 }
 
+inpage_provider_latest_nvm_bin() {
+    for inpage_provider_version_dir in "${NVM_DIR:-$HOME/.nvm}"/versions/node/v[0-9]*; do
+        inpage_provider_version=${inpage_provider_version_dir##*/v}
+        if [ "${inpage_provider_version%%.*}" -ge 18 ] 2>/dev/null &&
+            [ -x "$inpage_provider_version_dir/bin/node" ] && [ -x "$inpage_provider_version_dir/bin/npm" ]; then
+            printf '%s\n' "$inpage_provider_version_dir/bin"
+        fi
+    done | /usr/bin/sort -V | /usr/bin/tail -n 1
+}
+
 inpage_provider_prepare_tool_path() {
     inpage_provider_tool_path=""
     inpage_provider_repository_directory="${1:-}"
@@ -126,6 +136,9 @@ inpage_provider_prepare_tool_path() {
         inpage_provider_append_tool_path "$HOME/.volta/bin"
         inpage_provider_append_tool_path "$HOME/.asdf/shims"
         inpage_provider_append_tool_path "$HOME/.local/bin"
+        if [ -z "$inpage_provider_pinned_node_directory" ] && ! command -v node >/dev/null 2>&1; then
+            inpage_provider_append_tool_path "$(inpage_provider_latest_nvm_bin)"
+        fi
     fi
 
     inpage_provider_append_tool_path /opt/homebrew/bin
