@@ -30,7 +30,6 @@ protocol SharedPreferenceStorage: AnyObject, Sendable {
     func dictionaryRepresentation() -> [String: Any]
     func string(forKey key: String) -> String?
     func bool(forKey key: String) -> Bool
-    func integer(forKey key: String) -> Int
     func set(_ value: Any?, forKey key: String)
     func removeObject(forKey key: String)
     @discardableResult func synchronize() -> Bool
@@ -52,7 +51,6 @@ final class UserDefaultsPreferenceStorage: SharedPreferenceStorage, @unchecked S
     func object(forKey key: String) -> Any? { defaults.object(forKey: key) }
     func string(forKey key: String) -> String? { defaults.string(forKey: key) }
     func bool(forKey key: String) -> Bool { defaults.bool(forKey: key) }
-    func integer(forKey key: String) -> Int { defaults.integer(forKey: key) }
     func set(_ value: Any?, forKey key: String) { defaults.set(value, forKey: key) }
     func removeObject(forKey key: String) { defaults.removeObject(forKey: key) }
     @discardableResult func synchronize() -> Bool { defaults.synchronize() }
@@ -311,6 +309,7 @@ struct SharedDefaults {
             guard network.defaultRpcURL != nil else { return .unavailable }
 
             var networkToStore = network
+            networkToStore.blockExplorerUrls = []
             networkToStore.rpcUrls = network.rpcUrls.compactMap {
                 CustomEthereumRPC.url(from: $0)?.absoluteString
             }

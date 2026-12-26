@@ -17,10 +17,7 @@ final class Defaults: Sendable {
 
     private enum Keys {
         static let walletsAndAccountsNames = "walletsAndAccountsNames"
-        static let latestReviewRequestDate = "latestReviewRequestDate"
-        static let reviewRequestsGoodMomentsCount = "reviewRequestsGoodMomentsCount"
         static let didMigrateLegacyDefaults = "didMigrateLegacyDefaults"
-        static let legacy = [walletsAndAccountsNames, latestReviewRequestDate, reviewRequestsGoodMomentsCount]
     }
 
     static let shared: Defaults = {
@@ -100,11 +97,9 @@ final class Defaults: Sendable {
     }
 
     private func migrateLegacyDefaults(_ legacy: [String: Any], to sharedDefaults: any SharedPreferenceStorage) throws -> Bool {
-        let keys = Keys.legacy + [Keys.didMigrateLegacyDefaults]
+        let keys = [Keys.walletsAndAccountsNames, Keys.didMigrateLegacyDefaults]
         let original = keys.map { sharedDefaults.object(forKey: $0) }
         let namesChanged = Self.migrateWalletNames(legacy[Keys.walletsAndAccountsNames], to: sharedDefaults)
-        Self.migrateReviewRequestDate(legacy[Keys.latestReviewRequestDate], to: sharedDefaults)
-        Self.migrateReviewRequestsCount(legacy[Keys.reviewRequestsGoodMomentsCount], to: sharedDefaults)
         sharedDefaults.set(true, forKey: Keys.didMigrateLegacyDefaults)
         guard sharedDefaults.synchronize() else {
             for (key, value) in zip(keys, original) { sharedDefaults.set(value, forKey: key) }
@@ -125,24 +120,6 @@ final class Defaults: Sendable {
         return true
     }
 
-    private static func migrateReviewRequestDate(_ value: Any?, to sharedDefaults: any SharedPreferenceStorage) {
-        guard let legacyDate = value as? Date else { return }
-        if let sharedDate = sharedDefaults.object(forKey: Keys.latestReviewRequestDate) as? Date,
-           sharedDate >= legacyDate {
-            return
-        }
-        sharedDefaults.set(legacyDate, forKey: Keys.latestReviewRequestDate)
-    }
-
-    private static func migrateReviewRequestsCount(_ value: Any?, to sharedDefaults: any SharedPreferenceStorage) {
-        guard let legacyCount = legacyInteger(value) else { return }
-        let sharedObject = sharedDefaults.object(forKey: Keys.reviewRequestsGoodMomentsCount)
-        if sharedObject != nil, sharedDefaults.integer(forKey: Keys.reviewRequestsGoodMomentsCount) >= legacyCount {
-            return
-        }
-        sharedDefaults.set(legacyCount, forKey: Keys.reviewRequestsGoodMomentsCount)
-    }
-
     private static func legacyStringDictionary(_ object: Any?) -> [String: String]? {
         if let dictionary = object as? [String: String] {
             return dictionary
@@ -158,27 +135,10 @@ final class Defaults: Sendable {
         return nil
     }
 
-    private static func legacyInteger(_ object: Any?) -> Int? {
-        if let count = object as? Int {
-            return count
-        }
-        if let count = object as? NSNumber {
-            return count.intValue
-        }
-        return nil
-    }
-
     private static func legacyPreferences() -> [String: Any]? {
         let standard = UserDefaults.standard
         guard standard.synchronize() else { return nil }
-        return Keys.legacy.reduce(into: [:]) { $0[$1] = standard.object(forKey: $1) }
-    }
-
-    static func recordReviewRequest(at date: Date) {
-        try? shared.withStorage { storage in
-            if let previous = storage.object(forKey: Keys.latestReviewRequestDate) as? Date, previous >= date { return }
-            storage.set(date, forKey: Keys.latestReviewRequestDate)
-            _ = storage.synchronize()
-        }
+        guard let names = standard.object(forKey: Keys.walletsAndAccountsNames) else { return [:] }
+        return [Keys.walletsAndAccountsNames: names]
     }
 }

@@ -80,6 +80,19 @@ final class WalletsMetadataServiceTests: XCTestCase {
         XCTAssertEqual(storage.synchronizations, 2)
     }
 
+    func testMigrationCopiesOnlyNamesAndLeavesUnrelatedPreferencesAlone() throws {
+        let storage = MetadataPreferenceStorage()
+        storage.set(7, forKey: "reviewRequestsGoodMomentsCount")
+        let owner = Defaults(storage: storage, migration: .owner {
+            ["walletsAndAccountsNames": ["wallet": "Savings"],
+             "reviewRequestsGoodMomentsCount": 10, "latestReviewRequestDate": Date()]
+        })
+        try owner.withStorage { _ in }
+        XCTAssertEqual(Defaults.readNames(from: storage), ["wallet": "Savings"])
+        XCTAssertEqual(storage.object(forKey: "reviewRequestsGoodMomentsCount") as? Int, 7)
+        XCTAssertNil(storage.object(forKey: "latestReviewRequestDate"))
+    }
+
     func testLegacyNamesMustBeMigratedBeforeRenamingAndSharedNamesWinTheMigration() async throws {
         let storage = MetadataPreferenceStorage()
         storage.set(["shared": "Newer"], forKey: "walletsAndAccountsNames")
@@ -283,7 +296,6 @@ final class MetadataPreferenceStorage: SharedPreferenceStorage, @unchecked Senda
     func string(forKey key: String) -> String? { object(forKey: key) as? String }
     func dictionaryRepresentation() -> [String: Any] { withState { $0.values } }
     func bool(forKey key: String) -> Bool { object(forKey: key) as? Bool ?? false }
-    func integer(forKey key: String) -> Int { object(forKey: key) as? Int ?? 0 }
     func set(_ value: Any?, forKey key: String) { withState { $0.values[key] = value } }
     func removeObject(forKey key: String) { withState { $0.values.removeValue(forKey: key) } }
     func synchronize() -> Bool {

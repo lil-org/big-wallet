@@ -2106,8 +2106,7 @@ private enum WalletKeyPreparation {
     }
     private static func createWallet(name: String, password: SecretBytes) throws -> WalletContainer {
         guard let key = WalletStoredKey(name: name, password: password) else { throw WalletKeyStoreError.invalidKey }
-        let id = makeNewWalletId()
-        let wallet = WalletContainer(id: id, key: key)
+        let wallet = WalletContainer(id: UUID().uuidString, key: key)
         try addDefaultMnemonicAccounts(to: wallet, password: password)
         return wallet
     }
@@ -2129,8 +2128,7 @@ private enum WalletKeyPreparation {
     private static func importPrivateKey(_ privateKey: WalletPrivateKey, name: String, password: SecretBytes, coin: WalletCoin) throws -> WalletContainer {
         guard let newKey = WalletStoredKey.importPrivateKey(privateKey: privateKey, name: name, password: password, coin: coin)
         else { throw WalletKeyStoreError.invalidKey }
-        let id = makeNewWalletId()
-        let wallet = WalletContainer(id: id, key: newKey)
+        let wallet = WalletContainer(id: UUID().uuidString, key: newKey)
         _ = try wallet.getAccount(password: password, coin: coin)
         return wallet
     }
@@ -2143,8 +2141,7 @@ private enum WalletKeyPreparation {
 
     private static func importMnemonic(_ mnemonic: SecretBytes, name: String, encryptPassword: SecretBytes) throws -> WalletContainer {
         guard let key = WalletStoredKey.importHDWallet(mnemonic: mnemonic, name: name, password: encryptPassword, coin: defaultCoin) else { throw WalletKeyStoreError.invalidMnemonic }
-        let id = makeNewWalletId()
-        let wallet = WalletContainer(id: id, key: key)
+        let wallet = WalletContainer(id: UUID().uuidString, key: key)
         try addDefaultMnemonicAccounts(to: wallet, password: encryptPassword)
         return wallet
     }
@@ -2276,14 +2273,6 @@ private enum WalletKeyPreparation {
     private static func addDefaultMnemonicAccounts(to wallet: WalletContainer, password: SecretBytes) throws {
         try addMnemonicAccounts(to: wallet, password: password, coinDerivations: defaultMnemonicCoinDerivations)
     }
-
-    private static func makeNewWalletId() -> String {
-        let uuid = UUID().uuidString
-        let date = Date().timeIntervalSince1970
-        let walletId = "\(uuid)-\(date)"
-        return walletId
-    }
-
 }
 
 enum WalletAccountDerivation {

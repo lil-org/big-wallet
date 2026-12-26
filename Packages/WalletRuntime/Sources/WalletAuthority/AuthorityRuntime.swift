@@ -172,10 +172,6 @@ public final class AuthorityRuntime {
         try operations.recover(recovery, validate)
     }
 
-    @concurrent nonisolated public func recordReviewRequest(at date: Date) async {
-        Defaults.recordReviewRequest(at: date)
-    }
-
 #if os(iOS) || os(visionOS)
     public typealias BackgroundTask = @Sendable (@escaping @Sendable () -> Void) -> (@Sendable () -> Void)?
 

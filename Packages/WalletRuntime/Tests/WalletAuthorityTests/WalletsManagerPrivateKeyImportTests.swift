@@ -246,7 +246,6 @@ private final class ConditionalPreferenceStorage: SharedPreferenceStorage {
     func dictionaryRepresentation() -> [String: Any] { storage.dictionaryRepresentation() }
     func string(forKey key: String) -> String? { storage.string(forKey: key) }
     func bool(forKey key: String) -> Bool { storage.bool(forKey: key) }
-    func integer(forKey key: String) -> Int { storage.integer(forKey: key) }
     func set(_ value: Any?, forKey key: String) { storage.set(value, forKey: key) }
     func removeObject(forKey key: String) { storage.removeObject(forKey: key) }
     func synchronize() -> Bool { canSynchronize() && storage.synchronize() }
@@ -1969,6 +1968,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let added = try await manager.addWallet(input: WalletCrypto.hexString(data: Vectors.onePrivateKey),
                                                 inputPassword: nil, access: manager.accessForTesting())
 
+        XCTAssertEqual(UUID(uuidString: added.id)?.uuidString, added.id)
         let expected = [fixture.walletID, added.id].sorted()
         XCTAssertEqual(manager.wallets.map(\.id), expected)
         XCTAssertFalse(manager.canUsePublicAccount(account, wallet: sibling))
@@ -1996,6 +1996,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         await assertWalletReload(manager)
         let original = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
         let added = try await manager.createWallet(access: manager.accessForTesting())
+        XCTAssertEqual(UUID(uuidString: added.id)?.uuidString, added.id)
         let expected = [added.id, original.id, fixture.siblingID]
         func checkOrder() {
             XCTAssertEqual(manager.wallets.map(\.id), expected)

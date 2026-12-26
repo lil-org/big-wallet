@@ -931,6 +931,23 @@ final class CustomNetworkStorageTests: XCTestCase {
         XCTAssertEqual(snapshot.orderedEntries.map(\.chainId), [64_240])
     }
 
+    func testInsertionOmitsExplorerURLsOnlyOnNewNetworks() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        var stored = customNetwork(chainId: 64_240, rpcURLs: ["https://first.example"])
+        stored.blockExplorerUrls = ["https://first.example/explorer"]
+        defaults.set(try JSONEncoder().encode([stored]), forKey: SharedDefaults.customEthereumNetworksKey)
+        var added = customNetwork(chainId: 64_241, rpcURLs: ["https://second.example"])
+        added.blockExplorerUrls = ["https://second.example/explorer"]
+
+        XCTAssertEqual(SharedDefaults.insertNetwork(stored, to: defaults), .matching)
+        XCTAssertEqual(SharedDefaults.insertNetwork(added, to: defaults), .inserted)
+        let records = try storedNetworks(in: defaults)
+        XCTAssertEqual(records.map(\.blockExplorerUrls), [stored.blockExplorerUrls, []])
+        XCTAssertEqual(records.map(\.rpcUrls), [stored.rpcUrls, added.rpcUrls])
+        XCTAssertEqual(added.blockExplorerUrls, ["https://second.example/explorer"])
+    }
+
     func testInsertionUsesOneArchiveAndSnapshotUsesArchivedRPC() throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
