@@ -17,6 +17,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     private let gasService: GasService
     private let interpretTransaction: TransactionInterpreter
     private let now: @Sendable () -> ContinuousClock.Instant
+    private let sleepUntil: @Sendable (ContinuousClock.Instant) async throws -> Void
 
     public init(
         rpc: any EthereumRPCClient,
@@ -26,9 +27,11 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     }
 
     init(rpc: any EthereumRPCClient, now: @escaping @Sendable () -> ContinuousClock.Instant,
+         sleepUntil: @escaping @Sendable (ContinuousClock.Instant) async throws -> Void = HTTPResponseTiming.live.sleepUntil,
          interpretTransaction: @escaping TransactionInterpreter) {
         self.rpc = rpc
         self.now = now
+        self.sleepUntil = sleepUntil
         self.gasService = GasService(rpc: rpc)
         self.interpretTransaction = interpretTransaction
     }
@@ -42,6 +45,40 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         return balance
     }
 
+    private func lookup<Value: Sendable>(
+        until deadline: ContinuousClock.Instant, operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value? {
+        try Task.checkCancellation()
+        let (results, completion) = AsyncThrowingStream<Value, Error>.makeStream()
+        // A cancelled RPC can still be waiting on a shared authorization refresh.
+        let request = Task {
+            do {
+                try Task.checkCancellation()
+                completion.yield(try await operation())
+            } catch {
+                completion.finish(throwing: error)
+            }
+        }
+        let timer = Task {
+            try await sleepUntil(deadline)
+            completion.finish()
+        }
+        defer {
+            completion.finish()
+            request.cancel()
+            timer.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        let value = try await iterator.next()
+        try Task.checkCancellation()
+        return value
+    }
+
+    private func feeEstimate(network: EthereumNetwork, until deadline: ContinuousClock.Instant) async throws -> GasEstimate {
+        let estimate = try await lookup(until: deadline) { try await gasService.fetchEstimate(network: network) }
+        guard let estimate, now() < deadline else { return Self.expiredFeeEstimate(estimate) }
+        return estimate
+    }
 
     private enum PreparationStep: Sendable {
         case nonce(String)
@@ -73,16 +110,15 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
                         if !nonceIsReady {
                             group.addTask {
                                 let deadline = TransactionApprovalOperations.decisionDeadline(for: now())
-                                let nonce = try await getNonce(network: network, from: transaction.from)
+                                let nonce = try await getNonce(network: network, from: transaction.from, until: deadline)
                                 guard now() < deadline else { throw TransactionPreparationFailure.nonceUnavailable }
                                 return .nonce(nonce.toHexString(withPrefix: true))
                             }
                         }
                         group.addTask {
                             let deadline = TransactionApprovalOperations.decisionDeadline(for: now())
-                            let estimate = try await gasService.fetchEstimate(network: network)
-                            try Task.checkCancellation()
-                            guard now() < deadline else { throw TransactionPreparationFailure.gasPriceUnavailable }
+                            let estimate = try await feeEstimate(network: network, until: deadline)
+                            guard estimate.lookupWasTimely else { throw TransactionPreparationFailure.gasPriceUnavailable }
                             return .estimate(estimate)
                         }
                         if Self.shouldInspect(transaction) {
@@ -166,31 +202,37 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         -> TransactionFeePreflightResult
     {
         var observedAt = now()
-        var pending = transaction.nonceIsAutomatic ? await pendingNonce(for: transaction, network: network) : nil
+        let nonceDeadline = TransactionApprovalOperations.decisionDeadline(for: observedAt)
+        var pending: BigUInt?
+        if transaction.nonceIsAutomatic {
+            pending = try? await getNonce(network: network, from: transaction.from, until: nonceDeadline)
+        }
         try Task.checkCancellation()
         let feeObservedAt = now()
+        if transaction.nonceIsAutomatic, pending == nil, feeObservedAt >= nonceDeadline {
+            return .nonceUnavailable(Self.expiredFeeEstimate())
+        }
         let feeDeadline = TransactionApprovalOperations.decisionDeadline(for: feeObservedAt)
-        var estimate = try await gasService.fetchEstimate(network: network)
-        try Task.checkCancellation()
-        guard now() < feeDeadline else { return .unavailable(Self.expiredFeeEstimate(estimate)) }
+        var estimate = try await feeEstimate(network: network, until: feeDeadline)
+        guard estimate.lookupWasTimely else { return .unavailable(estimate) }
         if transaction.nonce != nil, transaction.nonceValue == nil { return .nonceUnavailable(estimate) }
         var fees = Self.evaluatePreflight(transaction, network: network, estimate: estimate,
                                           observedAt: transaction.nonceIsAutomatic ? observedAt : feeObservedAt)
         guard transaction.nonceIsAutomatic else { return fees }
-        if pending != nil, now() >= TransactionApprovalOperations.decisionDeadline(for: observedAt) {
+        if pending != nil, now() >= nonceDeadline {
             switch fees {
             case .safe, .walletManagedUpdated: break
             default: return fees
             }
             observedAt = now()
             let retryDeadline = TransactionApprovalOperations.decisionDeadline(for: observedAt)
-            async let refreshedEstimate = gasService.fetchEstimate(network: network)
-            pending = await pendingNonce(for: transaction, network: network)
+            async let refreshedEstimate = feeEstimate(network: network, until: retryDeadline)
+            pending = try? await getNonce(network: network, from: transaction.from, until: retryDeadline)
             let nonceWasTimely = now() < retryDeadline
             estimate = try await refreshedEstimate
             try Task.checkCancellation()
             guard nonceWasTimely else { return .nonceUnavailable(Self.expiredFeeEstimate(estimate)) }
-            guard now() < retryDeadline else { return .unavailable(Self.expiredFeeEstimate(estimate)) }
+            guard estimate.lookupWasTimely, now() < retryDeadline else { return .unavailable(Self.expiredFeeEstimate(estimate)) }
             fees = Self.evaluatePreflight(transaction, network: network, estimate: estimate, observedAt: observedAt)
         }
         let feeUpdate: TransactionFeeUpdate?
@@ -210,12 +252,8 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         return .nonceChanged(pending, estimate, estimatedGasLimit: gas, feeUpdate: feeUpdate)
     }
 
-    private func pendingNonce(for transaction: Transaction, network: EthereumNetwork) async -> BigUInt? {
-        try? await getNonce(network: network, from: transaction.from)
-    }
-
-    private static func expiredFeeEstimate(_ estimate: GasEstimate) -> GasEstimate {
-        var expired = GasEstimate(info: nil, nextBaseFee: nil, endpointChainID: estimate.endpointChainID)
+    private static func expiredFeeEstimate(_ estimate: GasEstimate? = nil) -> GasEstimate {
+        var expired = GasEstimate(info: nil, nextBaseFee: nil, endpointChainID: estimate?.endpointChainID)
         expired.lookupWasTimely = false
         return expired
     }
@@ -874,10 +912,9 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         return .prepared(resolved)
     }
 
-    private func getNonce(network: EthereumNetwork, from: String) async throws -> BigUInt {
+    private func getNonce(network: EthereumNetwork, from: String, until deadline: ContinuousClock.Instant) async throws -> BigUInt {
         do {
-            let encoded = try await rpc.fetchNonce(endpoint: network.rpcEndpoint, for: from)
-            try Task.checkCancellation()
+            let encoded = try await lookup(until: deadline) { try await rpc.fetchNonce(endpoint: network.rpcEndpoint, for: from) }
             guard let nonce = Transaction.parseNonce(encoded) else {
                 throw TransactionPreparationFailure.nonceUnavailable
             }

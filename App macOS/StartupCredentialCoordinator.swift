@@ -15,8 +15,10 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
     struct Dependencies {
         var credentials = ApplicationServices.shared.credentials
         var canCreatePassword = CurrentApp.canCreatePassword
-        var attemptBiometrics: @MainActor (String, WalletAuthenticationChallenge) async -> WalletAuthenticationResult? = {
-            await WindowAuthenticationSession.attemptBiometrics(reason: $0, challenge: $1)
+        var attemptBiometrics: @MainActor (String, WalletAuthenticationChallenge) async throws -> WalletAuthenticationResult? = {
+            let credentials = ApplicationServices.shared.credentials
+            guard credentials.canUseBiometrics else { return nil }
+            return try await credentials.attemptBiometricsCheckingCredential(reason: $0, challenge: $1)
         }
         var openDock: @MainActor () async -> Bool = DockAppLauncher.openDockApp
         var access: WalletAccessController?
@@ -316,7 +318,14 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
         let attempt = dependencies.attemptBiometrics
         authenticationAttempt.replaceOperation(challenge: challenge) { [weak self] operation in
             guard self?.dismissUnneededAuthentication() == false else { return }
-            let outcome = await attempt(AuthenticationReason.start.title, challenge)
+            let outcome: WalletAuthenticationResult?
+            do { outcome = try await attempt(AuthenticationReason.start.title, challenge) }
+            catch {
+                guard let self, !Task.isCancelled, operation.isCurrent, accepts(generation),
+                      !dismissUnneededAuthentication() else { return }
+                showUnavailable()
+                return
+            }
             guard let self, !Task.isCancelled, operation.isCurrent, accepts(generation),
                   !dismissUnneededAuthentication() else {
                 if case .granted(let grant)? = outcome { grant.invalidate() }
@@ -351,16 +360,21 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
             return
         }
         guard operation.isCurrent, !dismissUnneededAuthentication() else { return }
-        guard let attempt = authenticationAttempt,
-              let session = dependencies.credentials.accessSession(authorization: grant) else {
-            if operation.isCurrent { cancel() }
-            return
-        }
-        guard operation.complete(session) else {
-            if authenticationAttempt === attempt, !dismissUnneededAuthentication() {
-                cancelAccessAuthentication()
-                access.lock(reason: .idle)
+        guard let attempt = authenticationAttempt else { return }
+        do {
+            guard let session = try dependencies.credentials.checkedAccessSession(authorization: grant) else {
+                if operation.isCurrent, !dismissUnneededAuthentication() { cancel() }
+                return
             }
+            guard try operation.completeCheckingCredential(session) else {
+                if authenticationAttempt === attempt, !dismissUnneededAuthentication() {
+                    cancelAccessAuthentication()
+                    access.lock(reason: .idle)
+                }
+                return
+            }
+        } catch {
+            if operation.isCurrent, !dismissUnneededAuthentication() { showUnavailable() }
             return
         }
         guard presentationGeneration == generation, authenticationAttempt === attempt else {

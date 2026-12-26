@@ -115,11 +115,15 @@ final class WalletAccessController {
 
             @discardableResult
             func complete(_ session: WalletAccessSession) -> Bool {
+                (try? completeCheckingCredential(session)) == true
+            }
+
+            func completeCheckingCredential(_ session: WalletAccessSession) throws -> Bool {
                 guard isCurrent, let attempt else {
                     session.invalidate()
                     return false
                 }
-                return attempt.complete(session)
+                return try attempt.completeCheckingCredential(session)
             }
 
             fileprivate func start(_ run: @escaping @MainActor (Operation) async -> Void) {
@@ -188,12 +192,16 @@ final class WalletAccessController {
 
         @discardableResult
         func complete(_ session: WalletAccessSession) -> Bool {
+            (try? completeCheckingCredential(session)) == true
+        }
+
+        private func completeCheckingCredential(_ session: WalletAccessSession) throws -> Bool {
             guard let owner else {
                 session.invalidate()
                 retire(cancelled: true)
                 return false
             }
-            return owner.completeAuthentication(session, attempt: self)
+            return try owner.completeAuthentication(session, attempt: self)
         }
 
         func cancel() {
@@ -271,10 +279,16 @@ final class WalletAccessController {
     }
 
     @discardableResult
-    private func completeAuthentication(_ session: WalletAccessSession, attempt: AuthenticationAttempt) -> Bool {
-        guard attempt.isCurrent, authentication === attempt,
-              credentials.validateAccess(session), attempt.isCurrent else {
+    private func completeAuthentication(_ session: WalletAccessSession, attempt: AuthenticationAttempt) throws -> Bool {
+        guard attempt.isCurrent, authentication === attempt else {
             session.invalidate()
+            return false
+        }
+        let valid = credentials.validateAccess(session)
+        guard valid, attempt.isCurrent else {
+            let unavailable = attempt.isCurrent && credentials.permitsAuthenticatedPresentation(session)
+            session.invalidate()
+            if unavailable { throw WalletCredentialError.credentialUnavailable }
             return false
         }
         guard isProtectedDataAvailable() else {

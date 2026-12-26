@@ -87,10 +87,20 @@ public final class WalletAuthenticationChallenge: Sendable {
         for authorityID: UUID,
         credentialIdentity: WalletCredentialIdentity
     ) -> WalletAuthenticationGrant? {
-        guard isPending(for: authorityID), credentialIdentity.status() == .current else { return nil }
+        try? issueGrantCheckingCredential(for: authorityID, credentialIdentity: credentialIdentity)
+    }
+
+    func issueGrantCheckingCredential(
+        for authorityID: UUID,
+        credentialIdentity: WalletCredentialIdentity
+    ) throws -> WalletAuthenticationGrant? {
+        guard isPending(for: authorityID) else { return nil }
+        let status = credentialIdentity.status()
         let identifier = UUID()
-        let issued = state.withLock { state in
+        let issued = try state.withLock { state in
             guard lifetimeIsCurrent(state: &state), case .pending = state else { return false }
+            if status == .unavailable { throw WalletCredentialError.credentialUnavailable }
+            guard status == .current else { return false }
             state = .issued(identifier)
             return true
         }
@@ -185,8 +195,17 @@ public final class WalletAuthenticationGrant: Sendable {
         authorityID: UUID,
         accessClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) -> WalletAccessSession? {
+        try? checkedAccessSession(authorityID: authorityID, accessClock: accessClock)
+    }
+
+    func checkedAccessSession(
+        authorityID: UUID,
+        accessClock: @escaping @Sendable () -> ContinuousClock.Instant
+    ) throws -> WalletAccessSession? {
         guard case .walletAccess = challenge.purpose,
-              consume(authorityID: authorityID, purpose: challenge.purpose) else { return nil }
+              let status = consumeCredentialStatus(authorityID: authorityID, purpose: challenge.purpose) else { return nil }
+        if status == .unavailable { throw WalletCredentialError.credentialUnavailable }
+        guard status == .current else { return nil }
         return WalletAccessSession(authorityID: authorityID, credentialIdentity: credentialIdentity, clock: accessClock)
     }
 

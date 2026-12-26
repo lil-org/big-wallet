@@ -65,6 +65,37 @@ final class RevocationLedgerCapacityTests: XCTestCase {
         XCTAssertLessThanOrEqual(try Data(contentsOf: ledgerURL).count, WalletAuthorityRevocationLedger.maximumEncodedBytes)
     }
 
+    func testCustomNetworkRepairAtByteCapacityPreservesRevocationHistory() throws {
+        let limit = WalletAuthorityRevocationLedger.maximumEncodedBytes
+        let count = 34_000
+        // Keep ASCII IDs in the same binary plist length class so padding adds exactly one byte per character.
+        func encodedLedger(padding: Int) throws -> Data {
+            let (extra, remainder) = padding.quotientAndRemainder(dividingBy: count)
+            var ledger = WalletAuthorityRevocationLedger(epoch: originalEpoch)
+            try ledger.record((0..<count).map { index in
+                let prefix = String(index)
+                let length = 160 + extra + (index < remainder ? 1 : 0)
+                return .wallet(id: prefix + String(repeating: "x", count: length - prefix.count))
+            })
+            return try ledger.encoded()
+        }
+        let available = limit - (try encodedLedger(padding: 0)).count
+        let original = try encodedLedger(padding: available)
+        XCTAssertEqual(original.count, limit)
+        try original.write(to: ledgerURL)
+
+        let store = makeStore()
+        let reset = LockedTestValue(false)
+        try store.performCustomNetworkRecovery { beforeReset in
+            try beforeReset()
+            reset.value = true
+        }
+
+        XCTAssertTrue(reset.value)
+        XCTAssertEqual(try Data(contentsOf: ledgerURL), original)
+        XCTAssertEqual(try storedLedger().cursor, .init(epoch: originalEpoch, sequence: 1))
+    }
+
     func testCoalescingAtCapacityKeepsTheExistingEpoch() throws {
         _ = try seed(walletCount: WalletAuthorityRevocationLedger.maximumEntries)
         try mutate([.wallet(id: walletID(0, long: false))])

@@ -5333,6 +5333,113 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(calls.withLock { $0 }, expected, file: file, line: line)
     }
 
+    func testPreparationCancelsStalledFeeRequestAtDeadline() async throws {
+        let clock = MetadataTestClock()
+        let session = makeMetadataSession()
+        MetadataURLProtocol.configure(onStart: {})
+        defer {
+            session.invalidateAndCancel()
+            MetadataURLProtocol.reset()
+        }
+        let rpc = EthereumRPC(urlSession: session, authorizationProvider: RejectingRPCAuth(),
+                              waitForRetry: { XCTFail("An expired read cannot retry") })
+        let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
+            sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
+        let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x")
+        let network = makeNetwork(chainID: 1)
+        var failure: TransactionPreparationFailure?
+        let task = Task {
+            do {
+                for try await _ in preparation.prepareTransaction(transaction, forceGasCheck: false, network: network) {
+                    XCTFail("An expired fee request cannot publish a quote or enable approval")
+                }
+            } catch let error as TransactionPreparationFailure {
+                failure = error
+            }
+        }
+        defer { task.cancel() }
+        guard await expectEventually({ MetadataURLProtocol.requestCount == 1 && clock.deadlines.count == 1 }) else { return }
+        XCTAssertEqual(clock.deadlines.first, clock.timing.now() + .seconds(30))
+        clock.advance(by: .seconds(30))
+        guard await expectEventually({ failure != nil && MetadataURLProtocol.stopLoadingCount == 1 }) else { return }
+        try await task.value
+        XCTAssertEqual(failure, .gasPriceUnavailable)
+        XCTAssertEqual(MetadataURLProtocol.requestCount, 1)
+    }
+
+    func testPreflightCancelsStalledNonceAndFeeLookupsAtDeadline() async throws {
+        let network = makeNetwork(chainID: 1)
+        for stallNonce in [true, false] {
+            let clock = MetadataTestClock()
+            let rpc = makeEIP1559RPCStub()
+            let suspended = TestDeferred<Void>()
+            if stallNonce { rpc.onNonceLookup = { try await suspended.value() } }
+            else { rpc.onLatestBlock = { try await suspended.value() } }
+            let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
+                sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
+            var transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
+                                          preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
+            if stallNonce { transaction.setSuggestedNonce("0x4") }
+            let task = Task { try await preparation.preflightTransactionFee(transaction, network: network) }
+            defer { task.cancel(); suspended.resolve(.success(())) }
+            guard await expectEventually({ clock.deadlines.count == 1 && (stallNonce ? rpc.nonceCallCount : rpc.latestBlockCallCount) == 1 })
+            else { return }
+            clock.advance(by: .seconds(30))
+            guard await expectEventually({ suspended.isCancelled }) else { return }
+            switch (stallNonce, try await task.value) {
+            case (true, .nonceUnavailable(let estimate)), (false, .unavailable(let estimate)):
+                XCTAssertFalse(estimate.lookupWasTimely)
+                XCTAssertNil(estimate.info)
+                XCTAssertFalse(estimate.carriesBaseFeeData)
+            default: XCTFail("The timed-out lookup must offer an inline retry")
+            }
+            XCTAssertEqual(rpc.chainIDCallCount, stallNonce ? 0 : 1)
+            XCTAssertEqual(rpc.feeHistoryCallCount, 0)
+        }
+    }
+
+    func testPreflightRefreshDeadlineDoesNotWaitForUncooperativeRPC() async throws {
+        let clock = MetadataTestClock()
+        let rpc = makeEIP1559RPCStub(nonceResult: .success("0x4"))
+        let nonce = TestDeferred<Void>()
+        let suspended = TestGate<Void>()
+        let cancellation = Mutex(false)
+        rpc.onNonceLookup = {
+            if rpc.nonceCallCount == 1 { clock.advance(by: .seconds(20)); return }
+            try await nonce.value()
+        }
+        rpc.onLatestBlock = {
+            if rpc.latestBlockCallCount == 1 { clock.advance(by: .seconds(10)); return }
+            await withTaskCancellationHandler {
+                await suspended.wait()
+            } onCancel: {
+                cancellation.withLock { $0 = true }
+            }
+        }
+        let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
+            sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
+        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+                                      preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
+        transaction.setSuggestedNonce("0x4")
+        let network = makeNetwork(chainID: 1)
+        var result: TransactionFeePreflightResult?
+        let task = Task { result = try await preparation.preflightTransactionFee(transaction, network: network) }
+        defer {
+            nonce.resolve(.success(()))
+            suspended.resolve(())
+            task.cancel()
+            rpc.onNonceLookup = nil
+            rpc.onLatestBlock = nil
+        }
+        guard await expectEventually({ rpc.nonceCallCount == 2 && rpc.latestBlockCallCount == 2 }) else { return }
+        clock.advance(by: .seconds(30))
+        guard await expectEventually({ result != nil && nonce.isCancelled && cancellation.withLock { $0 } }) else { return }
+        try await task.value
+        guard case .nonceUnavailable(let estimate) = result else { return XCTFail("The refresh must expire") }
+        XCTAssertFalse(estimate.lookupWasTimely)
+        XCTAssertEqual(rpc.feeHistoryCallCount, 1)
+    }
+
     func testPreflightReadsFeesAfterSlowNonceAndRechecksTheNonceAtMostOnce() async throws {
         let clock = TestClock()
         let rpc = makeEIP1559RPCStub(nonceResult: .success("0x1"))

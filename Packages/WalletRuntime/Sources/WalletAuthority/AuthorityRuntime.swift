@@ -81,6 +81,7 @@ public final class AuthorityRuntime {
     public let metadata: WalletsMetadataService
     private nonisolated let invalidateCache: @Sendable () -> Void
     private let networkRecovery: CustomNetworkRecoveryOperations
+    private let requestStore: ExtensionRequestFileStore
 #if os(macOS)
     private let nativeApprovals: ApplicationNativeApprovals
 #else
@@ -106,6 +107,7 @@ public final class AuthorityRuntime {
         messages = composition.configuration.messages
         invalidateCache = composition.dependencies.invalidateCache
         networkRecovery = composition.dependencies.networkRecovery
+        requestStore = composition.store
         nativeApprovals = ApplicationNativeApprovals(composition: composition, management: management,
             solanaEndpoints: solanaEndpoints, broadcaster: broadcaster)
     }
@@ -128,6 +130,7 @@ public final class AuthorityRuntime {
         messages = composition.configuration.messages
         invalidateCache = composition.dependencies.invalidateCache
         networkRecovery = composition.dependencies.networkRecovery
+        requestStore = composition.store
         vaultHost = management.vaultHost
     }
 #endif
@@ -143,8 +146,8 @@ public final class AuthorityRuntime {
     }
 
     public func recoverCustomNetworks(_ recovery: CustomNetworkRecovery, access: WalletAccessSession) async throws {
-        try await Self.recoverCustomNetworks(recovery, operations: networkRecovery, credentials: credentials, access: access)
-        invalidateNetworkCache()
+        try await Self.recoverCustomNetworks(recovery, operations: networkRecovery, store: requestStore,
+                                             credentials: credentials, access: access)
     }
 
     @concurrent nonisolated private static func prepareCustomNetworkRecovery(
@@ -161,6 +164,7 @@ public final class AuthorityRuntime {
 
     @concurrent nonisolated private static func recoverCustomNetworks(
         _ recovery: CustomNetworkRecovery, operations: CustomNetworkRecoveryOperations,
+        store: ExtensionRequestFileStore,
         credentials: WalletCredentials, access: WalletAccessSession
     ) async throws {
         let validate: @Sendable () throws -> Void = {
@@ -169,7 +173,9 @@ public final class AuthorityRuntime {
             try Task.checkCancellation()
         }
         try validate()
-        try operations.recover(recovery, validate)
+        try store.performCustomNetworkRecovery { beforeReset in
+            try operations.recover(recovery, validate, beforeReset)
+        }
     }
 
 #if os(iOS) || os(visionOS)

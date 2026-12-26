@@ -78,6 +78,12 @@ struct AuthorityComposition {
             messages: configuration.messages, clock: dependencies.clock, monotonicClock: dependencies.monotonicClock,
             fileIO: dependencies.fileIO,
             accountAvailability: accountAvailability.acquire,
+            catalogOwnedChainIds: networks.catalogOwnedChainIds,
+            customNetworkArchiveWasCleared: dependencies.networkRecovery.archiveWasCleared,
+            customNetworksDidReset: { [invalidate = dependencies.invalidateCache] in
+                invalidate()
+                CustomNetworkChangeNotification.post()
+            },
             networkAvailability: { reviewed throws(WalletAccountAvailability.AcquisitionError) in
                 switch networks.catalogResolution(chainId: reviewed.chainId) {
                 case .resolved(let current):

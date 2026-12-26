@@ -128,37 +128,71 @@ final class MacSecretLifetimeTests: XCTestCase {
         XCTAssertTrue(host.controller.tableView.isEnabled)
     }
 
-    func testPendingNameSaveAllowsNavigationAndCancelsBeforeCommit() async throws {
+    func testPendingNameSaveSurvivesNavigationUntilTheWindowClosesOrLocks() async throws {
+        for end in [End.removal, .windowClose, .lock] {
+            let host = try await NameSaveHost()
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()); host.close() }
+            let entered = expectation(description: "Name save started")
+            let finished = expectation(description: "Name save finished")
+            var saved = false
+            host.controller.saveName(for: host.wallet) { _ in
+                defer { finished.fulfill() }
+                entered.fulfill()
+                await gate.wait()
+                try Task.checkCancellation()
+                saved = true
+            }
+            await fulfillment(of: [entered], timeout: 3)
+            _ = host.controller.perform(NSSelectorFromString("didClickImportAccount"))
+            XCTAssertTrue(host.window.contentViewController is ImportViewController)
+            switch end {
+            case .removal:
+                let replacement = AccountsListViewController(access: NativeWalletAccess(host.fixture.access))
+                replacement.walletsManager = host.controller.walletsManager
+                host.windowController.installProtectedContent(replacement, access: replacement.walletAccess)
+                replacement.saveName(for: host.wallet) { _ in XCTFail("Started a duplicate rename after returning") }
+            case .windowClose: host.window.close()
+            case .lock: host.fixture.access.lock(reason: .systemSleep)
+            }
+            gate.resolve(())
+            await fulfillment(of: [finished], timeout: 3)
+            XCTAssertEqual(saved, end == .removal)
+            XCTAssertTrue(host.windowController.walletEdits.isEmpty)
+            XCTAssertNil(host.window.attachedSheet)
+        }
+    }
+
+    func testRenameFailureAfterNavigationAppearsOnCurrentScreen() async throws {
         let host = try await NameSaveHost()
         let gate = TestGate<Void>()
         defer { gate.resolve(()); host.close() }
-        let entered = expectation(description: "Name save started")
-        let finished = expectation(description: "Name save cancelled")
-        var saved = false
         host.controller.saveName(for: host.wallet) { _ in
-            defer { finished.fulfill() }
-            entered.fulfill()
             await gate.wait()
-            try Task.checkCancellation()
-            saved = true
+            throw CocoaError(.fileWriteUnknown)
         }
-        await fulfillment(of: [entered], timeout: 3)
         _ = host.controller.perform(NSSelectorFromString("didClickImportAccount"))
-        XCTAssertTrue(host.window.contentViewController is ImportViewController)
+        let current = try XCTUnwrap(host.window.contentViewController as? ImportViewController)
         gate.resolve(())
-        await fulfillment(of: [finished], timeout: 3)
-        XCTAssertFalse(saved)
+        func containsFailure(_ view: NSView) -> Bool {
+            (view as? NSTextField)?.stringValue == Strings.failedToSaveName || view.subviews.contains(where: containsFailure)
+        }
+        await expectEventually { host.window.attachedSheet?.contentView.map(containsFailure) == true }
+        XCTAssertTrue(host.window.contentViewController === current)
+        Window.dismissSheets(in: host.window)
     }
 
-    func testAccountsNavigationCancelsPendingMutationBeforeLockAndReleasesItsController() async throws {
-        for (opensEditor, retainsController, locksDuringNavigation) in [
-            (false, true, false), (true, true, false), (false, false, false),
-            (false, true, true), (true, true, true),
+    func testAccountRemovalSurvivesNavigationButCancelsOnLockAndReleasesItsController() async throws {
+        enum LockTiming { case during, after, never }
+        for (opensEditor, retainsController, lock) in [
+            (false, true, LockTiming.after), (true, true, .after), (false, false, .after),
+            (false, true, .during), (true, true, .during),
+            (false, false, .never), (true, false, .never),
         ] {
             let fixture = WalletAccessTestFixture(password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
             try fixture.unlock()
             let entered = expectation(description: "account mutation reached commit boundary")
-            let exited = expectation(description: "cancelled account mutation returned")
+            let exited = expectation(description: "account mutation returned")
             let mutation = HeldAccountMutation(entered: entered, exited: exited)
             defer { mutation.release() }
             let reader = KeychainCopyMatchingStub()
@@ -198,7 +232,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             let item = try XCTUnwrap(controller?.menuForRow(1)?.items.first { $0.action == remove })
             _ = controller?.perform(remove, with: item)
             await fulfillment(of: [entered], timeout: 3)
-            if locksDuringNavigation {
+            if lock == .during {
                 fixture.access.isProtectedDataAvailable = { [weak window] in
                     !(window?.contentViewController is ImportViewController || window?.contentViewController is EditAccountsViewController)
                 }
@@ -207,13 +241,27 @@ final class MacSecretLifetimeTests: XCTestCase {
             if opensEditor {
                 let header = try XCTUnwrap(controller?.tableView.rowView(atRow: 0, makeIfNecessary: true))
                 controller?.didClickEditAccounts(sender: header)
-                if !locksDuringNavigation { XCTAssertTrue(window.contentViewController is EditAccountsViewController) }
+                if lock != .during { XCTAssertTrue(window.contentViewController is EditAccountsViewController) }
             } else {
                 _ = controller?.perform(NSSelectorFromString("didClickImportAccount"))
-                if !locksDuringNavigation { XCTAssertTrue(window.contentViewController is ImportViewController) }
+                if lock != .during { XCTAssertTrue(window.contentViewController is ImportViewController) }
             }
             XCTAssertEqual(controller?.tableView.numberOfRows, 0)
-            if locksDuringNavigation { XCTAssertTrue(fixture.access.isLocked) }
+            if lock == .never {
+                controller = nil
+                await expectEventually { retiredController == nil }
+                mutation.release()
+                await fulfillment(of: [exited], timeout: 3)
+                await expectEventually { windowController.walletEdits.isEmpty }
+                XCTAssertFalse(mutation.wasCancelled)
+                XCTAssertEqual(writes.withLock { $0 }, 1)
+                XCTAssertEqual(publications, 1)
+                XCTAssertNotEqual(reader.walletData["retired-accounts"], original)
+                XCTAssertEqual(manager.wallets.first?.accounts.count, 1)
+                XCTAssertNil(window.attachedSheet)
+                continue
+            }
+            if lock == .during { XCTAssertTrue(fixture.access.isLocked) }
             else { fixture.access.lock(reason: .systemSleep) }
             let locked = try XCTUnwrap(window.contentViewController as? WalletLockedViewController)
             _ = controller?.perform(NSSelectorFromString("didClickImportAccount"))

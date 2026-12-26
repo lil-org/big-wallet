@@ -96,8 +96,10 @@ payload and validates readiness before approval. Once ready, only late
 interpretation updates are accepted. Preflight checks current fees and rechecks
 a wallet-selected nonce. The signing authority requires a preflight deadline
 derived from observations less than 30 seconds old, for both native and popup
-approvals. A safe preflight must supply an observed gas price or base fee for
-the reviewed fee type and network. The check is bound to the signing fields and
+approvals. Preparation and preflight cancel outstanding fee and nonce lookups
+when their 30-second budgets expire. The review offers Retry without waiting
+for further RPC attempts. A safe preflight must supply an observed gas price
+or base fee for the reviewed fee type and network. The check is bound to the signing fields and
 RPC network. A changed nonce and any updated wallet-managed fees appear together
 for fresh approval.
 Wallet-estimated gas is recalculated with those values and the original gas cap.
@@ -417,6 +419,22 @@ grant rereads that route under the network storage lock and holds the lock
 through publication. A competing network writer delays the attempt. A
 replacement route requires fresh consent.
 
+Repair Custom Networks keeps a separate reset record under the request-store
+lock. After backing up the damaged archive, it records the previous and proposed
+reset IDs before clearing the archive. If interrupted, the next profile access
+checks the synchronized archive. An empty replacement or a missing archive
+confirms the reset. Both paths invalidate cached routes and notify other
+processes before recording completion. If the reset record itself is malformed,
+the store creates one fresh reset ID and keeps the network archive. Temporary
+read errors leave the record untouched for retry.
+
+Each Safari profile applies a confirmed reset on its next read or recovery
+pass, even if the wallet revocation ledger has since been rebuilt. The wallet
+rejects unfinished switches and additions targeting custom chains. For sites
+using a custom chain it selects Ethereum mainnet, advances the Ethereum revision
+and notifies open tabs. Repair preserves account connections, Solana state,
+bundled network selections and completed replies.
+
 Request preparation and final approval network refreshes wait asynchronously for
 competing cache readers within a bounded deadline. Actual storage unavailability still requires explicit Retry;
 an older cached route never substitutes for a fresh approval read.
@@ -548,7 +566,10 @@ cancel a queued rename. A removed or changed selected account, a removed or
 unreadable wallet, a changed wallet type, revoked access, and cancelled tasks
 still prevent the write.
 The last saved name wins when multiple windows edit the same label. A pending
-rename does not disable unrelated wallet actions.
+rename does not disable unrelated wallet actions. On macOS, the unlocked
+window owns confirmed renames and removals. Opening Import or Edit Accounts
+keeps the work running and the current screen reports any failure. Closing
+the window or locking the wallet cancels work that has yet to commit.
 The main app migrates names from older releases once; the macOS helper asks
 users to open and unlock the app before editing names until that migration finishes.
 

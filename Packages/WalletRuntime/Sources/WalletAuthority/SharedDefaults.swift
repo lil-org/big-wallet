@@ -22,7 +22,11 @@ public enum CustomNetworkRecoveryError: Error {
 
 struct CustomNetworkRecoveryOperations: Sendable {
     var prepare: @Sendable (@Sendable () throws -> Void) throws -> CustomNetworkRecovery? = SharedDefaults.prepareCustomNetworkRecovery
-    var recover: @Sendable (CustomNetworkRecovery, @Sendable () throws -> Void) throws -> Void = SharedDefaults.recoverCustomNetworks
+    var recover: @Sendable (CustomNetworkRecovery, @Sendable () throws -> Void, () throws -> Void) throws -> Void = SharedDefaults.recoverCustomNetworks
+    var archiveWasCleared: @Sendable () throws -> Bool = {
+        guard let defaults = SharedDefaults.defaults else { throw CustomNetworkRecoveryError.unavailable }
+        return try SharedDefaults.customNetworkArchiveWasCleared(in: defaults)
+    }
 }
 
 protocol SharedPreferenceStorage: AnyObject, Sendable {
@@ -77,6 +81,7 @@ struct SharedDefaults {
     }
 
     static let customEthereumNetworksKey = "customEthereumNetworks"
+    private static let clearedCustomNetworks = Data("[]".utf8)
     private static let customEthereumNetworkNodeKeyPrefix = "customEthereumNetworkNode_"
     private static let customNetworksStorageLock = Mutex(())
     private static let customNetworksStorageFileLock = CrossProcessFileLock(
@@ -93,18 +98,25 @@ struct SharedDefaults {
         defaults?.synchronize()
     }
 
+    static func customNetworkArchiveWasCleared(in defaults: any SharedPreferenceStorage) throws -> Bool {
+        try withCustomNetworksStorageLock {
+            guard defaults.synchronize() else { throw CustomNetworkRecoveryError.unavailable }
+            guard let value = defaults.object(forKey: customEthereumNetworksKey) else { return true }
+            return value as? Data == clearedCustomNetworks
+        }
+    }
+
     static func prepareCustomNetworkRecovery(validateAccess: @Sendable () throws -> Void) throws -> CustomNetworkRecovery? {
         guard let defaults else { throw CustomNetworkRecoveryError.unavailable }
         return try prepareCustomNetworkRecovery(from: defaults, crossProcessLock: customNetworksStorageFileLock,
             validateAccess: validateAccess)
     }
 
-    static func recoverCustomNetworks(_ recovery: CustomNetworkRecovery, validateAccess: @Sendable () throws -> Void) throws {
+    static func recoverCustomNetworks(_ recovery: CustomNetworkRecovery, validateAccess: @Sendable () throws -> Void,
+                                      beforeReset: () throws -> Void) throws {
         guard let defaults else { throw CustomNetworkRecoveryError.unavailable }
         try recoverCustomNetworks(recovery, in: defaults, crossProcessLock: customNetworksStorageFileLock,
-            validateAccess: validateAccess)
-        CustomNetworkCache.shared.invalidate()
-        CustomNetworkChangeNotification.post()
+            beforeReset: beforeReset, validateAccess: validateAccess)
     }
 
     static func prepareCustomNetworkRecovery(
@@ -129,6 +141,7 @@ struct SharedDefaults {
         in defaults: any SharedPreferenceStorage,
         crossProcessLock: CrossProcessFileLock? = nil,
         synchronizeDefaults: (any SharedPreferenceStorage) -> Bool = { $0.synchronize() },
+        beforeReset: () throws -> Void = {},
         validateAccess: () throws -> Void
     ) throws {
         try withRecoveryStorage(defaults, crossProcessLock: crossProcessLock, synchronizeDefaults: synchronizeDefaults) {
@@ -148,7 +161,10 @@ struct SharedDefaults {
             try Task.checkCancellation()
             try validateAccess()
             try Task.checkCancellation()
-            defaults.set(Data("[]".utf8), forKey: customEthereumNetworksKey)
+            try beforeReset()
+            try validateAccess()
+            try Task.checkCancellation()
+            defaults.set(clearedCustomNetworks, forKey: customEthereumNetworksKey)
             guard synchronizeDefaults(defaults) else {
                 defaults.set(original, forKey: customEthereumNetworksKey)
                 _ = synchronizeDefaults(defaults)

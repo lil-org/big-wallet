@@ -3,7 +3,7 @@ import Foundation
 public struct NetworkResolver: AuthorityNetworkCatalog {
     public let catalogIsAvailable: Bool
 
-    private let catalogOwnedChainIds: Set<Int>
+    package let catalogOwnedChainIds: Set<Int>
     private let resolvedCatalogByChainId: [Int: ResolvedEthereumNetwork]
     private let customSnapshot: @Sendable () -> CustomNetworkSnapshot
     private let routingCustomSnapshot: @Sendable () -> CustomNetworkSnapshot?

@@ -832,9 +832,13 @@ final class SafariVMCustomNetworks: Sendable {
             validateAccess: validateAccess)
     }
 
-    func recover(_ recovery: CustomNetworkRecovery, validateAccess: () throws -> Void) throws {
+    func archiveWasCleared() throws -> Bool {
+        try SharedDefaults.customNetworkArchiveWasCleared(in: preferences)
+    }
+
+    func recover(_ recovery: CustomNetworkRecovery, validateAccess: () throws -> Void, beforeReset: () throws -> Void) throws {
         try SharedDefaults.recoverCustomNetworks(recovery, in: preferences, crossProcessLock: fileLock,
-            validateAccess: validateAccess)
+            beforeReset: beforeReset, validateAccess: validateAccess)
     }
 
     func replace(chainID: Int, rpcURL: URL) throws {
@@ -933,11 +937,8 @@ struct SafariVMRuntimeEnvironment {
         }
         dependencies.networkRecovery = CustomNetworkRecoveryOperations(
             prepare: { try custom.prepareRecovery(validateAccess: $0) },
-            recover: { recovery, validateAccess in
-                try custom.recover(recovery, validateAccess: validateAccess)
-                cache.invalidate()
-                CustomNetworkChangeNotification.post()
-            }
+            recover: { try custom.recover($0, validateAccess: $1, beforeReset: $2) },
+            archiveWasCleared: custom.archiveWasCleared
         )
         dependencies.invalidateCache = { cache.invalidate() }
         dependencies.hooks = Self.executionHooks(fixtures)

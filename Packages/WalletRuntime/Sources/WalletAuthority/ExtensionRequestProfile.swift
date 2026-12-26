@@ -120,6 +120,7 @@ struct ExtensionRequestProfile: Sendable {
         let profileIdentifier: UUID?
         let authorityEpoch: UUID
         var revocationCursor: WalletAuthorityRevocationLedger.Cursor
+        var customNetworkReset: UUID?
         var authoritySequence: Int
         var reclaimedAuthorityRevision: Int
         var origins: [String: OriginState]
@@ -137,7 +138,7 @@ struct ExtensionRequestProfile: Sendable {
         }
 
         private enum CodingKeys: String, CodingKey, Sendable {
-            case schemaVersion, workflowVersion, profileIdentifier, authorityEpoch, revocationCursor
+            case schemaVersion, workflowVersion, profileIdentifier, authorityEpoch, revocationCursor, customNetworkReset
             case authoritySequence, reclaimedAuthorityRevision, origins, mutationReceipts, notifications, records, releasedAttempts
         }
 
@@ -167,6 +168,7 @@ struct ExtensionRequestProfile: Sendable {
             profileIdentifier = try values.decodeIfPresent(UUID.self, forKey: .profileIdentifier)
             authorityEpoch = try values.decode(UUID.self, forKey: .authorityEpoch)
             revocationCursor = try values.decode(WalletAuthorityRevocationLedger.Cursor.self, forKey: .revocationCursor)
+            customNetworkReset = try values.decodeIfPresent(UUID.self, forKey: .customNetworkReset)
             authoritySequence = try values.decode(Int.self, forKey: .authoritySequence)
             reclaimedAuthorityRevision = try values.decode(Int.self, forKey: .reclaimedAuthorityRevision)
             mutationReceipts = try values.decode([MutationReceipt].self, forKey: .mutationReceipts)
@@ -880,14 +882,33 @@ struct ExtensionRequestProfile: Sendable {
             switch record.state {
             case .pending, .claimed:
                 guard !Self.authorityIsCurrent(record, in: self.state) else { continue }
-                guard let request = self.request(for: record),
-                      let response = responses.boundedResponseData(ResponseToExtension(
-                        for: request, payload: .error(.init(messageKey: .providerNotReady, code: 4100))
-                      ), request: request) else { return false }
-                self.complete(at: index, response: response, date: now)
+                guard rejectStaleRequest(at: index, now: now, responses: responses) else { return false }
             case .broadcastPrepared, .completed:
                 break
             }
+        }
+        return true
+    }
+
+    private mutating func rejectStaleRequest(at index: Int, now: Date, responses: ExtensionResponseEncoder) -> Bool {
+        guard let request = request(for: state.records[index]),
+              let response = responses.boundedResponseData(ResponseToExtension(
+                for: request, payload: .error(.init(messageKey: .providerNotReady, code: 4100))
+              ), request: request) else { return false }
+        complete(at: index, response: response, date: now)
+        return true
+    }
+
+    private mutating func invalidateCustomNetworkRequests(
+        catalogOwnedChainIds: Set<Int>, now: Date, responses: ExtensionResponseEncoder
+    ) -> Bool {
+        for index in state.records.indices {
+            let record = state.records[index]
+            guard record.state.isUncommitted, let payload = record.state.request,
+                  case .ethereum(let body) = payload.body,
+                  body.method == .switchEthereumChain || body.method == .addEthereumChain,
+                  let target = body.switchToChainId, target > 0, !catalogOwnedChainIds.contains(target) else { continue }
+            guard rejectStaleRequest(at: index, now: now, responses: responses) else { return false }
         }
         return true
     }
@@ -1286,13 +1307,15 @@ struct ExtensionRequestProfile: Sendable {
 
     mutating func reconcileWalletAuthority(
         with ledger: WalletAuthorityRevocationLedger,
+        customNetworkReset: UUID?,
+        catalogOwnedChainIds: Set<Int>,
         now: Date,
         responses: ExtensionResponseEncoder
     ) -> Bool? {
+        guard state.revocationCursor != ledger.cursor || state.customNetworkReset != customNetworkReset else { return false }
         let removals: [WalletAuthorityRemoval]
         if state.revocationCursor.epoch == ledger.epoch {
             guard state.revocationCursor.sequence <= ledger.sequence else { return nil }
-            guard state.revocationCursor.sequence != ledger.sequence else { return false }
             removals = ledger.removals(after: state.revocationCursor.sequence)
         } else {
             let connectedAccounts = state.origins.values.flatMap {
@@ -1304,6 +1327,20 @@ struct ExtensionRequestProfile: Sendable {
         for removal in removals {
             guard revokeWalletAuthority(matching: removal, now: now, responses: responses) != nil else { return nil }
         }
+        if let customNetworkReset, state.customNetworkReset != customNetworkReset {
+            guard invalidateCustomNetworkRequests(catalogOwnedChainIds: catalogOwnedChainIds, now: now, responses: responses) else { return nil }
+            for key in state.origins.keys.sorted() {
+                guard var origin = state.origins[key], origin.ethereumChainId != "0x1",
+                      let chainID = Int(hexString: origin.ethereumChainId), !catalogOwnedChainIds.contains(chainID) else { continue }
+                guard let revision = Self.nextRevision(in: &state) else { return nil }
+                origin.ethereumChainId = "0x1"
+                origin.revisions = Self.revisions(ethereum: revision, solana: origin.revisions.solana)
+                state.origins[key] = origin
+                state.notifications.enqueue(key, at: now)
+                guard invalidateStaleRequests(configurationKey: key, excluding: nil, now: now, responses: responses) else { return nil }
+            }
+        }
+        state.customNetworkReset = customNetworkReset
         state.revocationCursor = ledger.cursor
         return true
     }

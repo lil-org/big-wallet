@@ -49,6 +49,11 @@ final class ExtensionRequestStoreFiles: Sendable {
         case unavailable
     }
 
+    enum CustomNetworkReset: Codable {
+        case committed(UUID?)
+        case pending(previous: UUID?, proposed: UUID)
+    }
+
     enum WriteFailureRecovery {
         case none
         case readBack
@@ -1436,6 +1441,26 @@ final class ExtensionRequestStoreFiles: Sendable {
         return accepted
     }
 
+    func readCustomNetworkResetLocked() throws -> CustomNetworkReset? {
+        switch io.readSnapshot(customNetworkResetURL, 1_024) {
+        case .missing: return .committed(nil)
+        case .data(let data):
+            return try? PropertyListDecoder().decode(CustomNetworkReset.self, from: data)
+        case .tooLarge: return nil
+        case .unsafe, .changed, .unavailable:
+            throw CustomNetworkRecoveryError.unavailable
+        }
+    }
+
+    func writeCustomNetworkResetLocked(_ reset: CustomNetworkReset) throws {
+        let url = customNetworkResetURL
+        switch regularFileStatusLocked(at: url) {
+        case .missing, .regular: break
+        case .unsafe, .unavailable: throw CustomNetworkRecoveryError.unavailable
+        }
+        try io.replace(ExtensionRequestProfileCodec.encode(reset), url)
+    }
+
     func readRevocationLedgerDataLocked() -> RevocationLedgerDataRead {
         switch io.readSnapshot(revocationLedgerURL, WalletAuthorityRevocationLedger.maximumEncodedBytes) {
         case .missing: return .missing
@@ -1626,6 +1651,10 @@ final class ExtensionRequestStoreFiles: Sendable {
 
     var revocationLedgerURL: URL {
         rootURL!.appendingPathComponent("wallet-authority-revocations.state")
+    }
+
+    private var customNetworkResetURL: URL {
+        rootURL!.appendingPathComponent("custom-network-reset.state")
     }
 
     func withExistingStoreLock<Value>(

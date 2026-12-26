@@ -116,6 +116,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         let crossProcessLockPollNanoseconds: UInt64
         let fileIO: ExtensionRequestStoreFiles.IO?
         let accountAvailability: WalletAccountAvailability.Acquire
+        let catalogOwnedChainIds: Set<Int>
+        let customNetworkArchiveWasCleared: @Sendable () throws -> Bool
+        let customNetworksDidReset: @Sendable () -> Void
         let networkAvailability: WalletAccountAvailability.AcquireNetwork
         let ethereumNetworkResolver: @Sendable (Int) -> ApprovalNetworkResolution
         let completeChainAddition: CompleteChainAddition
@@ -134,6 +137,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             crossProcessLockPollNanoseconds: UInt64 = 10_000_000,
             fileIO: ExtensionRequestStoreFiles.IO? = nil,
             accountAvailability: @escaping WalletAccountAvailability.Acquire = { _ in nil },
+            catalogOwnedChainIds: Set<Int> = BundledNetworkOwnership.chainIds,
+            customNetworkArchiveWasCleared: @escaping @Sendable () throws -> Bool = { throw CustomNetworkRecoveryError.unavailable },
+            customNetworksDidReset: @escaping @Sendable () -> Void = {},
             networkAvailability: @escaping WalletAccountAvailability.AcquireNetwork = { _ in nil },
             ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = { _ in .unavailable },
             completeChainAddition: @escaping CompleteChainAddition = { _ in .failed(.init(messageKey: .somethingWentWrong)) },
@@ -151,6 +157,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             self.crossProcessLockPollNanoseconds = crossProcessLockPollNanoseconds
             self.fileIO = fileIO
             self.accountAvailability = accountAvailability
+            self.catalogOwnedChainIds = catalogOwnedChainIds
+            self.customNetworkArchiveWasCleared = customNetworkArchiveWasCleared
+            self.customNetworksDidReset = customNetworksDidReset
             self.networkAvailability = networkAvailability
             self.ethereumNetworkResolver = ethereumNetworkResolver
             self.completeChainAddition = completeChainAddition
@@ -185,6 +194,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     private let completeChainAddition: CompleteChainAddition
     private let resolveImmediate: ResolveImmediate
     private let accountAvailability: WalletAccountAvailability.Acquire
+    private let catalogOwnedChainIds: Set<Int>
+    private let customNetworkArchiveWasCleared: @Sendable () throws -> Bool
+    private let customNetworksDidReset: @Sendable () -> Void
     private let networkAvailability: WalletAccountAvailability.AcquireNetwork
     private let files: ExtensionRequestStoreFiles
     private let responses: ExtensionResponseEncoder
@@ -226,6 +238,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         completeChainAddition = dependencies.completeChainAddition
         resolveImmediate = dependencies.resolveImmediate
         accountAvailability = dependencies.accountAvailability
+        catalogOwnedChainIds = dependencies.catalogOwnedChainIds
+        customNetworkArchiveWasCleared = dependencies.customNetworkArchiveWasCleared
+        customNetworksDidReset = dependencies.customNetworksDidReset
         networkAvailability = dependencies.networkAvailability
         files = ExtensionRequestStoreFiles(
             rootURL: rootURL,
@@ -265,6 +280,8 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 case .resetRequired: return .needsRepair
                 case .unavailable: return .unavailable
                 }
+                guard case .committed(let reset) = try? files.readCustomNetworkResetLocked(),
+                      profile.state.customNetworkReset == reset else { return .needsRepair }
                 return .snapshot(publishedAuthorityLocked(profile.state, configurationKey: configurationKey))
             case .missing: return .missing
             case .corrupt: return .needsRepair
@@ -338,6 +355,41 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                 throw WalletAuthorityRemovalError.unavailable
             }
             return try commit(prepared.payload)
+        }
+    }
+
+    func performCustomNetworkRecovery(_ recover: (_ beforeReset: () throws -> Void) throws -> Void) throws {
+        try files.withRequiredLock {
+            let previous = try currentCustomNetworkResetLocked()
+            let proposed = UUID()
+            try recover {
+                try files.writeCustomNetworkResetLocked(.pending(previous: previous, proposed: proposed))
+            }
+            // The archive is already durable. A pending record can finish on the next profile access.
+            try? commitCustomNetworkResetLocked(proposed)
+        }
+    }
+
+    private func commitCustomNetworkResetLocked(_ reset: UUID) throws {
+        customNetworksDidReset()
+        try files.writeCustomNetworkResetLocked(.committed(reset))
+    }
+
+    private func currentCustomNetworkResetLocked() throws -> UUID? {
+        switch try files.readCustomNetworkResetLocked() {
+        case .committed(let reset): return reset
+        case nil:
+            let reset = UUID()
+            try commitCustomNetworkResetLocked(reset)
+            return reset
+        case .pending(let previous, let proposed):
+            // Repair starts with a corrupt archive. Chain insertion holds this same lock and reconciles first.
+            if try customNetworkArchiveWasCleared() {
+                try commitCustomNetworkResetLocked(proposed)
+                return proposed
+            }
+            try? files.writeCustomNetworkResetLocked(.committed(previous))
+            return previous
         }
     }
 
@@ -2473,8 +2525,15 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         readProfileLocked(at: url, profileIdentifier: profileIdentifier, recoverAuthority: operation == .recoverRequests) { decoded in
             guard authorize(decoded?.profile) else { return .missing }
             guard files.prepareDirectoriesLocked(), let ledger = currentRevocationLedgerLocked() else { return .unavailable }
-            guard let decoded else { return .state(emptyProfile(profileIdentifier, revocationCursor: ledger.cursor)) }
-            return reconcileProfileLocked(decoded, ledger: ledger, startedAt: startedAt,
+            let reset: UUID?
+            do { reset = try currentCustomNetworkResetLocked() }
+            catch { return .unavailable }
+            guard let decoded else {
+                var profile = emptyProfile(profileIdentifier, revocationCursor: ledger.cursor)
+                profile.state.customNetworkReset = reset
+                return .state(profile)
+            }
+            return reconcileProfileLocked(decoded, ledger: ledger, customNetworkReset: reset, startedAt: startedAt,
                                           operation: operation, interrupting: interrupting)
         }
     }
@@ -2482,6 +2541,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     private func reconcileProfileLocked(
         _ decoded: ExtensionRequestProfileCodec.DecodedProfile,
         ledger: WalletAuthorityRevocationLedger,
+        customNetworkReset: UUID?,
         startedAt: ExtensionRequestProfile.ClockSample,
         operation: ProfileUpdateOperation,
         interrupting: (Record) -> Bool
@@ -2517,7 +2577,8 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         for origin in staleOrigins {
             guard profile.invalidateStaleRequests(configurationKey: origin, excluding: nil, now: now, responses: responses) else { return .unavailable }
         }
-        guard let reconciled = profile.reconcileWalletAuthority(with: ledger, now: now, responses: responses) else { return .unavailable }
+        guard let reconciled = profile.reconcileWalletAuthority(with: ledger, customNetworkReset: customNetworkReset,
+            catalogOwnedChainIds: catalogOwnedChainIds, now: now, responses: responses) else { return .unavailable }
         let requiresReadBack = decoded.resetOrigins != nil || !staleOrigins.isEmpty || restored || reconciled
         let normalizedDates = profile.normalizeFutureDates(now: now)
         var changed = requiresReadBack || normalizedDates

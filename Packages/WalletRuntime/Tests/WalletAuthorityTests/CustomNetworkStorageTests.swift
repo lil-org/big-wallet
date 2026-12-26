@@ -305,18 +305,18 @@ final class CustomNetworkStorageTests: XCTestCase {
         XCTAssertThrowsError(try SharedDefaults.prepareCustomNetworkRecovery(from: defaults) {
             throw WalletCredentialError.authorizationUnavailable
         })
-        for deniedValidation in [1, 2] {
+        for deniedValidation in 1...3 {
             let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
             var validations = 0
-            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(recovery, in: defaults) {
+            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {
                 validations += 1
                 if validations == deniedValidation { throw WalletCredentialError.authorizationUnavailable }
-            }) {
+            })) {
                 guard case WalletCredentialError.authorizationUnavailable = $0 else { return XCTFail("Unexpected error: \($0)") }
             }
             XCTAssertEqual(validations, deniedValidation)
             XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
-            if deniedValidation == 2 {
+            if deniedValidation >= 2 {
                 try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original)
             } else {
                 XCTAssertNil(defaults.object(forKey: recovery.backupKey))
@@ -377,10 +377,10 @@ final class CustomNetworkStorageTests: XCTestCase {
         let task = Task {
             var validations = 0
             do {
-                try SharedDefaults.recoverCustomNetworks(recovery, in: defaults) {
+                try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {
                     validations += 1
-                    if validations == 2 { withUnsafeCurrentTask { $0?.cancel() } }
-                }
+                    if validations == 3 { withUnsafeCurrentTask { $0?.cancel() } }
+                })
                 return false
             } catch is CancellationError {
                 return true

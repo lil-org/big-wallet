@@ -45,6 +45,7 @@ protocol NativeWalletProtectedContent: NativeWindowContentRetirement {
 
 final class WalletWindowController: NSWindowController, WalletAccessObserver {
     var approvalPeer: PeerMeta?
+    let walletEdits = WalletWindowEdits()
     private(set) var currentAuthenticationSession: WindowAuthenticationSession?
     private(set) var walletAccess: WalletAccessController?
     private var unlock: (() -> Void)?
@@ -76,6 +77,7 @@ final class WalletWindowController: NSWindowController, WalletAccessObserver {
     func bindAccess(_ access: WalletAccessController?, unlock: @escaping () -> Void) {
         self.unlock = unlock
         if walletAccess !== access {
+            walletEdits.cancelAll()
             walletAccess?.removeObserver(self)
             walletAccess = access
             lockedPresentation = nil
@@ -91,6 +93,7 @@ final class WalletWindowController: NSWindowController, WalletAccessObserver {
                 let pending = pendingContent
                 pendingContent = nil
                 lockedPresentation = nil
+                walletEdits.cancelAll()
                 currentAuthenticationSession?.cancel()
                 if let current = contentViewController as? any NativeWalletProtectedContent,
                    let controller = contentViewController {
@@ -111,6 +114,7 @@ final class WalletWindowController: NSWindowController, WalletAccessObserver {
     }
 
     func walletAccessDidLock() {
+        walletEdits.cancelAll()
         reconcileLockedPresentation()
     }
 
@@ -236,6 +240,7 @@ final class WalletWindowController: NSWindowController, WalletAccessObserver {
     }
 
     isolated deinit {
+        walletEdits.cancelAll()
         walletAccess?.removeObserver(self)
         currentAuthenticationSession?.cancel()
         lockWindowCloseObserver?.disable()

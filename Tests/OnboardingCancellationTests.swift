@@ -86,6 +86,86 @@ final class OnboardingCancellationTests: XCTestCase {
         XCTAssertNil(flow.accessSession)
     }
 
+    private enum StartupPasswordRead: Int, CaseIterable {
+        case grantIssuance = 3
+        case grantConsumption = 5
+        case sessionValidation = 6
+    }
+
+    func testTemporaryKeychainFailureDuringStartupRequiresExplicitRetryAndFreshAuthentication() async throws {
+        for stage in StartupPasswordRead.allCases {
+            let reads = LockedTestValue(0)
+            let failedRead = LockedTestValue(Int.max)
+            let keychain = Keychain(copyMatching: { _, result in
+                if reads.increment() == failedRead.value { return errSecInteractionNotAllowed }
+                result?.pointee = Data("password".utf8) as CFData
+                return errSecSuccess
+            })
+            let credentials = WalletCredentials(keychain: keychain, messages: .testingEnglish, authorityID: UUID())
+            var events = [StartupCredentialCoordinator.Event]()
+            let flow = StartupCredentialCoordinator(dependencies: .init(
+                credentials: credentials, attemptBiometrics: { _, _ in nil }
+            )) { events.append($0) }
+            defer { flow.cancel() }
+            flow.requestAccess()
+            await waitUntil { flow.windowController?.contentViewController is PasswordViewController }
+            let window = try XCTUnwrap(flow.windowController?.window)
+            let form = try XCTUnwrap(window.contentViewController as? PasswordViewController)
+            form.passwordTextField.stringValue = "password"
+            failedRead.value = reads.value + stage.rawValue
+
+            form.actionButtonTapped(form.okButton as Any)
+
+            XCTAssertEqual(reads.value, failedRead.value, String(describing: stage))
+            XCTAssertTrue(events.isEmpty)
+            XCTAssertNil(flow.accessSession)
+            XCTAssertTrue(form.passwordTextField.stringValue.isEmpty)
+            XCTAssertTrue(flow.windowController?.window === window)
+            let retry = try XCTUnwrap(window.contentViewController as? WaitingViewController)
+            flow.refresh()
+            XCTAssertTrue(window.contentViewController === retry)
+            retry.actionButtonTapped(retry.okButton as Any)
+            await waitUntil { window.contentViewController is PasswordViewController }
+            let fresh = try XCTUnwrap(window.contentViewController as? PasswordViewController)
+            XCTAssertFalse(fresh === form)
+            XCTAssertTrue(fresh.passwordTextField.stringValue.isEmpty)
+            fresh.passwordTextField.stringValue = "password"
+            fresh.actionButtonTapped(fresh.okButton as Any)
+            XCTAssertEqual(events, [.authenticated])
+            XCTAssertNotNil(flow.accessSession)
+        }
+    }
+
+    func testStartupBiometricGrantReadFailureWaitsForRetry() async throws {
+        let reads = LockedTestValue(0)
+        let keychain = Keychain(copyMatching: { _, result in
+            if reads.increment() == 3 { return errSecNotAvailable }
+            result?.pointee = Data("password".utf8) as CFData
+            return errSecSuccess
+        })
+        let attempts = LockedTestValue(0)
+        let authentication = WalletCredentialAuthentication(canUseBiometrics: { true }, attemptBiometrics: { _ in
+            attempts.increment()
+            return .succeeded
+        })
+        let credentials = WalletCredentials(keychain: keychain, messages: .testingEnglish, authorityID: UUID(), authentication: authentication)
+        var events = [StartupCredentialCoordinator.Event]()
+        let flow = StartupCredentialCoordinator(dependencies: .init(
+            credentials: credentials, attemptBiometrics: { try await credentials.attemptBiometricsCheckingCredential(reason: $0, challenge: $1) }
+        )) { events.append($0) }
+        defer { flow.cancel() }
+        flow.requestAccess()
+        await waitUntil { flow.windowController?.contentViewController is WaitingViewController }
+        let retry = try XCTUnwrap(flow.windowController?.contentViewController as? WaitingViewController)
+        XCTAssertEqual(retry.okButton.title, Strings.tryAgain)
+        XCTAssertNil(flow.accessSession)
+        XCTAssertTrue(events.isEmpty)
+        retry.actionButtonTapped(retry.okButton as Any)
+        await waitUntil { events == [.authenticated] }
+        XCTAssertEqual(attempts.value, 2)
+        XCTAssertNotNil(flow.accessSession)
+    }
+
     func testTemporaryKeychainFailureShowsRetryWithoutDiscardingTheAccessSession() throws {
         let fixture = WalletAccessTestFixture()
         let session = try fixture.unlock()

@@ -25,8 +25,8 @@
       "source": "Shared/Services/WalletAccessController.swift",
       "edits": [
         {
-          "find": "private func completeAuthentication(_ session: WalletAccessSession, attempt: AuthenticationAttempt) -> Bool {",
-          "replace": "private func completeAuthentication(_ session: WalletAccessSession, attempt originalAttempt: AuthenticationAttempt) -> Bool {\n        let attempt = authentication ?? originalAttempt"
+          "find": "private func completeAuthentication(_ session: WalletAccessSession, attempt: AuthenticationAttempt) throws -> Bool {",
+          "replace": "private func completeAuthentication(_ session: WalletAccessSession, attempt originalAttempt: AuthenticationAttempt) throws -> Bool {\n        let attempt = authentication ?? originalAttempt"
         }
       ],
       "witness": {

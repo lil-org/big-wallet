@@ -611,6 +611,44 @@ final class RuntimeCompositionTests: XCTestCase {
         XCTAssertEqual(reader.passwordData, WalletCoreProxyTestVectors.walletCoreJSONPrivateKeyPassword)
     }
 
+    func testInterruptedRepairInvalidatesCachedRoutesAndNotifiesOtherReaders() async throws {
+        let network = EthereumNetworkFromDapp(chainId: "0xa", rpcUrls: ["https://custom.example"], blockExplorerUrls: [],
+            nativeCurrency: .init(decimals: 18, name: "Ether", symbol: "ETH"), chainName: "Custom")
+        let record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(network))
+        for missingArchive in [false, true] {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let storage = fixture.preferences
+            storage.set(try JSONSerialization.data(withJSONObject: [record, NSNull()]), forKey: SharedDefaults.customEthereumNetworksKey)
+            let load: @Sendable () -> CustomNetworkSnapshotLoadResult = { SharedDefaults.loadCustomNetworkSnapshotResult(from: storage) }
+            let cache = CustomNetworkCache(loader: load)
+            let peer = CustomNetworkCache(loader: load, observesDarwinChanges: true)
+            XCTAssertNotNil(cache.routingSnapshot()?.entriesByChainId[10])
+            XCTAssertNotNil(peer.routingSnapshot()?.entriesByChainId[10])
+
+            let repair = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: storage, validateAccess: {}))
+            XCTAssertThrowsError(try fixture.composition.store.performCustomNetworkRecovery { beforeReset in
+                try SharedDefaults.recoverCustomNetworks(repair, in: storage, beforeReset: beforeReset, validateAccess: {})
+                throw CancellationError()
+            }) { XCTAssertTrue($0 is CancellationError) }
+            if missingArchive { storage.removeObject(forKey: SharedDefaults.customEthereumNetworksKey) }
+
+            var dependencies = fixture.composition.dependencies
+            dependencies.networkRecovery.archiveWasCleared = { try SharedDefaults.customNetworkArchiveWasCleared(in: storage) }
+            let invalidations = LockedTestValue(0)
+            dependencies.invalidateCache = { cache.invalidate(); invalidations.increment() }
+            let reopened = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: dependencies)
+            for _ in 0..<2 {
+                guard case .snapshot = await reopened.requests.configurationSnapshot(
+                    configurationKey: "https://wallet.example", profileIdentifier: nil
+                ) else { return XCTFail("Expected profile access to finish the interrupted reset") }
+            }
+            XCTAssertEqual(invalidations.value, 1)
+            XCTAssertTrue(cache.routingSnapshot()?.entriesByChainId.isEmpty == true)
+            await expectEventually { peer.routingSnapshot()?.entriesByChainId.isEmpty == true }
+        }
+    }
+
     func testNetworkRecoveryUsesInjectedStorageAndRequiresCurrentAccess() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -622,10 +660,10 @@ final class RuntimeCompositionTests: XCTestCase {
         compositionDependencies.networkRecovery = CustomNetworkRecoveryOperations(prepare: { validate in
             calls.withLock { $0.append("prepare") }
             return try SharedDefaults.prepareCustomNetworkRecovery(from: storage, validateAccess: validate)
-        }, recover: { recovery, validate in
+        }, recover: { recovery, validate, beforeReset in
             calls.withLock { $0.append("recover") }
-            try SharedDefaults.recoverCustomNetworks(recovery, in: storage, validateAccess: validate)
-        })
+            try SharedDefaults.recoverCustomNetworks(recovery, in: storage, beforeReset: beforeReset, validateAccess: validate)
+        }, archiveWasCleared: { try SharedDefaults.customNetworkArchiveWasCleared(in: storage) })
         compositionDependencies.invalidateCache = { calls.withLock { $0.append("invalidate") } }
         let composition = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: compositionDependencies)
         let reader = KeychainCopyMatchingStub()
