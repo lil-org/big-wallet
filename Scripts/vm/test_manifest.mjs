@@ -1,6 +1,6 @@
 import {readFileSync} from "node:fs";
 import {isAbsolute, join, resolve, sep} from "node:path";
-import {SAFARI_SCENARIOS, SAFARI_TEST_CLASS} from "../safari/scenarios.mjs";
+import {SAFARI_SCENARIOS, SAFARI_TEST_CLASS, safariTestDeadlineSeconds} from "../safari/scenarios.mjs";
 import {expectedSynchronizationPolicy} from "../safari/synchronization.mjs";
 import {RUNTIME_MODULES, RUNTIME_TEST_TARGETS, TSAN_FOCUS, candidateTargets, focusMayMatch, isCompileOnlyTarget, matchesTestSelector} from "./test_policy.mjs";
 import {BASELINE as UPGRADE_BASELINE} from "../wallet_upgrade/contract.mjs";
@@ -495,7 +495,8 @@ export function createManifest(job) {
             const runtime = (id, iterations, dependencies) => add(id, "safari", "node",
                 [...base, "--phase", "test", "--iterations", String(iterations), ...(interactive ? ["--interactive-safari"] : []),
                     ...(prepared ? ["--prepared-safari", JSON.stringify(prepared)] : []), ...selectedTests], {
-                    dependencies, scratchDirectory: true, resultBundle: true, timeoutSeconds: (iterations === 1 ? 7200 : 21600) + SAFARI_STAGE_OVERHEAD_SECONDS,
+                    dependencies, scratchDirectory: true, resultBundle: true,
+                    timeoutSeconds: safariTestDeadlineSeconds(platform.id, iterations) + SAFARI_STAGE_OVERHEAD_SECONDS,
                     requirements: ["node", "xcode", platform.requirement, ...(platform.id === "macos" ? ["safariAutomation"] : [])],
                     nativeAudit: {kind: "safari", platform: platform.id, configuration, signing, iterations,
                         synchronizationPolicy: expectedSynchronizationPolicy(platform.id),

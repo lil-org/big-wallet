@@ -75,6 +75,9 @@ async function mainFixture({sourcePath, lifecycleSourcePath, phase, priorFailure
             };
         } else if (name === "./prepare.mjs") {
             exports = {runSafariPreparation: async () => { throw new Error("Unexpected preparation in a normal cancellation fixture"); }};
+        } else if (name === "./scenarios.mjs") {
+            const {pathToFileURL} = await import("node:url");
+            exports = await import(new URL(name, pathToFileURL(sourcePath)));
         } else if (name === "../process_lifecycle.mjs") {
             const linked = new vm.SourceTextModule(lifecycleSource, {context, identifier: "file:///fixture/process_lifecycle.mjs"});
             cache.set(name, linked);

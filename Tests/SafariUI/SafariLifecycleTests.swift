@@ -25,6 +25,7 @@ final class SafariLifecycleTests: XCTestCase {
 #if os(macOS)
     @MainActor private var walletApplication: XCUIApplication?
     @MainActor private var helperApplication: XCUIApplication?
+    @MainActor private var walletApplicationURL: URL?
     @MainActor private var helperApplicationURL: URL?
     @MainActor private var wallet: XCUIApplication {
         guard let walletApplication else { preconditionFailure("The run-owned wallet application was not configured") }
@@ -187,7 +188,7 @@ final class SafariLifecycleTests: XCTestCase {
 #endif
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
 #if os(iOS)
             try self.closeApproval()
 #endif
@@ -206,7 +207,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.retirePopupRequests()
 #endif
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
 #if os(iOS)
             try self.closeApproval()
 #endif
@@ -242,7 +243,7 @@ final class SafariLifecycleTests: XCTestCase {
                 throw SafariUIFailure("The first approval page omitted its document identity")
             }
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             let first = try await self.approvalWindowIdentifier(excluding: [])
             try self.focusApprovalWindow(self.helper.windows[first])
             try self.click(self.helper.windows[first].buttons["safari.approval.approve"], "hold authentication for the first request")
@@ -315,7 +316,7 @@ final class SafariLifecycleTests: XCTestCase {
                     try await control.assertSingleSettlement("ethereum-sign", expected: 2)
                 }
             } else {
-                try await self.showApproval(control: control)
+                try await self.showApproval()
                 try await self.approve(control: control)
                 _ = try await control.result("ethereum-sign")
                 try await control.assertSingleSettlement("ethereum-sign")
@@ -330,7 +331,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.prepare(control: control, config: config)
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             self.safari.terminate()
             try self.require(self.safari.wait(for: .notRunning, timeout: 10), "Safari did not terminate")
             try await control.assertNoSigningOrBroadcast()
@@ -358,7 +359,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.prepare(control: control, config: config)
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             self.safari.activate()
             try self.require(self.safari.wait(for: .runningForeground, timeout: 10),
                              "Safari was not foreground before the background transition")
@@ -425,7 +426,7 @@ final class SafariLifecycleTests: XCTestCase {
             try self.assertProviderState(originalState, address: config.addresses.ethereum, chainID: "0xaa36a7")
             let originalProfiles = try await control.nativeProfileIdentifiers()
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
 #if os(iOS)
             try self.closeApproval()
 #else
@@ -449,7 +450,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await control.assertNoSigningOrBroadcast()
             try self.closeOwnedApprovalIfPresent()
             try await self.perform("ethereum-connect", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             try await self.reject(control: control)
             _ = try await control.result("ethereum-connect", success: false, occurrence: 3)
             let profiles = try await control.nativeProfileIdentifiers()
@@ -509,7 +510,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.prepare(control: control, config: config)
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-send", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
 #if os(macOS)
             let slider = self.helper.sliders["transactionSpeedSlider"]
 #else
@@ -541,7 +542,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await control.waitForPoint("beforeAuthentication")
             try await control.assertNoSigningOrBroadcast()
             try await control.gate("authentication", "release")
-            try await self.showApproval(control: control)
+            try await self.showApproval()
 #if os(macOS)
             try self.require(abs(slider.normalizedSliderPosition - previous) > 0.1,
                              "Authentication cancellation discarded the reviewed fee adjustment")
@@ -608,7 +609,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.prepare(control: control, config: config)
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             let incarnations = try await control.nativeIncarnations(role: self.nativeRole)
             try await control.fault("native-process", parameters: ["action": "terminate"])
             try await control.assertNoSigningOrBroadcast()
@@ -618,7 +619,7 @@ final class SafariLifecycleTests: XCTestCase {
                              "The pre-termination popup did not close before loading a fresh native review")
 #endif
             // Recovery maintenance can wait 30 seconds before relaunching the helper.
-            try await self.showApproval(control: control, timeout: 60)
+            try await self.showApproval(timeout: 60)
             try await control.waitForNewNativeIncarnation(role: self.nativeRole, excluding: incarnations)
 #if os(iOS)
             try await self.restoreInterruptedReview()
@@ -641,7 +642,7 @@ final class SafariLifecycleTests: XCTestCase {
                 throw SafariUIFailure("The original page omitted its document identity")
             }
             try await self.perform("ethereum-sign", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
 #if os(iOS)
             try self.closeApproval()
 #endif
@@ -733,7 +734,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.prepare(control: control, config: config)
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-send-estimated", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             let priorConsents = try await control.consentIdentifiers()
             try await control.gate("authentication", "hold")
             try await self.pressApprove(control: control)
@@ -745,9 +746,9 @@ final class SafariLifecycleTests: XCTestCase {
             try await control.gate("authentication", "release")
 #if os(macOS)
             try self.require(try await self.waitForPasswordField(timeout: 12), "Held transaction authentication did not resume")
-            try await self.authenticateIfPresent(control: control)
+            try await self.authenticateIfPresent()
 #endif
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             try self.waitForReviewNotice("Network fees updated")
             try await control.assertNoSigningOrBroadcast()
             try self.require(try await control.consentIdentifiers() == priorConsents,
@@ -769,7 +770,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.prepare(control: control, config: config)
             try await self.connect("ethereum", control: control)
             try await self.perform("ethereum-send-estimated", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             let pending = try await control.ethereumPendingNonce()
             let replacement = pending + 2
             try self.require(try self.transactionNonce() == String(pending), "The initial estimated transaction nonce is unexpected")
@@ -785,10 +786,10 @@ final class SafariLifecycleTests: XCTestCase {
 #if os(macOS)
             _ = try await control.result("ethereum-send-estimated", success: false)
             try await self.perform("ethereum-send-estimated", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             try self.require(try self.transactionNonce() == String(pending), "A replacement request inherited the closed request's nonce")
 #else
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             if ["Try again", "Refresh"].contains(self.approvalButton.label) {
                 try self.click(self.approvalButton, "retry interrupted transaction preparation")
             }
@@ -800,7 +801,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await control.waitForPoint("beforeAuthentication")
             try await control.assertNoSigningOrBroadcast()
             try await control.gate("authentication", "release")
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             try self.require(try self.transactionNonce() == String(replacement), "Authentication cancellation discarded the current nonce edit")
             try await self.approve(control: control)
             _ = try await control.result("ethereum-send-estimated")
@@ -887,7 +888,7 @@ final class SafariLifecycleTests: XCTestCase {
             try self.require(previous != current, "Vault replacement did not publish a new generation")
             try await control.gate("signing", "release")
             self.safari.activate()
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             try self.waitForReviewNotice("Approval interrupted. Please try again from the website.")
             try self.require(self.popup.buttons["Refresh"].isEnabled && self.popup.buttons["Cancel"].isEnabled,
                              "Vault replacement did not restore an interrupted request with retry and rejection controls")
@@ -916,7 +917,7 @@ final class SafariLifecycleTests: XCTestCase {
             try await self.perform("ethereum-switch-custom", control: control)
             try await self.approveIfNeeded(action: "ethereum-switch-custom", control: control)
             try await self.perform("ethereum-send-custom", control: control)
-            try await self.showApproval(control: control)
+            try await self.showApproval()
             try await control.gate("authentication", "hold")
             try await self.pressApprove(control: control)
             try await control.waitForPoint("beforeAuthentication")
@@ -927,7 +928,7 @@ final class SafariLifecycleTests: XCTestCase {
                 try await control.gate("authentication", "release")
 #if os(macOS)
                 if self.helperIsRunning { self.helper.activate() }
-                if try await self.waitForPasswordField(timeout: 8) { try await self.authenticateIfPresent(control: control) }
+                if try await self.waitForPasswordField(timeout: 8) { try await self.authenticateIfPresent() }
 #endif
                 self.safari.activate()
                 try await control.assertNoSigningOrBroadcast()
@@ -1361,16 +1362,11 @@ final class SafariLifecycleTests: XCTestCase {
         retainedSafari = false
         wallet.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         wallet.launch()
-        if localSigning {
 #if os(macOS)
-            try require(try await waitForPasswordField(in: wallet, timeout: 12),
-                        "The fixture wallet did not present its real password entry screen")
+        try await authenticateIfPresent(in: wallet, required: localSigning)
 #else
-            try require(passwordField.waitForExistence(timeout: 12),
-                        "The fixture wallet did not present its real password entry screen")
+        try await authenticateIfPresent(required: localSigning)
 #endif
-        }
-        try await authenticateIfPresent(control: control)
         safari.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         safari.activate()
 #if os(iOS)
@@ -1468,29 +1464,31 @@ final class SafariLifecycleTests: XCTestCase {
 
 #if os(macOS)
     @MainActor
-    private func waitForPasswordField(in application: XCUIApplication? = nil, timeout: TimeInterval) async throws -> Bool {
+    private func waitForPasswordField(timeout: TimeInterval) async throws -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let field = application?.secureTextFields["safari.authentication.password"] ?? passwordField
-            if field.exists { return true }
+            if passwordIsVisible { return true }
             try await Task.sleep(for: .milliseconds(100))
         }
-        return (application?.secureTextFields["safari.authentication.password"] ?? passwordField).exists
+        return passwordIsVisible
     }
 #endif
 
     @MainActor
-    private func showApproval(control: SafariUIControl, timeout: TimeInterval = 25) async throws {
-#if os(macOS)
-        safari.activate()
-        if helperIsRunning { helper.activate() }
-#else
+    private func showApproval(timeout: TimeInterval = 25) async throws {
+#if os(iOS)
         try showPopup()
 #endif
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            try await authenticateIfPresent(control: control)
-            if approvalButton.exists { return }
+            try await authenticateIfPresent()
+            if approvalButton.exists {
+#if os(macOS)
+                let app = helperIsRunning ? helper : wallet
+                if !approvalButton.isHittable && !appIsActive(app) { app.activate() }
+#endif
+                return
+            }
             try await Task.sleep(for: .milliseconds(200))
         }
         throw SafariUIFailure("Approval UI did not appear. Verify extension enablement, site permission, native messaging, and guest UI-automation consent.")
@@ -1498,7 +1496,7 @@ final class SafariLifecycleTests: XCTestCase {
 
     @MainActor
     private func pressApprove(control: SafariUIControl, doubleClick: Bool = false, accountAddress: String? = nil) async throws {
-        try await showApproval(control: control)
+        try await showApproval()
 #if os(macOS)
         let address = try accountAddress ?? control.selectedAccountAddress()
         try selectNativeApprovalAccount(address, required: accountAddress != nil)
@@ -1536,7 +1534,7 @@ final class SafariLifecycleTests: XCTestCase {
                     "The popup action \(title) restores or edits a review and cannot be treated as approval")
         if doubleClick { button.doubleTap() } else { button.tap() }
 #endif
-        try await authenticateIfPresent(control: control)
+        try await authenticateIfPresent()
     }
 
     @MainActor
@@ -1544,7 +1542,7 @@ final class SafariLifecycleTests: XCTestCase {
         try await pressApprove(control: control, doubleClick: doubleClick, accountAddress: accountAddress)
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
-            try await authenticateIfPresent(control: control)
+            try await authenticateIfPresent()
             try await Task.sleep(for: .milliseconds(100))
         }
         safari.activate()
@@ -1555,7 +1553,7 @@ final class SafariLifecycleTests: XCTestCase {
 
     @MainActor
     private func reject(control: SafariUIControl) async throws {
-        try await showApproval(control: control)
+        try await showApproval()
 #if os(macOS)
         try click(helper.buttons["safari.approval.reject"], "native rejection")
 #else
@@ -1579,7 +1577,7 @@ final class SafariLifecycleTests: XCTestCase {
                 return
             }
             if passwordIsVisible {
-                try await authenticateIfPresent(control: control)
+                try await authenticateIfPresent()
                 continue
             }
 #if os(macOS)
@@ -1616,37 +1614,76 @@ final class SafariLifecycleTests: XCTestCase {
         try await control.waitForPoint("beforeAuthentication")
     }
 
+#if os(macOS)
     @MainActor
-    private func authenticateIfPresent(control: SafariUIControl) async throws {
-        guard passwordIsVisible else { return }
-#if os(macOS)
-        let app = helperIsRunning && helper.secureTextFields["safari.authentication.password"].exists ? helper : wallet
-        let field = app.secureTextFields["safari.authentication.password"]
-#else
-        let app = wallet
-        let field = passwordField
-#endif
-        app.activate()
-        try click(field, "wallet password field")
-        field.typeText("approval-fixture-password")
-#if os(macOS)
-        try click(app.buttons["safari.authentication.confirm"], "wallet password confirmation")
-#else
-        try click(app.buttons["OK"], "wallet password confirmation")
-#endif
-        let deadline = Date().addingTimeInterval(8)
-#if os(macOS)
-        while field.exists && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        try require(!field.exists, "The wallet did not accept the fixture password")
-#else
-        while passwordIsVisible && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        try require(!passwordIsVisible, "The wallet did not accept the fixture password")
-#endif
+    private func appIsActive(_ app: XCUIApplication) -> Bool {
+        guard let expectedURL = app === helper ? helperApplicationURL : walletApplicationURL else { return false }
+        return NSWorkspace.shared.frontmostApplication?.bundleURL?.resolvingSymlinksInPath() == expectedURL
     }
+
+    @MainActor
+    private func authenticateIfPresent(in application: XCUIApplication? = nil, required: Bool = false) async throws {
+        let app = application ?? (helperIsRunning && helper.secureTextFields["safari.authentication.password"].exists ? helper : wallet)
+        let field = app.secureTextFields["safari.authentication.password"]
+        let deadline = Date().addingTimeInterval(12)
+        while true {
+            if field.exists {
+                if !appIsActive(app) { app.activate() }
+                if field.exists && field.isEnabled && field.isHittable { break }
+            } else if !required {
+                return
+            }
+            try require(Date() < deadline, "The wallet password field did not become available for authentication")
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        field.click()
+        field.typeText("approval-fixture-password")
+        try click(app.buttons["safari.authentication.confirm"], "wallet password confirmation")
+        try require(field.waitForNonExistence(timeout: 8), "The wallet did not accept the fixture password")
+    }
+#else
+    @MainActor
+    private func authenticateIfPresent(required: Bool = false) async throws {
+        let field = passwordField
+        if required {
+            try require(wallet.wait(for: .runningForeground, timeout: 12) && field.waitForExistence(timeout: 12),
+                        "The fixture wallet did not present its real password entry screen")
+        } else if !passwordIsVisible { return }
+
+        try click(field, "wallet password field")
+        let keyboard = wallet.keyboards.firstMatch
+        _ = try waitForStableFrame("wallet password keyboard", until: Date().addingTimeInterval(12)) {
+            guard keyboard.exists && field.exists && field.isEnabled && field.isHittable else { return nil }
+            return keyboard.frame
+        }
+        let password = "approval-fixture-password"
+        let masked = String(repeating: "•", count: password.count)
+        func passwordFieldIsEmpty() -> Bool {
+            guard let value = field.value as? String else { return true }
+            return value.isEmpty || value == field.placeholderValue
+        }
+        for attempt in 1...2 {
+            if !passwordFieldIsEmpty() {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: password.count))
+                try require(passwordFieldIsEmpty(), "The wallet password field did not clear before entry")
+            }
+            field.typeText(password)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while field.value as? String != masked && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            if field.value as? String == masked { break }
+            try require(attempt == 1, "The wallet password field did not receive the complete fixture input")
+        }
+        if wallet.alerts.firstMatch.exists {
+            try click(wallet.alerts.firstMatch.buttons["OK"], "wallet password confirmation")
+        } else {
+            try click(keyboard.buttons["Return"], "wallet password keyboard confirmation")
+        }
+        try require(field.waitForNonExistence(timeout: 12) && wallet.state == .runningForeground,
+                    "The wallet did not dismiss its password prompt after confirmation")
+    }
+#endif
 
     @MainActor
     private func perform(_ action: String, control: SafariUIControl) async throws {
@@ -1862,8 +1899,7 @@ final class SafariLifecycleTests: XCTestCase {
                 wallet.terminate()
                 try await control.post("refresh-extension-registration", [:])
                 wallet.launch()
-                try require(try await waitForPasswordField(in: wallet, timeout: 12), "The containing wallet did not reopen after unsigned extensions were enabled")
-                try await authenticateIfPresent(control: control)
+                try await authenticateIfPresent(in: wallet, required: true)
                 safari.activate()
             }
         }
@@ -2343,6 +2379,7 @@ final class SafariLifecycleTests: XCTestCase {
             throw SafariUIFailure("Installed application identities are invalid: wallet=\(walletIdentifier ?? "missing") at \(walletPath), helper=\(helperIdentifier ?? "missing") at \(helperPath)")
         }
         walletApplication = XCUIApplication(url: walletURL)
+        walletApplicationURL = walletURL
         helperApplication = XCUIApplication(url: helperURL)
         helperApplicationURL = helperURL
     }
@@ -2892,16 +2929,16 @@ final class SafariLifecycleTests: XCTestCase {
                             "The visible \(description) remains blocked in the popup")
                 return
             }
-            let scrollThumb = scrollIndicator.children(matching: .other).firstMatch
-            try require(scrollIndicator.exists && scrollThumb.exists,
+            try require(scrollIndicator.exists,
                         "The popup has no outer scroll gutter for \(description)")
-            let gutter = scrollThumb.frame.intersection(viewport)
+            let gutter = scrollIndicator.frame.intersection(viewport)
             try require(!gutter.isEmpty && !gutter.isNull && !gutter.isInfinite,
                         "The popup has no visible outer scroll gutter for \(description)")
             let origin = safari.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: gutter.midX - applicationFrame.minX,
+            let x = gutter.maxX - min(2, gutter.width / 2) - applicationFrame.minX
+            let start = origin.withOffset(CGVector(dx: x,
                 dy: viewport.minY - applicationFrame.minY + viewport.height * (upward ? 0.8 : 0.2)))
-            let end = origin.withOffset(CGVector(dx: gutter.midX - applicationFrame.minX,
+            let end = origin.withOffset(CGVector(dx: x,
                 dy: viewport.minY - applicationFrame.minY + viewport.height * (upward ? 0.2 : 0.8)))
             start.press(forDuration: 0.1, thenDragTo: end)
             try require(popup.exists && element.exists, "The popup closed or changed while scrolling to \(description)")

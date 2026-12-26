@@ -728,16 +728,19 @@ test("Subprocess deadlines distinguish builds, settings probes, and tests", () =
     }
 });
 
-test("Safari test default and maximum allowances scale together within unchanged stage deadlines", () => {
-    for (const [iterations, allowance, timeoutSeconds] of [[1, "600", 7200], [10, "6000", 21600]]) {
-        assert.deepEqual(safariTestTimeouts(iterations), {
+test("Safari test timeouts account for iteration count and the slower iOS soak", () => {
+    for (const [platform, iterations, allowance, timeoutSeconds] of [
+        ["macos", 1, "600", 7200], ["ios", 1, "600", 7200],
+        ["macos", 10, "6000", 21600], ["ios", 10, "6000", 43200],
+    ]) {
+        assert.deepEqual(safariTestTimeouts(platform, iterations), {
             args: ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", allowance,
                 "-maximum-test-execution-time-allowance", allowance],
             timeoutSeconds,
         });
     }
     for (const iterations of [0, 2, 100, Infinity]) {
-        assert.throws(() => safariTestTimeouts(iterations), /Invalid Safari test iteration count/);
+        assert.throws(() => safariTestTimeouts("ios", iterations), /Invalid Safari test platform or iteration count/);
     }
 });
 

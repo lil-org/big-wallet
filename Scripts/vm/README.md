@@ -815,8 +815,9 @@ Successful intermediate soak iterations reuse Safari after closing fixture pages
 and approvals; wallet and helper authentication still starts fresh. Profile tests,
 failed iterations, and each method's final iteration fully terminate the browser.
 XCTest's default and maximum allowances are ten minutes per scenario iteration,
-so a ten-iteration method has a 100-minute allowance. The browser stage still has
-a two-hour normal or six-hour soak limit, and individual UI waits stay bounded.
+so a ten-iteration method has a 100-minute allowance. A normal browser run has
+a two-hour limit. The ten-iteration soak has six hours on macOS and twelve on
+the slower iOS simulator. The runner reserves another ten minutes for finalization.
 
 On iOS 27.0 (24A434), XCTest could keep waiting for Safari's animation-idle
 callback after the app's event loop became idle. The iOS Safari

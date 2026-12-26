@@ -12,6 +12,7 @@ import {pathToFileURL} from "node:url";
 import {isDeepStrictEqual} from "node:util";
 import {SafariFixtureServer, atomicJSON} from "./fixture_server.mjs";
 import {runSafariPreparation} from "./prepare.mjs";
+import {safariTestDeadlineSeconds} from "./scenarios.mjs";
 
 export function parseArguments(args) {
     const options = {onlyTesting: [], iterations: 1};
@@ -65,13 +66,12 @@ export function commandTimeoutSeconds(command, args) {
     return 3600;
 }
 
-export function safariTestTimeouts(iterations) {
-    if (![1, 10].includes(iterations)) { throw new Error("Invalid Safari test iteration count"); }
+export function safariTestTimeouts(platform, iterations) {
     const allowance = String(600 * iterations);
     return {
         args: ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", allowance,
             "-maximum-test-execution-time-allowance", allowance],
-        timeoutSeconds: iterations === 10 ? 21600 : 7200,
+        timeoutSeconds: safariTestDeadlineSeconds(platform, iterations),
     };
 }
 
@@ -80,7 +80,7 @@ export async function execute(command, args, {capture = false, captureStderr = f
     terminationGraceMilliseconds = 2000, outputDrainMilliseconds = 1000,
     spawnProcess = spawn, signalGroup = (pid, signal) => process.kill(-pid, signal),
     outputStreams = {stdout: process.stdout, stderr: process.stderr}} = {}) {
-    if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > 21600 ||
+    if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > safariTestDeadlineSeconds("ios", 10) ||
         !Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > maximumCapturedBytes ||
         !Number.isFinite(terminationGraceMilliseconds) || terminationGraceMilliseconds < 0 || terminationGraceMilliseconds > 2000 ||
         !Number.isFinite(outputDrainMilliseconds) || outputDrainMilliseconds < 0 || outputDrainMilliseconds > 1000) {
@@ -201,7 +201,7 @@ export function safariXcodeCommands(options, descriptorPath, runID) {
         `SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BW_SAFARI_VM_TESTING${options.configuration === "Debug" ? " DEBUG" : ""}`];
     const settings = [...base];
     settings[settings.indexOf("-scheme") + 1] = options.platform === "macos" ? "Wallet" : "Wallet iOS";
-    const timeouts = options.phase === "test" ? safariTestTimeouts(options.iterations) : null;
+    const timeouts = options.phase === "test" ? safariTestTimeouts(options.platform, options.iterations) : null;
     return {
         base,
         settings: ["-showBuildSettings", "-json", ...settings],

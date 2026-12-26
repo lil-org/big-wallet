@@ -1,4 +1,13 @@
 export const SAFARI_TEST_CLASS = "SafariLifecycleTests";
+
+export function safariTestDeadlineSeconds(platform, iterations) {
+    if (!["macos", "ios"].includes(platform) || ![1, 10].includes(iterations)) {
+        throw new Error("Invalid Safari test platform or iteration count");
+    }
+    if (iterations === 1) { return 2 * 3600; }
+    return (platform === "ios" ? 12 : 6) * 3600;
+}
+
 export const SAFARI_SCENARIOS = Object.freeze([
     ["install-native-roundtrip", "testInstallAndNativeRoundtrip"],
     ["ethereum-signing", "testEthereumConnectionAndMessage"],

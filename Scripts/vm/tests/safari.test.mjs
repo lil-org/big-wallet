@@ -261,7 +261,8 @@ test("extended Safari coverage schedules ten Release iterations without retries 
 test("Safari stage deadlines leave bounded time after the subprocess limit for finalization", () => {
     const manifest = createManifest(job({profile: "extended"}));
     for (const stage of manifest.filter(stage => stage.args[0] === "Scripts/safari/run.mjs")) {
-        const subprocessLimit = stage.group === "build" ? 3600 : stage.nativeAudit.iterations === 10 ? 21600 : 7200;
+        const soakLimit = stage.nativeAudit?.platform === "ios" ? 43200 : 21600;
+        const subprocessLimit = stage.group === "build" ? 3600 : stage.nativeAudit.iterations === 10 ? soakLimit : 7200;
         assert.equal(stage.timeoutSeconds - subprocessLimit, 600);
     }
 });
