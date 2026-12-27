@@ -308,7 +308,10 @@ Late acknowledgements cannot clear a newer change. Browser storage holds
 neither site notifications nor retry counters.
 
 Only a site request bound to the original document can use `pollResponse`.
-A passive pending poll reads one profile snapshot without a write or sync.
+A passive poll for an ordinary pending request reads one profile snapshot
+without writing or synchronizing it. For a pending Ethereum transfer, the
+poller also checks the nonce journal. Recovery can reread the profile and
+persist the submission outcome.
 Ready replies use the same locked snapshot to check the owner, reconcile
 permissions and package the response. Native code checks again following
 asynchronous Mac helper work. Explicit configuration reads supply the

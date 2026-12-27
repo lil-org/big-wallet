@@ -26,7 +26,7 @@ struct SafariVMApplicationServices {
         let environment = SafariVMRuntimeEnvironment(configuration: configuration)
         var management = WalletManagementServices.Dependencies()
         management.makeKeychain = { fixtures.isLocal ? fixtures.keychain : Keychain() }
-        management.makeMetadata = { environment.metadata() }
+        management.makeMetadata = { environment.metadata(readOnly: false) }
         management.notifications = fixtures.isLocal ? WalletStoreChangeNotifications(
             postLocalChange: { WalletStoreSync.postLocalChange() },
             postMutation: { WalletStoreSync.postLocalAndExternalChange() },

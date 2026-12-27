@@ -833,7 +833,7 @@ final class SafariVMCustomNetworks: Sendable {
     }
 
     func archiveWasCleared() throws -> Bool {
-        try SharedDefaults.customNetworkArchiveWasCleared(in: preferences)
+        try SharedDefaults.customNetworkArchiveWasCleared(in: preferences, crossProcessLock: fileLock)
     }
 
     func recover(_ recovery: CustomNetworkRecovery, validateAccess: () throws -> Void, beforeReset: () throws -> Void) throws {
@@ -945,10 +945,12 @@ struct SafariVMRuntimeEnvironment {
         composition = AuthorityComposition(configuration: self.configuration, dependencies: dependencies)
     }
 
-    func metadata() -> WalletsMetadataService {
-        fixtures.isLocal ? WalletsMetadataService(preferences: Defaults(storage: preferences, fileLock: Defaults.namesLock(in: fixtures.root)), postChange: {
+    func metadata(readOnly: Bool) -> WalletsMetadataService {
+        guard fixtures.isLocal else { return .live(readOnly: readOnly) }
+        let defaults = Defaults(storage: preferences, fileLock: Defaults.namesLock(in: fixtures.root))
+        return WalletsMetadataService(preferences: defaults, readOnly: readOnly) {
             WalletStoreSync.postLocalAndExternalChange(.walletNamesChanged)
-        }) : WalletsMetadataService.live()
+        }
     }
 
     func vault() -> SafariApprovalVault {
