@@ -659,8 +659,16 @@ async function showManualSwitchApproval(response, configurationKey, nativeContex
     return false;
 }
 
+function invalidateOtherToolbarClicks({windowId, tabId}) {
+    if (!Number.isSafeInteger(windowId)) { return; }
+    for (const [id, click] of toolbarClicks) {
+        if (click.windowId === windowId && id !== tabId) { toolbarClicks.delete(id); }
+    }
+}
+
 async function handleToolbarClick(tab) {
     if (hasConfiguredPopup()) { return; }
+    invalidateOtherToolbarClicks({windowId: tab?.windowId, tabId: tab?.id});
     const privacy = WIRE.privacyForTab(tab, browser.extension?.inIncognitoContext);
     const nativeContext = WIRE.workerNativeContext(privacy === "unknown" ? undefined : privacy === "private");
     if (!nativeContext) {
@@ -676,7 +684,7 @@ async function handleToolbarClick(tab) {
         await openNativeWallet(nativeContext);
         return;
     }
-    const click = {url: tab.url || tab.pendingUrl};
+    const click = {url: tab.url || tab.pendingUrl, windowId: tab.windowId};
     toolbarClicks.set(tab.id, click);
     const isCurrent = () => toolbarClicks.get(tab.id) === click;
     const updateFailure = (failed, reloadRequired = false) => {
@@ -920,6 +928,7 @@ try {
         startupAlarmCutoff = null;
         return coveredByStartup ? startupRecovery : recoverRequests({includeRetries: true});
     });
+    browser.tabs.onActivated?.addListener?.(invalidateOtherToolbarClicks);
     browser.tabs.onUpdated?.addListener?.((tabId, changes) => {
         if (changes.status === "loading" ||
             typeof changes.url === "string" && changes.url !== toolbarClicks.get(tabId)?.url) {

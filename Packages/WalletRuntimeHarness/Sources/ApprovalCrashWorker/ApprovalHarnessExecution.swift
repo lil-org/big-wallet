@@ -407,7 +407,7 @@ struct HarnessBroadcastSender: SignedTransactionBroadcasting {
         case .ethereum(_, let hash, let network):
             details = identity.merging(["transactionHash": .string(hash)])
             endpoint = network.rpcEndpoint.url
-        case .solana(_, let signature, let cluster, let frozenEndpoint, let options):
+        case .solana(_, let signature, let cluster, let frozenEndpoint, let options, _):
             endpoint = frozenEndpoint.url
             details = identity.merging([
                 "cluster": .string(cluster.rawValue),
@@ -421,8 +421,7 @@ struct HarnessBroadcastSender: SignedTransactionBroadcasting {
             waitForRetry: { [clock] in try await clock.sleep(for: 500_000_000) })
         let ethereum = EthereumBroadcastClient(rpc: rpc)
         let solana = SolanaRPCClient(urlSession: transport.session,
-            authorizationProvider: HarnessRejectAuthorization(), timing: .init(now: clock.now,
-                sleep: { [clock] duration in try await clock.sleep(until: clock.now().addingTimeInterval(duration)) }),
+            authorizationProvider: HarnessRejectAuthorization(), timing: .init(now: clock.instant, sleepUntil: clock.sleep(until:)),
             messages: .init(failedToSend: AuthorityMessages.testingEnglish[.failedToSend],
                 blockhashNotFound: AuthorityMessages.testingEnglish[.solanaBlockhashNotFound]))
         let sender = SignedBroadcastClient(ethereum: ethereum, solana: solana)

@@ -111,7 +111,8 @@ interpretation updates are accepted. Preflight checks current fees and rechecks
 a wallet-selected nonce. The signing authority requires a preflight deadline
 derived from observations less than 30 seconds old, for both native and popup
 approvals. Preparation and preflight cancel outstanding fee and nonce lookups
-when their 30-second budgets expire. The review offers Retry without waiting
+when their 30-second budgets expire. Both passes of a gas estimate and their
+sender nonce checks share one 30-second budget. The review offers Retry without waiting
 for further RPC attempts. A safe preflight must supply an observed gas price
 or base fee for the reviewed fee type and network. The check is bound to the signing fields and
 RPC network. A changed nonce and any updated wallet-managed fees appear together
@@ -846,9 +847,19 @@ Native Ethereum and Solana RPC reject redirects and limit each response to 16 Mi
 64 JSON nesting levels, and 65,536 JSON tokens. Byte limits apply while streaming
 and after UTF-8 normalization. A limit violation discards the response and stops
 the operation without retry or authorization replacement; an observed HTTP 401
-still invalidates its credential. Submission remains uncertain, and a Solana
-confirmation failure retains the already accepted signature.
+still invalidates its credential. Native RPC lookups check their original
+monotonic deadline before acquiring or replacing a credential and before
+each network dispatch. An expired lookup still invalidates a credential
+rejected by a 401, even when the body never arrives. That cleanup does
+not retry the request or delay the timeout.
+Submission remains uncertain, and a Solana confirmation failure retains the
+already accepted signature.
 
+Solana confirmation uses one 45-second monotonic deadline across status reads
+and polling delays. If that deadline expires, the wallet returns the last
+RPC error unless a subsequent status response cleared it. Otherwise it reports
+a confirmation timeout. Once confirmation starts, expiration of the overall broadcast timer
+also returns a confirmation timeout with the expected signature.
 Solana confirmation requires a single status with an explicit null `err` for
 success and a matching or stronger commitment. Older responses can supply a
 valid `confirmations` count or null instead of `confirmationStatus`. Missing

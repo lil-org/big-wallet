@@ -18100,7 +18100,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             switch request {
             case .ethereum(let signed, _, _):
                 return ethereumOutcome ?? .accepted(EthereumSigner.transactionHash(signedTransaction: signed)!)
-            case .solana(let signed, _, _, _, _):
+            case .solana(let signed, _, _, _, _, _):
                 return .accepted(SolanaSigner.transactionSignature(signedTransaction: signed)!)
             }
         }

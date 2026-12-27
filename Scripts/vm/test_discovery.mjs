@@ -10,7 +10,7 @@ import {buildWorkspaceIdentity, captureDerivedDataRoots, captureProductInventory
 import {BUILD_VOLUME, EXCHANGE_PATH} from "./guest_bootstrap.mjs";
 import {auditASanLog, auditNativeResult, resultBundleInventory} from "./result_audit.mjs";
 import {commandForStage} from "./test_manifest.mjs";
-import {APP_TEST_CLASS_PLATFORMS, APP_TEST_TARGETS, isCompileOnlyTarget, matchesTestSelector} from "./test_policy.mjs";
+import {APP_TEST_CLASS_PLATFORMS, APP_TEST_TARGETS, RUNTIME_TEST_TARGETS, isCompileOnlyTarget, matchesTestSelector} from "./test_policy.mjs";
 
 const maximumBytes = 16 * 1024 * 1024;
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -332,16 +332,29 @@ export async function auditDiscoveryStages(manifest, records, {job, artifacts, l
         } catch (error) { issues.push(`${stage.id}: ${error.message}`); }
     }
     if (!isDeepStrictEqual(queue.map(stage => stage.id), records.map(stage => stage.id))) { issues.push("Result stages do not match resolved discovery obligations"); }
-    for (const selector of job.payload.onlyTesting.filter(isCompileOnlyTarget)) {
-        const builds = manifest.filter(stage => stage.group === "runtime" && stage.id.startsWith(`runtime.${selector}.`));
+    const {stages, onlyTesting} = job.payload;
+    const runsFullTests = !stages.length || stages.includes("test");
+    for (const selector of onlyTesting) {
+        const runtimeTarget = RUNTIME_TEST_TARGETS.includes(selector);
+        const builds = [];
+        if (isCompileOnlyTarget(selector) || !runsFullTests && stages.includes("runtime") && runtimeTarget) {
+            builds.push(...manifest.filter(stage => stage.group === "runtime" && stage.id.startsWith(`runtime.${selector}.`)));
+        }
+        if (!runsFullTests && stages.includes("build")) {
+            const platform = Object.keys(APP_TEST_TARGETS).find(id => APP_TEST_TARGETS[id] === selector);
+            if (runtimeTarget || platform) {
+                const prefix = runtimeTarget ? "build-runtime-tests." : `build-tests.${platform}.`;
+                builds.push(...manifest.filter(stage => stage.group === "build" && stage.id.startsWith(prefix)));
+            }
+        }
         if (builds.length && builds.every(stage => byID.get(stage.id)?.status === "passed")) { matched.add(selector); }
     }
-    const verifiesSelection = !job.payload.stages.length || job.payload.stages.some(stage => ["test", "asan", "tsan"].includes(stage));
-    const unmatched = verifiesSelection ? job.payload.onlyTesting.filter(selector =>
+    const verifiesSelection = runsFullTests || stages.includes("asan") || stages.includes("tsan");
+    const unmatched = verifiesSelection ? onlyTesting.filter(selector =>
         !selector.startsWith("Safari UI Tests ") && selector !== "SafariLifecycleTests" && !selector.startsWith("SafariLifecycleTests/") && !matched.has(selector)) : [];
     for (const selector of unmatched) { issues.push(`XCTest selector did not match selected test coverage: ${selector}`); }
     for (const kind of ["asan", "tsan"]) {
-        if (job.payload.stages.includes(kind) && !queue.some(stage => stage.nativeAudit?.kind === kind)) {
+        if (stages.includes(kind) && !queue.some(stage => stage.nativeAudit?.kind === kind)) {
             issues.push(`Explicit ${kind} selection did not match any focused tests`);
         }
     }

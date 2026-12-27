@@ -3,6 +3,7 @@
 "use strict";
 
 import BigWalletBridgeWire from "../Resources/bridge_wire";
+import {hasOwnProperty} from "./intrinsics";
 
 const {
     PROVIDER_REPLACED_ERROR_CODE,
@@ -28,7 +29,7 @@ const fallbackMessage = "Big Wallet request failed";
 
 const ethereumPolicy = Object.freeze({
     dataForObject(error, data) {
-        return typeof data === "undefined" ? error.data : data;
+        return data === undefined && hasOwnProperty(error, "data") ? error.data : data;
     },
     message(message) {
         return typeof message === "string" ? message : fallbackMessage;

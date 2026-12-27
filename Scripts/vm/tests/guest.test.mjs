@@ -68,6 +68,22 @@ const passedManifest = manifest => manifest.map(stage => ({id: stage.id, status:
     ...(stage.nativeAudit?.kind === "safari" ? {audit: {ok: true, safari: {ok: true}, safariLog: {ok: true}}} : {}),
     ...(stage.nativeAudit?.kind === "asan" ? {audit: {ok: true, asanLog: {ok: true}}} : {})}));
 
+test("provider-bundle builds just the provider and its prerequisites", () => {
+    const stages = staticManifest(job({payload: {stages: ["provider-bundle"]}}));
+    assert.deepEqual(stages.map(stage => stage.id), ["provider.install", "protocol.check", "provider.bundle"]);
+});
+
+test("approval arguments cannot silently skip the requested replay", () => {
+    const approvalArgs = ["--replay", "/Volumes/BigWalletBuild/Exchange/inputs/approval-replay.json"];
+    for (const stages of [["test"], ["build", "runtime"]]) {
+        assert.throws(() => staticManifest(job({payload: {stages, approvalArgs}})), /require --stage approval/);
+    }
+    for (const stages of [[], ["approval"], ["approval", "test"]]) {
+        const manifest = staticManifest(job({payload: {stages, approvalArgs}}));
+        assert.ok(manifest.some(stage => stage.group === "approval" && stage.args.includes(approvalArgs[1])));
+    }
+});
+
 test("job validation admits the host snapshot contract and rejects execution injection", () => {
     assert.deepEqual(validateJob(job({source: {...job().source, fileCount: 4, bytes: 100}})).source.fileCount, 4);
     assert.throws(() => validateJob(job({kind: "doctor", source: undefined})));

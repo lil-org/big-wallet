@@ -18,6 +18,7 @@ Scripts/test_vm.sh upgrade-xcode
 Scripts/test_vm.sh run all
 Scripts/test_vm.sh run extended
 Scripts/test_vm.sh run all --signing apple
+Scripts/test_vm.sh run all --stage provider-bundle
 Scripts/test_vm.sh run all --stage safari
 Scripts/test_vm.sh run all --stage upgrade
 Scripts/test_vm.sh run all --stage asan
@@ -109,6 +110,13 @@ validates the closed package dependency graph and builds the standalone harness.
 These focused compilation runs do not establish runtime test coverage.
 With `--stage runtime --stage test`, module and harness selectors request
 compilation, while XCTest selectors choose which tests to run.
+When combining a sanitizer with explicit `runtime` or `build` stages and no
+`test` stage, a successful build can satisfy a whole-target selector. Each
+requested sanitizer still requires matching tests.
+
+The `provider-bundle` stage installs provider dependencies, checks the wire
+protocol and rebuilds the Safari provider without running tests. If the
+bundle changed, follow the [provider rebuild steps](../../Safari%20Shared/Protocol/README.md).
 
 Use `--stage test` to select an individual native test class or method. An
 unqualified selector runs wherever Xcode discovers a match among the selected
@@ -607,8 +615,9 @@ The default run checks mandatory scenarios and process-crash boundaries, explore
 bounded deterministic races, and runs 32 seeded sequences of 64 actions,
 alternating native and popup approval. `--soak` defaults to 1,000 sequences of
 200 actions; `--seed`, `--sequences`, and `--steps` select a bounded random run
-through `--approval-arg`. The VM retains failure artifacts in the printed results
-directory.
+through `--approval-arg`. If you select specific stages and supply approval
+arguments, include `--stage approval`. The VM retains failure artifacts in the
+printed results directory.
 
 The mandatory corpus also runs twelve combined persistence-recovery cases across
 native/popup approval and Ethereum/Solana: a 17-byte partial write followed by
@@ -868,11 +877,17 @@ helper, extension, and containing app using their existing identities. Reports
 identify this additional test-only file access explicitly; these results establish
 coverage of modified Apple-signed test products, with distribution validation kept separate.
 
-Selectors are `build`, `test`, `runtime`, `performance`, `tsan`, `asan`, `fuzz`, `approval`, `safari`,
-`repository`, and `worker`. Repeat `--stage` to select more than one. Dependencies
-are included automatically. Repeat `--only-testing` for XCTest classes or
-methods, or an entire test target; a target-qualified filter limits testing to
-that platform. Provider test files and native suites run serially to bound guest
+The supported `--stage` selectors are `build`, `test`, `performance`, `tsan`, `asan`,
+`fuzz`, `parser-fuzz`, `mutation`, `approval`, `upgrade`, `safari`, `repository`,
+`provider-bundle`, `worker`, and `runtime`. Repeat `--stage` to select multiple
+stages. The runner includes dependencies automatically.
+
+Repeat `--only-testing` to select XCTest classes, methods, or entire test targets.
+App and Safari targets are platform-specific. In the `test` stage, package
+targets run on all supported platforms by default. Use `--runtime-platform`
+to limit package tests to one platform, or repeat it to select several.
+
+Provider test files and native suites run serially to bound guest
 resource usage. Before each native suite, the runner
 shuts down the other selected simulator and waits for the requested simulator
 to finish booting. A filtered run is reported as filtered coverage.

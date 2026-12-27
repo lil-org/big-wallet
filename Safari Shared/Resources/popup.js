@@ -1443,6 +1443,7 @@ function applyStrings(dictionary) {
     if (!dictionary) { return; }
     popupStrings = dictionary;
     for (const element of document.querySelectorAll("[data-string]")) {
+        if (element.id === "button-approve" && popupQueue?.currentRequest?.presentedDecision) { continue; }
         const text = popupStrings[element.dataset.string];
         if (text) {
             element.textContent = text;

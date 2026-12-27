@@ -91,8 +91,9 @@ public final class EthereumRPC: EthereumRPCClient {
             self == .never ? EthereumRPCError.notSubmitted : failure
         }
 
-        func checkCancellationBeforeDispatch() throws {
+        func checkBeforeDispatch() throws {
             if Task.isCancelled { throw failureBeforeDispatch(CancellationError()) }
+            if self == .transientFailures, NativeRPCLookup.isExpired { throw EthereumRPCError.unknown }
         }
     }
 
@@ -324,7 +325,7 @@ public final class EthereumRPC: EthereumRPCClient {
         endpoint: EthereumRPCEndpoint,
         retryPolicy: RetryPolicy
     ) async throws -> Value {
-        try retryPolicy.checkCancellationBeforeDispatch()
+        try retryPolicy.checkBeforeDispatch()
         guard endpoint.url.scheme != nil else {
             throw retryPolicy.failureBeforeDispatch(EthereumRPCError.unknown)
         }
@@ -336,7 +337,7 @@ public final class EthereumRPC: EthereumRPCClient {
         )
 
         while true {
-            try retryPolicy.checkCancellationBeforeDispatch()
+            try retryPolicy.checkBeforeDispatch()
             var authorization: AlchemyAuthorization?
             var failure: Error = EthereumRPCError.unknown
             do {
@@ -345,7 +346,7 @@ public final class EthereumRPC: EthereumRPCClient {
                     guard authorization != nil else { throw EthereumRPCError.unknown }
                 }
             } catch {
-                try retryPolicy.checkCancellationBeforeDispatch()
+                try retryPolicy.checkBeforeDispatch()
                 failure = retryPolicy.failureBeforeDispatch(error)
                 guard retryPolicy == .transientFailures, retryCount <= 3 else { throw failure }
                 retryCount += 1
@@ -354,7 +355,7 @@ public final class EthereumRPC: EthereumRPCClient {
             }
 
             attempt: while true {
-                try retryPolicy.checkCancellationBeforeDispatch()
+                try retryPolicy.checkBeforeDispatch()
                 var request = URLRequest(url: endpoint.url)
                 do { try authorizeRequest(&request) } catch { throw retryPolicy.failureBeforeDispatch(error) }
                 request.httpMethod = "POST"
@@ -381,31 +382,23 @@ public final class EthereumRPC: EthereumRPCClient {
                         throw Self.serverError(code: error.code, message: error.message, responseData: data)
                     }.value
                 }
-                let transport = try await urlSession.responsePreservingTransportError(for: request)
-                try Task.checkCancellation()
-                let response = transport.response as? HTTPURLResponse
-                let data = transport.data
+                let transport: HTTPTransportResponse
                 let decoded: RPCResponse<Value>?
                 do {
-                    if let policyError = transport.error as? HTTPResponsePolicyError { throw policyError }
-                    decoded = try data.flatMap {
-                        try NativeRPCResponseDecoder.decode(RPCResponse<Value>.self, from: $0, expectedID: Self.requestID)
-                    }
+                    (transport, decoded) = try await urlSession.nativeRPCResponse(
+                        for: request, expectedID: Self.requestID,
+                        authorization: authorization, requestAuthorization: requestAuthorization
+                    )
                 } catch is HTTPResponsePolicyError {
-                    try Task.checkCancellation()
-                    if response?.statusCode == 401, let rejected = authorization {
-                        await requestAuthorization.invalidate(afterUnauthorized: rejected)
-                    }
                     try Task.checkCancellation()
                     throw EthereumRPCError.unknown
                 }
-                guard let response else {
+                guard let response = transport.response as? HTTPURLResponse else {
                     failure = EthereumRPCError.unknown
                     break attempt
                 }
-                try Task.checkCancellation()
                 if response.statusCode == 401, let rejected = authorization {
-                    guard requestAuthorization.reserveUnauthorizedRecovery() else {
+                    guard !Task.isCancelled, !NativeRPCLookup.isExpired, requestAuthorization.reserveUnauthorizedRecovery() else {
                         await requestAuthorization.invalidate(afterUnauthorized: rejected)
                         try Task.checkCancellation()
                         throw EthereumRPCError.unknown
@@ -425,13 +418,14 @@ public final class EthereumRPC: EthereumRPCClient {
                         break attempt
                     }
                 }
+                try Task.checkCancellation()
                 if transport.error != nil {
                     failure = EthereumRPCError.unknown
                     break attempt
                 }
                 if let result = decoded?.result { return result }
                 if let error = decoded?.error {
-                    let rpcError = Self.serverError(code: error.code, message: error.message, responseData: data)
+                    let rpcError = Self.serverError(code: error.code, message: error.message, responseData: transport.data)
                     guard !Self.isTerminalRequestError(code: error.code),
                         retryPolicy.shouldRetry(statusCode: response.statusCode)
                     else { throw rpcError }
@@ -446,6 +440,7 @@ public final class EthereumRPC: EthereumRPCClient {
                 break attempt
             }
             guard retryPolicy == .transientFailures, retryCount <= 3 else { throw failure }
+            try retryPolicy.checkBeforeDispatch()
             retryCount += 1
             try await waitForRetry()
         }

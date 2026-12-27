@@ -61,7 +61,56 @@ final class SolanaEndpointBindingTests: XCTestCase {
         ) else { return XCTFail("No endpoint must stop broadcast review preparation") }
     }
 
-    private func requestFixture() throws -> (ApprovedExecutionTestFixture, ExtensionBridge.Snapshot, WalletReviewCatalog, WalletAccountDescriptor) {
+    func testBroadcastTimeoutDistinguishesPendingSubmissionFromPendingConfirmation() async throws {
+        for confirming in [false, true] {
+            let (fixture, snapshot, catalog, account) = try requestFixture(commitment: .confirmed)
+            let processor = requestProcessorForTesting()
+            guard case .approval(let intent) = await processor.prepare(try XCTUnwrap(snapshot.requestBinding), catalog: catalog),
+                  case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle) else {
+                return XCTFail("Expected a claimed Solana broadcast")
+            }
+            let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptMessage(cluster: .devnet, approvedAt: fixture.now))
+            let approval = try consent.resolve(context: .init(accounts: catalog.orderedAccounts)).get()
+            let signing = makeWalletSigningPreparationForTesting(
+                scope: .init(handle: claim.handle, approvedAccount: account, signingDeadline: claim.executionDeadline),
+                clock: { fixture.now }
+            )
+            let timeout = TestGate<Void>()
+            let finish = TestGate<Void>()
+            defer { timeout.resolve(()); finish.resolve(()) }
+            let sender = RecordingBroadcast()
+            sender.onSend = { options, onConfirmationStart in
+                XCTAssertEqual(options.confirmationCommitment, .confirmed)
+                if confirming { onConfirmationStart() }
+                timeout.resolve(())
+                await finish.wait()
+            }
+            let executor = DurableApprovalExecutor(store: ExtensionBridge(store: fixture.store), environment: .init(
+                requestProcessor: processor, broadcaster: sender, clock: { fixture.now },
+                waitForExecutionDeadline: { _ in await finish.wait() },
+                waitForClaimObservation: { _ in await finish.wait() },
+                waitForBroadcastTimeout: { _ in await timeout.wait() }
+            ))
+            let outcome = await executor.execute(claim: claim, prepare: { _ -> DurableApprovalExecutor.Preparation<Never> in
+                .ready(consent: consent, signing: signing)
+            }, resolve: { _ in .approved(approval) })
+            XCTAssertEqual(outcome, .finished(.persisted))
+            XCTAssertEqual(sender.signatures.count, 1)
+            let signature = try XCTUnwrap(sender.signatures.first)
+            guard case .response(let delivery) = fixture.store.prepareResponseDelivery(
+                handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
+            ) else { return XCTFail("Expected a persisted timeout response") }
+            let response = try XCTUnwrap(delivery["response"] as? [String: Any])
+            let error = try XCTUnwrap(response["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? Int, confirming ? -32_005 : -32_603)
+            XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[
+                confirming ? .solanaConfirmationTimedOut : .transactionSubmissionStatusUnknown
+            ])
+            XCTAssertEqual((error["data"] as? [String: Any])?["signature"] as? String, signature)
+        }
+    }
+
+    private func requestFixture(commitment: Solana.Commitment? = nil) throws -> (ApprovedExecutionTestFixture, ExtensionBridge.Snapshot, WalletReviewCatalog, WalletAccountDescriptor) {
         let fixture = try ApprovedExecutionTestFixture()
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let publicKey = key.publicKeyData(coin: .solana)
@@ -69,9 +118,11 @@ final class SolanaEndpointBindingTests: XCTestCase {
             normalizedAddress: WalletEncoding.base58Encode(data: publicKey), derivationPath: "m/44'/501'/0'/0'")
         try fixture.establishGrant(account)
         let message = SolanaMessageFixture.wireMessage(accountKeys: [publicKey], bodyAfterBlockhash: Data([0]))
+        var options = ["cluster": "devnet"]
+        options["commitment"] = commitment?.rawValue
         let snapshot = try fixture.enqueue(id: 42, name: "signAndSendTransaction", provider: .solana,
             body: ["publicKey": account.normalizedAddress, "object": ["params": [
-                "message": WalletEncoding.base58Encode(data: message), "options": ["cluster": "devnet"],
+                "message": WalletEncoding.base58Encode(data: message), "options": options,
             ]]])
         let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [account.specificAccount])
         return (fixture, snapshot, catalog, account)
@@ -97,12 +148,17 @@ final class SolanaEndpointBindingTests: XCTestCase {
 
     private final class RecordingBroadcast: SignedTransactionBroadcasting {
         var endpoints = [SolanaRPCEndpoint]()
+        var signatures = [String]()
+        var onSend: (@MainActor (Solana.PreparedSendOptions, @Sendable () -> Void) async -> Void)?
+
         func broadcast(_ request: BroadcastRequest) async -> BroadcastResult {
-            guard case .solana(_, let signature, _, let endpoint, _) = request else {
+            guard case .solana(_, let signature, _, let endpoint, let options, let onConfirmationStart) = request else {
                 XCTFail("Expected a Solana broadcast")
                 return .notSubmitted(.solana(.notSubmitted))
             }
             endpoints.append(endpoint)
+            signatures.append(signature)
+            await onSend?(options, onConfirmationStart)
             return .accepted(signature)
         }
     }

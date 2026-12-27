@@ -110,6 +110,14 @@ final class MetadataTestClock: Sendable {
         HTTPResponseTiming(now: { self.state.withLock { $0.now } }, sleepUntil: { try await self.sleep(until: $0) })
     }
 
+    func solanaTiming(onBackoff: @escaping @Sendable (Duration) async throws -> Void) -> HTTPResponseTiming {
+        let clock = timing
+        return HTTPResponseTiming(now: clock.now, sleepUntil: clock.sleepUntil, sleepUntilNextPoll: { wake in
+            try Task.checkCancellation()
+            try await onBackoff(max(.zero, wake - clock.now()))
+        })
+    }
+
     var deadlines: [ContinuousClock.Instant] { state.withLock { $0.deadlines } }
 
     func advance(by duration: Duration) {

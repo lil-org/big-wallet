@@ -2675,7 +2675,7 @@ test("unavailable approval storage retains the request instead of reconciling a 
     const harness = await reviewedPopup();
     const controller = harness.controller;
     harness.handlers.native = (message, fallback) => message.subject === "getApprovalState"
-        ? commandReply(null, "unavailable") : fallback(message);
+        ? commandReply(null, "unavailable") : {...fallback(message), strings: {ok: "OK", refresh: "Refresh"}};
 
     await controller.readState();
     await flushPopup();
@@ -2694,8 +2694,34 @@ test("unavailable approval storage retains the request instead of reconciling a 
     assert.equal(harness.queue.snapshot.currentReviewPending, true);
     assert.equal(harness.queue.snapshot.pendingCount, 2);
     assert.equal(harness.queue.snapshot.currentRequest, undefined);
+    assert.equal(harness.get("button-approve").textContent, "Refresh");
     assert.equal(harness.timers.size, 0);
     assert.equal(harness.model.closed, 0);
+});
+
+test("a late queue read cannot relabel a recovered Disconnect decision", async () => {
+    const harness = await reviewedPopup(request => selectionState(request, {allowsEmptySelection: true, selectedAccounts: []}));
+    const gate = deferred();
+    harness.handlers.native = async (message, fallback) => {
+        if (message.subject === "getApprovalState") { return commandReply(null, "unavailable"); }
+        if (message.subject === "getPendingRequests") {
+            await gate.promise;
+            return {...fallback(message), strings: {ok: "OK", disconnect: "Disconnect"}};
+        }
+        return fallback(message);
+    };
+    await harness.controller.readState();
+    await harness.fire(harness.queue.refresh.timer);
+    assert.equal(harness.queue.refresh.kind, "running");
+    const button = harness.get("button-approve");
+    assert.equal(button.textContent, "Refresh");
+    await button.click();
+    assert.equal(button.textContent, "Disconnect");
+    gate.resolve();
+    await flushPopup();
+    assert.equal(harness.queue.refresh.kind, "idle");
+    assert.equal(button.textContent, "Disconnect");
+    assert.equal(button.disabled, false);
 });
 
 test("an open popup advances past a deferred transaction and restores its applied edits", async () => {

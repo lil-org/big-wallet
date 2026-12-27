@@ -1098,6 +1098,27 @@ test("Ethereum batch reports startup queue overflow for the undispatched item", 
     }});
 });
 
+test("Ethereum startup queue overflow ignores inherited serializers for requests and batches", async () => {
+    const harness = ethereumHarness();
+    const queued = Array.from({length: 64}, () => harness.provider.request({method: "eth_chainId"}));
+    const prototype = vm.runInContext("Object.prototype", harness.context);
+    let calls = 0;
+    prototype.toJSON = () => { calls += 1; throw new Error("Inherited serializer called"); };
+    try {
+        for (const adapter of ["request", "batch"]) {
+            const {error} = await ethereumRequestOutcome(harness.provider, adapter, {id: 65, method: "eth_chainId"});
+            assert.equal(error.code, -32005);
+            assert.equal(error.data.reason, "busy");
+            assert.equal(error.data.dispatched, false);
+        }
+        assert.equal(calls, 0);
+    } finally {
+        delete prototype.toJSON;
+    }
+    applyEthereumConfiguration(harness, "", "0x2");
+    assert.deepEqual(await Promise.all(queued), Array(64).fill("0x2"));
+});
+
 test("Ethereum rejects oversized RPC before transport while local reads and approvals remain usable", async () => {
     const harness = ethereumHarness();
     applyEthereumConfiguration(harness);
@@ -7063,6 +7084,45 @@ test("decoded ingress gives callers independent mutable RPC results and Solana e
     } finally {
         vm.runInContext("delete Object.prototype.data", harness.context);
     }
+});
+
+test("Ethereum RPC errors expose independent mutable data for requests and batches", async () => {
+    const harness = inpageHarness();
+    dispatchConfigurations(harness);
+    for (const batch of [false, true]) {
+        const payload = {id: 7, method: "eth_call", params: [{}, "latest"]};
+        const pending = batch
+            ? new Promise((resolve, reject) => harness.window.ethereum.sendAsync([payload],
+                (error, results) => error ? reject(error) : resolve(results[0].error)))
+            : harness.window.ethereum.request(payload).catch(error => error);
+        const {message: {id}} = pageMessages(harness, "rpc").at(-1);
+        const data = {details: {reason: "reverted"}, attempts: [1]};
+        harness.dispatch({id, kind: "rpc", response: terminalResponse({
+            id, provider: "ethereum", name: null, error: {code: -32000, message: "Rejected", data},
+        })});
+        const error = await pending;
+        assert.equal(error.code, -32000);
+        assert.equal(Object.getPrototypeOf(error.data), vm.runInContext("Object.prototype", harness.context));
+        assert.equal(error.data.hasOwnProperty("details"), true);
+        error.data.details.reason = "changed";
+        error.data.attempts.push(2);
+        assert.deepEqual(data, {details: {reason: "reverted"}, attempts: [1]});
+    }
+});
+
+test("Ethereum configuration errors expose mutable data independent of the response", async () => {
+    const harness = inpageHarness();
+    const pending = harness.window.ethereum.request({method: "eth_chainId"}).catch(error => error);
+    const data = {details: {reason: "unavailable"}};
+    harness.dispatch({kind: "response", response: {
+        kind: "configurationError", error: {code: 4900, message: "Native unavailable", data},
+    }});
+    const error = await pending;
+    assert.equal(error.code, 4900);
+    assert.equal(Object.getPrototypeOf(error.data), vm.runInContext("Object.prototype", harness.context));
+    error.data.details.reason = "changed";
+    assert.equal(error.data.details.reason, "changed");
+    assert.equal(data.details.reason, "unavailable");
 });
 
 test("Ethereum batch errors ignore inherited data and preserve successful siblings", async () => {

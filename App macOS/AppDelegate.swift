@@ -13,6 +13,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var walletsManager = ApplicationServices.shared.wallets
     private var quitKeyboardShortcutMonitor: Any?
     private var startupTask: Task<Void, Never>?
+    private var launchOpenPending = true
     private var foregroundTask: Task<Void, Never>?
     private var accessLifecycle: MacWalletAccessLifecycle?
     
@@ -39,13 +40,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
         accessLifecycle = MacWalletAccessLifecycle(access: ApplicationServices.shared.access)
         installQuitKeyboardShortcutMonitor()
-        startupTask = Task { [walletsManager, agent] in
+        startupTask = Task { [weak self, walletsManager, agent] in
             await walletsManager.start()
 #if BW_SAFARI_VM_TESTING
             await SafariVMMutations.shared.processPending()
 #endif
             guard !Task.isCancelled else { return }
-            agent.open()
+            self?.requestWalletOpen(.launch, using: agent.open)
         }
     }
 
@@ -104,6 +105,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
     }
 
+    enum WalletOpenSource { case launch, explicit }
+
+    func requestWalletOpen(_ source: WalletOpenSource, using open: () -> Void) {
+        guard source == .explicit || launchOpenPending else { return }
+        launchOpenPending = false
+        open()
+    }
+
     private func openWallet() {
 #if BW_SAFARI_VM_TESTING
         guard SafariVMFixtures.shared.activationPreparation == nil else { return }
@@ -113,7 +122,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             $0.contentViewController != nil && ($0.isVisible || $0.isMiniaturized)
         }
         guard !windows.isEmpty else {
-            agent.open()
+            requestWalletOpen(.explicit, using: agent.open)
             return
         }
 

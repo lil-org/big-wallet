@@ -250,6 +250,47 @@ test("ordinary test matches cannot conceal an explicitly requested empty sanitiz
     }
 });
 
+test("mixed sanitizer runs credit successful builds of explicitly selected test targets", async () => {
+    for (const [group, target, failedBuild, sanitizer, focus] of [
+        ["runtime", "WalletNetworkingTests", "runtime.WalletNetworkingTests.release", "asan", "WalletAuthorityTests/SecretBytesTests"],
+        ["build", "WalletFlowsTests", "build-runtime-tests.macos.release", "tsan", "WalletNetworkingTests/SafariRPCServiceTests"],
+        ["build", "Tests iOS", "build-tests.ios.release", "asan", "Tests macOS/SecretHandlingTests"],
+    ]) {
+        const onlyTesting = [target, focus];
+        const selected = job({stages: [group, sanitizer], runtimePlatforms: ["macos"], onlyTesting});
+        const audit = await auditFixtureSelection(selected);
+        assert.equal(audit.ok, true, audit.issues.join("\n"));
+        assert.deepEqual(audit.matchedSelectors, [...onlyTesting].sort());
+        assert.deepEqual(audit.stages.filter(stage => stage.nativeAudit).map(stage => stage.nativeAudit.kind), [sanitizer]);
+
+        const partial = await auditFixtureSelection(selected, {changeRecords: records => {
+            records.find(record => record.id === failedBuild).status = "failed";
+        }});
+        assert.deepEqual(partial.unmatchedSelectors, [target]);
+        const typo = `${target}/MissingTests`;
+        const invalid = job({...selected.payload, onlyTesting: [...onlyTesting, typo]});
+        assert.deepEqual((await auditFixtureSelection(invalid)).unmatchedSelectors, [typo]);
+    }
+});
+
+test("test-target builds cannot replace requested discovery or an empty sanitizer selection", async () => {
+    const target = "WalletFlowsTests";
+    const sanitizerOnly = job({stages: ["asan"], onlyTesting: [target, "WalletAuthorityTests/SecretBytesTests"]});
+    assert.deepEqual((await auditFixtureSelection(sanitizerOnly)).unmatchedSelectors, [target]);
+    for (const stages of [[], ["build", "runtime", "test", "asan"]]) {
+        const selected = job({stages, configuration: "Release", runtimePlatforms: ["macos"],
+            onlyTesting: [target, "WalletAuthorityTests/SecretBytesTests"]});
+        const audit = await auditFixtureSelection(selected, {changeRecords: records => {
+            records.find(record => record.id === "discover.test-runtime.macos.release").status = "failed";
+        }});
+        assert.deepEqual(audit.unmatchedSelectors, [target]);
+    }
+    const missing = "WalletAuthorityTests/SecretBytesTests/testMissing";
+    const empty = await auditFixtureSelection(job({stages: ["runtime", "asan"], onlyTesting: [target, missing]}));
+    assert.deepEqual(empty.unmatchedSelectors, [missing]);
+    assert.ok(empty.issues.includes("Explicit asan selection did not match any focused tests"));
+});
+
 test("sanitizer planning builds only the tiers and families whose focus intersects the selection", async () => {
     const selected = {...job({stages: ["tsan", "asan"], onlyTesting: ["WalletSigningSessionTests", "Tests macOS/PopupRequestSessionsTests"]}),
         profile: "extended"};

@@ -22,7 +22,8 @@ public protocol TransactionPreparing: Sendable {
 
 public enum BroadcastRequest: Sendable {
     case ethereum(signedTransaction: String, expectedHash: String, network: ResolvedEthereumNetwork)
-    case solana(signedTransaction: String, expectedSignature: String, cluster: Solana.Cluster, endpoint: SolanaRPCEndpoint, options: Solana.PreparedSendOptions)
+    case solana(signedTransaction: String, expectedSignature: String, cluster: Solana.Cluster, endpoint: SolanaRPCEndpoint,
+                options: Solana.PreparedSendOptions, onConfirmationStart: @Sendable () -> Void = {})
 }
 
 public enum BroadcastFailure: Sendable, Equatable {

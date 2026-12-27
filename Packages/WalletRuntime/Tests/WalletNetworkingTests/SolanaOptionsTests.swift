@@ -87,12 +87,13 @@ final class SolanaOptionsTests: XCTestCase {
             session.invalidateAndCancel()
             SolanaOptionsURLProtocol.removeRequestHandler()
         }
+        let clock = MetadataTestClock()
         let solana = SolanaRPCClient(
-            urlSession: session,
-            authorizationProvider: RejectingRPCAuth(), timing: .init(now: { Date() }, sleep: { _ in
+            urlSession: session, authorizationProvider: RejectingRPCAuth(),
+            timing: clock.solanaTiming { _ in
                 sleeping.resolve(())
                 try await TestDeferred<Void>().value()
-            }), messages: NetworkTestVectors.solanaMessages
+            }, messages: NetworkTestVectors.solanaMessages
         )
         let signed = try signedTransactionFixture()
         let operation = Task {
@@ -502,13 +503,13 @@ final class SolanaOptionsTests: XCTestCase {
             session.invalidateAndCancel()
             SolanaOptionsURLProtocol.removeRequestHandler()
         }
-        let clock = TestClock()
+        let clock = MetadataTestClock()
         let solana = SolanaRPCClient(
             urlSession: session, authorizationProvider: RejectingRPCAuth(),
-            timing: .init(now: { clock.date }, sleep: { interval in
+            timing: clock.solanaTiming { interval in
                 try Task.checkCancellation()
-                clock.advance(by: UInt64(interval * 1_000_000_000))
-            }), messages: NetworkTestVectors.solanaMessages
+                clock.advance(by: interval)
+            }, messages: NetworkTestVectors.solanaMessages
         )
 
         let signature = try await solana.sendSignedTransaction(
@@ -670,14 +671,14 @@ final class SolanaOptionsTests: XCTestCase {
             replacementTokens: ["submission-replacement", "confirmation-replacement"],
             tokenAfterInvalidation: "fresh"
         )
-        let clock = TestClock()
+        let clock = MetadataTestClock()
         let solana = SolanaRPCClient(
             urlSession: session,
             authorizationProvider: provider,
-            timing: .init(now: { clock.date }, sleep: { interval in
+            timing: clock.solanaTiming { interval in
                 try Task.checkCancellation()
-                clock.advance(by: UInt64(interval * 1_000_000_000))
-            }), messages: NetworkTestVectors.solanaMessages
+                clock.advance(by: interval)
+            }, messages: NetworkTestVectors.solanaMessages
         )
         let signedTransaction = try signedTransactionFixture()
 

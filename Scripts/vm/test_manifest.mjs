@@ -8,7 +8,7 @@ const mutationManifest = JSON.parse(readFileSync(new URL("../security_mutations/
 
 export {RUNTIME_MODULES, RUNTIME_TEST_TARGETS};
 
-export const SELECTORS = ["build", "test", "performance", "tsan", "asan", "fuzz", "parser-fuzz", "mutation", "approval", "upgrade", "safari", "repository", "worker", "runtime"];
+export const SELECTORS = ["build", "test", "performance", "tsan", "asan", "fuzz", "parser-fuzz", "mutation", "approval", "upgrade", "safari", "repository", "provider-bundle", "worker", "runtime"];
 export const BOOTSTRAP_TOOL_NAMES = ["VMGuestAgent", "guest_runner", "guest_bootstrap.mjs"];
 const LOCAL_SIGNING_SETTINGS = [
     "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE=",
@@ -153,6 +153,9 @@ export function validateJob(value) {
         if (value.source[key] !== undefined && (!Number.isSafeInteger(value.source[key]) || value.source[key] < 0)) { throw new Error("Invalid source inventory"); }
     }
     validateApprovalArguments(options.approvalArgs ?? []);
+    if (options.approvalArgs?.length && options.stages.length && !options.stages.includes("approval")) {
+        throw new Error("Approval arguments require --stage approval when selecting stages");
+    }
     return structuredClone(value);
 }
 
@@ -515,6 +518,7 @@ export function createManifest(job) {
         throw new Error("Safari selection did not match any known tests");
     }
     const selected = new Set(stages.filter(stage => !options.stages.length || options.stages.includes(stage.group) ||
+        options.stages.includes("provider-bundle") && stage.id === "provider.bundle" ||
         options.stages.includes("parser-fuzz") && stage.parserFuzzAudit).map(stage => stage.id));
     const byID = new Map(stages.map(stage => [stage.id, stage]));
     const include = id => { for (const dependency of byID.get(id).dependencies) { if (!selected.has(dependency)) { selected.add(dependency); include(dependency); } } };

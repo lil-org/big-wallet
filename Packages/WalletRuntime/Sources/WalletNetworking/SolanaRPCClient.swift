@@ -284,21 +284,6 @@ public final class SolanaRPCClient: Sendable {
         }
     }
 
-    public struct Timing: Sendable {
-        public let now: @Sendable () -> Date
-        public let sleep: @Sendable (TimeInterval) async throws -> Void
-
-        public init(now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void) {
-            self.now = now
-            self.sleep = sleep
-        }
-
-        public static let live = Timing(
-            now: { Date() },
-            sleep: { try await Task.sleep(for: .seconds($0)) }
-        )
-    }
-
     public struct Messages: Sendable {
         public let failedToSend: String
         public let blockhashNotFound: String
@@ -309,7 +294,7 @@ public final class SolanaRPCClient: Sendable {
         }
     }
 
-    private let timing: Timing
+    private let timing: HTTPResponseTiming
     private let urlSession: URLSession
     private let authorizationProvider: any AlchemyAuthorizationProviding
     private let authorizeRequest: @Sendable (inout URLRequest) throws -> Void
@@ -317,12 +302,22 @@ public final class SolanaRPCClient: Sendable {
     private let signatureStatusInitialPollInterval: TimeInterval = 0.5
     private let signatureStatusMaxPollInterval: TimeInterval = 2
     private let signatureStatusPollBackoffMultiplier: TimeInterval = 1.5
-    private let signatureStatusPollTimeout: TimeInterval = 45
+    private let signatureStatusPollTimeout = Duration.seconds(45)
 
-    public init(
+    public convenience init(
         urlSession: URLSession,
         authorizationProvider: any AlchemyAuthorizationProviding,
-        timing: Timing = .live,
+        messages: Messages,
+        authorizeRequest: @escaping @Sendable (inout URLRequest) throws -> Void = { _ in }
+    ) {
+        self.init(urlSession: urlSession, authorizationProvider: authorizationProvider, timing: .live,
+                  messages: messages, authorizeRequest: authorizeRequest)
+    }
+
+    init(
+        urlSession: URLSession,
+        authorizationProvider: any AlchemyAuthorizationProviding,
+        timing: HTTPResponseTiming,
         messages: Messages,
         authorizeRequest: @escaping @Sendable (inout URLRequest) throws -> Void = { _ in }
     ) {
@@ -338,14 +333,16 @@ public final class SolanaRPCClient: Sendable {
         _ signedTransaction: String,
         expectedSignature: String,
         endpoint: SolanaRPCEndpoint,
-        sendOptions: Solana.PreparedSendOptions
+        sendOptions: Solana.PreparedSendOptions,
+        onConfirmationStart: @Sendable () -> Void = {}
     ) async throws -> String {
         try Task.checkCancellation()
         return try await sendTransaction(
             signed: signedTransaction,
             expectedSignature: expectedSignature,
             endpoint: endpoint,
-            sendOptions: sendOptions
+            sendOptions: sendOptions,
+            onConfirmationStart: onConfirmationStart
         )
     }
 
@@ -373,7 +370,8 @@ public final class SolanaRPCClient: Sendable {
         signed: String,
         expectedSignature: String,
         endpoint: SolanaRPCEndpoint,
-        sendOptions: Solana.PreparedSendOptions
+        sendOptions: Solana.PreparedSendOptions,
+        onConfirmationStart: @Sendable () -> Void
     ) async throws -> String {
         let request = try createRequest(
             method: .sendTransaction,
@@ -413,11 +411,8 @@ public final class SolanaRPCClient: Sendable {
                 throw response.failure(fallbackMessage: messages.failedToSend) ?? .unknown
             }
             guard let commitment = sendOptions.confirmationCommitment else { return signature }
-            return try await confirmTransaction(
-                signature: signature,
-                commitment: commitment,
-                endpoint: endpoint
-            )
+            onConfirmationStart()
+            return try await confirmTransaction(signature: signature, commitment: commitment, endpoint: endpoint)
         }
     }
 
@@ -432,7 +427,7 @@ public final class SolanaRPCClient: Sendable {
             provider: authorizationProvider
         )
         let freshAuthorizationPoll = OneShotGate()
-        let deadline = timing.now().addingTimeInterval(signatureStatusPollTimeout)
+        let deadline = timing.now() + signatureStatusPollTimeout
         var pollInterval = signatureStatusInitialPollInterval
         var lastFailure: Solana.SendTransactionError?
         let request = try createRequest(
@@ -442,13 +437,15 @@ public final class SolanaRPCClient: Sendable {
         )
         while true {
             try Task.checkCancellation()
-            guard timing.now() <= deadline else {
+            guard timing.now() < deadline else {
                 throw lastFailure ?? .confirmationTimedOut(signature: signature)
             }
-            let outcome: RPCRequestOutcome<SignatureStatusesResponse> = try await performRequest(
-                request: request,
-                requestAuthorization: requestAuthorization
-            )
+            let outcome: RPCRequestOutcome<SignatureStatusesResponse>? = try await timing.lookup(until: deadline) {
+                try await self.performRequest(request: request, requestAuthorization: requestAuthorization)
+            }
+            guard let outcome, timing.now() < deadline else {
+                throw lastFailure ?? .confirmationTimedOut(signature: signature)
+            }
             switch outcome {
             case .retryableFailure:
                 break
@@ -479,11 +476,7 @@ public final class SolanaRPCClient: Sendable {
                     lastFailure = nil
                 }
             }
-            let remaining = deadline.timeIntervalSince(timing.now())
-            guard remaining > 0 else {
-                throw lastFailure ?? .confirmationTimedOut(signature: signature)
-            }
-            try await timing.sleep(min(pollInterval, remaining))
+            try await timing.sleepUntilNextPoll(min(timing.now() + .seconds(pollInterval), deadline))
             pollInterval = min(pollInterval * signatureStatusPollBackoffMultiplier, signatureStatusMaxPollInterval)
         }
     }
@@ -516,6 +509,7 @@ public final class SolanaRPCClient: Sendable {
         shouldRecoverUnauthorizedResponse: @Sendable (Response?) -> Bool = { _ in true }
     ) async throws -> RPCRequestOutcome<Response> {
         try Task.checkCancellation()
+        guard !NativeRPCLookup.isExpired else { return .terminalPolicyFailure }
         let authorization: AlchemyAuthorization?
         do {
             authorization = try await requestAuthorization.acquire()
@@ -540,24 +534,18 @@ public final class SolanaRPCClient: Sendable {
         try Task.checkCancellation()
         var authorizedRequest = request
         authorization?.apply(to: &authorizedRequest)
-        let transport = try await urlSession.responsePreservingTransportError(for: authorizedRequest)
-        try Task.checkCancellation()
-        let httpResponse = transport.response as? HTTPURLResponse
+        let transport: HTTPTransportResponse
         let decodedResponse: Response?
         do {
-            if let policyError = transport.error as? HTTPResponsePolicyError { throw policyError }
-            decodedResponse = try transport.data.flatMap {
-                try NativeRPCResponseDecoder.decode(Response.self, from: $0, expectedID: Self.requestID)
-            }
+            (transport, decodedResponse) = try await urlSession.nativeRPCResponse(
+                for: authorizedRequest, expectedID: Self.requestID,
+                authorization: authorization, requestAuthorization: requestAuthorization
+            )
         } catch is HTTPResponsePolicyError {
-            try Task.checkCancellation()
-            if httpResponse?.statusCode == 401, let authorization {
-                await requestAuthorization.invalidate(afterUnauthorized: authorization)
-            }
             try Task.checkCancellation()
             return .terminalPolicyFailure
         }
-        try Task.checkCancellation()
+        let httpResponse = transport.response as? HTTPURLResponse
         if httpResponse?.statusCode == 401,
            let authorization {
             if !shouldRecoverUnauthorizedResponse(decodedResponse) {
@@ -566,7 +554,7 @@ public final class SolanaRPCClient: Sendable {
                 guard let decodedResponse else { return .retryableFailure }
                 return .response(decodedResponse, statusCode: httpResponse?.statusCode)
             }
-            guard requestAuthorization.reserveUnauthorizedRecovery() else {
+            guard !Task.isCancelled, !NativeRPCLookup.isExpired, requestAuthorization.reserveUnauthorizedRecovery() else {
                 await requestAuthorization.invalidate(afterUnauthorized: authorization)
                 try Task.checkCancellation()
                 return .authorizationRejectedAfterRecovery(statusCode: 401, response: decodedResponse)
@@ -589,6 +577,7 @@ public final class SolanaRPCClient: Sendable {
                 shouldRecoverUnauthorizedResponse: shouldRecoverUnauthorizedResponse
             )
         }
+        try Task.checkCancellation()
         guard let decodedResponse else { return .retryableFailure }
         return .response(decodedResponse, statusCode: httpResponse?.statusCode)
     }

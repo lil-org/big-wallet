@@ -181,6 +181,14 @@ extension ExtensionBridge.BroadcastDispatchPermit {
         guard case .ethereum = broadcast.transaction, consume() != nil else { return nil }
         return .ethereumNotSubmitted(approvedPermit)
     }
+
+    func solanaConfirmationTimeout() -> ApprovedCompletion? {
+        guard case .solana(_, let signature, _, _, let options) = broadcast.transaction,
+              options.confirmationCommitment != nil else { return nil }
+        let response = SolanaDappRequestProcessor.response(to: approvedPermit.request,
+            sendResult: .failure(.confirmationTimedOut(signature: signature)))
+        return .broadcastResponse(response, permit: approvedPermit)
+    }
 }
 
 struct PreparedBroadcast: Sendable {
@@ -223,7 +231,8 @@ struct PreparedBroadcast: Sendable {
     @MainActor
     func dispatch(
         using dispatch: ExtensionBridge.BroadcastDispatchPermit,
-        broadcaster: any SignedTransactionBroadcasting
+        broadcaster: any SignedTransactionBroadcasting,
+        onSolanaConfirmationStart: @escaping @Sendable () -> Void = {}
     ) async -> ApprovedCompletion? {
         let permit = dispatch.approvedPermit
         guard executionID == permit.executionID,
@@ -252,7 +261,7 @@ struct PreparedBroadcast: Sendable {
             let outcome = await AuthorityExecutionContext.$current.withValue(.init(permit: permit)) {
                 await broadcaster.broadcast(.solana(
                     signedTransaction: signed, expectedSignature: expectedSignature,
-                    cluster: cluster, endpoint: endpoint, options: options
+                    cluster: cluster, endpoint: endpoint, options: options, onConfirmationStart: onSolanaConfirmationStart
                 ))
             }
             response = SolanaDappRequestProcessor.transactionBroadcastResponse(

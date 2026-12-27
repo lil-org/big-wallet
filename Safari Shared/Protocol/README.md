@@ -3,7 +3,7 @@
 `wire-protocol.json` defines the messages owned by Big Wallet, their shared constants, and browser routing subjects. The dependency-free Node generator emits the browser codec in `Resources/protocol.generated.js` and the native codec in `Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift`.
 
 Regenerate the codecs with `node Scripts/generate_wire_protocol.mjs --write`.
-Run `Scripts/test_vm.sh run all --stage repository` to rebuild the provider inside
+Run `Scripts/test_vm.sh run all --stage provider-bundle` to rebuild the provider inside
 the VM. If the bundle changed, the runner saves it as
 `artifacts/generated/provider.bundle/Safari Shared/Resources/inpage.js` in the
 reported results directory. Copy that file into `Safari Shared/Resources` and
@@ -219,7 +219,7 @@ For `personal_sign` the optional second parameter selects the signer. Typed-data
 
 Public Ethereum RPC forwarding validates and reconstructs each request in native code. Unknown vendor methods, simulations, traces, raw transaction broadcasts, and user operations remain available. The forwarding path rejects wallet-owned methods and known node administration, account management, development-node control, and debug mutation/file operations. Normal provider methods still use their existing local or approval paths. Legacy `sendAsync` batches dispatch individual calls and return results and errors in caller order. Each explicit JSON-RPC 2.0 batch item must supply an array or object if it includes `params`. Explicit JSON-RPC 2.0 notifications (valid requests with an omitted or `undefined` JavaScript `id`) are dispatched and omitted from the response. A batch containing only notifications completes the callback with no response payload. A capacity error and its dispatch status apply only to the item carrying that error. Forwarding permission does not grant retry permission: unknown methods and submissions are never automatically replayed.
 
-Exceptions while reading caller-owned batch request fields become invalid-request errors; exceptions while reading or serializing parameters become invalid-params errors. Decoded RPC failures retain their code, message, and data.
+Exceptions while reading caller-owned batch request fields become invalid-request errors; exceptions while reading or serializing parameters become invalid-params errors. Decoded RPC failures retain their code, message, and data. Ethereum callers receive mutable copies of decoded error data. Locally generated queue errors reach callers without invoking page serializers.
 
 RPC forwarding has separate capacity from approvals and transaction execution. Limits are 4 MiB per request, 16 MiB per response, 65,536 JSON tokens (values and object keys) per request or response checked before parsing, four active calls per Safari profile/origin and eight per native extension process, and 64/128 outstanding calls respectively. The 16 MiB retained-request budget counts input bodies plus canonical output capacity reserved before allocation; buffered response bodies are capped at 32 MiB per process. Queued requests wait at most 30 seconds; the full native operation has a 170-second monotonic deadline, including authorization recovery. Responses stream under the byte budget. Cancellation stops network work, and timed-out work keeps its slot until it actually exits. Limits return `-32005`; transport/deadline failures return `-32603`, with `error.data.reason` and `error.data.dispatched`. A failure after dispatch does not establish that a submission was rejected by the endpoint.
 

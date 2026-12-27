@@ -7,17 +7,106 @@ struct HTTPTransportResponse: Sendable {
     let error: (any Error)?
 }
 
+struct NativeRPCLookup: Sendable {
+    @TaskLocal static var current: NativeRPCLookup?
+
+    let timing: HTTPResponseTiming
+    let deadline: ContinuousClock.Instant
+
+    static var isExpired: Bool {
+        guard let current else { return false }
+        return current.timing.now() >= current.deadline
+    }
+}
+
 struct HTTPResponseTiming: Sendable {
+    typealias SleepUntil = @Sendable (ContinuousClock.Instant) async throws -> Void
+
     let now: @Sendable () -> ContinuousClock.Instant
-    let sleepUntil: @Sendable (ContinuousClock.Instant) async throws -> Void
+    let sleepUntil: SleepUntil
+    let sleepUntilNextPoll: SleepUntil
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant,
+         sleepUntil: @escaping SleepUntil, sleepUntilNextPoll: SleepUntil? = nil) {
+        self.now = now
+        self.sleepUntil = sleepUntil
+        self.sleepUntilNextPoll = sleepUntilNextPoll ?? sleepUntil
+    }
 
     static let live = HTTPResponseTiming(
         now: { ContinuousClock.now },
         sleepUntil: { try await ContinuousClock().sleep(until: $0) }
     )
+
+    func lookup<Value: Sendable>(
+        until deadline: ContinuousClock.Instant, operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value? {
+        let (results, completion) = AsyncThrowingStream<Value, Error>.makeStream()
+        // A cancelled RPC can still be waiting on a shared authorization refresh.
+        let worker = Mutex<Task<Void, Never>?>(nil)
+        return try await withTaskCancellationHandler {
+            let request = try worker.withLock { active in
+                try Task.checkCancellation()
+                let task = Task {
+                    do {
+                        try Task.checkCancellation()
+                        guard now() < deadline else { completion.finish(); return }
+                        let lookup = NativeRPCLookup(timing: self, deadline: deadline)
+                        completion.yield(try await NativeRPCLookup.$current.withValue(lookup, operation: operation))
+                    } catch {
+                        completion.finish(throwing: error)
+                    }
+                }
+                active = task
+                return task
+            }
+            let timer = Task {
+                try await sleepUntil(deadline)
+                completion.finish()
+                request.cancel()
+            }
+            defer {
+                completion.finish()
+                request.cancel()
+                timer.cancel()
+            }
+            var iterator = results.makeAsyncIterator()
+            let value = try await iterator.next()
+            try Task.checkCancellation()
+            return value
+        } onCancel: {
+            worker.withLock { $0 }?.cancel()
+        }
+    }
 }
 
 extension URLSession {
+    func nativeRPCResponse<Value: Decodable & Sendable>(
+        for request: URLRequest,
+        expectedID: Int,
+        authorization: AlchemyAuthorization?,
+        requestAuthorization: RPCRequestAuthorization
+    ) async throws -> (HTTPTransportResponse, Value?) {
+        let transfer = HTTPResponseTransfer(lookup: NativeRPCLookup.current)
+        do {
+            let transport = try await transfer.response(for: request, session: self)
+            try Task.checkCancellation()
+            if let policyError = transport.error as? HTTPResponsePolicyError { throw policyError }
+            let decoded = try transport.data.flatMap {
+                try NativeRPCResponseDecoder.decode(Value.self, from: $0, expectedID: expectedID)
+            }
+            try Task.checkCancellation()
+            return (transport, decoded)
+        } catch {
+            if transfer.receivedUnauthorized, let authorization {
+                // Persist the rejection even when the lookup's deadline cancelled this task.
+                await Task { await requestAuthorization.invalidate(afterUnauthorized: authorization) }.value
+            }
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
     func responsePreservingTransportError(
         for request: URLRequest,
         policy: HTTPResponsePolicy = .nativeRPC,
@@ -87,6 +176,11 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
         super.init()
     }
 
+    init(lookup: NativeRPCLookup?) {
+        mode = .native(.nativeRPC, lookup?.timing ?? .live, deadline: lookup?.deadline)
+        super.init()
+    }
+
     init(execution: SafariRPCExecution, lease: SafariRPCResponseBudget.Lease) {
         mode = .safari(execution, lease)
         super.init()
@@ -133,7 +227,7 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             completion.resume(cancellingTask: true)
             return
         }
-        if case .native(_, let timing, let deadline?) = mode {
+        if case .native(let policy, let timing, let deadline?) = mode, policy.totalTimeout != nil {
             let timer = Task { [weak self, timing] in
                 do { try await timing.sleepUntil(deadline) }
                 catch { return }

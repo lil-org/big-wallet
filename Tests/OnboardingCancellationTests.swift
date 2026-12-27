@@ -564,6 +564,31 @@ final class OnboardingCancellationTests: XCTestCase {
         XCTAssertEqual(fixture.addCount, 0)
     }
 
+    func testLaunchOpensWalletUnlessUserAlreadyOpenedAndClosedOnboarding() throws {
+        for openEarly in [false, true] {
+            let delegate = AppDelegate()
+            let fixture = OnboardingKeychainFixture()
+            let flow = makeFlow(fixture)
+            defer { flow.cancel() }
+            let open = { flow.requestAccess(openWallet: true) }
+            if openEarly {
+                delegate.requestWalletOpen(.explicit, using: open)
+                let window = try XCTUnwrap(flow.windowController?.window)
+                window.close()
+                XCTAssertNil(flow.windowController)
+            }
+            let reads = fixture.passwordReads
+
+            delegate.requestWalletOpen(.launch, using: open)
+            if openEarly {
+                XCTAssertEqual(fixture.passwordReads, reads)
+                XCTAssertNil(flow.windowController)
+                delegate.requestWalletOpen(.explicit, using: open)
+            }
+            XCTAssertTrue(flow.windowController?.contentViewController is WelcomeViewController)
+        }
+    }
+
     func testClosingEachOnboardingScreenDoesNotReopenOnActivation() async throws {
         for stage in [Stage.welcome, .create, .repeatPassword, .returnedWelcome] {
             let fixture = OnboardingKeychainFixture()

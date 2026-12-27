@@ -3,6 +3,7 @@ import WalletStorageSupport
 // ∅ 2026 lil org
 
 import Foundation
+import Synchronization
 
 @MainActor
 final class DurableApprovalExecutor {
@@ -489,20 +490,26 @@ final class DurableApprovalExecutor {
         catch { return dispatch.stopUndispatchedEthereumBroadcast() ?? recovery }
         let timeout = broadcastTimeoutNanoseconds
         let wait = waitForBroadcastTimeout
-        let delivered = await ApprovalResolution<ApprovedCompletion>().value(
-            timeoutValue: recovery,
+        let confirmingSolana = Mutex(false)
+        let delivered = await ApprovalResolution<ApprovedCompletion?>().value(
+            timeoutValue: nil,
             callerCancellation: .ignore,
             waitForTimeout: { await wait(timeout) },
             onDiscardedValue: { late in
+                guard let late else { return }
                 Task {
                     await completionFinished.value()
                     await dispatch.settleLateResult(late)
                 }
             }
         ) {
-            await dispatch.broadcast.dispatch(using: dispatch, broadcaster: self.broadcaster) ?? recovery
+            await dispatch.broadcast.dispatch(using: dispatch, broadcaster: self.broadcaster) {
+                confirmingSolana.withLock { $0 = true }
+            }
         }
-        return dispatch.stopUndispatchedEthereumBroadcast() ?? delivered
+        if let completion = dispatch.stopUndispatchedEthereumBroadcast() ?? delivered { return completion }
+        if confirmingSolana.withLock({ $0 }), let timeout = dispatch.solanaConfirmationTimeout() { return timeout }
+        return recovery
     }
 }
 

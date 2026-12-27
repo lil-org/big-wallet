@@ -31,9 +31,10 @@ public struct SignedBroadcastClient: SignedTransactionBroadcasting {
                     return .submissionUnknown(.ethereum(failure))
                 }
             }
-        case .solana(let signedTransaction, let expectedSignature, _, let endpoint, let options):
+        case .solana(let signedTransaction, let expectedSignature, _, let endpoint, let options, let onConfirmationStart):
             do {
-                let signature = try await solana.sendSignedTransaction(signedTransaction, expectedSignature: expectedSignature, endpoint: endpoint, sendOptions: options)
+                let signature = try await solana.sendSignedTransaction(signedTransaction, expectedSignature: expectedSignature,
+                    endpoint: endpoint, sendOptions: options, onConfirmationStart: onConfirmationStart)
                 guard signature == expectedSignature else { return .submissionUnknown(.solana(.unknown)) }
                 return .accepted(expectedSignature)
             } catch {

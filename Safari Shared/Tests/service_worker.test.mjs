@@ -104,6 +104,7 @@ function makeHarness({
     let listener;
     let startupListener;
     let toolbarListener;
+    let tabActivatedListener;
     let tabUpdatedListener;
     let tabRemovedListener;
     const browser = {
@@ -223,6 +224,7 @@ function makeHarness({
         },
         tabs: {
             get(id) { return Promise.resolve(getTab(id)); },
+            onActivated: {addListener(value) { tabActivatedListener = value; }},
             onUpdated: {addListener(value) { tabUpdatedListener = value; }},
             onRemoved: {addListener(value) { tabRemovedListener = value; }},
             query() {
@@ -318,6 +320,9 @@ function makeHarness({
         },
         clickToolbar(tab) {
             toolbarListener(tab);
+        },
+        activateTab(tabId, windowId) {
+            tabActivatedListener({tabId, windowId});
         },
         updateTab(id, changes) {
             tabUpdatedListener?.(id, changes);
@@ -2540,6 +2545,7 @@ for (const [name, invalidate] of [
     ["navigation", harness => harness.updateTab(3, {url: "https://new.example"})],
     ["reload", harness => harness.updateTab(3, {status: "loading"})],
     ["tab removal", harness => harness.removeTab(3)],
+    ["switching away and back", harness => { harness.activateTab(4, 1); harness.activateTab(3, 1); }],
     ["a newer click", harness => harness.read('toolbarClicks.set(3, {url: "https://wallet.example/dapp"})')],
 ]) {
     test(`toolbar discards a configuration read after ${name}`, async () => {
@@ -2550,7 +2556,7 @@ for (const [name, invalidate] of [
                 finishConfiguration = () => resolve({id: message.id, state: snapshot()});
             });
         }});
-        const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        const pending = harness.read('handleToolbarClick({id: 3, windowId: 1, incognito: false, url: "https://wallet.example/dapp"})');
         await settle();
         invalidate(harness);
         const badges = clone(harness.badgeDetails);
@@ -2575,7 +2581,7 @@ for (const [name, invalidate] of [
                 };
             });
         }, recoveryNative: message => recoveryReply(message.id, {active: committed})});
-        const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        const pending = harness.read('handleToolbarClick({id: 3, windowId: 1, incognito: false, url: "https://wallet.example/dapp"})');
         await settle();
         assert.equal(admitted.name, "switchAccount");
         invalidate(harness);
@@ -2601,7 +2607,7 @@ for (const [name, invalidate] of [
             assert.equal(message.name, "switchAccount");
             return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
         }});
-        const pending = harness.read('handleToolbarClick({id: 3, incognito: false, url: "https://wallet.example/dapp"})');
+        const pending = harness.read('handleToolbarClick({id: 3, windowId: 1, incognito: false, url: "https://wallet.example/dapp"})');
         await settle();
         invalidate(harness);
         const badges = clone(harness.badgeDetails);
@@ -2611,6 +2617,30 @@ for (const [name, invalidate] of [
         assert.deepEqual(harness.badgeDetails, badges);
     });
 }
+
+test("toolbar clicks supersede only other tabs in their own window", async () => {
+    const gate = deferred();
+    const harness = makeHarness({configuredPopup: false, native: async message => {
+        if (message.subject === "getLatestConfiguration") {
+            await gate.promise;
+            return {id: message.id, state: snapshot()};
+        }
+        if (message.subject === "showApproval") { return {id: message.id, opened: true}; }
+        assert.equal(message.name, "switchAccount");
+        return {id: message.id, admissionKind: "new", approvalRequired: true, requestToken, state: snapshot()};
+    }});
+    const first = harness.read('handleToolbarClick({id: 3, windowId: 1, incognito: false, url: "https://first.example"})');
+    const second = harness.read('handleToolbarClick({id: 4, windowId: 2, incognito: false, url: "https://second.example"})');
+    await settle();
+    harness.activateTab(4, 2);
+    harness.activateTab(6, 3);
+    const replacement = harness.read('handleToolbarClick({id: 5, windowId: 1, incognito: false, url: "https://third.example"})');
+    await settle();
+    gate.resolve();
+    await Promise.all([first, second, replacement]);
+    const shown = harness.nativeMessages.filter(({message}) => message.subject === "showApproval");
+    assert.deepEqual(shown.map(({message}) => message.configurationKey).sort(), ["https://second.example", "https://third.example"]);
+});
 
 test("toolbar does not readmit after its coalesced completion refresh becomes stale", async () => {
     let finishRefresh;

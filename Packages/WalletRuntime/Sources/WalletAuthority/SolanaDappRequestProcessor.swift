@@ -408,7 +408,7 @@ struct SolanaDappRequestProcessor {
         return .failure(error.responseError)
     }
 
-    private static func response(
+    static func response(
         to request: SafariRequest,
         sendResult: Result<String, Solana.SendTransactionError>
     ) -> ResponseToExtension {

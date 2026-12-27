@@ -4564,7 +4564,7 @@ private final class ProcessorBroadcastSender: SignedTransactionBroadcasting {
         case .ethereum(let signed, _, _):
             return EthereumSigner.transactionHash(signedTransaction: signed).map(BroadcastResult.accepted)
                 ?? .submissionUnknown(.ethereum(.transport))
-        case .solana(let signed, _, let cluster, _, let options):
+        case .solana(let signed, _, let cluster, _, let options, _):
             solanaSettings = (cluster, options)
             return SolanaSigner.transactionSignature(signedTransaction: signed).map(BroadcastResult.accepted)
                 ?? .rejected(.solana(.invalidMessage))

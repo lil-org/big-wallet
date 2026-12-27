@@ -66,6 +66,14 @@ final class HarnessClock: Sendable {
         try await sleep(until: overflow ? UInt64.max : deadline)
     }
 
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        let elapsed = max(.zero, anchor.duration(to: deadline)).components
+        let (whole, secondsOverflow) = UInt64(elapsed.seconds).multipliedReportingOverflow(by: 1_000_000_000)
+        let fraction = UInt64((elapsed.attoseconds + 999_999_999) / 1_000_000_000)
+        let (nanoseconds, fractionOverflow) = whole.addingReportingOverflow(fraction)
+        try await sleep(until: secondsOverflow || fractionOverflow ? UInt64.max : nanoseconds)
+    }
+
     func sleep(until deadline: UInt64) async throws {
         let id = UUID()
         let milliseconds = state.withLock { $0.reading.milliseconds + Double(deadline > $0.reading.uptime ? deadline - $0.reading.uptime : 0) / 1_000_000 }

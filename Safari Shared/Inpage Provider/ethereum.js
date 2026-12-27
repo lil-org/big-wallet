@@ -168,14 +168,14 @@ function settleResult(state, record, result) {
     return state.runtime.resolve(record, responseValue(record, result));
 }
 
-function settleError(state, record, error) {
-    let normalized;
+function decodedProviderError(error) {
     try {
-        normalized = normalizeEthereumProviderError(error);
+        const data = hasOwnProperty(error, "data") ? error.data : undefined;
+        return normalizeEthereumProviderError(error, undefined,
+            data !== null && typeof data === "object" ? nativeJSONClone(data) : data);
     } catch {
-        normalized = providerStateError();
+        return providerStateError();
     }
-    return state.runtime.reject(record, normalized);
 }
 
 function normalizeRequestPayload(payload, versionedBatchRequest) {
@@ -744,18 +744,18 @@ function applyResultEnvelope(provider, state, envelope) {
     if (!record || !record.metadata.dispatched) { return false; }
     const name = envelope.name;
     if (!matchingResponseName(record, name)) {
-        return settleError(state, record, providerStateError());
+        return state.runtime.reject(record, providerStateError());
     }
     let result;
     try {
         result = nativeJSONClone(envelope.result);
     } catch {
-        return settleError(state, record, providerStateError());
+        return state.runtime.reject(record, providerStateError());
     }
     if (!state.runtime.owns(record)) { return false; }
     if (name === "requestAccounts" && !validAccountResult(result) ||
         (name === "switchEthereumChain" || name === "addEthereumChain") && result !== null) {
-        return settleError(state, record, providerStateError());
+        return state.runtime.reject(record, providerStateError());
     }
     if (envelope.approvalCommitted !== true && (
         signingResponse(name) && !authorizationIsCurrent(state, record.metadata.authorization) ||
@@ -763,7 +763,7 @@ function applyResultEnvelope(provider, state, envelope) {
             (envelope.state ? envelope.state.revisions.ethereum !== state.nativeRevision :
                 !authorizationIsCurrent(state, record.metadata.authorization)))
     )) {
-        return settleError(state, record, authorizationChangedError());
+        return state.runtime.reject(record, authorizationChangedError());
     }
     return settleResult(state, record, record.payload.method === "wallet_requestPermissions"
         ? [{parentCapability: "eth_accounts"}]
@@ -774,8 +774,8 @@ function applyErrorEnvelope(provider, state, envelope) {
     const record = responseRecord(state, envelope);
     if (!record || !record.metadata.dispatched) { return false; }
     const name = envelope.name;
-    return settleError(state, record, matchingResponseName(record, name)
-        ? envelope.error : providerStateError());
+    return state.runtime.reject(record, matchingResponseName(record, name)
+        ? decodedProviderError(envelope.error) : providerStateError());
 }
 
 function applyDecodedEnvelope(provider, envelope) {
@@ -789,7 +789,7 @@ function applyDecodedEnvelope(provider, envelope) {
     }
     const kind = envelope.kind;
     if (kind === "configurationError") {
-        const error = normalizeEthereumProviderError(envelope.error);
+        const error = decodedProviderError(envelope.error);
         if (!state.runtime.failLoading(error)) { return false; }
         state.stateEpoch += 1;
         emitSafely(provider, "disconnect", [error]);

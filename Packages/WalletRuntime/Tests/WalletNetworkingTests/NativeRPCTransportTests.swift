@@ -6,6 +6,38 @@ import WalletRuntimeTestSupport
 
 @MainActor
 final class NativeRPCTransportTests: XCTestCase {
+    func testLookupCancelsInFlightWorkerBeforeCallerCancellationReturns() async {
+        let workerStarted = expectation(description: "Lookup worker installed its cancellation handler")
+        let lookupFinished = expectation(description: "Caller stopped waiting for the worker")
+        let workerCancelled = Mutex(false)
+        let releaseWorker = TestGate<Void>()
+        let clock = TransportTestClock()
+        let caller = Task { @MainActor in
+            defer { lookupFinished.fulfill() }
+            do {
+                _ = try await clock.timing.lookup(until: clock.now + .seconds(30)) {
+                    await withTaskCancellationHandler {
+                        workerStarted.fulfill()
+                        await releaseWorker.wait()
+                    } onCancel: {
+                        workerCancelled.withLock { $0 = true }
+                    }
+                }
+                XCTFail("A cancelled lookup must throw")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+        }
+        defer {
+            releaseWorker.resolve(())
+            clock.advance(by: .seconds(30))
+        }
+        await fulfillment(of: [workerStarted], timeout: 2)
+        caller.cancel()
+        XCTAssertTrue(workerCancelled.withLock { $0 })
+        await fulfillment(of: [lookupFinished], timeout: 2)
+    }
+
     func testAcceptsExactByteLimitAcrossChunksAndPreservesHTTPResponse() async throws {
         let data = Data(#"{"jsonrpc":"2.0","id":1,"result":"accepted"}"#.utf8)
         for headers in [[:], ["Content-Length": String(data.count)]] {

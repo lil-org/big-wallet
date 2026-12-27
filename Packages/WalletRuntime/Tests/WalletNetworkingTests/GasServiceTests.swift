@@ -5367,6 +5367,97 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(MetadataURLProtocol.requestCount, 1)
     }
 
+    func testManualNonceEditCancelsStalledNonceReadDuringGasEstimation() async throws {
+        let clock = MetadataTestClock()
+        let session = makeMetadataSession()
+        MetadataURLProtocol.configure(onStart: {})
+        defer {
+            session.invalidateAndCancel()
+            MetadataURLProtocol.reset()
+        }
+        let rpc = EthereumRPC(urlSession: session, authorizationProvider: RejectingRPCAuth(),
+                              waitForRetry: { XCTFail("An expired gas estimate cannot retry") })
+        let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
+            sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
+        var transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x1", gas: "0x5208", value: nil, data: "0x")
+        XCTAssertTrue(transaction.apply(.init(nonce: 2)))
+        let network = makeNetwork(chainID: 1)
+        var failure: TransactionPreparationFailure?
+        let task = Task {
+            do {
+                for try await event in preparation.prepareTransaction(transaction, forceGasCheck: true, network: network) {
+                    if case .gasLimit = event { XCTFail("The nonce check did not complete") }
+                    if case .ready = event { XCTFail("The transaction cannot be approved without gas verification") }
+                }
+            } catch let error as TransactionPreparationFailure {
+                failure = error
+            }
+        }
+        defer { task.cancel() }
+        let replies = [
+            #"{"jsonrpc":"2.0","id":1,"result":"0x1"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"number":"0x1","baseFeePerGas":"0x64"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"baseFeePerGas":["0x64","0x6e"],"reward":[["0x2","0x4"]]}}"#
+        ]
+        for (index, reply) in replies.enumerated() {
+            guard await expectEventually({ MetadataURLProtocol.requestCount == index + 1 }) else { return }
+            MetadataURLProtocol.complete(data: Data(reply.utf8))
+        }
+        guard await expectEventually({ MetadataURLProtocol.requestCount == 4 }) else { return }
+        clock.advance(by: .seconds(30))
+        guard await expectEventually({ failure != nil && MetadataURLProtocol.stopLoadingCount == 1 }) else { return }
+        try await task.value
+        XCTAssertEqual(failure, .gasEstimationFailed)
+        XCTAssertEqual(MetadataURLProtocol.requestCount, 4)
+    }
+
+    func testGasEstimateAtDeadlineCannotStartConfirmationOrPublishGas() async throws {
+        let network = makeNetwork(chainID: 1)
+        let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x1", value: nil, data: "0x")
+        for pass in [1, 2] {
+            let clock = TestClock()
+            let rpc = makeEIP1559RPCStub()
+            rpc.onGasEstimate = { _ in clock.advance(by: pass == 1 ? 30_000_000_000 : 15_000_000_000) }
+            let preparation = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
+            do {
+                for try await event in preparation.prepareTransaction(transaction, forceGasCheck: true, network: network) {
+                    if case .gasLimit = event { XCTFail("An expired estimate must not publish a gas limit") }
+                    if case .ready = event { XCTFail("An expired estimate must not enable approval") }
+                }
+                XCTFail("Expected a retryable gas estimation failure")
+            } catch let error as TransactionPreparationFailure {
+                XCTAssertEqual(error, .gasEstimationFailed)
+            }
+            XCTAssertEqual(rpc.estimateGasCallCount, pass)
+        }
+    }
+
+    func testChangedNoncePreflightSharesOneDeadlineAcrossBothGasEstimates() async throws {
+        let clock = MetadataTestClock()
+        let rpc = EthereumPreparationRPCStub(nonceResult: .success("0x2"), defersEstimateGasCompletions: true)
+        let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
+            sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
+        var transaction = Transaction(from: "0x1", to: "0x2", value: nil, data: "0x", preparedFee: .legacy(gasPrice: 100))
+        transaction.setSuggestedNonce("0x1")
+        transaction.estimatedGasLimit = "0x5208"
+        let network = makeNetwork(chainID: 1)
+        var result: TransactionFeePreflightResult?
+        let task = Task { result = try await preparation.preflightTransactionFee(transaction, network: network) }
+        defer { task.cancel(); rpc.completeNextEstimateGas() }
+        guard await expectEventually({ rpc.estimateGasCallCount == 1 }) else { return }
+        clock.advance(by: .seconds(20))
+        rpc.completeNextEstimateGas()
+        guard await expectEventually({ rpc.estimateGasCallCount == 2 }) else { return }
+        clock.advance(by: .seconds(10))
+        guard await expectEventually({ result != nil }) else { return }
+        try await task.value
+        guard case .nonceChanged(let nonce, _, let gas, nil) = result else {
+            return XCTFail("The changed nonce must return to review even if the gas RPC ignores cancellation")
+        }
+        XCTAssertEqual(nonce, 2)
+        XCTAssertNil(gas)
+    }
+
     func testPreflightCancelsStalledNonceAndFeeLookupsAtDeadline() async throws {
         let network = makeNetwork(chainID: 1)
         for stallNonce in [true, false] {
@@ -5514,7 +5605,7 @@ final class GasServiceTests: XCTestCase {
             let clock = TestClock()
             let rpc = makeEIP1559RPCStub()
             rpc.onLatestBlock = { clock.advance(by: elapsed) }
-            rpc.onGasEstimate = { _ in clock.advance(by: deadline) }
+            rpc.onGasEstimate = { _ in clock.advance(by: 10_000_000_000) }
             let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
             var quote: GasEstimate?
             var ready = false

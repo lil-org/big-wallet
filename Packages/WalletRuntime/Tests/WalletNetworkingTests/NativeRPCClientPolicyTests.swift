@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import WalletDomain
+import WalletRuntimeTestSupport
 @testable import WalletNetworking
 import XCTest
 
@@ -133,10 +134,11 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                     return .init(chunks: [index == 1 ? pending : confirmed])
                 }
                 defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
-                let client = broadcaster(session, authorization: authorization, timing: .init(
-                    now: { Date(timeIntervalSince1970: Double(sleeps.value)) },
-                    sleep: { _ in sleeps.increment() }
-                ))
+                let clock = MetadataTestClock()
+                let client = broadcaster(session, authorization: authorization, timing: clock.solanaTiming { delay in
+                    sleeps.increment()
+                    clock.advance(by: delay)
+                })
                 let result = await client.broadcast(broadcastRequest(.solana, confirmation: commitment))
                 XCTAssertEqual(result, .accepted(NativeChain.solana.transactionID))
                 let requests = NativeClientURLProtocol.requests
@@ -196,10 +198,11 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                 return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[\#(statuses)]}}"#.utf8)])
             }
             defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
-            let client = broadcaster(session, authorization: authorization, timing: .init(
-                now: { Date(timeIntervalSince1970: Double(sleeps.value) * 60) },
-                sleep: { _ in sleeps.increment() }
-            ))
+            let clock = MetadataTestClock()
+            let client = broadcaster(session, authorization: authorization, timing: clock.solanaTiming { _ in
+                sleeps.increment()
+                clock.advance(by: .seconds(45))
+            })
             let result = await client.broadcast(broadcastRequest(.solana, confirmation: commitment))
             XCTAssertEqual(result, .confirmationFailed(
                 transactionID: NativeChain.solana.transactionID,
@@ -208,6 +211,116 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
             XCTAssertEqual(sleeps.value, 1)
             XCTAssertEqual(authorization.replacementCount, 0)
+        }
+    }
+
+    func testSolanaConfirmationClampsFinalBackoffToDeadlineWithoutAnotherPoll() async {
+        let clock = MetadataTestClock()
+        let start = clock.timing.now()
+        let signature = NativeChain.solana.transactionID
+        let session = makeSession { request, _ in
+            if request.rpcMethod == "sendTransaction" { return .init(chunks: [Self.success(signature)]) }
+            return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}"#.utf8)])
+        }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let lastBackoff = Mutex(Duration.zero)
+        let timing = clock.solanaTiming { delay in
+            lastBackoff.withLock { $0 = delay }
+            clock.advance(by: delay)
+        }
+        let client = broadcaster(session, authorization: NativeClientAuthorization(), timing: timing)
+        let request = keylessSolanaRequest(confirmation: .finalized)
+        var result: BroadcastResult?
+        let pending = Task { result = await client.broadcast(request) }
+        defer { pending.cancel() }
+
+        guard await expectEventually(timeout: 5, { result != nil }) else { return }
+        XCTAssertEqual(result, .confirmationFailed(transactionID: signature,
+            failure: .solana(.confirmationTimedOut(signature: signature))))
+        XCTAssertEqual(lastBackoff.withLock { $0 }, .microseconds(937_500))
+        XCTAssertEqual(clock.timing.now(), start + .seconds(45))
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod),
+            ["sendTransaction"] + Array(repeating: "getSignatureStatuses", count: 25))
+    }
+
+    func testSolanaConfirmationDeadlineIncludesInFlightStatusRead() async {
+        let clock = MetadataTestClock()
+        let confirmations = NativeClientCounter()
+        let signature = NativeChain.solana.transactionID
+        let session = makeSession { request, _ in
+            if request.rpcMethod == "sendTransaction" { return .init(chunks: [Self.success(signature)]) }
+            return .init(chunks: [], finishes: false)
+        }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let client = broadcaster(session, authorization: NativeClientAuthorization(), timing: clock.timing)
+        let request = BroadcastRequest.solana(signedTransaction: "AQID", expectedSignature: signature,
+            cluster: .testnet, endpoint: keylessSolanaEndpoint, options: .init(confirmationCommitment: .finalized),
+            onConfirmationStart: { confirmations.increment() })
+        var result: BroadcastResult?
+        let pending = Task { result = await client.broadcast(request) }
+        defer { pending.cancel() }
+        guard await expectEventually({ NativeClientURLProtocol.requests.count == 2 }) else { return }
+        XCTAssertEqual(confirmations.value, 1)
+        clock.advance(by: .seconds(45))
+        guard await expectEventually({ result != nil }) else { return }
+        XCTAssertEqual(result, .confirmationFailed(transactionID: signature,
+            failure: .solana(.confirmationTimedOut(signature: signature))))
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
+    }
+
+    func testSolanaConfirmationTimeoutInvalidatesObserved401WithoutRetry() async {
+        let clock = MetadataTestClock()
+        let authorization = NativeClientAuthorization()
+        let signature = NativeChain.solana.transactionID
+        let session = makeSession { request, _ in
+            if request.rpcMethod == "sendTransaction" { return .init(chunks: [Self.success(signature)]) }
+            return .init(status: 401, chunks: [Data("{".utf8)], finishes: false)
+        }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let client = broadcaster(session, authorization: authorization, timing: clock.timing)
+        let request = broadcastRequest(.solana, confirmation: .finalized)
+        var result: BroadcastResult?
+        let pending = Task { result = await client.broadcast(request) }
+        defer { pending.cancel() }
+        guard await waitForUnauthorizedHeaders(in: session, method: "getSignatureStatuses") else { return }
+        clock.advance(by: .seconds(45))
+        guard await expectEventually({ result != nil && !authorization.invalidatedTokens.isEmpty }) else { return }
+        XCTAssertEqual(result, .confirmationFailed(transactionID: signature,
+            failure: .solana(.confirmationTimedOut(signature: signature))))
+        XCTAssertEqual(authorization.invalidatedTokens, ["initial-token"])
+        XCTAssertEqual(authorization.replacementCount, 0)
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
+    }
+
+    func testSolanaConfirmationChecksDeadlineBefore401RecoveryAndReplayWhenTimerIsLate() async {
+        for expiresDuringReplacement in [false, true] {
+            let clock = MetadataTestClock()
+            let authorization = NativeClientAuthorization(onReplace: {
+                if expiresDuringReplacement { clock.advance(by: .seconds(45)) }
+            })
+            let signature = NativeChain.solana.transactionID
+            let session = makeSession { request, index in
+                if request.rpcMethod == "sendTransaction" { return .init(chunks: [Self.success(signature)]) }
+                if index > 1 { return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}"#.utf8)]) }
+                if !expiresDuringReplacement { clock.advance(by: .seconds(45)) }
+                return .init(status: 401, chunks: [Self.unauthorized])
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let client = broadcaster(session, authorization: authorization, timing: clock.timingWithLateTimer)
+            let request = broadcastRequest(.solana, confirmation: .finalized)
+            var result: BroadcastResult?
+            let pending = Task { result = await client.broadcast(request) }
+            defer { pending.cancel() }
+
+            guard await expectEventually({ result != nil }) else { return }
+            XCTAssertEqual(result, .confirmationFailed(transactionID: signature,
+                failure: .solana(.confirmationTimedOut(signature: signature))))
+            XCTAssertEqual(authorization.replacementCount, expiresDuringReplacement ? 1 : 0)
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
+            if !expiresDuringReplacement {
+                guard await expectEventually({ !authorization.invalidatedTokens.isEmpty }) else { return }
+                XCTAssertEqual(authorization.invalidatedTokens, ["initial-token"])
+            }
         }
     }
 
@@ -346,10 +459,11 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             let sleeps = NativeClientCounter()
             let session = makeSession { _, _ in .init(chunks: [Self.success("different-signature")]) }
             defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
-            let client = broadcaster(session, authorization: authorization, timing: .init(
-                now: { Date(timeIntervalSince1970: Double(sleeps.value) * 60) },
-                sleep: { _ in sleeps.increment() }
-            ))
+            let clock = MetadataTestClock()
+            let client = broadcaster(session, authorization: authorization, timing: clock.solanaTiming { _ in
+                sleeps.increment()
+                clock.advance(by: .seconds(45))
+            })
             let result = await client.broadcast(broadcastRequest(.solana, confirmation: commitment))
             XCTAssertEqual(result, .submissionUnknown(.solana(.unknown)))
             XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction"])
@@ -502,7 +616,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         for timesOut in [false, true] {
             for returnedSignature in [NativeChain.solana.transactionID, "different-signature"] {
                 let authorization = NativeClientAuthorization()
-                let clock = NativeClientCounter()
+                let clock = MetadataTestClock()
                 let session = makeSession { request, _ in
                     if request.rpcMethod == "sendTransaction" {
                         return .init(chunks: [Self.success(returnedSignature)])
@@ -512,10 +626,9 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                         : ResponsePolicyCase.depth.plan(status: 200)
                 }
                 defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
-                let client = broadcaster(session, authorization: authorization, timing: .init(
-                    now: { Date(timeIntervalSince1970: Double(clock.value) * 60) },
-                    sleep: { _ in clock.increment() }
-                ))
+                let client = broadcaster(session, authorization: authorization, timing: clock.solanaTiming { _ in
+                    clock.advance(by: .seconds(45))
+                })
                 let result = await client.broadcast(broadcastRequest(.solana, confirmation: .confirmed))
                 if returnedSignature != NativeChain.solana.transactionID {
                     XCTAssertEqual(result, .submissionUnknown(.solana(.unknown)))
@@ -535,6 +648,63 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                 XCTAssertEqual(authorization.replacementCount, 0)
             }
         }
+    }
+
+    func testEthereumGasEstimationTimeoutInvalidatesObserved401WithoutRetry() async {
+        await assertGasEstimationTimeoutOn401(delayedTimer: false)
+    }
+
+    func testEthereumGasEstimationChecksDeadlineBefore401RecoveryWhenTimerIsLate() async {
+        await assertGasEstimationTimeoutOn401(delayedTimer: true)
+    }
+
+    private func assertGasEstimationTimeoutOn401(delayedTimer: Bool) async {
+        let clock = MetadataTestClock()
+        let timing = delayedTimer ? clock.timingWithLateTimer : clock.timing
+        let authorization = NativeClientAuthorization()
+        let session = makeSession { request, _ in
+            switch request.rpcMethod {
+            case "eth_chainId": return .init(chunks: [Self.success("0x1")])
+            case "eth_getBlockByNumber":
+                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"number":"0x1","baseFeePerGas":"0x64"}}"#.utf8)])
+            case "eth_feeHistory":
+                return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"baseFeePerGas":["0x64","0x6e"],"reward":[["0x2","0x4"]]}}"#.utf8)])
+            case "eth_estimateGas":
+                guard delayedTimer else { return .init(status: 401, chunks: [Data("{".utf8)], finishes: false) }
+                if request.authorization == "Bearer replacement-token" { return .init(chunks: [Self.success("0x5208")]) }
+                clock.advance(by: .seconds(30))
+                return .init(status: 401, chunks: [Self.unauthorized])
+            default: return .init(chunks: [])
+            }
+        }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let rpc = EthereumRPC(urlSession: session, authorizationProvider: authorization,
+                              waitForRetry: { XCTFail("A timed-out gas estimate cannot retry") })
+        let preparation = EthereumTransactionPreparation(rpc: rpc, now: timing.now,
+            sleepUntil: timing.sleepUntil, interpretTransaction: { _ in nil })
+        var transaction = Transaction(from: "0x1", to: "0x2", value: nil, data: "0x")
+        transaction.setSuggestedNonce("0x1")
+        let events = preparation.prepareTransaction(transaction, forceGasCheck: true, network: ethereumNetwork)
+        var failure: (any Error)?
+        let pending = Task {
+            do {
+                for try await event in events {
+                    if case .ready = event { XCTFail("An expired gas estimate cannot enable approval") }
+                }
+            } catch { failure = error }
+        }
+        defer { pending.cancel() }
+        if !delayedTimer {
+            guard await waitForUnauthorizedHeaders(in: session, method: "eth_estimateGas") else { return }
+            clock.advance(by: .seconds(30))
+        }
+        guard await expectEventually({ failure != nil }) else { return }
+        XCTAssertEqual(failure as? TransactionPreparationFailure, .gasEstimationFailed)
+        XCTAssertEqual(authorization.replacementCount, 0)
+        XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod),
+                       ["eth_chainId", "eth_getBlockByNumber", "eth_feeHistory", "eth_estimateGas"])
+        guard await expectEventually({ !authorization.invalidatedTokens.isEmpty }) else { return }
+        XCTAssertEqual(authorization.invalidatedTokens, ["initial-token"])
     }
 
     func testEthereumReadPolicyFailuresDoNotRetryOrReplaceAuthorization() async throws {
@@ -825,17 +995,16 @@ final class NativeRPCClientPolicyTests: XCTestCase {
 
     func testSolanaKeylessConfirmation401KeepsSubmittedSignature() async throws {
         let authorization = NativeClientAuthorization()
-        let sleeps = NativeClientCounter()
+        let clock = MetadataTestClock()
         let session = makeSession { request, _ in
             request.rpcMethod == "sendTransaction"
                 ? .init(chunks: [Self.success(NativeChain.solana.transactionID)])
                 : .init(status: 401, chunks: [Self.unauthorized])
         }
         defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
-        let client = broadcaster(session, authorization: authorization, timing: .init(
-            now: { Date(timeIntervalSince1970: Double(sleeps.value) * 60) },
-            sleep: { _ in sleeps.increment() }
-        ))
+        let client = broadcaster(session, authorization: authorization, timing: clock.solanaTiming { _ in
+            clock.advance(by: .seconds(45))
+        })
         let result = await client.broadcast(keylessSolanaRequest(confirmation: .confirmed))
         XCTAssertEqual(result, .confirmationFailed(
             transactionID: NativeChain.solana.transactionID,
@@ -844,6 +1013,46 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod), ["sendTransaction", "getSignatureStatuses"])
         XCTAssertEqual(authorization.authorizationCount, 0)
         XCTAssertEqual(authorization.replacementCount, 0)
+    }
+
+    func testSolanaConfirmationRetainsLastRPCErrorWhenNextReadStalls() async {
+        for receivedPendingStatus in [false, true] {
+            let clock = MetadataTestClock()
+            let start = clock.timing.now()
+            let signature = NativeChain.solana.transactionID
+            let stalledIndex = receivedPendingStatus ? 3 : 2
+            let session = makeSession { _, index in
+                switch index {
+                case 0: return .init(chunks: [Self.success(signature)])
+                case 1: return .init(status: 401, chunks: [Self.unauthorized])
+                case 2 where receivedPendingStatus:
+                    return .init(chunks: [Data(#"{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}"#.utf8)])
+                default: return .init(chunks: [], finishes: false)
+                }
+            }
+            defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+            let client = broadcaster(session, authorization: NativeClientAuthorization(), timing: clock.timing)
+            let request = keylessSolanaRequest(confirmation: .confirmed)
+            var result: BroadcastResult?
+            let pending = Task { result = await client.broadcast(request) }
+            defer { pending.cancel() }
+
+            guard await expectEventually({ clock.deadlines.contains(start + .milliseconds(500)) }) else { return }
+            clock.advance(by: .milliseconds(500))
+            if receivedPendingStatus {
+                guard await expectEventually({ clock.deadlines.contains(start + .milliseconds(1250)) }) else { return }
+                clock.advance(by: .milliseconds(750))
+            }
+            guard await expectEventually({ NativeClientURLProtocol.requests.count == stalledIndex + 1 }) else { return }
+            clock.advance(by: (start + .seconds(45)) - clock.timing.now())
+            guard await expectEventually({ result != nil }) else { return }
+            let failure: Solana.SendTransactionError = receivedPendingStatus
+                ? .confirmationTimedOut(signature: signature)
+                : .confirmationFailed(signature: signature, message: "unauthorized", code: 401)
+            XCTAssertEqual(result, .confirmationFailed(transactionID: signature, failure: .solana(failure)))
+            XCTAssertEqual(NativeClientURLProtocol.requests.map(\.rpcMethod),
+                ["sendTransaction"] + Array(repeating: "getSignatureStatuses", count: stalledIndex))
+        }
     }
 
     func testEthereumReadRejectsEveryRedirectWithoutRetrying() async throws {
@@ -939,6 +1148,11 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         .catalog(URL(string: "https://eth-mainnet.g.alchemy.com/v2")!, alchemyNetwork: "eth-mainnet")
     }
 
+    private var ethereumNetwork: EthereumNetwork {
+        .init(chainId: 1, name: "Ethereum", symbol: "ETH", nativeCurrencyDecimals: 18, rpcEndpoint: ethereumEndpoint,
+              isTestnet: false, mightShowPrice: true, explorer: nil)
+    }
+
     private var solanaEndpoint: SolanaRPCEndpoint {
         .init(url: URL(string: "https://solana-mainnet.g.alchemy.com/v2")!, allowsAlchemyAuthorization: true)
     }
@@ -964,8 +1178,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         switch chain {
         case .ethereum:
             .ethereum(signedTransaction: "0x0102", expectedHash: chain.transactionID,
-                      network: .init(network: .init(chainId: 1, name: "Ethereum", symbol: "ETH", nativeCurrencyDecimals: 18, rpcEndpoint: ethereumEndpoint,
-                                                   isTestnet: false, mightShowPrice: true, explorer: nil), source: .alchemy))
+                      network: .init(network: ethereumNetwork, source: .alchemy))
         case .solana:
             .solana(signedTransaction: "AQID", expectedSignature: chain.transactionID, cluster: .mainnetBeta,
                     endpoint: solanaEndpoint, options: .init(confirmationCommitment: confirmation))
@@ -975,7 +1188,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
     private func broadcaster(
         _ session: URLSession,
         authorization: NativeClientAuthorization,
-        timing: SolanaRPCClient.Timing = .init(now: { Date() }, sleep: { _ in throw UnexpectedNativeClientPoll() })
+        timing: HTTPResponseTiming = MetadataTestClock().solanaTiming { _ in throw UnexpectedNativeClientPoll() }
     ) -> SignedBroadcastClient {
         SignedBroadcastClient(
             ethereum: EthereumBroadcastClient(rpc: EthereumRPC(urlSession: session, authorizationProvider: authorization, waitForRetry: {})),
@@ -991,6 +1204,15 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         configuration.protocolClasses = [NativeClientURLProtocol.self]
         configuration.timeoutIntervalForRequest = 3
         return URLSession(configuration: configuration)
+    }
+
+    private func waitForUnauthorizedHeaders(in session: URLSession, method: String) async -> Bool {
+        guard await expectEventually({ NativeClientURLProtocol.requests.last?.rpcMethod == method }) else { return false }
+        let transfers = Mutex([HTTPResponseTransfer]())
+        session.getAllTasks { tasks in
+            transfers.withLock { $0 = tasks.compactMap { $0.delegate as? HTTPResponseTransfer } }
+        }
+        return await expectEventually({ transfers.withLock { $0.contains(where: \.receivedUnauthorized) } })
     }
 
     private func assertAuthorizedReplay(method: String, url: URL, authorization: NativeClientAuthorization,
@@ -1019,6 +1241,13 @@ final class NativeRPCClientPolicyTests: XCTestCase {
 }
 
 private struct UnexpectedNativeClientPoll: Error {}
+
+private extension MetadataTestClock {
+    var timingWithLateTimer: HTTPResponseTiming {
+        let clock = timing
+        return HTTPResponseTiming(now: clock.now, sleepUntil: { try await clock.sleepUntil($0 + .seconds(1)) })
+    }
+}
 
 private final class NativeClientCounter: Sendable {
     private let count = Mutex(0)
@@ -1063,10 +1292,13 @@ private final class NativeClientAuthorization: AlchemyAuthorizationProviding {
     }
     private let state = Mutex(State())
     private let replacementFails: Bool
+    private let onReplace: @Sendable () -> Void
     private let onInvalidate: @Sendable () -> Void
 
-    init(replacementFails: Bool = false, onInvalidate: @escaping @Sendable () -> Void = {}) {
+    init(replacementFails: Bool = false, onReplace: @escaping @Sendable () -> Void = {},
+         onInvalidate: @escaping @Sendable () -> Void = {}) {
         self.replacementFails = replacementFails
+        self.onReplace = onReplace
         self.onInvalidate = onInvalidate
     }
 
@@ -1081,6 +1313,7 @@ private final class NativeClientAuthorization: AlchemyAuthorizationProviding {
 
     func replacementAuthorization(afterUnauthorized rejected: AlchemyAuthorization, for url: URL) async throws -> AlchemyAuthorization? {
         state.withLock { $0.replacements += 1 }
+        onReplace()
         if replacementFails { throw URLError(.userAuthenticationRequired) }
         return .init(token: "replacement-token")
     }
