@@ -7,6 +7,45 @@ import WalletRuntimeTestSupport
 
 @MainActor
 final class PriceServiceTests: XCTestCase {
+    func testOnlyEligibleReviewsRefreshTheSharedPriceBatch() async throws {
+        let calls = Mutex(0)
+        let clock = MetadataTestClock()
+        let service = PriceService(fetchPrices: {
+            let count = calls.withLock { $0 += 1; return $0 }
+            if count == 2 { return nil }
+            return ["ETH": Double(count), "BNB": 25]
+        }, now: clock.timing.now)
+        let resolver = RuntimeTestCatalog.resolver()
+        let ethereum = try XCTUnwrap(resolver.network(chainId: 1))
+        let bnb = try XCTUnwrap(resolver.network(chainId: 56))
+        let unsupported = try XCTUnwrap(resolver.network(chainId: 25))
+
+        await service.updateIfNeeded(for: unsupported)
+        XCTAssertNil(service.forNetwork(ethereum))
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+
+        await service.updateIfNeeded(for: ethereum)
+        let expiry = try XCTUnwrap(service.quote(for: ethereum)?.expiresAt)
+        XCTAssertEqual(expiry, clock.timing.now() + .seconds(300))
+        clock.advance(by: .seconds(299))
+        await service.updateIfNeeded(for: bnb)
+        XCTAssertEqual(service.quote(for: bnb)?.expiresAt, expiry)
+        XCTAssertEqual(service.forNetwork(ethereum), 1)
+        XCTAssertEqual(service.forNetwork(bnb), 25)
+        XCTAssertNil(service.forNetwork(unsupported))
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+
+        clock.advance(by: .seconds(1))
+        XCTAssertNil(service.quote(for: ethereum))
+        await service.updateIfNeeded(for: unsupported)
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+        await service.updateIfNeeded(for: ethereum)
+        XCTAssertNil(service.forNetwork(ethereum))
+        await service.updateIfNeeded(for: ethereum)
+        XCTAssertEqual(service.forNetwork(ethereum), 3)
+        XCTAssertEqual(service.quote(for: ethereum)?.expiresAt, clock.timing.now() + .seconds(300))
+    }
+
     func testPriceResponsesAcceptExactByteBudgetAndRejectOneExtraByte() async throws {
         let session = makeMetadataSession()
         defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
@@ -94,9 +133,9 @@ final class PriceServiceTests: XCTestCase {
         defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
         let service = PriceService(urlSession: session)
         let network = try XCTUnwrap(RuntimeTestCatalog.resolver().network(chainId: 1))
-        let first = Task { await service.update() }
+        let first = Task { await service.updateIfNeeded(for: network) }
         await fulfillment(of: [started], timeout: 2)
-        let second = Task { secondEntered.fulfill(); await service.update() }
+        let second = Task { secondEntered.fulfill(); await service.updateIfNeeded(for: network) }
         await fulfillment(of: [secondEntered], timeout: 2)
         first.cancel()
         MetadataURLProtocol.complete(data: Data("{\"ethereum\":{\"usd\":123}}".utf8))

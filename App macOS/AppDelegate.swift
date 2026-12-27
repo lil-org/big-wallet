@@ -1,6 +1,5 @@
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
 // ∅ 2026 lil org
 
 import Cocoa
@@ -11,7 +10,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     private let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     private lazy var agent = Agent.shared
-    private lazy var priceService = ApplicationServices.shared.prices
     private lazy var walletsManager = ApplicationServices.shared.wallets
     private var quitKeyboardShortcutMonitor: Any?
     private var startupTask: Task<Void, Never>?
@@ -39,10 +37,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 #if DEBUG
         AmbientPseudoLocalizationLaunchMode.recordFromEnvironment()
 #endif
-        ApplicationServices.shared.prewarm()
         accessLifecycle = MacWalletAccessLifecycle(access: ApplicationServices.shared.access)
         installQuitKeyboardShortcutMonitor()
-        priceService.start()
         startupTask = Task { [walletsManager, agent] in
             await walletsManager.start()
 #if BW_SAFARI_VM_TESTING
@@ -58,7 +54,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 #if BW_SAFARI_VM_TESTING
         guard SafariVMFixtures.shared.activationPreparation == nil else { return }
 #endif
-        ApplicationServices.shared.prewarm()
         accessLifecycle?.checkActivation()
         agent.applicationDidBecomeActive()
         foregroundTask?.cancel()

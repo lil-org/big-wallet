@@ -409,27 +409,14 @@ final class HarnessRuntime {
         }), launchTimeoutNanoseconds: 5_000_000_000)
     }
 
-    private lazy var poller = ResponseDeliveryPoller(
-        authorize: { [bridge] in await bridge.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
-        responseStatus: { [bridge] in await bridge.responseStatus(handle: $0, configurationKey: $1, access: $2) },
-        maintain: { [weak self] handle, key, maintenance, access in
+    private lazy var poller: ResponseDeliveryPoller = {
+        guard options.mode == "native" else { return ResponseDeliveryPoller(bridge: bridge) }
+        return ResponseDeliveryPoller(bridge: bridge) { [weak self] handle, key in
             guard let self else { return .unavailable }
-            if options.mode == "native" {
-                let result = await nativeService.reconcile(.init(handle: handle, configurationKey: key),
-                    intent: .maintenance(allowDelivery: maintenance == .interactive))
-                switch result {
-                case .pending:
-                    return await bridge.responseStatus(handle: handle, configurationKey: key, access: access)
-                case .opened: return .pending
-                case .responseReady: return .ready
-                case .missing: return .missing
-                case .unavailable: return .unavailable
-                }
-            }
-            await bridge.performMaintenance(profileIdentifier: handle.profileIdentifier)
-            return await bridge.responseStatus(handle: handle, configurationKey: key, access: access)
-        }, prepareDelivery: { [bridge] in await bridge.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
-        recoverMissing: { [bridge] in await bridge.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) })
+            return await self.nativeService.reconcile(.init(handle: handle, configurationKey: key),
+                                                       intent: .maintenance(allowDelivery: true))
+        }
+    }()
 
     private lazy var dispatcher = NativeMessageDispatcher(policy: options.mode == "native" ? .native : .popup,
         dependencies: .init(bridge: store, materialize: { [weak self] handle in

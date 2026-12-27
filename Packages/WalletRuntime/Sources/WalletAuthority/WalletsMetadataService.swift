@@ -3,11 +3,17 @@ import WalletDomain
 import Synchronization
 
 public final class WalletsMetadataService: NSObject, Sendable {
+    private static let deletionKey = "pendingWalletNameDeletions"
     private let preferences: Defaults
+    private let readOnly: Bool
     private struct RefreshState {
         var task: Task<Void, Never>?
         var refreshAgain = false
         var deletedWalletIDs = Set<String>()
+    }
+    private enum RefreshResult {
+        case success
+        case failed(pendingDeletions: Set<String>)
     }
     private let refreshState = Mutex(RefreshState())
     private let names = Mutex([String: String]())
@@ -15,8 +21,9 @@ public final class WalletsMetadataService: NSObject, Sendable {
 
     var namesReadPending: Bool { refreshState.withLock { $0.task != nil } }
 
-    init(preferences: Defaults, postChange: @escaping @Sendable () -> Void = {}) {
+    init(preferences: Defaults, readOnly: Bool = false, postChange: @escaping @Sendable () -> Void = {}) {
         self.preferences = preferences
+        self.readOnly = readOnly
         self.postChange = postChange
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(legacyNamesMigrated(_:)),
@@ -31,8 +38,8 @@ public final class WalletsMetadataService: NSObject, Sendable {
         self.init(preferences: Defaults(storage: storage), postChange: postChange)
     }
 
-    static func live() -> WalletsMetadataService {
-        WalletsMetadataService(preferences: .shared) {
+    static func live(readOnly: Bool = false) -> WalletsMetadataService {
+        WalletsMetadataService(preferences: .shared, readOnly: readOnly) {
             WalletStoreSync.postLocalAndExternalChange(.walletNamesChanged)
         }
     }
@@ -75,14 +82,22 @@ public final class WalletsMetadataService: NSObject, Sendable {
     }
 
     @concurrent private func finishRefresh() async {
+        var retried = false
         while true {
             let deletedWalletIDs = refreshState.withLock { state in
                 state.refreshAgain = false
                 defer { state.deletedWalletIDs.removeAll() }
                 return state.deletedWalletIDs
             }
-            readNames(removing: deletedWalletIDs)
+            let result = refreshNames(removing: deletedWalletIDs)
             let refreshAgain = refreshState.withLock { state in
+                if case .failed(let unfinished) = result, !readOnly {
+                    state.deletedWalletIDs.formUnion(unfinished)
+                    if !retried {
+                        retried = true
+                        return true
+                    }
+                }
                 if state.refreshAgain { return true }
                 state.task = nil
                 return false
@@ -91,27 +106,43 @@ public final class WalletsMetadataService: NSObject, Sendable {
         }
     }
 
-    private func readNames(removing walletIDs: Set<String>) {
+    private func refreshNames(removing walletIDs: Set<String>) -> RefreshResult {
+        var deleted = walletIDs
         var storageChanged = false
         var cacheChanged = false
+        defer {
+            if storageChanged { postChange() }
+            else if cacheChanged { WalletStoreSync.postLocalChange(.walletDisplayNamesChanged) }
+        }
         do {
             try preferences.withStorage { storage in
                 var current = Defaults.readNames(from: storage)
                 defer { cacheChanged = replaceNames(current) }
-                if !walletIDs.isEmpty {
+                guard !readOnly else { return }
+                let pending = Set(storage.object(forKey: Self.deletionKey) as? [String] ?? [])
+                deleted.formUnion(pending)
+                guard !deleted.isEmpty else { return }
+                if deleted != pending {
+                    storage.set(deleted.sorted(), forKey: Self.deletionKey)
+                    guard storage.synchronize() else { throw Defaults.StorageError.unavailable }
+                }
+                if !preferences.mayImportLegacyNames(from: storage) {
                     let retained = current.filter { entry in
-                        !walletIDs.contains { entry.key == $0 || Self.isAccountKey(entry.key, for: $0) }
+                        !deleted.contains { entry.key == $0 || Self.isAccountKey(entry.key, for: $0) }
                     }
                     if retained != current {
                         try Defaults.writeNames(retained, to: storage)
                         current = retained
                         storageChanged = true
                     }
+                    storage.removeObject(forKey: Self.deletionKey)
+                    guard storage.synchronize() else { throw Defaults.StorageError.unavailable }
                 }
             }
-        } catch {}
-        if storageChanged { postChange() }
-        else if cacheChanged { WalletStoreSync.postLocalChange(.walletDisplayNamesChanged) }
+            return .success
+        } catch {
+            return .failed(pendingDeletions: deleted)
+        }
     }
 
     private func replaceNames(_ current: [String: String]) -> Bool {
@@ -135,6 +166,7 @@ public final class WalletsMetadataService: NSObject, Sendable {
     @concurrent
     func rename(_ wallet: WalletSnapshot, account: WalletAccount? = nil, to name: String?,
                 beforeWrite: @Sendable () throws -> Void) async throws {
+        guard !readOnly else { throw Defaults.StorageError.unavailable }
         let key = account.map { Self.itemKey(wallet.id, $0) } ?? wallet.id
         var storageChanged = false
         var cacheChanged = false

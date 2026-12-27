@@ -210,8 +210,8 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
         }
     }
 
-    func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityReadResult {
-        await bridge.configurationSnapshot(configurationKey: configurationKey, profileIdentifier: profileIdentifier)
+    func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?, includeNonceEpoch: Bool) async -> ExtensionBridge.AuthorityReadResult {
+        await bridge.configurationSnapshot(configurationKey: configurationKey, profileIdentifier: profileIdentifier, includeNonceEpoch: includeNonceEpoch)
     }
 
     func revoke(configurationKey: String, provider: InpageProvider, attempt: String, expected: RequestAuthorityVersion,

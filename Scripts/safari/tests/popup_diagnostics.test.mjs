@@ -27,7 +27,7 @@ async function fixture(context, text = source) {
     return {input, output, run};
 }
 
-function harness(text, query, {privateContext = false, native = () => Promise.resolve({requests: [], completedResponses: []})} = {}) {
+function harness(text, query, {privateContext = false, native = () => Promise.resolve({pendingCount: 0, currentReviewPending: false, completedResponses: []})} = {}) {
     const queries = [], messages = [], elements = [], timers = new Map();
     let timerID = 0;
     const context = vm.createContext({URL, crypto: webcrypto,

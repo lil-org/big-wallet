@@ -33,7 +33,7 @@ final class Defaults: Sendable {
 
     private let storage: any SharedPreferenceStorage
     private let fileLock: CrossProcessFileLock?
-    private let storageLock = Mutex(())
+    private let mailboxChecked = Mutex(false)
     private let migration: LegacyMigration
     private let onLegacyNamesMigrated: @Sendable () -> Void
 
@@ -58,10 +58,13 @@ final class Defaults: Sendable {
                 onLegacyNamesMigrated()
             }
         }
-        return try storageLock.withLock { _ in
+        return try mailboxChecked.withLock { checked in
             try fileLock?.acquire(timeoutNanoseconds: 1_000_000_000, pollNanoseconds: 10_000_000)
             defer { fileLock?.release() }
             guard storage.synchronize() else { throw StorageError.unavailable }
+            if !checked, case .owner = migration {
+                checked = ShippedExtensionMailbox.clean(in: storage)
+            }
             if case .owner(let read) = migration,
                !storage.bool(forKey: Keys.didMigrateLegacyDefaults), let legacy = read() {
                 migratedNames = try migrateLegacyDefaults(legacy, to: storage)

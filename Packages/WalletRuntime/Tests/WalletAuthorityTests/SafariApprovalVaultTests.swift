@@ -2547,14 +2547,28 @@ final class SafariApprovalVaultTests: XCTestCase {
         }
     }
 
-    func testPublicationSizeMatchesEncodedCredentialIncludingEscapingAndPadding() throws {
-        struct Fingerprint: Encodable {
-            let catalog: Data
-            let password: Data
-            let wallets: [SafariApprovalWalletRecord]
+    private func framedSource(_ source: SafariApprovalSourceSnapshot) throws -> Data {
+        var data = Data("org.lil.wallet.safari-approval.source.v1".utf8)
+        func appendCount(_ value: Int) {
+            for shift in stride(from: 56, through: 0, by: -8) {
+                data.append(UInt8(truncatingIfNeeded: UInt64(value) >> shift))
+            }
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        func appendField(_ field: Data) {
+            appendCount(field.count)
+            data.append(field)
+        }
+        try appendField(source.catalog.canonicalData())
+        appendField(source.password.testData)
+        appendCount(source.wallets.count)
+        for record in source.wallets {
+            appendField(Data(record.walletID.utf8))
+            appendField(record.storedKeyJSON)
+        }
+        return data
+    }
+
+    func testPublicationSizeMatchesLengthPrefixedSourceBytes() throws {
         let catalog = WalletAccountCatalog(accounts: [])
         let records = [SafariApprovalWalletRecord(walletID: "one/two", storedKeyJSON: Data([0xff, 0xff, 0xff]))]
         let inputs = (0...9).map { Data(repeating: 0xff, count: $0) } + [
@@ -2564,10 +2578,27 @@ final class SafariApprovalVaultTests: XCTestCase {
             var source = SafariApprovalSourceSnapshot(catalog: catalog, password: password, wallets: records)
             defer { source.resetSecrets() }
             let size = try SafariApprovalVault.publicationSize(source: source)
-            let actual = try encoder.encode(Fingerprint(catalog: catalog.canonicalData(), password: password, wallets: records))
+            let actual = try framedSource(source)
             XCTAssertEqual(size.sourceBytes, actual.count)
             XCTAssertEqual(source.password.testData, password)
         }
+    }
+
+    func testPublicationSourceLimitCountsFramingAndExactWalletBytes() throws {
+        var source = SafariApprovalSourceSnapshot(
+            catalog: WalletAccountCatalog(accounts: []), password: Data([0xff, 0]),
+            wallets: [.init(walletID: "id/🐳", storedKeyJSON: Data())]
+        )
+        defer { source.resetSecrets() }
+        let remaining = SafariApprovalVault.maximumEnvelopeBytes - (try framedSource(source).count)
+        source.wallets[0].storedKeyJSON = Data(count: remaining)
+        let size = try SafariApprovalVault.publicationSize(source: source)
+        XCTAssertEqual(size.sourceBytes, SafariApprovalVault.maximumEnvelopeBytes)
+        XCTAssertTrue(size.fitsCapacity)
+        source.wallets[0].storedKeyJSON.append(0)
+        XCTAssertFalse(try SafariApprovalVault.publicationSize(source: source).fitsCapacity)
+        source.password.invalidate()
+        XCTAssertThrowsError(try SafariApprovalVault.publicationSize(source: source))
     }
 
     func testPublicationSizeBoundsEncryptedFieldsWithoutChangingSource() throws {
@@ -2582,7 +2613,11 @@ final class SafariApprovalVaultTests: XCTestCase {
         let url = temporaryURL()
         defer { try? FileManager.default.removeItem(at: url) }
         let vault = SafariApprovalVault(fileURL: url, keyStore: MemoryApprovalKeyStore())
-        try vault.publish(source: source, integrityKey: integrityKey)
+        let publication = try vault.publish(source: source, integrityKey: integrityKey)
+        let frame = try framedSource(source)
+        let expected = HMAC<SHA256>.authenticationCode(for: frame, using: SymmetricKey(data: integrityKey))
+        XCTAssertEqual(publication.sourceMAC, Data(expected))
+        XCTAssertEqual(size.sourceBytes, frame.count)
         XCTAssertLessThanOrEqual(try Data(contentsOf: url).count, size.envelopeBytes)
 
         var envelope = try readEnvelope(at: url)
@@ -4718,7 +4753,8 @@ final class SafariApprovalVaultTests: XCTestCase {
         let originalKeys = keys.keys
         let metadataKey = "SafariApprovalVault.hostPublicationMetadata.v1"
         let originalMetadata = try XCTUnwrap(defaults.data(forKey: metadataKey))
-        keys.onRemove = { XCTFail("Rejected edits must not invalidate the published vault") }
+        let removals = LockedTestValue(0)
+        keys.onRemove = { removals.increment() }
         let reader = KeychainCopyMatchingStub()
         let record = try XCTUnwrap(source.wallets.first)
         reader.attributes = [reader.walletAttributes(id: record.walletID)]
@@ -4737,7 +4773,7 @@ final class SafariApprovalVaultTests: XCTestCase {
         defer { hdWallet.invalidate() }
         let account = try XCTUnwrap(hdWallet.ethereumPreviewAccounts(accountRange: 1..<2)?.first)
         let oversized = WalletAccount(address: account.address, coin: account.coin, derivation: .custom,
-            derivationPath: account.derivationPath, publicKey: String(repeating: "a", count: 6 * 1_024 * 1_024),
+            derivationPath: account.derivationPath, publicKey: String(repeating: "a", count: SafariApprovalVault.maximumEnvelopeBytes),
             extendedPublicKey: "")
         let proposed = wallet.accounts + [oversized]
         let additions = try await repository.prepareAccountAdditions(wallet: wallet, enabledAccounts: proposed)
@@ -4748,10 +4784,12 @@ final class SafariApprovalVaultTests: XCTestCase {
                                             willMutateSource: willMutateSource, validateAccess: {})
             }
             XCTFail("Expected oversized account metadata to be rejected before source mutation")
-        } catch SafariApprovalVault.Error.payloadTooLarge {
+        } catch {
+            XCTAssertEqual(error as? SafariApprovalVault.Error, .payloadTooLarge)
         }
 
         await host.waitForReconciliation()
+        XCTAssertEqual(removals.value, 0)
         XCTAssertEqual(writes.value, 0)
         XCTAssertEqual(reader.walletData[record.walletID], record.storedKeyJSON)
         XCTAssertEqual(vault.reviewCatalog()?.identity, originalIdentity)

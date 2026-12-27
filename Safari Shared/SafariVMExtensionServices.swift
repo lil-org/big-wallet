@@ -26,7 +26,7 @@ struct SafariVMExtensionServices {
         return SafariVMExtensionServices(safariRPC: safariRPC, authority: authority)
 #else
         let rpc = EthereumRPC(authorizationProvider: authorization, authorizeRequest: environment.routing.authorize)
-        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        let ethereum = EthereumTransactionPreparation(rpc: rpc)
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,
             messages: .init(failedToSend: Strings.failedToSend, blockhashNotFound: Strings.solanaBlockhashNotFound),
             authorizeRequest: environment.routing.authorize)

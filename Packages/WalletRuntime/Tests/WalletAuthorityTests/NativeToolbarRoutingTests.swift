@@ -7,14 +7,18 @@ import XCTest
 
 @MainActor
 final class NativeToolbarRoutingTests: XCTestCase {
-    func testOnlyWorkerManualAdmissionCarriesToolbarIntent() async throws {
+    func testWorkerManualAdmissionWaitsForExplicitFocus() async throws {
         for source in ["site", "worker"] {
             let fixture = try Fixture()
             defer { fixture.cleanup() }
             let message = try await fixture.message(manual: true)
-            _ = try await fixture.dispatch(message, source: source)
+            let admitted = try await fixture.dispatch(message, source: source)
+            if source == "worker" {
+                XCTAssertTrue(fixture.log.values.withLock { $0.isEmpty })
+                _ = try await fixture.focus(admitted, source: source)
+            }
             let call = try XCTUnwrap(fixture.log.values.withLock { $0.first })
-            XCTAssertTrue(call.intent == .admission)
+            XCTAssertTrue(call.intent == (source == "worker" ? .focus : .admission))
             XCTAssertEqual(call.reference.isToolbarAction, source == "worker")
         }
         let fixture = try Fixture()
@@ -51,19 +55,16 @@ final class NativeToolbarRoutingTests: XCTestCase {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         let original = try await fixture.dispatch(fixture.message(manual: true), source: "worker")
+        _ = try await fixture.focus(original, source: "worker")
         let coalesced = try await fixture.dispatch(fixture.message(manual: true, id: 2), source: "worker")
         XCTAssertEqual(coalesced["admissionKind"] as? String, "coalesced")
         XCTAssertEqual(coalesced["requestToken"] as? String, original["requestToken"] as? String)
-        XCTAssertEqual(fixture.log.values.withLock { $0.count }, 2)
+        XCTAssertEqual(fixture.log.values.withLock { $0.count }, 1)
 
         _ = try await fixture.focus(coalesced, source: "worker")
         let calls = fixture.log.values.withLock { $0 }
-        XCTAssertEqual(calls.count, 3)
-        XCTAssertTrue(calls[0].reference.isToolbarAction)
-        XCTAssertTrue(calls[1].reference.isToolbarAction)
-        XCTAssertTrue(calls[1].intent == .admission)
-        XCTAssertTrue(calls[2].reference.isToolbarAction)
-        XCTAssertTrue(calls[2].intent == .focus)
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertTrue(calls.allSatisfy { $0.reference.isToolbarAction && $0.intent == .focus })
         XCTAssertEqual(calls[0].reference.handle, calls[1].reference.handle)
     }
 
@@ -94,6 +95,17 @@ final class NativeToolbarRoutingTests: XCTestCase {
         }
     }
 
+    func testDrainingACompletedToolbarSwitchDoesNotPresentItAgain() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let original = try await fixture.dispatch(fixture.message(manual: true), source: "worker")
+        _ = try await fixture.complete(original)
+        let drained = try await fixture.dispatch(fixture.message(manual: true, id: 2), source: "worker")
+        XCTAssertEqual(drained["admissionKind"] as? String, "coalesced")
+        XCTAssertEqual(drained["approvalRequired"] as? Bool, false)
+        XCTAssertTrue(fixture.log.values.withLock { $0.isEmpty })
+    }
+
     func testCoalescedToolbarIntentSurvivesRejectionBeforeFocus() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -116,10 +128,10 @@ final class NativeToolbarRoutingTests: XCTestCase {
 
         _ = try await fixture.focus(coalesced, source: "worker")
         let calls = fixture.log.values.withLock { $0 }
-        XCTAssertEqual(calls.count, 3)
-        XCTAssertTrue(calls[1].reference.isToolbarAction)
-        XCTAssertTrue(calls[2].reference.isToolbarAction)
-        XCTAssertEqual(calls[2].reference.handle, handle)
+        XCTAssertEqual(calls.count, 1)
+        let focus = try XCTUnwrap(calls.first)
+        XCTAssertTrue(focus.reference.isToolbarAction)
+        XCTAssertEqual(focus.reference.handle, handle)
         guard case .found(let retained) = await fixture.bridge.load(handle: handle) else {
             return XCTFail("Toolbar focus removed the completed response")
         }

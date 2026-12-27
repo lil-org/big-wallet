@@ -21,7 +21,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
 
     public init(
         rpc: any EthereumRPCClient,
-        interpretTransaction: @escaping TransactionInterpreter
+        interpretTransaction: @escaping TransactionInterpreter = TransactionInspector().interpret
     ) {
         self.init(rpc: rpc, now: { ContinuousClock.now }, interpretTransaction: interpretTransaction)
     }

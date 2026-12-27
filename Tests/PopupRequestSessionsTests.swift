@@ -348,7 +348,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         let queue = await controller.dispatchJSON(
             request: try popupCommand(subject: "getPendingRequests", id: 699), profileIdentifier: nil
         )
-        XCTAssertEqual((queue["requests"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual(queue["pendingCount"] as? Int, 1)
         await store.forceNextRejectResult(.ownershipLost)
         let reply = await controller.dispatchJSON(request: try popupCommand(
             subject: "rejectRequest", id: snapshot.handle.id, requestToken: snapshot.handle.requestToken
@@ -2868,14 +2868,32 @@ extension PopupRequestSessionsTests {
             request: request,
             profileIdentifier: nil
         )
-        let requests = try XCTUnwrap(response["requests"] as? [[String: Any]])
-        XCTAssertEqual(requests.compactMap { $0["id"] as? Int }, [1, 2])
-        XCTAssertEqual(
-            requests.compactMap { $0["configurationKey"] as? String },
-            ["https://wallet.example", "https://wallet.example"]
-        )
-        XCTAssertTrue(requests.allSatisfy { Set($0.keys) == ["id", "requestToken", "configurationKey"] })
-        XCTAssertEqual(requests.compactMap { $0["requestToken"] as? String }, [first.handle.requestToken, second.handle.requestToken])
+        let current = try XCTUnwrap(response["currentRequest"] as? [String: Any])
+        XCTAssertEqual(response["pendingCount"] as? Int, 2)
+        XCTAssertEqual(response["currentReviewPending"] as? Bool, false)
+        XCTAssertEqual(Set(current.keys), ["id", "requestToken", "configurationKey"])
+        XCTAssertEqual(current["id"] as? Int, first.handle.id)
+        XCTAssertEqual(current["configurationKey"] as? String, first.configurationKey)
+        XCTAssertEqual(current["requestToken"] as? String, first.handle.requestToken)
+        XCTAssertNil(try JSONSerialization.data(withJSONObject: response.json).range(of: Data(second.handle.requestToken.utf8)))
+
+        let tracking = try popupCommand(subject: "getPendingRequests", id: 99,
+            payload: ["id": second.handle.id, "requestToken": second.handle.requestToken])
+        let retained = await controller.dispatchJSON(request: tracking, profileIdentifier: nil)
+        XCTAssertEqual(retained["currentReviewPending"] as? Bool, true)
+        XCTAssertEqual(retained["pendingCount"] as? Int, 2)
+        XCTAssertNil(retained["currentRequest"])
+
+        let mismatch = try popupCommand(subject: "getPendingRequests", id: 99,
+            payload: ["id": second.handle.id, "requestToken": first.handle.requestToken])
+        let replaced = await controller.dispatchJSON(request: mismatch, profileIdentifier: nil)
+        XCTAssertEqual(replaced["currentReviewPending"] as? Bool, false)
+        XCTAssertEqual((replaced["currentRequest"] as? [String: Any])?["id"] as? Int, first.handle.id)
+
+        let other = await controller.dispatchJSON(request: tracking, profileIdentifier: UUID())
+        XCTAssertEqual(other["currentReviewPending"] as? Bool, false)
+        XCTAssertEqual(other["pendingCount"] as? Int, 0)
+        XCTAssertNil(other["currentRequest"])
     }
 
     func testPendingResponseCarriesCompletedIdentitiesBeforeQueuedRequests() async throws {
@@ -2900,11 +2918,11 @@ extension PopupRequestSessionsTests {
             request: request,
             profileIdentifier: nil
         )
-        let requests = try XCTUnwrap(response["requests"] as? [[String: Any]])
+        let current = try XCTUnwrap(response["currentRequest"] as? [String: Any])
         let completedResponses = try XCTUnwrap(
             response["completedResponses"] as? [[String: Any]]
         )
-        XCTAssertEqual(requests.compactMap { $0["id"] as? Int }, [pending.handle.id])
+        XCTAssertEqual(current["id"] as? Int, pending.handle.id)
         XCTAssertEqual(completedResponses.count, 1)
         XCTAssertEqual(completedResponses[0]["id"] as? Int, completed.handle.id)
         XCTAssertEqual(Set(completedResponses[0].keys), ["id", "requestToken", "configurationKey"])
@@ -2944,8 +2962,8 @@ extension PopupRequestSessionsTests {
         let read = try popupCommand(subject: "getApprovalState", id: transaction.handle.id, requestToken: transaction.handle.requestToken)
         nonceIndexUnavailable.value = true
         let queue = await controller.dispatchJSON(request: try popupCommand(subject: "getPendingRequests", id: 99), profileIdentifier: nil)
-        let requests = try XCTUnwrap(queue["requests"] as? [[String: Any]])
-        XCTAssertEqual(requests.compactMap { $0["requestToken"] as? String }, [other.handle.requestToken])
+        let current = try XCTUnwrap(queue["currentRequest"] as? [String: Any])
+        XCTAssertEqual(current["requestToken"] as? String, other.handle.requestToken)
         let deferred = await controller.dispatchJSON(request: read, profileIdentifier: nil)
         XCTAssertEqual(deferred["status"] as? String, "unavailable")
         let rejected = await controller.dispatchJSON(request: try popupCommand(subject: "rejectRequest",
@@ -2980,7 +2998,7 @@ extension PopupRequestSessionsTests {
             profileIdentifier: nil
         )
 
-        XCTAssertEqual(Set(response.json.keys), ["id", "state", "actions", "host", "error", "status"])
+        XCTAssertEqual(Set(response.json.keys), ["id", "state", "actions", "error", "status"])
         XCTAssertEqual(response["actions"] as? [String], ["retry", "reject"])
         XCTAssertEqual(response["error"] as? String, Strings.secureApprovalSetupRequired)
         XCTAssertEqual(response["state"] as? String, "error")
@@ -3337,10 +3355,10 @@ extension PopupRequestSessionsTests {
             profileIdentifier: nil
         )
 
-        XCTAssertEqual(Set(state.json.keys), ["id", "state", "actions", "host", "status"])
+        XCTAssertEqual(Set(state.json.keys), ["id", "state", "actions", "status"])
         XCTAssertEqual(state["id"] as? Int, snapshot.handle.id)
         XCTAssertEqual(state["state"] as? String, "working")
-        XCTAssertEqual(state["host"] as? String, snapshot.host)
+        XCTAssertNil(state["host"])
         XCTAssertEqual(state["actions"] as? [String], [])
         XCTAssertNil(state["review"])
 
@@ -3379,11 +3397,11 @@ extension PopupRequestSessionsTests {
             request: pendingRequest,
             profileIdentifier: nil
         )
-        let requests = try XCTUnwrap(pending["requests"] as? [[String: Any]])
+        XCTAssertNil(pending["currentRequest"])
         let completed = try XCTUnwrap(
             pending["completedResponses"] as? [[String: Any]]
         )
-        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(pending["pendingCount"] as? Int, 0)
         XCTAssertEqual(completed.count, 1)
         XCTAssertEqual(completed[0]["id"] as? Int, snapshot.handle.id)
         XCTAssertEqual(
@@ -3753,9 +3771,9 @@ extension PopupRequestSessionsTests {
             let queue = await controller.dispatchJSON(
                 request: pending, profileIdentifier: snapshot.handle.profileIdentifier
             )
-            let requests = try XCTUnwrap(queue["requests"] as? [[String: Any]])
-            XCTAssertEqual(requests.count, 1)
-            XCTAssertEqual(requests.first?["requestToken"] as? String, snapshot.handle.requestToken)
+            let current = try XCTUnwrap(queue["currentRequest"] as? [String: Any])
+            XCTAssertEqual(queue["pendingCount"] as? Int, 1)
+            XCTAssertEqual(current["requestToken"] as? String, snapshot.handle.requestToken)
             let currentReviewToken = try await materializeToken(controller: controller, snapshot: review)
             XCTAssertEqual(currentReviewToken, reviewToken)
             let working = await controller.dispatchJSON(
@@ -3860,7 +3878,7 @@ extension PopupRequestSessionsTests {
         )
 
         XCTAssertEqual(response["state"] as? String, "working")
-        XCTAssertEqual(response["host"] as? String, snapshot.host)
+        XCTAssertNil(response["host"])
         XCTAssertNil((response["review"] as? [String: Any])?["reviewToken"])
         XCTAssertEqual(preparationCount, 0)
     }
@@ -3903,9 +3921,9 @@ extension PopupRequestSessionsTests {
             profileIdentifier: nil
         )
 
-        XCTAssertEqual(Set(owned.json.keys), ["id", "state", "actions", "host", "status"])
+        XCTAssertEqual(Set(owned.json.keys), ["id", "state", "actions", "status"])
         XCTAssertEqual(owned["state"] as? String, "working")
-        XCTAssertEqual(owned["host"] as? String, snapshot.host)
+        XCTAssertNil(owned["host"])
         XCTAssertNil((owned["review"] as? [String: Any])?["reviewToken"])
         XCTAssertEqual(preparationCount, 1)
 
@@ -3941,7 +3959,7 @@ extension PopupRequestSessionsTests {
         )
 
         XCTAssertEqual(response["state"] as? String, "working")
-        XCTAssertEqual(response["host"] as? String, snapshot.host)
+        XCTAssertNil(response["host"])
         XCTAssertNil((response["review"] as? [String: Any])?["reviewToken"])
     }
 
@@ -3988,7 +4006,7 @@ extension PopupRequestSessionsTests {
             profileIdentifier: nil
         )
 
-        XCTAssertEqual(Set(response.json.keys), ["id", "state", "actions", "host", "error", "status"])
+        XCTAssertEqual(Set(response.json.keys), ["id", "state", "actions", "error", "status"])
         XCTAssertEqual(response["actions"] as? [String], ["retry", "reject"])
         XCTAssertEqual(response["error"] as? String, Strings.secureApprovalSetupRequired)
         XCTAssertEqual(response["state"] as? String, "error")
@@ -4259,7 +4277,7 @@ extension PopupRequestSessionsTests {
                   case .accountSelection(let selection) = rendered.content else {
                 return XCTFail("Expected rendered selection")
             }
-            XCTAssertEqual(selection.accounts.filter(\.isSelected).map(\.choice.address), [account.account.address])
+            XCTAssertEqual(selection.selectedAccounts.map(\.address), [account.account.address])
             XCTAssertEqual(selection.networks?.filter(\.isSelected).map(\.chainId), [network.chainIdHexString])
             XCTAssertTrue(selection.canSelectNetwork)
             XCTAssertEqual(selection.allowsEmptySelection, switchesAccount)
@@ -4400,7 +4418,7 @@ extension PopupRequestSessionsTests {
         let retryToken = try XCTUnwrap(retriedReview["reviewToken"] as? String)
         XCTAssertEqual(retried["state"] as? String, "review")
         XCTAssertNotEqual(retryToken, token)
-        XCTAssertEqual((retriedReview["accounts"] as? [[String: Any]])?.first?["isSelected"] as? Bool, true)
+        XCTAssertEqual((retriedReview["selectedAccounts"] as? [[String: Any]])?.first?["accountIndex"] as? Int, selected)
         let invalid = try popupCommand(
             subject: "approveRequest", id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken, reviewToken: retryToken,
@@ -4409,7 +4427,7 @@ extension PopupRequestSessionsTests {
         let invalidResponse = await controller.dispatchJSON(request: invalid, profileIdentifier: nil)
         let retained = try XCTUnwrap(invalidResponse["review"] as? [String: Any])
         XCTAssertEqual(retained["reviewToken"] as? String, retryToken)
-        XCTAssertEqual((retained["accounts"] as? [[String: Any]])?.first?["isSelected"] as? Bool, true)
+        XCTAssertEqual((retained["selectedAccounts"] as? [[String: Any]])?.first?["accountIndex"] as? Int, selected)
 
         let missingNetwork = await controller.dispatchJSON(request: try popupCommand(
             subject: "approveRequest", id: snapshot.handle.id,
@@ -4459,7 +4477,7 @@ extension PopupRequestSessionsTests {
         ), profileIdentifier: nil)
         let refreshedReview = try XCTUnwrap(refreshed["review"] as? [String: Any])
         XCTAssertNotEqual(refreshedReview["reviewToken"] as? String, nextToken)
-        XCTAssertEqual((refreshedReview["accounts"] as? [[String: Any]])?.first?["isSelected"] as? Bool, false)
+        XCTAssertEqual((refreshedReview["selectedAccounts"] as? [[String: Any]])?.isEmpty, true)
         XCTAssertEqual(processor.preparations, 4)
     }
 
@@ -6155,9 +6173,9 @@ extension PopupRequestSessionsTests {
         try await waitForCondition { executionCount == 1 }
         let pending = try popupCommand(subject: "getPendingRequests", id: 99)
         let queue = await controller.dispatchJSON(request: pending, profileIdentifier: nil)
-        let queued = try XCTUnwrap(queue["requests"] as? [[String: Any]])
-        XCTAssertEqual(queued.count, 1)
-        XCTAssertEqual(queued.first?["requestToken"] as? String, snapshot.handle.requestToken)
+        let current = try XCTUnwrap(queue["currentRequest"] as? [String: Any])
+        XCTAssertEqual(queue["pendingCount"] as? Int, 1)
+        XCTAssertEqual(current["requestToken"] as? String, snapshot.handle.requestToken)
         for subject in ["getApprovalState", "retryApproval"] {
             let command = try popupCommand(
                 subject: subject,

@@ -3,13 +3,26 @@ import WalletStorageSupport
 // ∅ 2026 lil org
 
 import Foundation
+import CryptoKit
 
 struct ExtensionRequestProfileCodec: Sendable {
     typealias ProfileState = ExtensionRequestProfile.State
     typealias OriginState = ExtensionRequestProfile.OriginState
     typealias ValidatedProfile = ExtensionRequestProfile
 
-    private var cachedProfile: (data: Data, profile: ValidatedProfile)?
+    private var cachedProfile: (digest: SHA256.Digest, profile: ValidatedProfile)?
+    private var evictionScheduled = false
+
+    mutating func scheduleEvictionIfNeeded(_ schedule: () -> Void) {
+        guard cachedProfile != nil, !evictionScheduled else { return }
+        evictionScheduled = true
+        schedule()
+    }
+
+    mutating func evict() {
+        cachedProfile = nil
+        evictionScheduled = false
+    }
 
     mutating func invalidate() {
         cachedProfile = nil
@@ -56,12 +69,12 @@ struct ExtensionRequestProfileCodec: Sendable {
               profile.origins.count <= ExtensionRequestProfile.maximumOrigins,
               (try? Self.encode(profile.origins).count).map({ $0 <= ExtensionRequestProfile.maximumAuthorityBytes }) == true,
               profile.origins.allSatisfy({ key, origin in
-                  ExtensionRequestProfile.validConfigurationKey(key) &&
+                  ExtensionRequestProfile.validPermissionKey(key) &&
                       ExtensionRequestProfile.validOrigin(origin, sequence: profile.authoritySequence)
               }),
               profile.mutationReceipts.allSatisfy({ profile.origins[$0.configurationKey] != nil }) else { return false }
         return profile.records.allSatisfy { record in
-            guard profile.origins[record.configurationKey] != nil else { return false }
+            guard profile.origins[profile.permissionKey(record.configurationKey)] != nil else { return false }
             switch record.state {
             case .pending, .claimed:
                 return ExtensionRequestProfile.authorityStatus(record, in: profile) != .inconsistentGrant
@@ -87,11 +100,12 @@ struct ExtensionRequestProfileCodec: Sendable {
               profile.mutationReceipts.count <= ExtensionRequestProfile.maximumMutationReceipts,
               Set(profile.mutationReceipts.map(\.attempt)).count == profile.mutationReceipts.count,
               profile.mutationReceipts.allSatisfy({ receipt in
-                  ExtensionRequestProfile.validConfigurationKey(receipt.configurationKey) &&
+                  ExtensionRequestProfile.validPermissionKey(receipt.configurationKey) &&
                     (receipt.provider == .ethereum || receipt.provider == .solana) &&
                     ExtensionBridge.isValidEnqueueAttempt(receipt.attempt) &&
                     receipt.createdAt.timeIntervalSince1970.isFinite &&
-                    receipt.expected.context == ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: receipt.configurationKey).version.context
+                    receipt.expected.context == (ExtensionRequestProfile.isFilePermission(receipt.configurationKey)
+                        ? String(receipt.configurationKey.dropFirst(6)) : profile.authorityContext(receipt.configurationKey))
               }),
               (try? Self.encode(profile.mutationReceipts).count).map({ $0 <= ExtensionRequestProfile.maximumMutationReceiptBytes }) == true,
               active.count <= ExtensionBridge.maximumRequests,
@@ -116,17 +130,13 @@ struct ExtensionRequestProfileCodec: Sendable {
                   tokens.insert(record.requestToken).inserted,
                   tokens.insert(record.nativeDeliveryNonce.value).inserted,
                   attempts.insert(record.enqueueAttempt).inserted,
-                  record.responseOwner.isValid,
-                  !record.host.isEmpty,
+                  record.responseOwnerDigest.count == SHA256.Digest.byteCount,
                   record.authority.context == ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: record.configurationKey).version.context,
                   record.authorizedAccount.map(\.isValid) ?? true,
                   record.revisions.ethereum <= profile.authoritySequence,
                   record.revisions.solana <= profile.authoritySequence,
                   (record.claimedApproval?.deadline).map({ $0.timeIntervalSince1970.isFinite }) ?? true,
-                  ExtensionBridge.isValidIdentity(
-                      host: record.host,
-                      configurationKey: record.configurationKey
-                  ),
+                  ExtensionRequestProfile.validConfigurationKey(record.configurationKey),
                   ExtensionBridge.isValidEnqueueAttempt(record.enqueueAttempt),
                   record.admissionContinuousTime.isFinite, record.admissionContinuousTime >= 0,
                   record.approvalLifetime >= 0, record.approvalLifetime <= maximumLifetime,
@@ -256,9 +266,10 @@ struct ExtensionRequestProfileCodec: Sendable {
         expectedIdentifier: UUID?,
         recoverAuthority: Bool
     ) -> DecodedProfile? {
+        let digest = SHA256.hash(data: data)
         if let cachedProfile,
            cachedProfile.profile.state.profileIdentifier == expectedIdentifier,
-           cachedProfile.data == data {
+           cachedProfile.digest == digest {
             return DecodedProfile(profile: cachedProfile.profile, resetOrigins: nil)
         }
         cachedProfile = nil
@@ -269,7 +280,7 @@ struct ExtensionRequestProfileCodec: Sendable {
               state.reclaimedAuthorityRevision >= 0,
               state.reclaimedAuthorityRevision <= state.authoritySequence else { return nil }
         if let profile = validate(state, expectedIdentifier: expectedIdentifier) {
-            cachedProfile = (data, profile)
+            cachedProfile = (digest, profile)
             return DecodedProfile(profile: profile, resetOrigins: nil)
         }
         guard recoverAuthority, !permissionsAreValid(state),
@@ -278,7 +289,7 @@ struct ExtensionRequestProfileCodec: Sendable {
         }
         let priorKeys = state.unreadableOriginKeys ?? Array(state.origins.keys.prefix(ExtensionRequestProfile.maximumOrigins))
         let dropped = priorKeys.filter {
-            ExtensionRequestProfile.validConfigurationKey($0) && repaired.state.origins[$0] == nil
+            ExtensionRequestProfile.validPermissionKey($0) && repaired.state.origins[$0] == nil
         }
         return DecodedProfile(profile: repaired, resetOrigins: dropped.sorted() + repaired.state.origins.keys.sorted())
     }

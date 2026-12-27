@@ -133,7 +133,37 @@
       ],
       "approvalFields": {
         "ethereum": {
-          "signTransaction": "all",
+          "signTransaction": {
+            "fields": [
+              "from",
+              "to",
+              "value",
+              "data",
+              "input",
+              "chainId",
+              "type",
+              "gas",
+              "gasPrice",
+              "maxFeePerGas",
+              "maxPriorityFeePerGas",
+              "accessList"
+            ],
+            "accessListEntry": [
+              "address",
+              "storageKeys"
+            ],
+            "unsupported": [
+              "authorizationList",
+              "blobs",
+              "blobVersionedHashes",
+              "maxFeePerBlobGas",
+              "blobSidecar",
+              "sidecars",
+              "kzgCommitments",
+              "kzgProofs",
+              "gasLimit"
+            ]
+          },
           "signPersonalMessage": [
             "data"
           ],
@@ -145,7 +175,19 @@
             "signature"
           ],
           "requestAccounts": [],
-          "addEthereumChain": "all",
+          "addEthereumChain": {
+            "fields": [
+              "chainId",
+              "chainName",
+              "rpcUrls",
+              "nativeCurrency"
+            ],
+            "nativeCurrency": [
+              "name",
+              "symbol",
+              "decimals"
+            ]
+          },
           "switchEthereumChain": [
             "chainId"
           ]
@@ -180,6 +222,7 @@
           "message-to-wallet",
           "manualSwitchIntent",
           "getResponse",
+          "expireResponse",
           "getLatestConfiguration",
           "disconnect",
           "releaseResponse"
@@ -483,7 +526,20 @@
               "const": "getPendingRequests"
             }
           },
-          "optional": {}
+          "optional": {
+            "payload": {
+              "type": "object",
+              "required": {
+                "id": {
+                  "ref": "RequestID"
+                },
+                "requestToken": {
+                  "ref": "RequestToken"
+                }
+              },
+              "optional": {}
+            }
+          }
         },
         {
           "type": "object",
@@ -575,7 +631,8 @@
             "maintenance": {
               "enum": [
                 "none",
-                "interactive"
+                "interactive",
+                "expire"
               ]
             }
           },
@@ -1914,9 +1971,6 @@
         "coin": {
           "ref": "Provider"
         },
-        "isSelected": {
-          "type": "boolean"
-        },
         "accountIndex": {
           "type": "integer",
           "minimum": 0,
@@ -2311,10 +2365,6 @@
             "id": {
               "ref": "RequestID"
             },
-            "host": {
-              "type": "string",
-              "minLength": 1
-            },
             "state": {
               "const": "review"
             },
@@ -2363,12 +2413,7 @@
               "type": "string"
             }
           },
-          "optional": {
-            "host": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
+          "optional": {}
         },
         {
           "type": "object",
@@ -2392,23 +2437,20 @@
               "maxItems": 0
             }
           },
-          "optional": {
-            "host": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
+          "optional": {}
         }
       ]
     },
     "PopupQueue": {
       "type": "object",
       "required": {
-        "requests": {
-          "type": "array",
-          "items": {
-            "ref": "PopupQueueItem"
-          }
+        "pendingCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "currentReviewPending": {
+          "type": "boolean"
         },
         "completedResponses": {
           "type": "array",
@@ -2418,6 +2460,9 @@
         }
       },
       "optional": {
+        "currentRequest": {
+          "ref": "PopupQueueItem"
+        },
         "strings": {
           "type": "dictionary",
           "values": {
@@ -2892,6 +2937,7 @@
         "subject": {
           "enum": [
             "getResponse",
+            "expireResponse",
             "releaseResponse"
           ]
         },

@@ -1,6 +1,5 @@
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
 // ∅ 2026 lil org
 
 import SwiftUI
@@ -15,7 +14,6 @@ struct Big_Wallet_visionOSApp: App {
     init() {
         guard !isTestHost else { return }
         _ = MobileWalletSceneRegistry.shared
-        ApplicationServices.shared.prewarm()
     }
     
     var body: some Scene {
@@ -46,7 +44,6 @@ private struct WalletSceneView: View {
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
                 access.validateCurrentAccess()
-                ApplicationServices.shared.prewarm()
                 await ApplicationServices.shared.wallets.reloadForForeground()
                 guard !Task.isCancelled else { return }
                 await ApplicationServices.shared.requests.performMaintenance()

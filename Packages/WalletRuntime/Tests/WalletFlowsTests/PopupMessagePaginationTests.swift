@@ -128,7 +128,7 @@ final class PopupMessagePaginationTests: XCTestCase {
 
     private func render(_ presenter: PopupApprovalStatePresenter, review: PopupReviewSnapshot,
                         page: Int = 0, observedReview: UUID? = nil) throws -> [String: Any] {
-        let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review),
+        let state = presenter.state(id: 91, presentation: .review(review),
             messagePage: page, messageReviewToken: observedReview)
         let request = try InternalSafariRequest(wire: XCTUnwrap(WireProtocol.object(.nativeCommand, value: [
             "id": 91, "workflowVersion": WireProtocol.workflowVersion, "subject": "getApprovalState",

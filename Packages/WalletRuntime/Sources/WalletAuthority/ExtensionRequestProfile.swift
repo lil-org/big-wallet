@@ -130,6 +130,19 @@ struct ExtensionRequestProfile: Sendable {
         var releasedAttempts: [ReleasedAttempt]
         var unreadableOriginKeys: [String]?
 
+        func authorityContext(_ configurationKey: String) -> String {
+            let identity = authorityEpoch.uuidString.lowercased() + "\n" + configurationKey
+            return WalletEncoding.hexString(Data(SHA256.hash(data: Data(identity.utf8))))
+        }
+
+        func permissionKey(_ configurationKey: String, boundContext: String? = nil) -> String {
+            configurationKey.hasPrefix("file:") ? "local:" + (boundContext ?? authorityContext(configurationKey)) : configurationKey
+        }
+
+        var referencedPermissions: Set<String> {
+            Set(records.map { permissionKey($0.configurationKey) } + mutationReceipts.map(\.configurationKey))
+        }
+
         private struct OriginKey: CodingKey {
             let stringValue: String
             var intValue: Int? { nil }
@@ -238,7 +251,8 @@ struct ExtensionRequestProfile: Sendable {
         var isEmpty: Bool { entries.isEmpty }
 
         private static func validNotificationKey(_ key: String) -> Bool {
-            guard let url = ExtensionRequestProfile.validatedConfigurationURL(key) else { return false }
+            if key == "local-files" { return true }
+            guard let url = ExtensionRequestProfile.validatedConfigurationURL(key), url.scheme != "file" else { return false }
             switch url.scheme {
             case "http": return url.port != 80
             case "https": return url.port != 443
@@ -246,7 +260,8 @@ struct ExtensionRequestProfile: Sendable {
             }
         }
 
-        mutating func enqueue(_ configurationKey: String, at now: Date) {
+        mutating func enqueue(_ permissionKey: String, at now: Date) {
+            let configurationKey = ExtensionRequestProfile.isFilePermission(permissionKey) ? "local-files" : permissionKey
             guard Self.validNotificationKey(configurationKey) else { return }
             entries.removeAll { $0.configurationKey == configurationKey }
             var bytes = entries.reduce(configurationKey.utf8.count) { $0 + $1.configurationKey.utf8.count }
@@ -439,9 +454,9 @@ struct ExtensionRequestProfile: Sendable {
         let profileIdentifier: UUID?
         let enqueueAttempt: String
         let requestToken: UUID
-        let responseOwner: NativeRequestContext.ResponseOwner
+        let responseOwnerDigest: Data
         let purpose: Purpose
-        let host: String
+        var host: String { NativeRequestContext.SiteIdentity.host(for: configurationKey) }
         let configurationKey: String
         let requestFingerprint: Data
         let authority: RequestAuthorityVersion
@@ -680,7 +695,7 @@ struct ExtensionRequestProfile: Sendable {
         let runtimeInstanceIdentifier: UUID
     }
 
-    static func removalInvalidates(_ request: SafariRequest, matching removal: WalletAuthorityRemoval) -> Bool {
+    private static func removalInvalidates(_ request: ActiveRequestPayload, matching removal: WalletAuthorityRevocationLedger.Removals) -> Bool {
         switch request.body {
         case .ethereum(let body):
             switch body.method {
@@ -701,17 +716,21 @@ struct ExtensionRequestProfile: Sendable {
         }
     }
 
+    static func isFilePermission(_ key: String) -> Bool {
+        key.hasPrefix("local:") && WireProtocol.validate(.authorityContext, value: String(key.dropFirst(6)))
+    }
+
+    static func validPermissionKey(_ value: String) -> Bool {
+        isFilePermission(value) || (!value.hasPrefix("file:") && validConfigurationKey(value))
+    }
+
     static func validConfigurationKey(_ value: String) -> Bool {
         validatedConfigurationURL(value) != nil
     }
 
     private static func validatedConfigurationURL(_ value: String) -> URL? {
-        guard value.utf8.count <= 4_096, let url = URL(string: value) else { return nil }
-        let host: String
-        if url.scheme == "file" { host = value }
-        else if let separator = value.range(of: "://") { host = String(value[separator.upperBound...]) }
-        else { return nil }
-        return ExtensionBridge.isValidIdentity(host: host, configurationKey: value) ? url : nil
+        guard value.utf8.count <= 4_096 else { return nil }
+        return NativeRequestContext.SiteIdentity.validatedURL(for: value)
     }
 
     static func revisions(ethereum: Int, solana: Int) -> ProviderRevisions {
@@ -725,10 +744,9 @@ struct ExtensionRequestProfile: Sendable {
     }
 
     static func authoritySnapshot(_ profile: State, configurationKey: String, ethereumNonceEpoch: UUID? = nil) -> RequestAuthoritySnapshot {
-        let origin = profile.origins[configurationKey]
-        let context = Data(SHA256.hash(data: Data(
-            (profile.authorityEpoch.uuidString.lowercased() + "\n" + configurationKey).utf8
-        ))).map { String(format: "%02x", $0) }.joined()
+        let context = profile.authorityContext(configurationKey)
+        let key = profile.permissionKey(configurationKey, boundContext: context)
+        let origin = profile.origins[key]
         return .init(
             version: .init(context: context, revisions: origin?.revisions ?? revisions(
                 ethereum: profile.reclaimedAuthorityRevision, solana: profile.reclaimedAuthorityRevision
@@ -802,6 +820,7 @@ struct ExtensionRequestProfile: Sendable {
     }
 
     static func pinOrigin(in profile: inout State, configurationKey: String, now: Date) -> Bool {
+        let configurationKey = profile.permissionKey(configurationKey)
         if profile.origins[configurationKey] != nil { return true }
         profile.origins[configurationKey] = .init(revisions: revisions(
             ethereum: profile.reclaimedAuthorityRevision, solana: profile.reclaimedAuthorityRevision
@@ -819,7 +838,7 @@ struct ExtensionRequestProfile: Sendable {
             return key
         }
         guard !candidates.isEmpty else { return false }
-        let pinned = Set(state.records.map(\.configurationKey) + state.mutationReceipts.map(\.configurationKey))
+        let pinned = state.referencedPermissions
         let count = state.origins.count
         for key in candidates where !pinned.contains(key) {
             state.origins.removeValue(forKey: key)
@@ -829,7 +848,7 @@ struct ExtensionRequestProfile: Sendable {
 
     static func makeRoomForAuthority(in profile: inout State, excluding configurationKey: String? = nil, now: Date) -> Bool {
         if authorityFits(profile.origins) { return true }
-        let referenced = Set(profile.records.map(\.configurationKey) + profile.mutationReceipts.map(\.configurationKey))
+        let referenced = profile.referencedPermissions
         let removable = profile.origins.filter { key, origin in
             key != configurationKey && !referenced.contains(key) &&
                 origin.ethereumAccount == nil && origin.solanaAccount == nil
@@ -875,17 +894,23 @@ struct ExtensionRequestProfile: Sendable {
         now: Date,
         responses: ExtensionResponseEncoder
     ) -> Bool {
-        for index in self.state.records.indices {
-            let record = self.state.records[index]
-            guard record.configurationKey == configurationKey, record.handle != excluding,
-                  !deferredEthereumRequests.contains(record.handle) else { continue }
-            switch record.state {
-            case .pending, .claimed:
-                guard !Self.authorityIsCurrent(record, in: self.state) else { continue }
-                guard rejectStaleRequest(at: index, now: now, responses: responses) else { return false }
-            case .broadcastPrepared, .completed:
-                break
-            }
+        invalidateStaleRequests(permissions: [state.permissionKey(configurationKey)], excluding: excluding, now: now, responses: responses)
+    }
+
+    private mutating func invalidateStaleRequests(
+        permissions: Set<String>,
+        excluding: RequestHandle? = nil,
+        now: Date,
+        responses: ExtensionResponseEncoder
+    ) -> Bool {
+        guard !permissions.isEmpty else { return true }
+        for index in state.records.indices {
+            let record = state.records[index]
+            guard record.state.isUncommitted, record.handle != excluding,
+                  !deferredEthereumRequests.contains(record.handle),
+                  permissions.contains(state.permissionKey(record.configurationKey, boundContext: record.authority.context)),
+                  !Self.authorityIsCurrent(record, in: state) else { continue }
+            guard rejectStaleRequest(at: index, now: now, responses: responses) else { return false }
         }
         return true
     }
@@ -920,7 +945,8 @@ struct ExtensionRequestProfile: Sendable {
         responses: ExtensionResponseEncoder
     ) -> Bool {
         guard let mutation = response.mutation else { return response.approvedAccounts.isEmpty }
-        guard var origin = self.state.origins[record.configurationKey] else { return false }
+        let permission = state.permissionKey(record.configurationKey, boundContext: record.authority.context)
+        guard var origin = self.state.origins[permission] else { return false }
         switch mutation {
         case .accounts(let updates):
             guard let request = self.request(for: record) else { return false }
@@ -983,12 +1009,12 @@ struct ExtensionRequestProfile: Sendable {
             origin.solanaAccount = nil
             origin.revisions = Self.revisions(ethereum: origin.revisions.ethereum, solana: revision)
         }
-        if state.origins[record.configurationKey]?.revisions != origin.revisions {
-            state.notifications.enqueue(record.configurationKey, at: now)
+        if state.origins[permission]?.revisions != origin.revisions {
+            state.notifications.enqueue(permission, at: now)
         }
-        self.state.origins[record.configurationKey] = origin
-        guard Self.makeRoomForAuthority(in: &state, excluding: record.configurationKey, now: now) else { return false }
-        return invalidateStaleRequests(configurationKey: record.configurationKey, excluding: record.handle, now: now, responses: responses)
+        self.state.origins[permission] = origin
+        guard Self.makeRoomForAuthority(in: &state, excluding: permission, now: now) else { return false }
+        return invalidateStaleRequests(permissions: [permission], excluding: record.handle, now: now, responses: responses)
     }
 
     static func canonicalChainID(_ value: String) -> Bool {
@@ -1313,22 +1339,17 @@ struct ExtensionRequestProfile: Sendable {
         responses: ExtensionResponseEncoder
     ) -> Bool? {
         guard state.revocationCursor != ledger.cursor || state.customNetworkReset != customNetworkReset else { return false }
-        let removals: [WalletAuthorityRemoval]
+        let removals: WalletAuthorityRevocationLedger.Removals
         if state.revocationCursor.epoch == ledger.epoch {
             guard state.revocationCursor.sequence <= ledger.sequence else { return nil }
             removals = ledger.removals(after: state.revocationCursor.sequence)
         } else {
-            let connectedAccounts = state.origins.values.flatMap {
-                [$0.ethereumAccount, $0.solanaAccount].compactMap { $0 }
-            }
-            let admittedAccounts = state.records.compactMap(\.authorizedAccount)
-            removals = [.accounts(Set(connectedAccounts + admittedAccounts))]
+            removals = .init(epoch: ledger.epoch, wallets: [], accounts: [], reset: true)
         }
-        for removal in removals {
-            guard revokeWalletAuthority(matching: removal, now: now, responses: responses) != nil else { return nil }
-        }
+        if !removals.isEmpty, revokeWalletAuthority(matching: removals, now: now, responses: responses) == nil { return nil }
         if let customNetworkReset, state.customNetworkReset != customNetworkReset {
             guard invalidateCustomNetworkRequests(catalogOwnedChainIds: catalogOwnedChainIds, now: now, responses: responses) else { return nil }
+            var changedOrigins = Set<String>()
             for key in state.origins.keys.sorted() {
                 guard var origin = state.origins[key], origin.ethereumChainId != "0x1",
                       let chainID = Int(hexString: origin.ethereumChainId), !catalogOwnedChainIds.contains(chainID) else { continue }
@@ -1337,16 +1358,17 @@ struct ExtensionRequestProfile: Sendable {
                 origin.revisions = Self.revisions(ethereum: revision, solana: origin.revisions.solana)
                 state.origins[key] = origin
                 state.notifications.enqueue(key, at: now)
-                guard invalidateStaleRequests(configurationKey: key, excluding: nil, now: now, responses: responses) else { return nil }
+                changedOrigins.insert(key)
             }
+            guard invalidateStaleRequests(permissions: changedOrigins, now: now, responses: responses) else { return nil }
         }
         state.customNetworkReset = customNetworkReset
         state.revocationCursor = ledger.cursor
         return true
     }
 
-    mutating func revokeWalletAuthority(matching removal: WalletAuthorityRemoval, now: Date, responses: ExtensionResponseEncoder) -> Bool? {
-        var changedOrigins = [String]()
+    mutating func revokeWalletAuthority(matching removal: WalletAuthorityRevocationLedger.Removals, now: Date, responses: ExtensionResponseEncoder) -> Bool? {
+        var changedOrigins = Set<String>()
         for key in self.state.origins.keys.sorted() {
             guard var origin = self.state.origins[key] else { continue }
             let ethereum = origin.ethereumAccount.map(removal.matches) == true
@@ -1368,29 +1390,17 @@ struct ExtensionRequestProfile: Sendable {
             }
             self.state.origins[key] = origin
             state.notifications.enqueue(key, at: now)
-            changedOrigins.append(key)
+            changedOrigins.insert(key)
         }
-        for key in changedOrigins {
-            guard self.invalidateStaleRequests(configurationKey: key, excluding: nil, now: now, responses: responses) else {
-                return nil
-            }
-        }
+        guard invalidateStaleRequests(permissions: changedOrigins, now: now, responses: responses) else { return nil }
         var changed = !changedOrigins.isEmpty
         for index in self.state.records.indices {
             let record = self.state.records[index]
-            guard !deferredEthereumRequests.contains(record.handle) else { continue }
-            switch record.state {
-            case .pending, .claimed:
-                guard let request = self.request(for: record),
-                      Self.removalInvalidates(request, matching: removal) else { continue }
-                guard let response = responses.boundedResponseData(ResponseToExtension(
-                    for: request, payload: .error(.init(messageKey: .providerNotReady, code: 4100))
-                ), request: request) else { return nil }
-                self.complete(at: index, response: response, date: now)
-                changed = true
-            case .broadcastPrepared, .completed:
-                break
-            }
+            guard record.state.isUncommitted, !deferredEthereumRequests.contains(record.handle),
+                  let request = record.state.request,
+                  Self.removalInvalidates(request, matching: removal) else { continue }
+            guard rejectStaleRequest(at: index, now: now, responses: responses) else { return nil }
+            changed = true
         }
         return changed
     }
@@ -1416,6 +1426,7 @@ struct ExtensionRequestProfile: Sendable {
         now: Date,
         responses: ExtensionResponseEncoder
     ) -> Bool {
+        let configurationKey = state.permissionKey(configurationKey)
         guard Self.pinOrigin(in: &state, configurationKey: configurationKey, now: now),
               let revision = Self.nextRevision(in: &state),
               var origin = state.origins[configurationKey] else { return false }
@@ -1437,7 +1448,7 @@ struct ExtensionRequestProfile: Sendable {
             state.mutationReceipts.removeFirst()
         }
         guard Self.makeRoomForAuthority(in: &state, excluding: configurationKey, now: now) else { return false }
-        return invalidateStaleRequests(configurationKey: configurationKey, excluding: nil, now: now, responses: responses)
+        return invalidateStaleRequests(permissions: [configurationKey], now: now, responses: responses)
     }
 
     static func resetAuthorityState(
@@ -1451,8 +1462,8 @@ struct ExtensionRequestProfile: Sendable {
               stored.records.allSatisfy({
                   $0.revisions.ethereum <= stored.authoritySequence && $0.revisions.solana <= stored.authoritySequence
               }) else { return nil }
-        let referencedOrigins = Set(stored.records.map(\.configurationKey) + stored.mutationReceipts.map(\.configurationKey))
-        guard referencedOrigins.allSatisfy(Self.validConfigurationKey),
+        let referencedOrigins = stored.referencedPermissions
+        guard referencedOrigins.allSatisfy(Self.validPermissionKey),
               referencedOrigins.count <= Self.maximumOrigins else { return nil }
 
         var state = stored

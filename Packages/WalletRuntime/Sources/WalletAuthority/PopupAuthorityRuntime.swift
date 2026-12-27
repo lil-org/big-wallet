@@ -8,7 +8,7 @@ public final class PopupAuthorityRuntime {
             SafariApprovalVault(fileURL: $0.storage.containerURL?.appendingPathComponent("SafariApprovalVault.v1"),
                 clock: $1.clock, hooks: $1.hooks)
         }
-        var makeMetadata: @MainActor () -> WalletsMetadataService = { .live() }
+        var makeMetadata: @MainActor () -> WalletsMetadataService = { .live(readOnly: true) }
     }
 
     public let requests: ExtensionBridge

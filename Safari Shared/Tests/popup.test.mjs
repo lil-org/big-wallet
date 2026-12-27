@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import {deferred, normalized, nativeAdmissionRejection} from "./test_helpers.mjs";
+import {deferred, normalized, nativeAdmissionRejection, popupQueueSnapshot} from "./test_helpers.mjs";
 import {createPopupHarness, flushPopup, popupMarkup as markup} from "./popup_harness.mjs";
 
 const wireSource = (await Promise.all(["protocol.generated.js", "bridge_wire.js"].map(name =>
@@ -523,18 +523,27 @@ test("malformed popup commands fail before privacy lookup or native transport", 
     assert.deepEqual(harness.workerMessages, []);
 });
 
+test("popup retains the active site without its browsing URL outside update recovery", async () => {
+    const harness = popupHarness();
+    harness.tab.url = "https://wallet.example/checkout?private#fragment";
+    await harness.boot();
+    assert.deepEqual(normalized(harness.queue.tab.activeTab), {
+        id: harness.tab.id, incognito: false, configurationKey: "https://wallet.example",
+    });
+});
+
 test("pending and completed queue entries require exact trusted identities", () => {
     const harness = popupHarness();
     const request = pendingRequest();
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", {requests: [request], completedResponses: []})), true);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", {requests: [{...request, configurationKey: undefined}], completedResponses: []})), false);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", {requests: [{...request, provider: "other"}], completedResponses: []})), false);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", {requests: [{...request, sequence: undefined}], completedResponses: []})), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([request]))), true);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, configurationKey: undefined}]))), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, provider: "other"}]))), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, sequence: undefined}]))), false);
 
     const completed = completedResponse(8);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", {requests: [], completedResponses: [completed]})), true);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", {requests: [], completedResponses: [{...completed, extra: true}]})), false);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", {requests: [], completedResponses: [{...completed, revisions: undefined}]})), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [completed]))), true);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [{...completed, extra: true}]))), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [{...completed, revisions: undefined}]))), false);
 });
 
 test("approval envelope validates capabilities and requires canonical review content", () => {
@@ -738,7 +747,7 @@ test("update recovery requires the exact stored tab identity at click", async ()
         assert.equal(changed.lookups(), 2);
         assert.equal(changed.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 1);
         assert.equal(changed.queue.tab.activeTab.id, changed.tab.id);
-        assert.equal(changed.queue.tab.activeTab.url, changed.tab.url);
+        assert.equal(changed.queue.tab.activeTab.url, overrides.incognito === true ? undefined : changed.tab.url);
         assert.equal(changed.queue.tab.recoveryTab, overrides.incognito === true ? null : changed.queue.tab.activeTab);
     }
 });
@@ -1121,7 +1130,7 @@ test("a reopened popup drains every outstanding completion across batches", asyn
             if (message.subject !== "getPendingRequests") { return fallback(message); }
             const completedResponses = outstanding.slice(0, 16);
             pageSizes.push(completedResponses.length);
-            return {completedResponses, requests: [pending]};
+            return popupQueueSnapshot([pending], completedResponses);
         }, worker: (message, fallback) => {
             if (message.subject !== "applyCompletedResponse") { return fallback(message); }
             if (message.id === failedID) { throw new Error("apply failed"); }
@@ -1140,7 +1149,7 @@ test("a reopened popup drains every outstanding completion across batches", asyn
     const response = await reopened.call("fetchPendingResponse");
     assert.deepEqual(reopened.applied, completions.slice(16).map(item => item.id));
     assert.deepEqual(reopened.pageSizes, [16, 1, 0]);
-    assert.deepEqual(normalized(response.requests), [pending]);
+    assert.deepEqual(normalized(response.currentRequest), pending);
     assert.deepEqual(outstanding, []);
 });
 
@@ -1213,7 +1222,7 @@ test("a pending-request notification refreshes an already-open idle popup", asyn
     assert.equal(harness.timers.get(harness.queue.refresh.timer).delay, 0);
     await harness.fire(harness.queue.refresh.timer);
     assert.equal(harness.controller.request.requestToken, request.requestToken);
-    assert.deepEqual(normalized(harness.queue.snapshot.requests), [request]);
+    assert.deepEqual(normalized(harness.queue.snapshot.currentRequest), request);
 });
 
 test("a pending-request notification fences a stale initial empty queue", async () => {
@@ -1227,7 +1236,7 @@ test("a pending-request notification fences a stale initial empty queue", async 
     await harness.boot();
     harness.model.requests = [request];
     harness.notify();
-    initial.resolve({completedResponses: [], requests: []});
+    initial.resolve(popupQueueSnapshot());
     await flushPopup();
     assert.equal(harness.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 2);
     assert.equal(harness.controller.request.requestToken, request.requestToken);
@@ -1255,7 +1264,7 @@ test("notification bursts coalesce into one scheduled refresh and one necessary 
     assert.equal(harness.queue.refreshQueue(), flight);
     for (let index = 0; index < 3; index += 1) { harness.notify(); }
     harness.model.requests = [request];
-    firstRead.resolve({completedResponses: [], requests: []});
+    firstRead.resolve(popupQueueSnapshot());
     await flight;
     await flushPopup();
 
@@ -1431,7 +1440,7 @@ test("manual Switch Account sends one exact stateless intent with a full native 
     assert.equal(harness.nativeMessages[0].subject, "getPendingRequests");
     assert.equal(harness.get("idle-switch-account").disabled, true);
     assert.equal(harness.timerHistory[0].delay, 60_000);
-    queue.resolve({completedResponses: [], requests: []});
+    queue.resolve(popupQueueSnapshot());
     await switching;
 });
 
@@ -1582,7 +1591,7 @@ function pendingRequest(id = 7, token = 1) {
 }
 
 function reviewIdentity(request) {
-    return {id: request.id, host: new URL(request.configurationKey).host};
+    return {id: request.id};
 }
 
 function messageState(request = pendingRequest(), overrides = {}, envelope = {}) {
@@ -1616,7 +1625,6 @@ function selectionState(request = pendingRequest(), overrides = {}, envelope = {
         accountIndex: 0,
         address: "11111111111111111111111111111111",
         coin: "solana",
-        isSelected: true,
     }];
     return {
         ...reviewIdentity(request),
@@ -1629,7 +1637,7 @@ function selectionState(request = pendingRequest(), overrides = {}, envelope = {
             networkPage: 0,
             networkPageCount: 1,
             networkCatalogRevision: requestToken(201),
-            selectedAccounts: accounts.filter(account => account.isSelected).map(selectedIdentity),
+            selectedAccounts: accounts.slice(0, 1).map(selectedIdentity),
             allowsEmptySelection: false,
             canSelectNetwork: false,
             kind: "accountSelection",
@@ -1681,7 +1689,7 @@ function popupHarness(options = {}) {
     const tab = {id: 3, incognito: false, url: "https://wallet.example/path"};
     const defaultNative = message => {
         if (message.subject === "getPendingRequests") {
-            return {completedResponses: model.completed, requests: model.requests};
+            return popupQueueSnapshot(model.requests, model.completed, message.payload);
         }
         return commandReply(states.get(message.requestToken) || messageState(pendingRequest(message.id)));
     };
@@ -1731,7 +1739,7 @@ function popupHarness(options = {}) {
         },
         async show(requests) {
             model.requests = requests;
-            this.queue.snapshot = {kind: "ready", revision: this.queue.revision, requests};
+            this.queue.snapshot = {kind: "ready", revision: this.queue.revision, ...popupQueueSnapshot(requests)};
             this.queue.presentSnapshot();
             await flushPopup();
             return this.controller;
@@ -1787,7 +1795,7 @@ test("retiring a request clears its rendered data, choices and row listeners bef
         assert.equal(harness.get("edit-nonce").value, "");
         assert.equal(harness.get("edit-gas-price").value, "");
         assert.equal(harness.get("tx-slider")["aria-valuetext"], "");
-        gate.resolve({requests: [], completedResponses: []});
+        gate.resolve(popupQueueSnapshot());
         await pending;
     }
 });
@@ -1813,7 +1821,7 @@ test("refreshed account names preserve the current picker selection", async () =
 
 test("a replacement review clears the previous choice and never adopts the new suggestion", async () => {
     const first = selectionState().review.accounts[0];
-    const second = {...first, accountIndex: 2, name: "Second", isSelected: false};
+    const second = {...first, accountIndex: 2, name: "Second"};
     const reviewToken = requestToken(102);
     for (const location of ["visible", "off-page", "removed"]) {
         const harness = await reviewedPopup(request => selectionState(request, {
@@ -1863,7 +1871,7 @@ test("a replacement review requires a choice even when the first review had no a
     const harness = await reviewedPopup(request => selectionState(request, {accounts: [], selectedAccounts: []}));
     const {request} = harness.controller;
     const show = (accounts, token) => harness.setState(request, selectionState(request, {
-        accounts, reviewToken: requestToken(token),
+        accounts, selectedAccounts: [selectedIdentity(accounts.at(-1))], reviewToken: requestToken(token),
     }));
     const selection = () => normalized(harness.controller.presentation.accounts);
     const approve = harness.get("button-approve");
@@ -1874,7 +1882,7 @@ test("a replacement review requires a choice even when the first review had no a
     await harness.get("accounts-list").children[0].click();
     assert.deepEqual(selection(), [selectedIdentity(first)]);
 
-    show([{...first, isSelected: false}, second], 102);
+    show([first, second], 102);
     await harness.controller.readState({refresh: true});
     assert.deepEqual(selection(), [selectedIdentity(first)]);
     assert.equal(approve.disabled, false);
@@ -1894,7 +1902,7 @@ test("a replacement review requires a choice even when the first review had no a
 
 test("a review refresh needs a fresh network choice when the selected chain disappears", async () => {
     const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
-        address: "0x" + "1".repeat(40), isSelected: true};
+        address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const stateFor = (request, networks) => selectionState(request, {
@@ -1936,7 +1944,7 @@ test("a review refresh needs a fresh network choice when the selected chain disa
 
 test("an untouched Ethereum network stays selected until it disappears and requires a new choice", async () => {
     const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
-        address: "0x" + "1".repeat(40), isSelected: true};
+        address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: false};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: true, isCustom: true};
     const stateFor = (request, networks) => selectionState(request, {
@@ -1974,8 +1982,8 @@ test("an untouched Ethereum network stays selected until it disappears and requi
 
 test("removing the edited Ethereum network leaves a Solana-only selection available", async () => {
     const ethereum = {name: "Ethereum", accountIndex: 1, coin: "ethereum", croppedAddress: "0x1111",
-        address: "0x" + "1".repeat(40), isSelected: true};
-    const solana = {...selectionState().review.accounts[0], isSelected: false};
+        address: "0x" + "1".repeat(40)};
+    const solana = selectionState().review.accounts[0];
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const stateFor = (request, networks) => selectionState(request, {
@@ -2063,7 +2071,7 @@ test("a late review refresh preserves the current page and selection", async () 
 
 test("paging during a late review read ignores its old page and displays recovered names", async () => {
     const initial = selectionState().review.accounts[0];
-    const second = {...initial, accountIndex: 2, isSelected: false};
+    const second = {...initial, accountIndex: 2};
     const pageState = (request, page, ready) => selectionState(request, {
         accountPage: page,
         accountPageCount: 2,
@@ -2656,7 +2664,7 @@ test("same-origin navigation after approval preserves automatic closure", async 
         await flushPopup();
 
         assert.deepEqual(harness.model.completed, []);
-        assert.equal(harness.queue.tab.activeTab.url, url);
+        assert.equal(harness.queue.tab.activeTab.url, undefined);
         assert.equal(harness.queue.presentation.kind, "closed");
         assert.equal(harness.model.closed, 1);
         assert.equal(harness.tabMessages.length, 0);
@@ -2677,8 +2685,15 @@ test("unavailable approval storage retains the request instead of reconciling a 
     assert.equal(harness.get("button-approve").textContent, "Refresh");
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getApprovalState"]);
     assert.deepEqual(harness.workerMessages, []);
+    const other = {...pendingRequest(63, 63), configurationKey: "https://another.example"};
+    harness.model.requests = [other, controller.request];
     await harness.fire(harness.queue.refresh.timer);
     assert.equal(harness.controller, controller);
+    const {id, requestToken} = controller.request;
+    assert.deepEqual(harness.nativeMessages.at(-1).payload, {id, requestToken});
+    assert.equal(harness.queue.snapshot.currentReviewPending, true);
+    assert.equal(harness.queue.snapshot.pendingCount, 2);
+    assert.equal(harness.queue.snapshot.currentRequest, undefined);
     assert.equal(harness.timers.size, 0);
     assert.equal(harness.model.closed, 0);
 });
@@ -2972,7 +2987,7 @@ test("missing-state reconciliation shares one authoritative queue refresh", asyn
     assert.equal(controller.isActive, false);
     assert.equal(harness.queue.canRefresh, true);
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getPendingRequests"]);
-    gate.resolve({completedResponses: [], requests: [replacement]});
+    gate.resolve(popupQueueSnapshot([replacement]));
     await completion;
     await flushPopup();
     assert.equal(controller.isActive, false);
@@ -3622,9 +3637,9 @@ async function assertChoiceRequiresNewPress(harness, change, expectedPayload) {
 
 test("a held account decision cannot switch between OK and Disconnect", async () => {
     for (const initiallySelected of [true, false]) {
-        const account = {...selectionState().review.accounts[0], isSelected: initiallySelected};
+        const account = selectionState().review.accounts[0];
         const harness = await reviewedPopup(request => selectionState(request, {
-            accounts: [account], allowsEmptySelection: true,
+            accounts: [account], selectedAccounts: initiallySelected ? [selectedIdentity(account)] : [], allowsEmptySelection: true,
         }));
         await assertChoiceRequiresNewPress(harness, async () => {
             await harness.get("accounts-list").children[0].click();
@@ -3635,7 +3650,7 @@ test("a held account decision cannot switch between OK and Disconnect", async ()
 
 test("switching accounts during a press requires a new press even after switching back", async () => {
     const first = selectionState().review.accounts[0];
-    const second = {...first, accountIndex: 2, name: "Second", isSelected: false};
+    const second = {...first, accountIndex: 2, name: "Second"};
     for (const restore of [false, true]) {
         const harness = await reviewedPopup(request => selectionState(request, {accounts: [first, second]}));
         await assertChoiceRequiresNewPress(harness, async () => {
@@ -3648,7 +3663,7 @@ test("switching accounts during a press requires a new press even after switchin
 
 test("a held approval cannot move to a different Ethereum network", async () => {
     const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
-        address: "0x" + "1".repeat(40), isSelected: true};
+        address: "0x" + "1".repeat(40)};
     const networks = [{chainId: "0x1", name: "Ethereum", isSelected: true},
         {chainId: "0xa", name: "Optimism", isSelected: false}];
     const harness = await reviewedPopup(request => selectionState(request, {accounts: [account], canSelectNetwork: true, networks}));
@@ -3661,8 +3676,8 @@ test("a held approval cannot move to a different Ethereum network", async () => 
 
 test("switching accounts while a network is missing cancels a held rejection", async () => {
     const first = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
-        address: "0x" + "1".repeat(40), isSelected: true};
-    const second = {...first, accountIndex: 2, name: "Second", isSelected: false};
+        address: "0x" + "1".repeat(40)};
+    const second = {...first, accountIndex: 2, name: "Second"};
     const harness = await reviewedPopup(request => selectionState(request, {
         accounts: [first, second], canSelectNetwork: true, networks: [],
     }));
@@ -4146,9 +4161,9 @@ test("transaction notices update without stealing focus or opening the editor", 
 test("account selection belongs to one controller and old rows cannot change its replacement", async () => {
     const accounts = [
         {name: "Ethereum", croppedAddress: "0x1234", address: "0x" + "1".repeat(40),
-            accountIndex: 1, coin: "ethereum", isSelected: false},
+            accountIndex: 1, coin: "ethereum"},
         {name: "Solana", croppedAddress: "So1234", address: "SolanaAddress",
-            accountIndex: 0, coin: "solana", isSelected: false},
+            accountIndex: 0, coin: "solana"},
     ];
     const selectionState = (request, selected = null) => ({
         ...reviewIdentity(request),
@@ -4158,7 +4173,7 @@ test("account selection belongs to one controller and old rows cannot change its
             kind: "accountSelection",
             title: "Switch account",
             reviewToken: requestToken(101),
-            accounts: accounts.map(account => ({...account, isSelected: account.coin === selected})),
+            accounts,
             accountPage: 0,
             accountPageCount: 1,
             networkPage: 0,
@@ -4311,11 +4326,11 @@ test("a failed message page hides stale approval until the review is recovered",
 });
 
 test("account paging preserves off-page selections and replaces only the selected coin", async () => {
-    const solana = {...selectionState().review.accounts[0], isSelected: false};
+    const solana = selectionState().review.accounts[0];
     const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", accountIndex: 1,
-        coin: "ethereum", address: "0x" + "1".repeat(40), isSelected: true};
+        coin: "ethereum", address: "0x" + "1".repeat(40)};
     const replacement = {...ethereum, name: "Second Ethereum", address: "0x" + "2".repeat(40),
-        accountIndex: 2, isSelected: false};
+        accountIndex: 2};
     const stateFor = (request, accountPage = 0) => selectionState(request, {
         accounts: accountPage === 0 ? [solana] : [ethereum, replacement],
         accountPage, accountPageCount: 2, selectedAccounts: [selectedIdentity(ethereum)],
@@ -4349,8 +4364,8 @@ test("account paging preserves off-page selections and replaces only the selecte
 
 test("network paging preserves the chosen chain independently of account pages and refreshes", async () => {
     const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", accountIndex: 1,
-        coin: "ethereum", address: "0x" + "1".repeat(40), isSelected: true};
-    const solana = {...selectionState().review.accounts[0], isSelected: false};
+        coin: "ethereum", address: "0x" + "1".repeat(40)};
+    const solana = selectionState().review.accounts[0];
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const stateFor = (request, accountPage = 0, networkPage = 0) => selectionState(request, {
@@ -4401,7 +4416,7 @@ test("network paging preserves the chosen chain independently of account pages a
 
 test("a network catalog change clears an off-page chain without changing the page count or review token", async () => {
     const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
-        address: "0x" + "1".repeat(40), isSelected: true};
+        address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const other = {chainId: "0x2", name: "Other", isSelected: false};
@@ -4443,7 +4458,7 @@ test("a network catalog change clears an off-page chain without changing the pag
 
 test("a changed network review clears an off-page chain choice", async () => {
     const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
-        address: "0x" + "1".repeat(40), isSelected: true};
+        address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
     const stateFor = (request, networkPage, token = 101) => selectionState(request, {
@@ -4502,7 +4517,7 @@ test("network paging blocks duplicate actions and ignores replies for a replaced
 });
 
 test("an off-page default is visible and removable before connecting", async () => {
-    const solana = {...selectionState().review.accounts[0], isSelected: false};
+    const solana = selectionState().review.accounts[0];
     const ethereum = {accountIndex: 1, coin: "ethereum", address: "0x" + "1".repeat(40)};
     const harness = await reviewedPopup(request => selectionState(request, {
         accounts: [solana], accountPageCount: 2, selectedAccounts: [ethereum],
@@ -4525,7 +4540,7 @@ test("an off-page default is visible and removable before connecting", async () 
 test("account focus follows the chosen identity when a pinned row disappears", async () => {
     const accounts = [1, 2, 3].map(index => ({
         name: `Account ${index}`, croppedAddress: String(index), accountIndex: index, coin: "ethereum",
-        address: "0x" + String(index).repeat(40), isSelected: false,
+        address: "0x" + String(index).repeat(40),
     }));
     for (const index of [0, 1]) {
         const harness = await reviewedPopup(request => selectionState(request, {

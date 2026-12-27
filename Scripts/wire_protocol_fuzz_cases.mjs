@@ -340,6 +340,21 @@ export function generateCases({definition, fixtures, seed = 0xb16b00b5, iteratio
             completedOrigins: Array.from({length}, (_, index) => `https://site-${index}.example`),
         }, length <= 16);
     }
+    if (definition.types.ProviderRequest) {
+        const address = "0x" + "ab".repeat(20);
+        const limit = definition.constants.MAX_JSON_DEPTH;
+        for (const depth of [limit - 1, limit, limit + 1]) {
+            for (const [name, object] of [
+                ["signTransaction", {to: address, data: "0xAB", input: "0xab", nonce: "0x1",
+                    accessList: [{address, storageKeys: [], unused: nestedJSON(depth - 5, "mixed")}]}],
+                ["addEthereumChain", {chainId: "0x539", chainName: "Test", rpcUrls: ["http://localhost:8545", "https://rpc.example"],
+                    nativeCurrency: {name: "Test", symbol: "TEST", decimals: 18, unused: nestedJSON(depth - 4, "mixed")}}],
+            ]) {
+                add(`boundary:ethereum-approval:${name}:${depth}`, "ProviderRequest",
+                    {id: 1, provider: "ethereum", name, body: {address, chainId: "0x1", object}}, depth <= limit);
+            }
+        }
+    }
     for (const type of ["RPCResponse", "NativeResponse", "PageResponse"]) {
         if (!Object.hasOwn(definition.types, type)) { continue; }
         const limit = definition.constants.MAX_JSON_DEPTH - (definition.depthReservations?.[type] ?? 0);

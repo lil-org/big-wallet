@@ -1,6 +1,5 @@
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
 // ∅ 2026 lil org
 
 import UIKit
@@ -16,7 +15,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         guard !isXCTestHostedLaunch else { return true }
-        ApplicationServices.shared.prewarm()
         let backgroundTask = ApprovalBackgroundActivity.make(using: application)
         startupTask = Task { [walletsManager] in
             await walletsManager.start()

@@ -91,13 +91,18 @@ public struct PopupCommandResponse: Encodable, Sendable {
 public struct PopupQueueResponse: Encodable, Sendable {
     public enum LayoutDirection: String, Encodable, Sendable { case ltr, rtl }
 
-    public let requests: [PopupQueueItem]
+    public let currentRequest: PopupQueueItem?
+    public let pendingCount: Int
+    public let currentReviewPending: Bool
     public let completedResponses: [PopupQueueItem]
     public let strings: [String: String]
     public let layoutDirection: LayoutDirection
 
-    public init(requests: [PopupQueueItem], completedResponses: [PopupQueueItem], strings: [String: String], layoutDirection: LayoutDirection) {
-        self.requests = requests
+    public init(currentRequest: PopupQueueItem?, pendingCount: Int, currentReviewPending: Bool,
+                completedResponses: [PopupQueueItem], strings: [String: String], layoutDirection: LayoutDirection) {
+        self.currentRequest = currentRequest
+        self.pendingCount = pendingCount
+        self.currentReviewPending = currentReviewPending
         self.completedResponses = completedResponses
         self.strings = strings
         self.layoutDirection = layoutDirection
@@ -130,11 +135,10 @@ public struct PopupApprovalState: Encodable, Sendable {
     }
 
     public let id: Int
-    public var host: String?
     public var content: Content
 
     private enum CodingKeys: String, CodingKey, Sendable {
-        case id, host, state, actions, error, review
+        case id, state, actions, error, review
     }
 
     public var canReject: Bool {
@@ -148,7 +152,6 @@ public struct PopupApprovalState: Encodable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
-        if let host, !host.isEmpty { try container.encode(host, forKey: .host) }
         switch content {
         case .review(let review, let actions, let feedback):
             try container.encode("review", forKey: .state)
@@ -171,9 +174,8 @@ public struct PopupApprovalState: Encodable, Sendable {
         }
     }
 
-    public init(id: Int, host: String? = nil, content: Content) {
+    public init(id: Int, content: Content) {
         self.id = id
-        self.host = host
         self.content = content
     }
 }
@@ -262,21 +264,15 @@ public struct PopupAccountChoice: Encodable, Sendable {
 public struct PopupSelectableAccount: Encodable, Sendable {
     public var display: PopupDisplayAccount
     public let choice: PopupAccountChoice
-    public let isSelected: Bool
-
-    private enum CodingKeys: String, CodingKey, Sendable { case isSelected }
 
     public func encode(to encoder: Encoder) throws {
         try display.encode(to: encoder)
         try choice.encode(to: encoder)
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(isSelected, forKey: .isSelected)
     }
 
-    public init(display: PopupDisplayAccount, choice: PopupAccountChoice, isSelected: Bool) {
+    public init(display: PopupDisplayAccount, choice: PopupAccountChoice) {
         self.display = display
         self.choice = choice
-        self.isSelected = isSelected
     }
 }
 

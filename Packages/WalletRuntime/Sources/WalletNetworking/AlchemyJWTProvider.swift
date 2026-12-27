@@ -67,23 +67,6 @@ struct AlchemyJWTRecord: Codable, Equatable, Sendable {
             && expiresAt > minimumExpiration
     }
 
-    func shouldRefresh(at now: Int64) -> Bool {
-        guard let refreshAt = proactiveRefreshAt else { return false }
-        return now >= refreshAt
-    }
-
-    var proactiveRefreshAt: Int64? {
-        let (lifetime, lifetimeOverflow) = expiresAt
-            .subtractingReportingOverflow(issuedAt)
-        guard !lifetimeOverflow,
-              lifetime > 0 else {
-            return nil
-        }
-        let (refreshAt, refreshAtOverflow) = expiresAt
-            .subtractingReportingOverflow(lifetime / 4)
-        return refreshAtOverflow ? nil : refreshAt
-    }
-
     func isStructurallyValid(at now: Int64) -> Bool {
         let (lifetime, lifetimeOverflow) = expiresAt
             .subtractingReportingOverflow(issuedAt)
@@ -255,14 +238,6 @@ enum AlchemyJWTBrokerError: Error, Equatable, Sendable {
     case rateLimited(retryAfterSeconds: Int)
 }
 
-private func isAlchemyJWTBrokerRateLimit(_ error: Error) -> Bool {
-    guard let brokerError = error as? AlchemyJWTBrokerError,
-          case .rateLimited = brokerError else {
-        return false
-    }
-    return true
-}
-
 protocol AlchemyJWTRefreshLocking: AnyObject, Sendable {
 
     func tryAcquire() throws -> Bool
@@ -274,36 +249,20 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
 
     private enum ProviderError: Error {
         case refreshBackoff
-        case refreshLockContended
         case unchangedRejectedToken
         case invalidBrokerResponse
         case invalidPersistenceState
     }
 
     fileprivate enum RefreshFlightKey: Hashable, Sendable {
-        case opportunistic
-        case immediateUsePrewarm
+        case broker
         case demand
         case unauthorized(Data)
     }
 
     private enum RefreshIntent: Sendable {
-        case opportunistic
-        case immediateUsePrewarm
         case demand
-        case unauthorized(
-            rejectedToken: String,
-            bypassesSharedLock: Bool
-        )
-
-        var allowsUncoordinatedFetch: Bool {
-            switch self {
-            case .opportunistic:
-                return false
-            case .immediateUsePrewarm, .demand, .unauthorized:
-                return true
-            }
-        }
+        case unauthorized(rejectedToken: String, bypassesSharedLock: Bool)
 
         var bypassesSharedLock: Bool {
             if case .unauthorized(_, let bypassesSharedLock) = self {
@@ -314,35 +273,12 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
 
         var flightKey: RefreshFlightKey {
             switch self {
-            case .opportunistic:
-                return .opportunistic
-            case .immediateUsePrewarm:
-                return .immediateUsePrewarm
             case .demand:
                 return .demand
             case .unauthorized(let rejectedToken, _):
-                return .unauthorized(
-                    AlchemyJWTProvider.tokenDigest(rejectedToken)
-                )
+                return .unauthorized(AlchemyJWTProvider.tokenDigest(rejectedToken))
             }
         }
-
-        var brokerFlightKind: AlchemyJWTBrokerFlight.Kind {
-            switch self {
-            case .opportunistic, .immediateUsePrewarm:
-                return .opportunistic
-            case .demand:
-                return .demand
-            case .unauthorized:
-                return .unauthorized
-            }
-        }
-    }
-
-    private enum RefreshLockAcquisition {
-        case acquired
-        case joinedOpportunisticBroker(AlchemyJWTRecord)
-        case timedOut
     }
 
     private struct CachedRecord: Sendable {
@@ -355,17 +291,9 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         var cachedRecord: CachedRecord?
         var tombstones: [Data: AlchemyJWTRejectionTombstone] = [:]
         var lastPersistedState: AlchemyJWTPersistedState?
-        var opportunisticFailures = 0
-        var nextOpportunisticRefreshAt: UInt64 = 0
         var demandFailures = 0
         var nextDemandRefreshAt: UInt64 = 0
         var nextBrokerRequestAt: UInt64 = 0
-        var proactiveRefreshGeneration: UInt64 = 0
-        var proactiveRefreshTokenDigest: Data?
-        var proactiveRefreshAt: Int64?
-        var proactiveRefreshDeadline: UInt64?
-        var proactiveRefreshInFlightGeneration: UInt64?
-        var proactiveRefreshTask: Task<Void, Never>?
     }
 
     private static let issuanceSecondWaitNanoseconds: UInt64 = 1_050_000_000
@@ -384,8 +312,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
     private static let maximumTombstones = 16
     private static let unknownTokenTombstoneLifetime: Int64 =
         (6 * 60 * 60) + (5 * 60)
-    private static let proactiveScheduleClockToleranceNanoseconds: UInt64 =
-        999_999_999
 
     private static var notificationName: CFNotificationName {
         CFNotificationName(rawValue: "org.lil.wallet.alchemyJWTDidChange.v1" as CFString)
@@ -397,7 +323,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
     private let broker: AlchemyJWTBrokerFetching
     private let refreshLock: AlchemyJWTRefreshLocking
     private let refreshCoordinator = AlchemyJWTRefreshCoordinator()
-    private let brokerFlight = AlchemyJWTBrokerFlight()
     private let persistenceRepairCoordinator:
         AlchemyJWTPersistenceRepairCoordinator
     private let now: @Sendable () -> Date
@@ -408,11 +333,7 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
     private let persistenceRepairInitialDelayNanoseconds: UInt64
     private let persistenceRepairMaximumDelayNanoseconds: UInt64
     private let sleep: @Sendable (UInt64) async throws -> Void
-    private let proactiveRefreshSleep:
-        @Sendable (UInt64) async throws -> Void
-    private let notificationCenter: NotificationCenter
     private let changeObserver = Mutex<AlchemyJWTDarwinObserver?>(nil)
-    private let clockChangeObserver = Mutex<NSObjectProtocol?>(nil)
 
     init(
         tokenStore: AlchemyJWTStoring,
@@ -435,16 +356,11 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         sleep: @escaping @Sendable (UInt64) async throws -> Void = {
             try await Task.sleep(nanoseconds: $0)
         },
-        proactiveRefreshSleep:
-            @escaping @Sendable (UInt64) async throws -> Void = {
-                try await Task.sleep(nanoseconds: $0)
-            },
         persistenceRepairCooldownSleep:
             @escaping @Sendable (UInt64) async throws -> Void = {
                 try await Task.sleep(nanoseconds: $0)
             },
         persistenceRepairDidSucceed: @escaping @Sendable () -> Void = {},
-        notificationCenter: NotificationCenter = .default,
         observesCrossProcessChanges: Bool = false
     ) {
         self.tokenStore = tokenStore
@@ -461,7 +377,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         self.persistenceRepairMaximumDelayNanoseconds =
             persistenceRepairMaximumDelayNanoseconds
         self.sleep = sleep
-        self.proactiveRefreshSleep = proactiveRefreshSleep
         self.persistenceRepairCoordinator =
             AlchemyJWTPersistenceRepairCoordinator(
                 initialCooldownNanoseconds:
@@ -471,47 +386,15 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
                 sleep: persistenceRepairCooldownSleep,
                 didSucceed: persistenceRepairDidSucceed
             )
-        self.notificationCenter = notificationCenter
         self.state = Mutex(State())
-
-        clockChangeObserver.withLock { observer in
-            observer = notificationCenter.addObserver(
-            forName: .NSSystemClockDidChange,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-                self.synchronizeProactiveRefresh(at: self.nowSeconds())
-            }
-        }
 
         if observesCrossProcessChanges {
             changeObserver.withLock { observer in
-                observer = AlchemyJWTDarwinObserver(
-                name: Self.notificationName
-            ) { [weak self] in
+                observer = AlchemyJWTDarwinObserver(name: Self.notificationName) { [weak self] in
                     self?.reloadFromPersistence()
                 }
             }
         }
-    }
-
-    deinit {
-        clockChangeObserver.withLock { observer in
-            if let observer { notificationCenter.removeObserver(observer) }
-            observer = nil
-        }
-        let task = state.withLock { state in
-            let task = state.proactiveRefreshTask
-            state.proactiveRefreshGeneration &+= 1
-            state.proactiveRefreshTokenDigest = nil
-            state.proactiveRefreshAt = nil
-            state.proactiveRefreshDeadline = nil
-            state.proactiveRefreshInFlightGeneration = nil
-            state.proactiveRefreshTask = nil
-            return task
-        }
-        task?.cancel()
     }
 
     @concurrent
@@ -521,19 +404,16 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         let currentTime = nowSeconds()
         if let record = usableMemoryRecord(at: currentTime) {
             schedulePersistenceRepairIfNeeded()
-            synchronizeProactiveRefresh(at: currentTime)
             return AlchemyAuthorization(token: record.token)
         }
 
         if let record = loadUsablePersistedRecord(at: currentTime) {
             schedulePersistenceRepairIfNeeded()
-            synchronizeProactiveRefresh(at: currentTime)
             return AlchemyAuthorization(token: record.token)
         }
 
         schedulePersistenceRepairIfNeeded()
         let record = try await refresh(intent: .demand)
-        synchronizeProactiveRefresh(at: nowSeconds())
         return AlchemyAuthorization(token: record.token)
     }
 
@@ -554,7 +434,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             at: nowSeconds()
         ) {
             schedulePersistenceRepairIfNeeded()
-            synchronizeProactiveRefresh(at: nowSeconds())
             return AlchemyAuthorization(token: current.token)
         }
 
@@ -574,7 +453,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             for: intent,
             at: nowSeconds()
         ) {
-            synchronizeProactiveRefresh(at: nowSeconds())
             return AlchemyAuthorization(token: current.token)
         }
         guard isRefreshAttemptAllowed(for: intent) else {
@@ -592,7 +470,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
                 if !rejectionWasShared {
                     schedulePersistenceRepair()
                 }
-                synchronizeProactiveRefresh(at: nowSeconds())
                 return AlchemyAuthorization(token: record.token)
             }
         } catch ProviderError.unchangedRejectedToken {
@@ -608,7 +485,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             if !rejectionWasShared {
                 schedulePersistenceRepair()
             }
-            synchronizeProactiveRefresh(at: nowSeconds())
             return AlchemyAuthorization(token: replacement.token)
         } catch ProviderError.unchangedRejectedToken {
             throw ProviderError.invalidBrokerResponse
@@ -630,46 +506,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         if !rejectionWasShared {
             schedulePersistenceRepair()
         }
-    }
-
-    @discardableResult
-    public func prewarm() -> Task<Void, Never> {
-        return Task(priority: .utility) { [weak self] in
-            guard let self else { return }
-            await self.prewarmIfNeeded()
-        }
-
-    }
-
-    @discardableResult
-    public static func prewarmForApplicationLifecycle(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        provider: () -> AlchemyJWTProvider
-    ) -> Task<Void, Never>? {
-        guard environment["XCTestConfigurationFilePath"] == nil,
-              environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else {
-            return nil
-        }
-        return provider().prewarm()
-
-    }
-
-    @concurrent
-    public func prewarmForImmediateUse() async {
-        let currentTime = nowSeconds()
-        if usableMemoryRecord(at: currentTime) != nil
-            || loadUsablePersistedRecord(at: currentTime) != nil {
-            schedulePersistenceRepairIfNeeded()
-            synchronizeProactiveRefresh(at: currentTime)
-            return
-        }
-
-        schedulePersistenceRepairIfNeeded()
-        guard (try? await refresh(intent: .immediateUsePrewarm)) != nil else {
-            return
-        }
-        synchronizeProactiveRefresh(at: nowSeconds())
-
     }
 
     public static func isAlchemyRPCURL(_ url: URL) -> Bool {
@@ -702,7 +538,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         do {
             let persisted = try tokenStore.load()
             _ = mergePersistedState(persisted, at: currentTime)
-            synchronizeProactiveRefresh(at: currentTime)
         } catch {
         }
     }
@@ -727,183 +562,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         )
     }
 
-    private func prewarmIfNeeded() async {
-        let currentTime = nowSeconds()
-        if let record = usableMemoryRecord(at: currentTime)
-            ?? loadUsablePersistedRecord(at: currentTime) {
-            schedulePersistenceRepairIfNeeded()
-            synchronizeProactiveRefresh(at: currentTime)
-            guard record.shouldRefresh(at: currentTime) else { return }
-        }
-
-        schedulePersistenceRepairIfNeeded()
-        do {
-            _ = try await refresh(intent: .opportunistic)
-            synchronizeProactiveRefresh(at: nowSeconds())
-        } catch {
-            synchronizeProactiveRefresh(at: nowSeconds())
-        }
-    }
-
-    private func synchronizeProactiveRefresh(at currentTime: Int64) {
-        let currentUptime = uptimeNanoseconds()
-        let previousTask = state.withLock { state -> Task<Void, Never>? in
-            guard let cachedRecord = state.cachedRecord,
-                cachedRecord.record.isTimeUsable(at: currentTime),
-                state.tombstones[cachedRecord.tokenDigest] == nil,
-                let refreshAt = cachedRecord.record.proactiveRefreshAt
-            else {
-                let previousTask = state.proactiveRefreshTask
-                state.cachedRecord = nil
-                state.proactiveRefreshGeneration &+= 1
-                state.proactiveRefreshTokenDigest = nil
-                state.proactiveRefreshAt = nil
-                state.proactiveRefreshDeadline = nil
-                state.proactiveRefreshInFlightGeneration = nil
-                state.proactiveRefreshTask = nil
-                return previousTask
-            }
-            let tokenDigest = cachedRecord.tokenDigest
-            if state.proactiveRefreshTask != nil,
-                state.proactiveRefreshTokenDigest == tokenDigest,
-                state.proactiveRefreshInFlightGeneration == state.proactiveRefreshGeneration
-            {
-                return nil
-            }
-            let wallDelay = Self.nanosecondsUntil(refreshAt, from: currentTime)
-            let wallDeadline = Self.monotonicDeadline(after: wallDelay, from: currentUptime)
-            let deadline = max(wallDeadline, state.nextOpportunisticRefreshAt, state.nextBrokerRequestAt)
-            if state.proactiveRefreshTask != nil,
-                state.proactiveRefreshTokenDigest == tokenDigest,
-                state.proactiveRefreshAt == refreshAt,
-                let currentDeadline = state.proactiveRefreshDeadline,
-                Self.absoluteDifference(currentDeadline, deadline) <= Self.proactiveScheduleClockToleranceNanoseconds
-            {
-                return nil
-            }
-            let previousTask = state.proactiveRefreshTask
-            state.proactiveRefreshGeneration &+= 1
-            let generation = state.proactiveRefreshGeneration
-            state.proactiveRefreshTokenDigest = tokenDigest
-            state.proactiveRefreshAt = refreshAt
-            state.proactiveRefreshDeadline = deadline
-            state.proactiveRefreshInFlightGeneration = nil
-            let delay = deadline > currentUptime ? deadline - currentUptime : 0
-            let proactiveRefreshSleep = self.proactiveRefreshSleep
-            state.proactiveRefreshTask = Task(priority: .utility) { [weak self] in
-                do {
-                    try await proactiveRefreshSleep(delay)
-                } catch {
-                    self?.clearProactiveRefreshSchedule(generation: generation, tokenDigest: tokenDigest)
-                    return
-                }
-                await self?.proactiveRefreshTimerFired(generation: generation, tokenDigest: tokenDigest)
-            }
-            return previousTask
-        }
-        previousTask?.cancel()
-    }
-
-    private func clearProactiveRefreshSchedule(
-        generation: UInt64,
-        tokenDigest: Data
-    ) {
-        state.withLock { state in
-            guard state.proactiveRefreshGeneration == generation,
-                state.proactiveRefreshTokenDigest == tokenDigest
-            else {
-                return
-            }
-            state.proactiveRefreshTokenDigest = nil
-            state.proactiveRefreshAt = nil
-            state.proactiveRefreshDeadline = nil
-            state.proactiveRefreshInFlightGeneration = nil
-            state.proactiveRefreshTask = nil
-        }
-    }
-
-    private func proactiveRefreshTimerFired(
-        generation: UInt64,
-        tokenDigest: Data
-    ) async {
-        let currentTime = nowSeconds()
-        guard let record = consumeProactiveRefreshSchedule(
-            generation: generation,
-            tokenDigest: tokenDigest,
-            at: currentTime
-        ) else {
-            return
-        }
-
-        guard record.shouldRefresh(at: currentTime) else {
-            clearProactiveRefreshSchedule(
-                generation: generation,
-                tokenDigest: tokenDigest
-            )
-            synchronizeProactiveRefresh(at: currentTime)
-            return
-        }
-        guard isRefreshAttemptAllowed(for: .opportunistic) else {
-            clearProactiveRefreshSchedule(
-                generation: generation,
-                tokenDigest: tokenDigest
-            )
-            synchronizeProactiveRefresh(at: currentTime)
-            return
-        }
-
-        do {
-            _ = try await refresh(intent: .opportunistic)
-            let refreshedAt = nowSeconds()
-            clearProactiveRefreshSchedule(
-                generation: generation,
-                tokenDigest: tokenDigest
-            )
-            synchronizeProactiveRefresh(at: refreshedAt)
-        } catch {
-            clearProactiveRefreshSchedule(
-                generation: generation,
-                tokenDigest: tokenDigest
-            )
-            synchronizeProactiveRefresh(at: nowSeconds())
-        }
-    }
-
-    private func consumeProactiveRefreshSchedule(
-        generation: UInt64,
-        tokenDigest: Data,
-        at currentTime: Int64
-    ) -> AlchemyJWTRecord? {
-        return state.withLock { state in
-            guard state.proactiveRefreshGeneration == generation,
-                state.proactiveRefreshTokenDigest == tokenDigest
-            else {
-                return nil
-            }
-
-            guard let cachedRecord = state.cachedRecord,
-                cachedRecord.tokenDigest == tokenDigest,
-                cachedRecord.record.isTimeUsable(at: currentTime),
-                state.tombstones[tokenDigest] == nil
-            else {
-                if let cachedRecord = state.cachedRecord,
-                    !cachedRecord.record.isTimeUsable(at: currentTime)
-                        || state.tombstones[cachedRecord.tokenDigest] != nil
-                {
-                    state.cachedRecord = nil
-                }
-                state.proactiveRefreshTokenDigest = nil
-                state.proactiveRefreshAt = nil
-                state.proactiveRefreshDeadline = nil
-                state.proactiveRefreshInFlightGeneration = nil
-                state.proactiveRefreshTask = nil
-                return nil
-            }
-            state.proactiveRefreshInFlightGeneration = generation
-            return cachedRecord.record
-        }
-    }
-
     private func refresh(intent: RefreshIntent) async throws -> AlchemyJWTRecord {
         return try await refreshCoordinator.run(
             key: intent.flightKey
@@ -912,7 +570,7 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             do {
                 let record = try await self.performRefresh(intent: intent)
                 guard let installedRecord =
-                    self.recordRefreshSuccess(record, for: intent) else {
+                    self.recordRefreshSuccess(record) else {
                     if case .unauthorized = intent {
                         throw ProviderError.unchangedRejectedToken
                     }
@@ -948,56 +606,16 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             return try await fetchRecord(for: intent, persists: false)
         }
 
-        let lockAcquisition = try await acquireRefreshLock(
-            joinsActiveOpportunisticBroker: {
-                switch intent {
-                case .immediateUsePrewarm, .demand:
-                    return true
-                case .opportunistic, .unauthorized:
-                    return false
-                }
-            }()
-        )
-        let bypassesActiveOpportunisticBroker: Bool
-        switch lockAcquisition {
-        case .acquired:
-            defer { refreshLock.release() }
+        let acquired = try await acquireRefreshLock()
+        defer { if acquired { refreshLock.release() } }
 
-            if let record = existingRecord(
-                for: intent,
-                at: nowSeconds()
-            ) {
-                return record
-            }
-            guard isRefreshAttemptAllowed(for: intent) else {
-                throw ProviderError.refreshBackoff
-            }
-            return try await fetchRecord(for: intent, persists: true)
-        case .joinedOpportunisticBroker(let record):
-            return try validateFetchedRecord(record, for: intent)
-        case .timedOut:
-            bypassesActiveOpportunisticBroker = true
-        }
-
-        if let record = existingRecord(
-            for: intent,
-            at: nowSeconds()
-        ) {
+        if let record = existingRecord(for: intent, at: nowSeconds()) {
             return record
         }
         guard isRefreshAttemptAllowed(for: intent) else {
             throw ProviderError.refreshBackoff
         }
-
-        guard intent.allowsUncoordinatedFetch else {
-            throw ProviderError.refreshLockContended
-        }
-        return try await fetchRecord(
-            for: intent,
-            persists: false,
-            bypassesActiveOpportunisticBroker:
-                bypassesActiveOpportunisticBroker
-        )
+        return try await fetchRecord(for: intent, persists: acquired)
     }
 
     private func existingRecord(
@@ -1026,10 +644,8 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         }
 
         switch intent {
-        case .immediateUsePrewarm, .demand:
+        case .demand:
             return record
-        case .opportunistic:
-            return record.shouldRefresh(at: currentTime) ? nil : record
         case .unauthorized(let rejectedToken, _):
             return record.token == rejectedToken ? nil : record
         }
@@ -1037,42 +653,14 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
 
     private func fetchRecord(
         for intent: RefreshIntent,
-        persists: Bool,
-        bypassesActiveOpportunisticBroker: Bool = false
+        persists: Bool
     ) async throws -> AlchemyJWTRecord {
-        let fetchedRecord = try await fetchBrokerRecord(
-            for: intent,
-            bypassesActiveOpportunisticBroker:
-                bypassesActiveOpportunisticBroker
-        )
-        let validatedRecord = try validateFetchedRecord(
-            fetchedRecord,
-            for: intent
-        )
-
-        if persists {
-            return try persistFetchedRecord(validatedRecord)
+        let fetched = try await refreshCoordinator.run(key: .broker) { [broker] in
+            try await broker.fetchToken()
         }
-        return validatedRecord
-    }
-
-    private func fetchBrokerRecord(
-        for intent: RefreshIntent,
-        bypassesActiveOpportunisticBroker: Bool = false
-    ) async throws -> AlchemyJWTRecord {
-        return try await brokerFlight.run(
-            kind: intent.brokerFlightKind,
-            bypassesActiveOpportunisticRequest:
-                bypassesActiveOpportunisticBroker
-        ) {
-            [weak self] in
-            guard let self else { throw CancellationError() }
-            let fetchedRecord = try await self.broker.fetchToken()
-            guard fetchedRecord.isUsable(at: self.nowSeconds()) else {
-                throw ProviderError.invalidBrokerResponse
-            }
-            return fetchedRecord
-        }
+        let record = try validateFetchedRecord(fetched, for: intent)
+        if persists { return try persistFetchedRecord(record) }
+        return record
     }
 
     private func validateFetchedRecord(
@@ -1161,10 +749,7 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         _ rejectedToken: String,
         knownRecord: AlchemyJWTRecord?
     ) async -> Bool {
-        guard let lockAcquisition = try? await acquireRefreshLock(),
-              case .acquired = lockAcquisition else {
-            return false
-        }
+        guard (try? await acquireRefreshLock()) == true else { return false }
         defer { refreshLock.release() }
 
         let currentTime = nowSeconds()
@@ -1234,56 +819,20 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         }
     }
 
-    private func acquireRefreshLock(
-        joinsActiveOpportunisticBroker: Bool = false,
-        timeoutNanoseconds: UInt64? = nil
-    ) async throws -> RefreshLockAcquisition {
-        let startedAt = DispatchTime.now().uptimeNanoseconds
-        let (deadline, deadlineOverflow) = startedAt.addingReportingOverflow(
-            timeoutNanoseconds ?? refreshLockTimeoutNanoseconds
-        )
-        let effectiveDeadline = deadlineOverflow ? UInt64.max : deadline
-
+    private func acquireRefreshLock() async throws -> Bool {
+        let deadline = Self.monotonicDeadline(after: refreshLockTimeoutNanoseconds,
+                                              from: DispatchTime.now().uptimeNanoseconds)
         while true {
             try Task.checkCancellation()
-            if try refreshLock.tryAcquire() {
-                return .acquired
-            }
-
-            if joinsActiveOpportunisticBroker {
-                let currentTime = DispatchTime.now().uptimeNanoseconds
-                let remaining = currentTime < effectiveDeadline
-                    ? effectiveDeadline - currentTime
-                    : 0
-                if let outcome = await brokerFlight.joinActiveOpportunistic(
-                    timeoutNanoseconds: remaining
-                ) {
-                    try Task.checkCancellation()
-                    switch outcome {
-                    case .succeeded(let record):
-                        return .joinedOpportunisticBroker(record)
-                    case .failed(let error):
-                        if isAlchemyJWTBrokerRateLimit(error) {
-                            throw error
-                        }
-                    case .timedOut:
-                        return .timedOut
-                    }
-                }
-            }
-
+            if try refreshLock.tryAcquire() { return true }
             let currentTime = DispatchTime.now().uptimeNanoseconds
-            guard currentTime < effectiveDeadline else {
-                return .timedOut
-            }
-            let remaining = effectiveDeadline - currentTime
-            let pollInterval = max(refreshLockPollNanoseconds, 1)
-            try await sleep(min(pollInterval, remaining))
+            guard currentTime < deadline else { return false }
+            try await sleep(min(max(refreshLockPollNanoseconds, 1), deadline - currentTime))
         }
     }
 
     private func usableMemoryRecord(at currentTime: Int64) -> AlchemyJWTRecord? {
-        let record = state.withLock { state -> AlchemyJWTRecord? in
+        state.withLock { state -> AlchemyJWTRecord? in
             guard let record = state.cachedRecord?.record else { return nil }
             guard record.isTimeUsable(at: currentTime) else {
                 state.cachedRecord = nil
@@ -1291,8 +840,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             }
             return record
         }
-        if record == nil { synchronizeProactiveRefresh(at: currentTime) }
-        return record
     }
 
     private func loadUsablePersistedRecord(
@@ -1316,8 +863,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             }
 
             switch intent {
-            case .opportunistic, .immediateUsePrewarm:
-                return currentUptime >= state.nextOpportunisticRefreshAt
             case .demand:
                 return currentUptime >= state.nextDemandRefreshAt
             case .unauthorized:
@@ -1557,16 +1102,11 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             }
             return rejectedRecord
         }
-        synchronizeProactiveRefresh(at: currentTime)
         return rejectedRecord
     }
 
-    private func recordRefreshSuccess(
-        _ record: AlchemyJWTRecord,
-        for intent: RefreshIntent
-    ) -> AlchemyJWTRecord? {
+    private func recordRefreshSuccess(_ record: AlchemyJWTRecord) -> AlchemyJWTRecord? {
         let currentTime = nowSeconds()
-        let currentUptime = uptimeNanoseconds()
         let digest = Self.tokenDigest(record.token)
 
         return state.withLock { state in
@@ -1602,19 +1142,9 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
                     persistenceRevision: existingRevision
                 )
             }
-            let installedRecord = state.cachedRecord?.record
-            if case .opportunistic = intent,
-                let installedRecord,
-                installedRecord.shouldRefresh(at: currentTime)
-            {
-                Self.advanceOpportunisticBackoff(&state, at: currentUptime)
-            } else {
-                state.opportunisticFailures = 0
-                state.nextOpportunisticRefreshAt = 0
-            }
             state.demandFailures = 0
             state.nextDemandRefreshAt = 0
-            return installedRecord
+            return state.cachedRecord?.record
         }
     }
 
@@ -1641,8 +1171,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             }
 
             switch intent {
-            case .opportunistic, .immediateUsePrewarm:
-                Self.advanceOpportunisticBackoff(&state, at: currentUptime)
             case .demand:
                 state.demandFailures = min(state.demandFailures + 1, 5)
                 let delay = min(
@@ -1657,24 +1185,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
                 break
             }
         }
-    }
-
-    private static func advanceOpportunisticBackoff(
-        _ state: inout State,
-        at currentUptime: UInt64
-    ) {
-        state.opportunisticFailures = min(
-            state.opportunisticFailures + 1,
-            10
-        )
-        let delay = min(
-            pow(2, Double(state.opportunisticFailures - 1)),
-            300
-        )
-        state.nextOpportunisticRefreshAt = Self.monotonicDeadline(
-            after: Self.nanoseconds(seconds: delay),
-            from: currentUptime
-        )
     }
 
     private func mergePersistedState(
@@ -1760,17 +1270,13 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
             }
 
             if shouldInstall {
-                let installsDifferentFreshToken =
-                    state.cachedRecord?.record.token != candidate.token
-                    && !candidate.shouldRefresh(at: currentTime)
+                let installsDifferentToken = state.cachedRecord?.record.token != candidate.token
                 state.cachedRecord = CachedRecord(
                     record: candidate,
                     tokenDigest: usableCandidateDigest,
                     persistenceRevision: persistedState.revision
                 )
-                if installsDifferentFreshToken {
-                    state.opportunisticFailures = 0
-                    state.nextOpportunisticRefreshAt = 0
+                if installsDifferentToken {
                     state.demandFailures = 0
                     state.nextDemandRefreshAt = 0
                 }
@@ -1915,28 +1421,6 @@ public final class AlchemyJWTProvider: AlchemyAuthorizationProviding {
         return UInt64(value.rounded(.up))
     }
 
-    private static func nanosecondsUntil(
-        _ deadline: Int64,
-        from currentTime: Int64
-    ) -> UInt64 {
-        let (seconds, overflow) = deadline.subtractingReportingOverflow(
-            currentTime
-        )
-        guard !overflow, seconds > 0 else {
-            return overflow && deadline > currentTime ? UInt64.max : 0
-        }
-        let (nanoseconds, nanosecondsOverflow) = UInt64(seconds)
-            .multipliedReportingOverflow(by: 1_000_000_000)
-        return nanosecondsOverflow ? UInt64.max : nanoseconds
-    }
-
-    private static func absoluteDifference(
-        _ lhs: UInt64,
-        _ rhs: UInt64
-    ) -> UInt64 {
-        return lhs >= rhs ? lhs - rhs : rhs - lhs
-    }
-
     private static func multipliedWithoutOverflow(
         _ value: UInt64,
         by multiplier: UInt64
@@ -2011,165 +1495,6 @@ private actor AlchemyJWTRefreshCoordinator {
             return
         }
         inFlightRefreshes[key] = nil
-    }
-
-}
-
-private actor AlchemyJWTBrokerFlight {
-
-    enum Kind: Equatable, Sendable {
-        case opportunistic
-        case demand
-        case unauthorized
-    }
-
-    private struct InFlightBrokerRequest {
-        let identifier: UInt64
-        let kind: Kind
-        let task: Task<AlchemyJWTRecord, Error>
-    }
-
-    enum OpportunisticJoinOutcome {
-        case succeeded(AlchemyJWTRecord)
-        case failed(Error)
-        case timedOut
-    }
-
-    private struct OpportunisticWaiter {
-        let requestIdentifier: UInt64
-        let continuation: CheckedContinuation<
-            OpportunisticJoinOutcome,
-            Never
-        >
-    }
-
-    private var inFlightRequest: InFlightBrokerRequest?
-    private var nextIdentifier: UInt64 = 0
-    private var nextWaiterIdentifier: UInt64 = 0
-    private var opportunisticWaiters: [UInt64: OpportunisticWaiter] = [:]
-
-    func run(
-        kind: Kind,
-        bypassesActiveOpportunisticRequest: Bool = false,
-        operation: @escaping @Sendable () async throws -> AlchemyJWTRecord
-    ) async throws -> AlchemyJWTRecord {
-        while let inFlightRequest {
-            if bypassesActiveOpportunisticRequest,
-               inFlightRequest.kind == .opportunistic {
-                break
-            }
-            do {
-                return try await value(of: inFlightRequest)
-            } catch {
-                guard Self.shouldRetryIndependently(
-                    requesting: kind,
-                    after: inFlightRequest,
-                    error: error
-                ) else {
-                    throw error
-                }
-            }
-        }
-
-        let task = Task {
-            try await operation()
-        }
-        nextIdentifier &+= 1
-        let request = InFlightBrokerRequest(
-            identifier: nextIdentifier,
-            kind: kind,
-            task: task
-        )
-        inFlightRequest = request
-        return try await value(of: request)
-    }
-
-    func joinActiveOpportunistic(
-        timeoutNanoseconds: UInt64
-    ) async -> OpportunisticJoinOutcome? {
-        guard let request = inFlightRequest,
-              request.kind == .opportunistic else {
-            return nil
-        }
-        guard timeoutNanoseconds > 0 else {
-            return .timedOut
-        }
-
-        nextWaiterIdentifier &+= 1
-        let waiterIdentifier = nextWaiterIdentifier
-        return await withCheckedContinuation { continuation in
-            opportunisticWaiters[waiterIdentifier] = OpportunisticWaiter(
-                requestIdentifier: request.identifier,
-                continuation: continuation
-            )
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-                await self?.timeOutWaiter(
-                    identifier: waiterIdentifier,
-                    requestIdentifier: request.identifier
-                )
-            }
-        }
-    }
-
-    private static func shouldRetryIndependently(
-        requesting kind: Kind,
-        after request: InFlightBrokerRequest,
-        error: Error
-    ) -> Bool {
-        guard request.kind == .opportunistic,
-              !isAlchemyJWTBrokerRateLimit(error) else {
-            return false
-        }
-
-        switch kind {
-        case .demand, .unauthorized:
-            return true
-        case .opportunistic:
-            return false
-        }
-    }
-
-    private func value(
-        of request: InFlightBrokerRequest
-    ) async throws -> AlchemyJWTRecord {
-        do {
-            let record = try await request.task.value
-            finish(request, outcome: .succeeded(record))
-            return record
-        } catch {
-            finish(request, outcome: .failed(error))
-            throw error
-        }
-    }
-
-    private func finish(
-        _ request: InFlightBrokerRequest,
-        outcome: OpportunisticJoinOutcome
-    ) {
-        if inFlightRequest?.identifier == request.identifier {
-            inFlightRequest = nil
-        }
-
-        let matchingWaiters = opportunisticWaiters.filter {
-            $0.value.requestIdentifier == request.identifier
-        }
-        for (identifier, waiter) in matchingWaiters {
-            opportunisticWaiters[identifier] = nil
-            waiter.continuation.resume(returning: outcome)
-        }
-    }
-
-    private func timeOutWaiter(
-        identifier: UInt64,
-        requestIdentifier: UInt64
-    ) {
-        guard let waiter = opportunisticWaiters[identifier],
-              waiter.requestIdentifier == requestIdentifier else {
-            return
-        }
-        opportunisticWaiters[identifier] = nil
-        waiter.continuation.resume(returning: .timedOut)
     }
 
 }

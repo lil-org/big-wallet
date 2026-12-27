@@ -363,8 +363,9 @@ public final class PopupApprovalAuthority {
         guard case .popup(let command) = request.command else {
             return .command(status: .ignored, state: nil)
         }
-        if case .getPendingRequests = command {
-            return await pendingRequestsResponse(profileIdentifier: profileIdentifier)
+        if case .getPendingRequests(let current) = command {
+            let tracked = current.map { RequestHandle(id: $0.id, token: $0.token, profileIdentifier: profileIdentifier) }
+            return await pendingRequestsResponse(profileIdentifier: profileIdentifier, tracking: tracked)
         }
         guard let handle = handle(for: request, profileIdentifier: profileIdentifier) else {
             return .command(status: .ignored, state: nil)
@@ -403,7 +404,7 @@ public final class PopupApprovalAuthority {
                 discardEntry(handle: handle)
                 return .command(status: outcome, state: PopupAuthorityState(id: handle.id, content: .missing))
             }
-            return .command(status: outcome, state: PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working))
+            return .command(status: outcome, state: PopupAuthorityState(id: handle.id, content: .working))
         }
     }
 
@@ -528,7 +529,8 @@ public final class PopupApprovalAuthority {
     }
 
     private func pendingRequestsResponse(
-        profileIdentifier: UUID?
+        profileIdentifier: UUID?,
+        tracking handle: RequestHandle?
     ) async -> PopupAuthorityResponse {
         let availableEntries: [RequestHandle: ExtensionBridge.QueueEntry]
         let deferred: Set<RequestHandle>
@@ -554,18 +556,23 @@ public final class PopupApprovalAuthority {
         }
         staleHandles.forEach { discardEntry(handle: $0) }
 
-        var requests = [ExtensionBridge.QueueEntry]()
+        var first: ExtensionBridge.QueueEntry?
+        var pendingCount = 0
+        var currentReviewPending = false
         var completedResponses = [ExtensionBridge.QueueEntry]()
         for item in queue {
             switch item.phase {
             case .queued, .approving:
-                requests.append(item)
+                pendingCount += 1
+                if first == nil { first = item }
+                if item.handle == handle { currentReviewPending = true }
             case .responded:
                 discardEntry(handle: item.handle)
                 completedResponses.append(item)
             }
         }
-        return .queue(pending: requests, completed: completedResponses)
+        return .queue(current: currentReviewPending ? nil : first, pendingCount: pendingCount,
+                      currentReviewPending: currentReviewPending, completed: completedResponses)
     }
 
     private func ensureSession(
@@ -721,28 +728,28 @@ public final class PopupApprovalAuthority {
         }
         if snapshot.isQueuedForNativeApproval {
             discardEntry(handle: handle)
-            return .state(PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working))
+            return .state(PopupAuthorityState(id: handle.id, content: .working))
         }
         let sessionWasCached = entries[handle]?.session != nil
         let activeSession = await activeSession(snapshot: snapshot)
         guard case .available(let session) = activeSession else {
             if case .unavailable = activeSession {
-                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host,
+                return .state(PopupAuthorityState(id: handle.id,
                     content: .error(message: .failedToLoad, actions: [.retry, .reject])))
             }
             if case .secureSetupRequired = activeSession {
-                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host,
+                return .state(PopupAuthorityState(id: handle.id,
                     content: .error(message: .secureApprovalSetupRequired, actions: [.retry, .reject])))
             }
             if case .immediateResponse(let persistenceState) = activeSession {
                 if persistenceState == .failed {
-                    return .state(PopupAuthorityState(id: handle.id, host: snapshot.host,
+                    return .state(PopupAuthorityState(id: handle.id,
                         content: .error(message: .failedToLoad, actions: [.retry])))
                 }
-                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working))
+                return .state(PopupAuthorityState(id: handle.id, content: .working))
             }
             if snapshot.phase == .approving {
-                return .state(PopupAuthorityState(id: handle.id, host: snapshot.host, content: .working))
+                return .state(PopupAuthorityState(id: handle.id, content: .working))
             }
             switch await store.load(handle: handle) {
             case .found(let current) where current.phase == .responded:
@@ -807,7 +814,7 @@ public final class PopupApprovalAuthority {
             snapshot: snapshot,
             session: session
         )
-        return .state(PopupAuthorityState(id: handle.id, host: session.request.host,
+        return .state(PopupAuthorityState(id: handle.id,
             content: presentation,
             transactionMutationAllowed: transactionMutationAllowed))
     }

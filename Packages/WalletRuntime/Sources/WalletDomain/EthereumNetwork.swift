@@ -258,14 +258,25 @@ public struct EthereumNetworkFromDapp: Codable, Sendable {
     }
     
     public static func from(_ dict: [String: Any]?) -> EthereumNetworkFromDapp? {
-        if let dict = dict,
-           let data = try? JSONSerialization.data(withJSONObject: dict),
-           let network = try? JSONDecoder().decode(EthereumNetworkFromDapp.self, from: data),
-           network.nativeCurrency.hasValidDecimals {
-            return network
-        } else {
-            return nil
-        }
+        guard let dict,
+              let chainId = dict["chainId"] as? String,
+              let name = dict["chainName"] as? String,
+              let urls = dict["rpcUrls"] as? [String],
+              let object = dict["nativeCurrency"] as? [String: Any] else { return nil }
+        let currency = object.filter { WireProtocol.nativeCurrencyFields.contains($0.key) }
+        guard let currencyName = currency["name"] as? String,
+              let symbol = currency["symbol"] as? String,
+              let rawDecimals = currency["decimals"],
+              WireProtocol.validate(.nonnegativeInteger, value: rawDecimals),
+              let decimals = rawDecimals as? Int, decimals <= 255 else { return nil }
+        let endpoint = CustomEthereumRPC.preferredURL(in: urls)
+        return .init(chainId: chainId, rpcUrls: endpoint.map { [$0.absoluteString] } ?? [], blockExplorerUrls: [],
+                     nativeCurrency: .init(decimals: decimals, name: currencyName, symbol: symbol), chainName: name)
+    }
+
+    var approvalParameters: [String: Any] {
+        ["chainId": chainId, "chainName": chainName, "rpcUrls": rpcUrls,
+         "nativeCurrency": ["name": nativeCurrency.name, "decimals": nativeCurrency.decimals, "symbol": nativeCurrency.symbol]]
     }
     
     public var defaultRpcURL: URL? {

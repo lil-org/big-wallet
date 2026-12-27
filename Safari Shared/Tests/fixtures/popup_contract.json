@@ -1,12 +1,12 @@
 {
   "queue": {
-    "requests": [
-      {
-        "id": 91,
-        "requestToken": "00000000-0000-4000-8000-000000000091",
-        "configurationKey": "https://wallet.example"
-      }
-    ],
+    "pendingCount": 1,
+    "currentReviewPending": false,
+    "currentRequest": {
+      "id": 91,
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "configurationKey": "https://wallet.example"
+    },
     "completedResponses": [
       {
         "id": 92,
@@ -32,7 +32,6 @@
     "approval": {
       "id": 91,
       "state": "working",
-      "host": "wallet.example",
       "actions": []
     }
   },
@@ -41,7 +40,6 @@
     "approval": {
       "id": 91,
       "state": "authenticating",
-      "host": "wallet.example",
       "actions": []
     }
   },
@@ -50,7 +48,6 @@
     "approval": {
       "id": 91,
       "state": "error",
-      "host": "wallet.example",
       "error": "Failed to load",
       "actions": [
         "retry"
@@ -73,7 +70,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -88,7 +84,6 @@
             "croppedAddress": "0x1111…1111",
             "coin": "ethereum",
             "address": "0x1111111111111111111111111111111111111111",
-            "isSelected": true,
             "accountIndex": 0
           }
         ],
@@ -123,7 +118,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -150,7 +144,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -175,7 +168,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -217,7 +209,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -255,7 +246,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject",
@@ -299,7 +289,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject",
@@ -345,7 +334,6 @@
     "approval": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject",

@@ -1,5 +1,6 @@
 import WalletDomain
 import Foundation
+import CryptoKit
 
 struct WalletAuthorityRevocationLedger: Codable, Equatable, Sendable {
     struct Cursor: Codable, Equatable, Sendable {
@@ -7,13 +8,35 @@ struct WalletAuthorityRevocationLedger: Codable, Equatable, Sendable {
         let sequence: Int
     }
 
+    struct AccountIdentity: Codable, Hashable, Sendable {
+        let walletID: Data
+        let digest: Data
+
+        var isValid: Bool { walletID.count == SHA256.Digest.byteCount && digest.count == SHA256.Digest.byteCount }
+    }
+
+    struct Removals: Sendable {
+        let epoch: UUID
+        let wallets: Set<Data>
+        let accounts: Set<AccountIdentity>
+        let reset: Bool
+
+        var isEmpty: Bool { !reset && wallets.isEmpty && accounts.isEmpty }
+
+        func matches(_ account: WalletAccountDescriptor) -> Bool {
+            if reset { return true }
+            let identity = WalletAuthorityRevocationLedger.accountIdentity(account, epoch: epoch)
+            return wallets.contains(identity.walletID) || accounts.contains(identity)
+        }
+    }
+
     struct WalletRemoval: Codable, Equatable, Sendable {
-        let walletID: String
+        let walletID: Data
         let sequence: Int
     }
 
     struct AccountRemoval: Codable, Equatable, Sendable {
-        let account: WalletAccountDescriptor
+        let account: AccountIdentity
         let sequence: Int
     }
 
@@ -58,7 +81,7 @@ struct WalletAuthorityRevocationLedger: Codable, Equatable, Sendable {
         let decodedSequence = try container.decode(Int.self, forKey: .sequence)
         sequence = decodedSequence
         walletRemovals = try Self.decodeEntries(WalletRemoval.self, from: &wallets, limit: Self.maximumEntries) {
-            Self.validWalletID($0.walletID) && $0.sequence > 0 && $0.sequence <= decodedSequence
+            $0.walletID.count == SHA256.Digest.byteCount && $0.sequence > 0 && $0.sequence <= decodedSequence
         }
         accountRemovals = try Self.decodeEntries(
             AccountRemoval.self, from: &accounts, limit: Self.maximumEntries - walletRemovals.count
@@ -76,7 +99,7 @@ struct WalletAuthorityRevocationLedger: Codable, Equatable, Sendable {
               walletRemovals.count <= Self.maximumEntries,
               accountRemovals.count <= Self.maximumEntries - walletRemovals.count,
               walletRemovals.allSatisfy({
-                  Self.validWalletID($0.walletID) && $0.sequence > 0 && $0.sequence <= sequence
+                  $0.walletID.count == SHA256.Digest.byteCount && $0.sequence > 0 && $0.sequence <= sequence
               }),
               accountRemovals.allSatisfy({
                   $0.account.isValid && $0.sequence > 0 && $0.sequence <= sequence
@@ -101,15 +124,17 @@ struct WalletAuthorityRevocationLedger: Codable, Equatable, Sendable {
                 guard removed.allSatisfy(\.isValid) else { throw Error.invalidRemoval }
             }
         }
-        var wallets = Set<String>()
+        var wallets = Set<Data>()
         for case .wallet(let walletID) in removals {
-            wallets.insert(walletID)
+            wallets.insert(walletIdentity(walletID))
             guard wallets.count <= Self.maximumEntries else { throw Error.capacityExceeded }
         }
-        var accounts = Set<WalletAccountDescriptor>()
+        var accounts = Set<AccountIdentity>()
         for case .accounts(let removed) in removals {
-            for account in removed where !wallets.contains(account.walletID) {
-                accounts.insert(account)
+            for account in removed {
+                let identity = Self.accountIdentity(account, epoch: epoch)
+                guard !wallets.contains(identity.walletID) else { continue }
+                accounts.insert(identity)
                 guard accounts.count <= Self.maximumEntries - wallets.count else { throw Error.capacityExceeded }
             }
         }
@@ -129,20 +154,45 @@ struct WalletAuthorityRevocationLedger: Codable, Equatable, Sendable {
         sequence = nextSequence
         walletRemovals = latestWallets.map {
             WalletRemoval(walletID: $0.key, sequence: $0.value)
-        }.sorted { $0.walletID < $1.walletID }
+        }.sorted { $0.walletID.lexicographicallyPrecedes($1.walletID) }
         accountRemovals = latestAccounts.map {
             AccountRemoval(account: $0.key, sequence: $0.value)
-        }.sorted { Self.accountPrecedes($0.account, $1.account) }
+        }.sorted {
+            if $0.account.walletID == $1.account.walletID {
+                return $0.account.digest.lexicographicallyPrecedes($1.account.digest)
+            }
+            return $0.account.walletID.lexicographicallyPrecedes($1.account.walletID)
+        }
         return true
     }
 
-    func removals(after appliedSequence: Int) -> [WalletAuthorityRemoval] {
-        var removals = walletRemovals.filter { $0.sequence > appliedSequence }
-            .sorted { $0.walletID < $1.walletID }
-            .map { WalletAuthorityRemoval.wallet(id: $0.walletID) }
-        let accounts = Set(accountRemovals.filter { $0.sequence > appliedSequence }.map(\.account))
-        if !accounts.isEmpty { removals.append(.accounts(accounts)) }
-        return removals
+    func removals(after appliedSequence: Int) -> Removals {
+        Removals(epoch: epoch,
+                 wallets: Set(walletRemovals.lazy.filter { $0.sequence > appliedSequence }.map(\.walletID)),
+                 accounts: Set(accountRemovals.lazy.filter { $0.sequence > appliedSequence }.map(\.account)),
+                 reset: false)
+    }
+
+    func walletIdentity(_ walletID: String) -> Data {
+        Self.digest(["wallet", walletID], epoch: epoch)
+    }
+
+    static func accountIdentity(_ value: WalletAccountDescriptor, epoch: UUID) -> AccountIdentity {
+        AccountIdentity(
+            walletID: digest(["wallet", value.walletID], epoch: epoch),
+            digest: digest(["account", value.walletID, String(value.coin.rawValue),
+                            value.normalizedAddress, value.derivationPath], epoch: epoch)
+        )
+    }
+
+    private static func digest(_ fields: [String], epoch: UUID) -> Data {
+        var data = Data(epoch.uuidString.utf8)
+        for field in fields {
+            let bytes = field.precomposedStringWithCanonicalMapping.utf8
+            withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { data.append(contentsOf: $0) }
+            data.append(contentsOf: bytes)
+        }
+        return Data(SHA256.hash(data: data))
     }
 
     static func decode(_ data: Data) throws -> Self? {
@@ -189,10 +239,5 @@ struct WalletAuthorityRevocationLedger: Codable, Equatable, Sendable {
 
     private static func validWalletID(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 256
-    }
-
-    private static func accountPrecedes(_ lhs: WalletAccountDescriptor, _ rhs: WalletAccountDescriptor) -> Bool {
-        (lhs.walletID, lhs.coin.rawValue, lhs.normalizedAddress, lhs.derivationPath) <
-            (rhs.walletID, rhs.coin.rawValue, rhs.normalizedAddress, rhs.derivationPath)
     }
 }

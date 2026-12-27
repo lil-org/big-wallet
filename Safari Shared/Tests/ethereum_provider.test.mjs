@@ -86,6 +86,7 @@ function moduleHarness(source, extraGlobals = {}) {
         CustomEvent: HarnessCustomEvent,
         Event: HarnessEvent,
         module: {exports: {}},
+        URL,
         setTimeout(callback) {
             timers.push(callback);
             return timers.length;
@@ -1636,7 +1637,7 @@ test("Ethereum returns faithful native JSON object shapes", async () => {
     assert.equal(Object.hasOwn(result, "toJSON"), false);
 });
 
-test("queued Ethereum wallet payloads retain caller JSON semantics and owned data", async () => {
+test("queued Ethereum wallet payloads use caller JSON semantics before filtering metadata", async () => {
     const harness = ethereumHarness();
     let serializationCalls = 0;
     const boxed = new Number(3);
@@ -1665,15 +1666,7 @@ test("queued Ethereum wallet payloads retain caller JSON semantics and owned dat
     try {
         applyEthereumConfiguration(harness);
         assert.equal(serializationCalls, 1);
-        assert.deepEqual(normalized(harness.requests[0].data), {
-            value: "0x1",
-            boxed: 4,
-            custom: {value: 5},
-            date: "2026-08-23T00:00:00.000Z",
-            sparse: [null, null, 3],
-            toJSON: "literal",
-            ["__proto__"]: {value: 6},
-        });
+        assert.deepEqual(normalized(harness.requests[0].data), {value: "0x1"});
     } finally {
         delete objectPrototype.toJSON;
         delete arrayPrototype.toJSON;
@@ -1695,6 +1688,90 @@ test("queued Ethereum wallet payloads retain caller JSON semantics and owned dat
         }), error => error.code === -32602);
     }
     assert.equal(harness.requests.length, 1);
+});
+
+test("queued Ethereum approvals drop unused inputs before posting", async () => {
+    const fixtures = providerRequire("../../Packages/WalletRuntime/Tests/Support/Fixtures/ethereum_approval.json");
+    for (const {name, source, expected, error} of fixtures) {
+        const harness = ethereumHarness();
+        const method = name === "signTransaction" ? "eth_sendTransaction" : "wallet_addEthereumChain";
+        const pending = harness.provider.request({method, params: [source]});
+        if (error) {
+            await assert.rejects(pending, failure => failure.code === error);
+            assert.equal(harness.requests.length, 0);
+            continue;
+        }
+        applyEthereumConfiguration(harness);
+        const [request] = harness.requests;
+        assert.deepEqual(normalized(request.data), expected);
+        harness.applyDecodedEnvelope({id: request.id, kind: "error", name, error: {code: 4001, message: "Canceled"}});
+        await assert.rejects(pending, failure => failure.code === 4001);
+    }
+});
+
+test("queued and ready Ethereum approvals ignore inherited errors", async () => {
+    const address = "0x" + "12".repeat(20);
+    const chain = {
+        chainId: "0x2", chainName: "Local", rpcUrls: ["https://rpc.example"],
+        nativeCurrency: {name: "Test", symbol: "TEST", decimals: 18},
+    };
+    for (const [method, input, result] of [
+        ["eth_sendTransaction", {to: address, value: "0x1"}, "0xhash"],
+        ["wallet_addEthereumChain", chain, null],
+    ]) {
+        for (const ready of [false, true]) {
+            const harness = ethereumHarness();
+            if (ready) { applyEthereumConfiguration(harness, address); }
+            const prototype = vm.runInContext("Object.prototype", harness.context);
+            let reads = 0;
+            Object.defineProperty(prototype, "error", {
+                configurable: true,
+                get() { reads++; return {code: 4001, message: "Unrelated error"}; },
+            });
+            let pending;
+            try {
+                pending = ethereumRequestOutcome(harness.provider, "request", {method, params: [input]});
+                if (!ready) { applyEthereumConfiguration(harness, address); }
+            } finally {
+                delete prototype.error;
+            }
+            assert.equal(reads, 0, method);
+            assert.equal(harness.requests.length, 1, method);
+            const [request] = harness.requests;
+            assert.deepEqual(normalized(request.data), input);
+            harness.applyDecodedEnvelope({id: request.id, name: request.name, kind: "result", result});
+            assert.deepEqual(await pending, {result});
+        }
+    }
+});
+
+test("local Ethereum approval errors ignore inherited data", async () => {
+    const harness = ethereumHarness();
+    const prototype = vm.runInContext("Object.prototype", harness.context);
+    Object.defineProperty(prototype, "data", {
+        configurable: true,
+        get() { throw new Error("Inherited data was read"); },
+    });
+    try {
+        for (const [input, code] of [[{value: 1}, -32602], [{authorizationList: []}, 4200]]) {
+            await assert.rejects(harness.provider.request({method: "eth_sendTransaction", params: [input]}),
+                error => error.code === code && !Object.hasOwn(error, "data"));
+        }
+        assert.equal(harness.requests.length, 0);
+    } finally {
+        delete prototype.data;
+    }
+});
+
+test("oversized or deeply nested transaction metadata cannot bypass limits by projection", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    const send = extra => harness.provider.request({method: "eth_sendTransaction", params: [{value: "0x1", extra}]});
+    await assert.rejects(send("é".repeat(131072)), error => error.code === -32005 && error.data.dispatched === false);
+    let nested = 0;
+    for (let level = 0; level < 64; level++) { nested = [nested]; }
+    await assert.rejects(send(nested), error => error.code === -32602);
+    assert.equal(harness.requests.length, 0);
 });
 
 test("Ethereum transaction values cannot be rewritten by inherited descriptor getters", async () => {
@@ -1730,26 +1807,43 @@ test("Ethereum transaction values cannot be rewritten by inherited descriptor ge
     assert.equal(await pending, "0xhash");
 });
 
-test("Ethereum chain request arrays retain their original wire shape", async () => {
-    for (const method of ["wallet_addEthereumChain", "wallet_switchEthereumChain"]) {
-        const harness = ethereumHarness();
-        const pending = harness.provider.request({method, params: [[]]});
-        const rejected = assert.rejects(pending, error => error.code === -32603);
-        const prototype = vm.runInContext("Array.prototype", harness.context);
-        prototype.chainId = "0x2";
-        try {
-            applyEthereumConfiguration(harness);
-            assert.deepEqual(structuredClone(harness.requests[0].data), []);
-        } finally {
-            delete prototype.chainId;
+test("empty Ethereum approval params cannot inherit a first argument", async () => {
+    for (const method of ["eth_sendTransaction", "wallet_addEthereumChain", "wallet_switchEthereumChain"]) {
+        for (const ready of [false, true]) {
+            const harness = ethereumHarness();
+            if (ready) { applyEthereumConfiguration(harness); }
+            const prototype = vm.runInContext("Array.prototype", harness.context);
+            let pending;
+            try {
+                prototype[0] = method === "eth_sendTransaction"
+                    ? {to: "0x" + "12".repeat(20), value: "0x1"}
+                    : {chainId: "0x2"};
+                pending = harness.provider.request({method, params: []});
+            } finally {
+                prototype.length = 0;
+            }
+            if (!ready) { applyEthereumConfiguration(harness); }
+            assert.equal(harness.requests.length, 0, method);
+            await assert.rejects(pending, {code: -32602});
         }
-        harness.applyDecodedEnvelope({
-            id: harness.requests[0].id,
-            kind: "error",
-            name: harness.requests[0].name,
-            error: {code: -32603, message: "Invalid chain request"},
-        });
-        await rejected;
+    }
+});
+
+test("Ethereum chain requests cannot inherit a missing chain ID", async () => {
+    for (const method of ["wallet_addEthereumChain", "wallet_switchEthereumChain"]) {
+        for (const chain of [[], {}]) {
+            const harness = ethereumHarness();
+            const prototype = vm.runInContext(Array.isArray(chain) ? "Array.prototype" : "Object.prototype", harness.context);
+            prototype.chainId = "0x2";
+            try {
+                const pending = harness.provider.request({method, params: [chain]});
+                applyEthereumConfiguration(harness);
+                assert.equal(harness.requests.length, 0, method);
+                await assert.rejects(pending, {code: -32602});
+            } finally {
+                delete prototype.chainId;
+            }
+        }
     }
 });
 
@@ -6606,6 +6700,7 @@ function inpageHarness({beforeEvaluate} = {}) {
         console: {error() {}, log() {}},
         CustomEvent: HarnessCustomEvent,
         Event: HarnessEvent,
+        URL,
         setTimeout(callback) {
             timers.push(callback);
             return timers.length;

@@ -18,7 +18,12 @@
     }
 
     function decodeQueue(value) {
-        return wire.decodeMessage("PopupQueue", value);
+        const queue = wire.decodeMessage("PopupQueue", value);
+        if (!queue || queue.pendingCount > wire.WORKFLOW_POLICY.maximumRequests) { return null; }
+        if (queue.currentReviewPending) {
+            return queue.pendingCount > 0 && !queue.currentRequest ? queue : null;
+        }
+        return (queue.pendingCount > 0) === Boolean(queue.currentRequest) ? queue : null;
     }
 
     function validSelection(review) {
@@ -29,8 +34,7 @@
             hasUniqueValues(review.accounts, accountIdentityKey) &&
             review.accounts.every(account => {
                 const selected = review.selectedAccounts.find(item => item.accountIndex === account.accountIndex);
-                return selected ? account.isSelected && account.coin === selected.coin && account.address === selected.address
-                    : !account.isSelected;
+                return !selected || account.coin === selected.coin && account.address === selected.address;
             }) &&
             (review.canSelectNetwork || !review.accounts.some(account => account.coin === "ethereum")) &&
             (!review.canSelectNetwork || review.networks !== undefined) &&

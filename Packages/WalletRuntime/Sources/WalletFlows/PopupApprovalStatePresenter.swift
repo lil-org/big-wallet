@@ -66,22 +66,24 @@ public final class PopupApprovalStatePresenter {
     nonisolated static func errorState(
         id: Int,
         actions: [PopupApprovalState.RecoveryAction] = [.retry],
-        host: String? = nil,
         error: String
     ) -> PopupApprovalState {
         PopupApprovalState(
             id: id,
-            host: host,
             content: .error(message: error, actions: actions)
         )
     }
 
     func pendingResponse(
-        requests: [PopupQueueItem] = [],
+        currentRequest: PopupQueueItem? = nil,
+        pendingCount: Int = 0,
+        currentReviewPending: Bool = false,
         completedResponses: [PopupQueueItem] = []
     ) -> PopupQueueResponse {
         PopupQueueResponse(
-            requests: requests,
+            currentRequest: currentRequest,
+            pendingCount: pendingCount,
+            currentReviewPending: currentReviewPending,
             completedResponses: completedResponses,
             strings: environment.popupStrings,
             layoutDirection: environment.layoutDirection
@@ -95,7 +97,6 @@ public final class PopupApprovalStatePresenter {
 
     func state(
         id: Int,
-        host: String? = nil,
         presentation: PopupAuthorityState.Content,
         transactionMutationAllowed: Bool = false,
         accountPage: Int = 0,
@@ -108,7 +109,6 @@ public final class PopupApprovalStatePresenter {
         case .review(let review):
             return reviewState(
                 id: id,
-                host: host,
                 review: review,
                 transactionMutationAllowed: transactionMutationAllowed,
                 accountPage: accountPage,
@@ -121,21 +121,19 @@ public final class PopupApprovalStatePresenter {
         case .error(let message, let actions):
             content = .error(message: messages[message], actions: actions)
         }
-        return PopupApprovalState(id: id, host: host, content: content)
+        return PopupApprovalState(id: id, content: content)
     }
 
-    func secureSetupRequiredState(id: Int, host: String) -> PopupApprovalState {
+    func secureSetupRequiredState(id: Int) -> PopupApprovalState {
         Self.errorState(
             id: id,
             actions: [.retry, .reject],
-            host: host,
             error: messages[.secureApprovalSetupRequired]
         )
     }
 
     private func reviewState(
         id: Int,
-        host: String?,
         review: PopupReviewSnapshot,
         transactionMutationAllowed: Bool,
         accountPage: Int,
@@ -178,7 +176,6 @@ public final class PopupApprovalStatePresenter {
         }
         return PopupApprovalState(
             id: id,
-            host: host,
             content: .review(PopupReview(
                 reviewToken: review.reviewToken,
                 title: title(for: review.content),
@@ -221,8 +218,7 @@ public final class PopupApprovalStatePresenter {
             let specific = catalog[index]
             return PopupSelectableAccount(
                 display: accountModel(walletId: specific.walletId, account: specific.account),
-                choice: choice(at: index),
-                isSelected: draft.selectedAccounts.contains(specific)
+                choice: choice(at: index)
             )
         }
         let networks = canSelectNetwork ? networksList(catalog: networkCatalog, selected: draft.network, requestedPage: requestedNetworkPage) : nil

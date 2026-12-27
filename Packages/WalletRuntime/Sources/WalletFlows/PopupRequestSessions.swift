@@ -50,13 +50,14 @@ public final class PopupRequestSessions {
     private func render(_ response: PopupAuthorityResponse, accountPage: Int, networkPage: Int,
                         messagePage: Int, messageReviewToken: UUID?) -> PopupResponse {
         switch response {
-        case .queue(let pending, let completed):
-            return .queue(presenter.pendingResponse(requests: pending.map(presenter.queueItem),
+        case .queue(let current, let count, let currentReviewPending, let completed):
+            return .queue(presenter.pendingResponse(currentRequest: current.map(presenter.queueItem),
+                pendingCount: count, currentReviewPending: currentReviewPending,
                 completedResponses: completed.map(presenter.queueItem)))
         case .queueUnavailable: return .queueUnavailable
         case .command(let status, let state):
             let presentation = state.map {
-                presenter.state(id: $0.id, host: $0.host, presentation: $0.content,
+                presenter.state(id: $0.id, presentation: $0.content,
                     transactionMutationAllowed: $0.transactionMutationAllowed, accountPage: accountPage,
                     networkPage: networkPage, messagePage: messagePage, messageReviewToken: messageReviewToken)
             }

@@ -111,7 +111,7 @@ class PopupQueueController {
     get isFresh() { return this.snapshot.revision === this.revision; }
 
     get isEmpty() {
-        return this.isFresh && this.snapshot.kind === "ready" && this.snapshot.requests.length === 0;
+        return this.isFresh && this.snapshot.kind === "ready" && this.snapshot.pendingCount === 0;
     }
 
     get canRefresh() {
@@ -179,9 +179,11 @@ class PopupQueueController {
                 while (this.canRefresh) {
                     const revision = this.revision;
                     let currentTab;
-                    const response = await fetchPendingResponse(tab => { currentTab = tab; });
+                    const tracked = this.presentation.kind === "review" ? this.currentRequest.request : undefined;
+                    const response = await fetchPendingResponse(tab => { currentTab = tab; }, tracked);
                     if (revision !== this.revision) { continue; }
                     if (!this.canRefresh) { return null; }
+                    if (tracked && (this.presentation.kind !== "review" || this.currentRequest.request !== tracked)) { continue; }
                     if (currentTab && !sameTabSnapshot(this.tab, currentTab)) {
                         if (this.tab.privateBrowsing !== currentTab.privateBrowsing ||
                             !sameTab(this.tab.activeTab, currentTab.activeTab)) {
@@ -191,10 +193,11 @@ class PopupQueueController {
                     }
                     if (!response || response.nativeAdmissionRejected) {
                         this.snapshot = {kind: "failed", revision, rejection: response};
-                    } else if (response.requests.length === 0 && response.completedResponses.length > 0) {
+                    } else if (response.pendingCount === 0 && response.completedResponses.length > 0) {
                         this.snapshot = {kind: "failed", revision, completionPending: true};
                     } else {
-                        this.snapshot = {kind: "ready", revision, requests: response.requests};
+                        const {currentRequest, pendingCount, currentReviewPending} = response;
+                        this.snapshot = {kind: "ready", revision, currentRequest, pendingCount, currentReviewPending};
                     }
                     if (this.snapshot.completionPending && retries > 0 && this.presentation.kind !== "review") {
                         this.showLoading();
@@ -216,22 +219,21 @@ class PopupQueueController {
 
     presentSnapshot() {
         hide("screen-loading");
-        const requests = this.snapshot.kind === "ready" ? this.snapshot.requests : null;
-        if (this.presentation.kind === "review" && this.currentRequest.interaction.storageUnavailable && this.privateBrowsing === false) {
-            const current = this.currentRequest.request;
-            if (!requests || requests.some(request => request.id === current.id && request.requestToken === current.requestToken)) { return; }
-        }
-        if (requests) { requestBadgeRefresh(); }
-        if (!requests || requests.length === 0) {
+        const ready = this.snapshot.kind === "ready";
+        const {currentRequest, pendingCount, currentReviewPending} = this.snapshot;
+        if (this.presentation.kind === "review" && this.currentRequest.interaction.storageUnavailable &&
+            this.privateBrowsing === false && (!ready || currentReviewPending)) { return; }
+        if (ready) { requestBadgeRefresh(); }
+        if (!currentRequest) {
             this.replacePresentation({kind: "idle", token: {}, operation: null, configurationFailed: false});
             void this.renderIdle();
             return;
         }
-        const controller = new PopupRequestController(this, requests[0]);
+        const controller = new PopupRequestController(this, currentRequest);
         this.replacePresentation({kind: "review", controller});
-        setHidden("queue-indicator", requests.length <= 1);
-        if (requests.length > 1) {
-            setText("queue-indicator", formatted(localized("queuePosition", "%1$@ of %2$@"), "1", String(requests.length)));
+        setHidden("queue-indicator", pendingCount <= 1);
+        if (pendingCount > 1) {
+            setText("queue-indicator", formatted(localized("queuePosition", "%1$@ of %2$@"), "1", String(pendingCount)));
         }
         hide("screen-idle");
         setText("idle-host", "");
@@ -1461,7 +1463,10 @@ function tabIdentity(tab, privateContext) {
     const identity = configurationIdentityForURL(tab.url);
     const privacy = BigWalletBridgeWire.privacyForTab(tab, privateContext);
     const incognito = privacy === "unknown" ? null : privacy === "private";
-    return identity ? { id: tab.id, incognito, url: tab.url, ...identity } : null;
+    if (!identity) { return null; }
+    const snapshot = {id: tab.id, incognito, configurationKey: identity.configurationKey};
+    if (popupQueue?.updateRecoveryRequired && incognito === false) { snapshot.url = tab.url; }
+    return snapshot;
 }
 
 async function readActiveTab() {
@@ -1554,17 +1559,13 @@ function sameTab(left, right) {
 }
 
 function sameUpdateRecoveryTab(left, right) {
-    return !!left && !!right &&
-        left.id === right.id &&
-        left.incognito === right.incognito &&
-        left.configurationKey === right.configurationKey &&
-        typeof left.url === "string" && left.url === right.url;
+    return sameTab(left, right) && typeof left.url === "string" && left.url === right.url;
 }
 
 function sameTabSnapshot(left, right) {
     return left.privateBrowsing === right.privateBrowsing &&
         (left.activeTab === null && right.activeTab === null ||
-            sameUpdateRecoveryTab(left.activeTab, right.activeTab));
+            sameTab(left.activeTab, right.activeTab) && left.activeTab.url === right.activeTab.url);
 }
 
 async function readLatestConfiguration(tab) {
@@ -1600,20 +1601,21 @@ function requestBadgeRefresh() {
 // A failed native round trip is not an empty queue: the stored requests are still out there,
 // so callers get null and leave the badge — the only remaining cue on platforms where the
 // popup cannot open itself — exactly as it was.
-async function fetchPendingResponse(captureTab) {
+async function fetchPendingResponse(captureTab, tracked) {
     const attempts = new Map();
+    const payload = tracked && {id: tracked.id, requestToken: tracked.requestToken};
     while (true) {
         const outcome = await settleExtensionMessage(Promise.resolve().then(() =>
-            nativeMessage("getPendingRequests", genId(), undefined, undefined, undefined, captureTab)));
+            nativeMessage("getPendingRequests", genId(), payload, undefined, undefined, captureTab)));
         if (outcome.status !== "response") { return null; }
         const rejection = BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response);
         if (rejection) { return rejection; }
         const response = BigWalletPopupWire.decodeQueue(outcome.response);
-        if (!response) { return null; }
+        if (!response || (response.currentReviewPending && !tracked)) { return null; }
         applyStrings(response.strings);
         applyLayoutDirection(response.layoutDirection);
         if (!response.completedResponses.length) { return response; }
-        if (response.requests.length && response.completedResponses.some(item => attempts.has(item.requestToken))) {
+        if (response.pendingCount && response.completedResponses.some(item => attempts.has(item.requestToken))) {
             return response;
         }
         let progress = false;
@@ -1630,7 +1632,7 @@ async function fetchPendingResponse(captureTab) {
             progress = true;
             if (result.nativeAdmissionRejected) {
                 if (result.reason !== "busy") { return result; }
-                if (response.requests.length) { break; }
+                if (response.pendingCount) { break; }
             }
         }
         if (!progress) { return busy ?? response; }

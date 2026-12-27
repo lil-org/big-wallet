@@ -24,7 +24,7 @@ final class SafariExtensionServices {
         return PopupRequestSessions(authority: authority.makePopupApprovalAuthority(
             approvalSubjectTitle: { $0.title },
             loadTransactionContext: { [ethereum, prices] action in
-                Task { await prices.update() }
+                Task { await prices.updateIfNeeded(for: action.chain) }
                 guard let balance = try? await ethereum.getBalance(network: action.chain, address: action.account.address) else { return nil }
                 return action.chain.balanceWithSymbol(balance)
             }), presentation: presentation, messages: authority.messages)
@@ -58,8 +58,7 @@ final class SafariExtensionServices {
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled)
 #else
         let rpc = EthereumRPC(authorizationProvider: authorization)
-        let inspector = TransactionInspector()
-        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: inspector.interpret)
+        let ethereum = EthereumTransactionPreparation(rpc: rpc)
         self.ethereum = ethereum
         prices = PriceService(urlSession: WalletHTTPSession.make())
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,

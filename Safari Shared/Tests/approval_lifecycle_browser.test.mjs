@@ -3,7 +3,7 @@ import test from "node:test";
 import vm from "node:vm";
 import {BrowserLifecycle, idleRecovery, nativeSiteContext} from "../../Scripts/approval_lifecycle/browser.mjs";
 import {LifecycleFailure, Scheduler} from "../../Scripts/approval_lifecycle/scheduler.mjs";
-import {deferred, nativeAdmissionRejection, notificationFixture} from "./test_helpers.mjs";
+import {deferred, nativeAdmissionRejection, notificationFixture, popupQueueSnapshot} from "./test_helpers.mjs";
 import {createRequire} from "node:module";
 
 const require = createRequire(new URL("../Inpage Provider/package.json", import.meta.url));
@@ -292,7 +292,7 @@ function popupCompletion({initial, name, result}) {
             return {...outbox.recoveryNative(message), active, completedOrigins: completed ? [item.configurationKey] : []};
         }
         if (subject === "getPendingRequests") {
-            return {requests: active ? [item] : [], completedResponses: completed ? [item] : []};
+            return popupQueueSnapshot(active ? [item] : [], completed ? [item] : []);
         }
         if (subject === "getApprovalState") { return {status: "ok", approval: {id, state: "working", actions: []}}; }
         if (subject === "confirmResponse") {
@@ -421,7 +421,7 @@ test("unreachable tabs cannot stall popup completion batches or reset the native
         if (subject === "getPendingRequests") {
             const completedResponses = outstanding.slice(0, 16);
             batchSizes.push(completedResponses.length);
-            return {requests: [], completedResponses};
+            return popupQueueSnapshot([], completedResponses);
         }
         if (subject === "confirmResponse") { return {id, ready: true}; }
         if (subject === "acknowledgeResponse") {
@@ -616,6 +616,51 @@ for (const kind of ["result", "error"]) {
     });
 }
 
+test("a profile reset can recover a broadcast while expiry is busy", async () => {
+    const scheduler = new Scheduler;
+    const address = "0x" + "1".repeat(40);
+    const initial = {...state, ethereumNonceEpoch: "b".repeat(64), ethereum: {address, chainId: "0x1"}};
+    const replacement = {...state, context: "c".repeat(64), ethereumNonceEpoch: "d".repeat(64)};
+    const requestToken = "123e4567-e89b-42d3-a456-426614174000";
+    const hash = "0x" + "ab".repeat(32);
+    let current = initial, admissions = 0;
+    const polls = [];
+    const browser = new BrowserLifecycle({scheduler, native: message => {
+        if (message.subject === "getLatestConfiguration") { return {id: message.id, state: current}; }
+        if (message.subject === "pollResponse") {
+            polls.push(message);
+            if (message.maintenance !== "none") { return nativeAdmissionRejection(message.id); }
+            if (current === initial) { return {id: message.id, pending: true}; }
+            return {id: message.id, name: "signTransaction", provider: "ethereum", kind: "result",
+                result: hash, approvalCommitted: true};
+        }
+        if (message.subject) { return bootstrap(message); }
+        admissions++;
+        return {id: message.id, requestToken, admissionKind: "new", approvalRequired: true, state: current};
+    }});
+    try {
+        const tab = browser.openTab();
+        await scheduler.until(() => browser.configurationReady(tab.id, initial));
+        const transfer = browser.request(tab.id, "ethereum", {method: "eth_sendTransaction", params: [{from: address, to: address}]});
+        await scheduler.drain();
+        await scheduler.advance(tab.document.contentContext.bigWalletWire.WORKFLOW_POLICY.requestTTLMilliseconds);
+        assert.equal(transfer.status, "pending");
+        assert.deepEqual(polls.map(message => message.maintenance), ["expire", "none"]);
+        current = replacement;
+        const invalidation = tab.profile.worker.context.browser.tabs.sendMessage(tab.id, {
+            subject: "configurationInvalidated", configurationKey: new URL(tab.url).origin, workflowVersion: 5,
+        });
+        await scheduler.drain();
+        await invalidation;
+        await scheduler.until(() => browser.configurationReady(tab.id, replacement) && transfer.status !== "pending", {advance: true});
+        browser.check();
+        assert.equal(transfer.result, hash);
+        assert.equal(admissions, 1);
+        assert.deepEqual(polls.map(message => message.maintenance), ["expire", "none", "expire", "none"]);
+        assert.ok(polls.every(message => message.requestToken === requestToken));
+    } finally { browser.close(); }
+});
+
 test("a changed-context acknowledgement keeps polling its pending transfer until the receipt arrives", async () => {
     const scheduler = new Scheduler;
     const address = "0x" + "1".repeat(40);
@@ -740,7 +785,7 @@ test("composed popup executes its real queue boot and closes its own timers", as
     const browser = new BrowserLifecycle({scheduler, mode: "popup", native: async message => {
         commands.push(message.subject);
         messages.push(message);
-        if (message.subject === "getPendingRequests") { return {requests: [], completedResponses: []}; }
+        if (message.subject === "getPendingRequests") { return popupQueueSnapshot(); }
         return bootstrap(message);
     }});
     try {
@@ -768,7 +813,7 @@ test("composed popup captures active-tab privacy without replacing its displayed
     const messages = [];
     const browser = new BrowserLifecycle({scheduler, mode: "popup", native: async message => {
         messages.push(message);
-        return message.subject === "getPendingRequests" ? {requests: [], completedResponses: []} : bootstrap(message);
+        return message.subject === "getPendingRequests" ? popupQueueSnapshot() : bootstrap(message);
     }});
     try {
         const normal = browser.openTab();
@@ -802,7 +847,7 @@ for (const url of ["https://wallet.example/second", "https://other.example/page"
     test(`popup tab messages retain their explicit destination after focusing ${url}`, async () => {
         const scheduler = new Scheduler;
         const browser = new BrowserLifecycle({scheduler, mode: "popup", native: async message =>
-            message.subject === "getPendingRequests" ? {requests: [], completedResponses: []} : bootstrap(message)});
+            message.subject === "getPendingRequests" ? popupQueueSnapshot() : bootstrap(message)});
         try {
             const first = browser.openTab();
             const popup = await browser.openPopup();
@@ -1180,6 +1225,40 @@ test("locally rejected signing calls cannot consume a later request's transport 
             assert.equal(valid.wireID, nativeRequests[0].id);
             assert.equal(valid.wireKind, "request");
             assert.deepEqual(settlements.map(operation => operation.label), [invalid.label, valid.label]);
+        } finally { browser.close(); }
+    }
+});
+
+test("personal_ecRecover returns to its document without waking approval recovery or polling", async () => {
+    const address = "0x" + "1".repeat(40);
+    for (const invalidReply of [false, true]) {
+        const scheduler = new Scheduler;
+        const calls = [];
+        const browser = new BrowserLifecycle({scheduler, native: async message => {
+            calls.push(message);
+            if (message.subject) { return bootstrap(message); }
+            if (invalidReply) {
+                return {id: message.id, state, requestToken: "123e4567-e89b-42d3-a456-426614174000",
+                    approvalRequired: true, admissionKind: "new"};
+            }
+            return {id: message.id, state, response: {id: message.id, provider: "ethereum", name: "ecRecover",
+                kind: "result", result: address, approvalCommitted: false}};
+        }});
+        try {
+            const tab = browser.openTab();
+            await scheduler.until(() => browser.configurationReady(tab.id, state));
+            await scheduler.drain();
+            calls.length = 0;
+            const operation = browser.request(tab.id, "ethereum", {method: "personal_ecRecover",
+                params: ["0x0102", "0x" + "01".repeat(65)]});
+            await scheduler.until(() => operation.status !== "pending");
+            await scheduler.drain();
+            browser.check();
+            assert.deepEqual(calls.map(call => call.subject ?? call.name), ["ecRecover"]);
+            assert.deepEqual(calls[0].__bwContext, nativeSiteContext(tab));
+            assert.equal(tab.document.contentContext.bigWalletRequests.size, 0);
+            if (invalidReply) { assert.equal(operation.error.code, -32603); }
+            else { assert.equal(operation.result, address); }
         } finally { browser.close(); }
     }
 });

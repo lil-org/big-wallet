@@ -35,19 +35,21 @@ final class WalletsMetadataServiceTests: XCTestCase {
     }
 
     func testFailedRefreshStopsReportingPendingAndCanBeExplicitlyRetried() async {
-        let storage = MetadataPreferenceStorage()
-        let available = Mutex(false)
-        storage.onSynchronize = { _ in available.withLock { $0 } }
-        let metadata = WalletsMetadataService(preferences: Defaults(storage: storage))
-        await metadata.reload()
-        XCTAssertEqual(storage.synchronizations, 1)
-        XCTAssertFalse(metadata.namesReadPending)
-        storage.set(["wallet": "Recovered"], forKey: "walletsAndAccountsNames")
-        available.withLock { $0 = true }
-        await metadata.reload()
-        XCTAssertEqual(metadata.getWalletName(wallet: .init(id: "wallet", isMnemonic: true, accounts: [])), "Recovered")
-        XCTAssertEqual(storage.synchronizations, 2)
-        XCTAssertFalse(metadata.namesReadPending)
+        for readOnly in [true, false] {
+            let storage = MetadataPreferenceStorage()
+            let attempts = readOnly ? 1 : 2
+            storage.onSynchronize = { _ in false }
+            let metadata = WalletsMetadataService(preferences: Defaults(storage: storage), readOnly: readOnly)
+            await metadata.reload()
+            XCTAssertEqual(storage.synchronizations, attempts)
+            XCTAssertFalse(metadata.namesReadPending)
+            storage.set(["wallet": "Recovered"], forKey: "walletsAndAccountsNames")
+            storage.onSynchronize = { _ in true }
+            await metadata.reload()
+            XCTAssertEqual(metadata.getWalletName(wallet: .init(id: "wallet", isMnemonic: true, accounts: [])), "Recovered")
+            XCTAssertEqual(storage.synchronizations, attempts + 1)
+            XCTAssertFalse(metadata.namesReadPending)
+        }
     }
 
     func testConcurrentReviewReadsShareOneRefreshAndLaterReadsObserveChanges() async {
@@ -189,25 +191,135 @@ final class WalletsMetadataServiceTests: XCTestCase {
         XCTAssertFalse(metadata.namesReadPending)
     }
 
-    func testFailedDeletionWritePreservesNamesWithoutRetrying() async {
-        let storage = MetadataPreferenceStorage()
-        let metadata = WalletsMetadataService(storage: storage) {
-            XCTFail("Failed cleanup announced a saved change")
+    func testFailedDeletionWriteRetriesOnlyConfirmedNames() async {
+        for failure in 1...4 {
+            let storage = MetadataPreferenceStorage()
+            let notifications = Mutex(0)
+            let metadata = WalletsMetadataService(storage: storage) {
+                notifications.withLock { $0 += 1 }
+            }
+            let wallet = WalletSnapshot(id: "wallet", isMnemonic: true, accounts: [])
+            let retained = ["wallet": "Updated", "wallet-60-m/1": "Disabled", "unavailable": "Unreadable"]
+            storage.set(retained.merging(["deleted": "Orphan", "deleted-60-m/0": "Old account"]) { $1 },
+                        forKey: "walletsAndAccountsNames")
+            storage.onSynchronize = { $0 != failure }
+            await metadata.removeNames(forDeletedWalletID: "deleted").value
+            XCTAssertEqual(Defaults.readNames(from: storage), retained)
+            XCTAssertEqual(metadata.getWalletName(wallet: wallet), "Updated")
+            XCTAssertEqual(notifications.withLock { $0 }, 1)
+            XCTAssertFalse(metadata.namesReadPending)
         }
-        let wallet = WalletSnapshot(id: "wallet", isMnemonic: true, accounts: [])
-        storage.set(["wallet": "Cached"], forKey: "walletsAndAccountsNames")
+    }
+
+    func testPendingDeletionSurvivesRestartAndReadOnlyPopup() async {
+        let storage = MetadataPreferenceStorage()
+        let oldNames = ["kept": "Kept", "deleted": "Old"]
+        storage.set(oldNames, forKey: "walletsAndAccountsNames")
+        storage.onSynchronize = { $0 <= 2 }
+        let service = WalletsMetadataService(storage: storage)
+        await service.removeNames(forDeletedWalletID: "deleted").value
+        XCTAssertEqual(Defaults.readNames(from: storage), oldNames)
+        XCTAssertFalse(service.namesReadPending)
+        storage.onSynchronize = { _ in true }
+        let popup = WalletsMetadataService(preferences: Defaults(storage: storage), readOnly: true)
+        await popup.reload()
+        XCTAssertEqual(Defaults.readNames(from: storage), oldNames)
+        await WalletsMetadataService(storage: storage).reload()
+        XCTAssertEqual(Defaults.readNames(from: storage), ["kept": "Kept"])
+        XCTAssertNil(storage.object(forKey: "pendingWalletNameDeletions"))
+    }
+
+    func testFailedInitialReadRetriesBeforeRestoringPendingDeletions() async {
+        let storage = MetadataPreferenceStorage()
+        storage.set(["deleted": "Old", "deleted-60-m/0": "Old account", "kept": "Kept"], forKey: "walletsAndAccountsNames")
+        storage.set(["deleted"], forKey: "pendingWalletNameDeletions")
+        storage.onSynchronize = { $0 != 1 }
+        let changes = LockedTestValue(0)
+        let metadata = WalletsMetadataService(storage: storage) { changes.increment() }
+
         await metadata.reload()
-        let current = ["wallet": "Updated", "deleted": "Orphan"]
-        storage.set(current, forKey: "walletsAndAccountsNames")
-        let failedWrite = storage.synchronizations + 2
-        storage.onSynchronize = { $0 != failedWrite }
 
-        await metadata.removeNames(forDeletedWalletID: "deleted").value
-
-        XCTAssertEqual(Defaults.readNames(from: storage), current)
-        XCTAssertEqual(metadata.getWalletName(wallet: wallet), "Updated")
-        XCTAssertEqual(storage.synchronizations, failedWrite + 1)
+        XCTAssertEqual(Defaults.readNames(from: storage), ["kept": "Kept"])
+        XCTAssertNil(storage.object(forKey: "pendingWalletNameDeletions"))
+        XCTAssertEqual(metadata.getWalletName(wallet: .init(id: "kept", isMnemonic: true, accounts: [])), "Kept")
+        XCTAssertEqual(changes.value, 1)
         XCTAssertFalse(metadata.namesReadPending)
+    }
+
+    func testRestoredDeletionRetriesOnceAndLeavesPersistentFailuresForTheNextRefresh() async {
+        for failures in [1, 2] {
+            let storage = MetadataPreferenceStorage()
+            let original = ["deleted": "Old", "deleted-60-m/0": "Old account", "kept": "Kept"]
+            storage.set(original, forKey: "walletsAndAccountsNames")
+            storage.set(["deleted"], forKey: "pendingWalletNameDeletions")
+            let attempts = LockedTestValue(0)
+            storage.onSynchronize = { [weak storage] _ in
+                guard let storage, storage.object(forKey: "pendingWalletNameDeletions") != nil,
+                      Defaults.readNames(from: storage)["deleted"] == nil else { return true }
+                return attempts.increment() > failures
+            }
+            let changes = LockedTestValue(0)
+            let metadata = WalletsMetadataService(storage: storage) { changes.increment() }
+            await metadata.reload()
+
+            XCTAssertEqual(attempts.value, 2)
+            XCTAssertFalse(metadata.namesReadPending)
+            if failures == 2 {
+                XCTAssertEqual(Defaults.readNames(from: storage), original)
+                XCTAssertEqual(storage.object(forKey: "pendingWalletNameDeletions") as? [String], ["deleted"])
+                XCTAssertEqual(changes.value, 0)
+                await metadata.reload()
+            }
+            XCTAssertEqual(Defaults.readNames(from: storage), ["kept": "Kept"])
+            XCTAssertNil(storage.object(forKey: "pendingWalletNameDeletions"))
+            XCTAssertEqual(changes.value, 1)
+        }
+    }
+
+    func testDeletedNamesAreNotRestoredByDelayedLegacyImport() async {
+        let storage = MetadataPreferenceStorage()
+        let observer = WalletsMetadataService(preferences: Defaults(storage: storage, migration: .observer))
+        await observer.removeNames(forDeletedWalletID: "deleted").value
+        let owner = Defaults(storage: storage, migration: .owner {
+            ["walletsAndAccountsNames": ["deleted": "Legacy", "kept": "Keep"]]
+        })
+        await WalletsMetadataService(preferences: owner).reload()
+        XCTAssertEqual(Defaults.readNames(from: storage), ["kept": "Keep"])
+    }
+
+    func testOwnerClearsOnlyShippedMailboxShapesWithMatchingIntegerIDs() throws {
+        let storage = MetadataPreferenceStorage()
+        let configuration: [String: Any] = ["provider": "ethereum", "chainId": "0x1", "results": ["0x1234"]]
+        let recognized: [String: Any] = [
+            "initiatedRequests": [10, 11],
+            "10": ["id": 10, "name": "signMessage", "provider": "solana", "result": "signature"],
+            "11": ["id": 11, "name": "requestAccounts", "provider": "ethereum", "error": "Rejected", "errorCode": 4001],
+            "12": configuration.merging(["id": 12, "name": "requestAccounts", "configurationToStore": configuration]) { $1 },
+            "13": ["id": 13, "name": "switchAccount", "provider": "multiple", "bodies": [configuration],
+                   "providersToDisconnect": ["solana"], "configurationToStore": [configuration]],
+            "14": ["id": 14, "name": "justShowApp"],
+        ]
+        let unrelated: [String: Any] = [
+            "01": ["id": 1, "name": "justShowApp"],
+            "1": ["id": true, "name": "justShowApp"],
+            "2": ["id": 3, "name": "signTransaction", "provider": "ethereum", "result": "different id"],
+            "3": ["id": 3, "name": "other", "provider": "ethereum", "result": "different method"],
+            "4": ["id": 4, "name": "signMessage", "provider": "solana", "result": 12],
+            "5": ["id": 5, "name": "justShowApp", "unrelated": true],
+            "6": ["id": 6, "name": "requestAccounts", "provider": "ethereum", "chainId": "0x1", "results": ["0x1"]],
+            "7": ["id": 7, "name": "signMessage", "provider": "ethereum", "error": "failed", "unknown": true],
+            "8": "unrelated",
+            "customEthereumNetworks": Data([1]),
+        ]
+        for (key, value) in recognized.merging(unrelated, uniquingKeysWith: { $1 }) { storage.set(value, forKey: key) }
+        try Defaults(storage: storage, migration: .observer).withStorage { _ in }
+        for key in recognized.keys { XCTAssertNotNil(storage.object(forKey: key)) }
+        try Defaults(storage: storage, migration: .owner { [:] }).withStorage { _ in }
+        for key in recognized.keys { XCTAssertNil(storage.object(forKey: key), key) }
+        storage.set([true], forKey: "initiatedRequests")
+        try Defaults(storage: storage, migration: .owner { [:] }).withStorage { _ in }
+        XCTAssertNotNil(storage.object(forKey: "initiatedRequests"))
+        for key in unrelated.keys { XCTAssertNotNil(storage.object(forKey: key), key) }
     }
 
     func testCleanupPublishesItsCacheBeforeAReentrantRefresh() async {

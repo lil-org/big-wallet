@@ -85,6 +85,73 @@ final class NativeMessageDispatcherTests: XCTestCase {
         }
     }
 
+    func testRecoveryIsDirectAndBoundToTheCurrentProfileAcrossBothApprovalPolicies() async throws {
+        try await withFixture { fixture in
+            let profile = UUID()
+            var message = try await fixture.connectionMessage(profile: profile)
+            message["name"] = "ecRecover"
+            message["body"] = ["address": "", "object": [
+                "message": "0x466f6f",
+                "signature": "0x21a779d499957e7fd39392d49a079679009e60e492d9654a148829be43d2490736ec72bc4a5644047d979c3cf4ebe2c1c514044cf436b063cb89fc6676be71101b",
+            ]]
+            for policy in [NativeMessageDispatcher.ApprovalPolicy.native, .popup] {
+                let reply = try await fixture.dispatch(message, policy: policy, profile: profile)
+                XCTAssertEqual(Set(reply.keys), ["id", "state", "response"])
+                let response = try XCTUnwrap(reply["response"] as? [String: Any])
+                XCTAssertEqual(response["id"] as? Int, 1)
+                XCTAssertEqual(response["name"] as? String, "ecRecover")
+                XCTAssertEqual((response["result"] as? String)?.lowercased(), "0xd0972e2312518ca15a2304d56ff9cc0b7ea0ea37")
+                XCTAssertEqual(response["approvalCommitted"] as? Bool, false)
+                let state = try XCTUnwrap(reply["state"] as? [String: Any])
+                XCTAssertEqual(state["context"] as? String, (message["authority"] as? [String: Any])?["context"] as? String)
+                XCTAssertNil(state["ethereumNonceEpoch"])
+            }
+            let changed = try await fixture.dispatch(message, profile: UUID())
+            let refused = try XCTUnwrap(changed["response"] as? [String: Any])
+            XCTAssertEqual((refused["error"] as? [String: Any])?["code"] as? Int, 4100)
+            var malformed = message
+            malformed["body"] = ["address": "", "object": ["message": "0xff", "signature": "0x00"]]
+            let failed = try await fixture.dispatch(malformed, profile: profile)
+            let response = try XCTUnwrap(failed["response"] as? [String: Any])
+            XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, -32_603)
+            let blocked = try await fixture.dispatch(message, privateBrowsing: true, profile: profile)
+            XCTAssertEqual((blocked["error"] as? [String: Any])?["code"] as? Int, 4200)
+            await assertFailure(.invalidMessage) { try await fixture.dispatch(message, source: "worker") }
+            await assertFailure(.invalidMessage) { try await fixture.dispatch(message, siteOrigin: "https://other.example") }
+            var expired = message
+            expired["approvalWindow"] = ["deadline": try XCTUnwrap(message["admissionDeadline"] as? Int), "remaining": 0]
+            let timeout = try await fixture.dispatch(expired, profile: profile)
+            XCTAssertEqual((timeout["error"] as? [String: Any])?["code"] as? Int, 4001)
+            XCTAssertTrue(fixture.calls.value.isEmpty)
+            XCTAssertEqual(fixture.bridgeCalls.value, Array(repeating: "configuration", count: 4))
+            guard case .available(let pending) = await fixture.bridge.list(profileIdentifier: profile) else {
+                return XCTFail("Expected an empty approval queue")
+            }
+            XCTAssertTrue(pending.isEmpty)
+        }
+    }
+
+    func testUnauthorizedTransactionPrecedesUnsupportedInstructionsAndConflictingData() async throws {
+        try await withFixture { fixture in
+            var message = try await fixture.connectionMessage()
+            message["name"] = "signTransaction"
+            let cases: [[String: Any]] = [
+                ["authorizationList": []],
+                ["blobVersionedHashes": ["0x01"]],
+                ["input": "0x01", "data": "0x02"],
+            ]
+            for object in cases {
+                message["body"] = ["address": "", "chainId": "0x1", "object": object]
+                let response = try await fixture.dispatch(message)
+                let envelope = try XCTUnwrap(response["reply"] as? [String: Any])
+                let terminal = try XCTUnwrap(envelope["response"] as? [String: Any])
+                XCTAssertEqual((terminal["error"] as? [String: Any])?["code"] as? Int, 4100)
+            }
+            XCTAssertTrue(fixture.calls.value.isEmpty)
+            XCTAssertEqual(fixture.bridgeCalls.value, Array(repeating: "enqueue", count: cases.count))
+        }
+    }
+
     func testMalformedCommandsNeverReachDependencies() async throws {
         try await withFixture { fixture in
             for message: [String: Any] in [
@@ -440,7 +507,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             ]
             let result = try await fixture.dispatch(message)
             guard case .snapshot(let authority) = await fixture.bridge.configurationSnapshot(
-                configurationKey: fixture.origin, profileIdentifier: nil
+                configurationKey: fixture.origin, profileIdentifier: nil, includeNonceEpoch: false
             ) else { return XCTFail("Expected disconnected authority") }
             XCTAssertEqual(try canonical(result), try canonical([
                 "id": 1,
@@ -1023,7 +1090,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
         }
     }
 
-    func testWorkerToolbarManualSwitchStillAdmitsAndFocuses() async throws {
+    func testWorkerToolbarManualSwitchPresentsOnlyOnFocus() async throws {
         try await withFixture { fixture in
             var message = try await fixture.connectionMessage()
             message.removeValue(forKey: "approvalWindow")
@@ -1031,6 +1098,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             message["name"] = "switchAccount"
             message["body"] = [String: Any]()
             let admitted = try await fixture.dispatch(message, source: "worker")
+            XCTAssertEqual(fixture.calls.value, ["materialize"])
             let token = try XCTUnwrap(admitted["requestToken"] as? String)
             fixture.bridgeCalls.value = []
             let focused = try await fixture.dispatch(fixture.command("showApproval", fields: [
@@ -1038,7 +1106,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
             ]), source: "worker")
             XCTAssertEqual(focused["opened"] as? Bool, true)
             XCTAssertEqual(fixture.bridgeCalls.value, ["observeDelivery"])
-            XCTAssertEqual(fixture.calls.value, ["materialize", "reconcile", "reconcile"])
+            XCTAssertEqual(fixture.calls.value, ["materialize", "reconcile"])
         }
     }
 
@@ -1171,7 +1239,8 @@ final class NativeMessageDispatcherTests: XCTestCase {
             let rpcOperation = rpcOperation
             let admission = admission
             let popup: @Sendable () -> PopupResponse = {
-                .queue(.init(requests: [], completedResponses: [], strings: Strings.popup, layoutDirection: .ltr))
+                .queue(.init(currentRequest: nil, pendingCount: 0, currentReviewPending: false,
+                             completedResponses: [], strings: Strings.popup, layoutDirection: .ltr))
             }
             let rpc = PublicRPCForwarder(service: rpcService,
                 network: { chain in
@@ -1246,9 +1315,9 @@ final class NativeMessageDispatcherTests: XCTestCase {
             return await bridge.enqueue(ingress: ingress, profileIdentifier: profileIdentifier, privateBrowsing: privateBrowsing)
         }
 
-        func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityReadResult {
+        func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?, includeNonceEpoch: Bool) async -> ExtensionBridge.AuthorityReadResult {
             calls.withValue { $0.append("configuration") }
-            return await bridge.configurationSnapshot(configurationKey: configurationKey, profileIdentifier: profileIdentifier)
+            return await bridge.configurationSnapshot(configurationKey: configurationKey, profileIdentifier: profileIdentifier, includeNonceEpoch: includeNonceEpoch)
         }
 
         func revoke(configurationKey: String, provider: InpageProvider, attempt: String,

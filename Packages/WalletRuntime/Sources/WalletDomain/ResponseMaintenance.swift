@@ -1,3 +1,3 @@
 public enum ResponseMaintenance: String, Sendable {
-    case none, interactive
+    case none, interactive, expire
 }

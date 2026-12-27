@@ -25,14 +25,17 @@ public enum WireProtocol {
     public static let rpcMaximumBufferedResponseBytes = 33554432
     public static let rpcMaximumQueueWaitMilliseconds = 30000
     public static let rpcMaximumLifetimeMilliseconds = 170000
-    public static func approvalFields(provider: String, method: String) -> Set<String>? {
+    public static let transactionAccessListFields: Set<String> = ["address", "storageKeys"]
+    public static let unsupportedTransactionFields: Set<String> = ["authorizationList", "blobs", "blobVersionedHashes", "maxFeePerBlobGas", "blobSidecar", "sidecars", "kzgCommitments", "kzgProofs", "gasLimit"]
+    public static let nativeCurrencyFields: Set<String> = ["name", "symbol", "decimals"]
+    public static func approvalFields(provider: String, method: String) -> Set<String> {
         switch (provider, method) {
-        case ("ethereum", "signTransaction"): return nil
+        case ("ethereum", "signTransaction"): return ["from", "to", "value", "data", "input", "chainId", "type", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "accessList"]
         case ("ethereum", "signPersonalMessage"): return ["data"]
         case ("ethereum", "signTypedMessage"): return ["raw"]
         case ("ethereum", "ecRecover"): return ["message", "signature"]
         case ("ethereum", "requestAccounts"): return []
-        case ("ethereum", "addEthereumChain"): return nil
+        case ("ethereum", "addEthereumChain"): return ["chainId", "chainName", "rpcUrls", "nativeCurrency"]
         case ("ethereum", "switchEthereumChain"): return ["chainId"]
         case ("solana", "connect"): return ["onlyIfTrusted"]
         case ("solana", "signMessage"): return ["message", "messageEncoding", "display"]
@@ -273,86 +276,86 @@ public enum WireProtocol {
         case .transactionSpeedPayload: return n32(value)
         case .transactionEditsPayload: return n35(value)
         case .nativeCommand: return n40(value)
-        case .ethereumRequestBody: return n97(value)
-        case .solanaRequestObject: return n100(value)
-        case .solanaRequestBody: return n104(value)
-        case .manualRequestBody: return n106(value)
-        case .providerRequest: return n107(value)
-        case .approvalWindow: return n116(value)
-        case .dappRequest: return n119(value)
-        case .providerError: return n127(value)
-        case .nativeResult: return n129(value)
-        case .nativeResponse: return n131(value)
-        case .pageResponse: return n144(value)
-        case .nativeEnqueueAcknowledgement: return n153(value)
-        case .nativeAdmission: return n155(value)
-        case .nativeDelivery: return n156(value)
-        case .nativeResponsePollReply: return n158(value)
-        case .nativeStatus: return n164(value)
-        case .nativeConfigurationReply: return n166(value)
-        case .nativeDisconnectReply: return n168(value)
-        case .nativeAcknowledgementReply: return n171(value)
-        case .nativeOpenReply: return n173(value)
-        case .nativeRecoveryReply: return n176(value)
-        case .nativeConfigurationNotificationsReply: return n181(value)
-        case .rpcResponse: return n185(value)
-        case .popupDisplayAccount: return n189(value)
-        case .popupSelectableAccount: return n190(value)
-        case .popupNetworkOption: return n191(value)
-        case .popupClusterOption: return n192(value)
-        case .popupTransactionSlider: return n193(value)
-        case .popupTransactionEditor: return n194(value)
-        case .popupTransactionNotice: return n198(value)
-        case .popupReview: return n199(value)
-        case .popupApprovalState: return n225(value)
-        case .popupQueue: return n237(value)
-        case .popupCommandResult: return n242(value)
-        case .popupResponse: return n251(value)
-        case .pageDisconnect: return n255(value)
-        case .pageRPC: return n258(value)
-        case .pageToContent: return n259(value)
-        case .contentToPage: return n268(value)
-        case .pendingRequestAvailable: return n272(value)
-        case .configurationInvalidated: return n274(value)
-        case .responsesReady: return n276(value)
-        case .manualSwitchAcknowledgement: return n278(value)
-        case .workflowProbe: return n280(value)
-        case .workflowProbeReply: return n282(value)
-        case .manualSwitchIntent: return n283(value)
-        case .runtimeManualSwitchIntent: return n285(value)
-        case .runtimeConfigurationRequest: return n286(value)
-        case .runtimeDappRequest: return n287(value)
-        case .runtimeDisconnect: return n289(value)
-        case .runtimeRPC: return n290(value)
-        case .runtimeResponseRequest: return n291(value)
-        case .runtimeBadgeUpdate: return n293(value)
-        case .runtimeApplyCompletedResponse: return n295(value)
-        case .contentToWorker: return n298(value)
-        case .popupToWorker: return n305(value)
-        case .workerToContent: return n309(value)
-        case .popupToContent: return n314(value)
-        case .workerToPopup: return n315(value)
-        case .workerRequest: return n316(value)
-        case .pageToContentMessage: return n319(value)
-        case .contentMessage: return n320(value)
-        case .workflowVersion: return n323(value)
-        case .popupQueueUnavailable: return n324(value)
-        case .errorCode: return n325(value)
-        case .runtimeApplyCompletedReply: return n326(value)
-        case .transportSiteIdentity: return n328(value)
-        case .transportDocumentIdentity: return n329(value)
-        case .nativeSiteContext: return n332(value)
-        case .nativePopupContext: return n336(value)
-        case .nativeWorkerContext: return n338(value)
-        case .nativeTransportContext: return n340(value)
-        case .popupTabTarget: return n343(value)
-        case .runtimePopupConfigurationRequest: return n344(value)
-        case .nativeAdmissionRejection: return n346(value)
-        case .publicConfiguration: return n353(value)
-        case .publicPageResponse: return n354(value)
-        case .popupQueueItem: return n360(value)
-        case .popupConfigurationReply: return n361(value)
-        case .popupSwitchReply: return n364(value)
+        case .ethereumRequestBody: return n98(value)
+        case .solanaRequestObject: return n101(value)
+        case .solanaRequestBody: return n105(value)
+        case .manualRequestBody: return n107(value)
+        case .providerRequest: return n108(value)
+        case .approvalWindow: return n117(value)
+        case .dappRequest: return n120(value)
+        case .providerError: return n128(value)
+        case .nativeResult: return n130(value)
+        case .nativeResponse: return n132(value)
+        case .pageResponse: return n145(value)
+        case .nativeEnqueueAcknowledgement: return n154(value)
+        case .nativeAdmission: return n156(value)
+        case .nativeDelivery: return n157(value)
+        case .nativeResponsePollReply: return n159(value)
+        case .nativeStatus: return n165(value)
+        case .nativeConfigurationReply: return n167(value)
+        case .nativeDisconnectReply: return n169(value)
+        case .nativeAcknowledgementReply: return n172(value)
+        case .nativeOpenReply: return n174(value)
+        case .nativeRecoveryReply: return n177(value)
+        case .nativeConfigurationNotificationsReply: return n182(value)
+        case .rpcResponse: return n186(value)
+        case .popupDisplayAccount: return n190(value)
+        case .popupSelectableAccount: return n191(value)
+        case .popupNetworkOption: return n192(value)
+        case .popupClusterOption: return n193(value)
+        case .popupTransactionSlider: return n194(value)
+        case .popupTransactionEditor: return n195(value)
+        case .popupTransactionNotice: return n199(value)
+        case .popupReview: return n200(value)
+        case .popupApprovalState: return n226(value)
+        case .popupQueue: return n238(value)
+        case .popupCommandResult: return n244(value)
+        case .popupResponse: return n253(value)
+        case .pageDisconnect: return n257(value)
+        case .pageRPC: return n260(value)
+        case .pageToContent: return n261(value)
+        case .contentToPage: return n270(value)
+        case .pendingRequestAvailable: return n274(value)
+        case .configurationInvalidated: return n276(value)
+        case .responsesReady: return n278(value)
+        case .manualSwitchAcknowledgement: return n280(value)
+        case .workflowProbe: return n282(value)
+        case .workflowProbeReply: return n284(value)
+        case .manualSwitchIntent: return n285(value)
+        case .runtimeManualSwitchIntent: return n287(value)
+        case .runtimeConfigurationRequest: return n288(value)
+        case .runtimeDappRequest: return n289(value)
+        case .runtimeDisconnect: return n291(value)
+        case .runtimeRPC: return n292(value)
+        case .runtimeResponseRequest: return n293(value)
+        case .runtimeBadgeUpdate: return n295(value)
+        case .runtimeApplyCompletedResponse: return n297(value)
+        case .contentToWorker: return n300(value)
+        case .popupToWorker: return n307(value)
+        case .workerToContent: return n311(value)
+        case .popupToContent: return n316(value)
+        case .workerToPopup: return n317(value)
+        case .workerRequest: return n318(value)
+        case .pageToContentMessage: return n321(value)
+        case .contentMessage: return n322(value)
+        case .workflowVersion: return n325(value)
+        case .popupQueueUnavailable: return n326(value)
+        case .errorCode: return n327(value)
+        case .runtimeApplyCompletedReply: return n328(value)
+        case .transportSiteIdentity: return n330(value)
+        case .transportDocumentIdentity: return n331(value)
+        case .nativeSiteContext: return n334(value)
+        case .nativePopupContext: return n338(value)
+        case .nativeWorkerContext: return n340(value)
+        case .nativeTransportContext: return n342(value)
+        case .popupTabTarget: return n345(value)
+        case .runtimePopupConfigurationRequest: return n346(value)
+        case .nativeAdmissionRejection: return n348(value)
+        case .publicConfiguration: return n355(value)
+        case .publicPageResponse: return n356(value)
+        case .popupQueueItem: return n362(value)
+        case .popupConfigurationReply: return n363(value)
+        case .popupSwitchReply: return n366(value)
         }
     }
 
@@ -799,7 +802,7 @@ public enum WireProtocol {
     }
 
     private static func n40(_ value: Any) -> Bool {
-        return n41(value) || n45(value) || n47(value) || n49(value) || n51(value) || n54(value) || n58(value) || n62(value) || n64(value) || n66(value) || n70(value) || n72(value) || n74(value) || n77(value) || n80(value) || n83(value) || n85(value) || n87(value) || n90(value) || n93(value) || n95(value)
+        return n41(value) || n45(value) || n47(value) || n51(value) || n53(value) || n56(value) || n60(value) || n63(value) || n65(value) || n67(value) || n71(value) || n73(value) || n75(value) || n78(value) || n81(value) || n84(value) || n86(value) || n88(value) || n91(value) || n94(value) || n96(value)
     }
 
     private static func n41(_ value: Any) -> Bool {
@@ -815,7 +818,7 @@ public enum WireProtocol {
     }
 
     private static func n43(_ value: Any) -> Bool {
-        return n323(value)
+        return n325(value)
     }
 
     private static func n44(_ value: Any) -> Bool {
@@ -837,10 +840,11 @@ public enum WireProtocol {
     }
 
     private static func n47(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject"], optional: ["payload"]) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
         guard let field2 = value["subject"], n48(field2) else { return false }
+        if let field = value["payload"], !n49(field) { return false }
         return true
     }
 
@@ -850,915 +854,922 @@ public enum WireProtocol {
     }
 
     private static func n49(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "requestToken"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["requestToken"], n50(field1) else { return false }
+        return true
+    }
+
+    private static func n50(_ value: Any) -> Bool {
+        return n4(value)
+    }
+
+    private static func n51(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "body", "chainId"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n50(field2) else { return false }
+        guard let field2 = value["subject"], n52(field2) else { return false }
         guard let field3 = value["body"], n17(field3) else { return false }
         guard let field4 = value["chainId"], n17(field4) else { return false }
         return true
     }
 
-    private static func n50(_ value: Any) -> Bool {
+    private static func n52(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "rpc")
     }
 
-    private static func n51(_ value: Any) -> Bool {
+    private static func n53(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n52(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
+        guard let field2 = value["subject"], n54(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
         return true
     }
 
-    private static func n52(_ value: Any) -> Bool {
+    private static func n54(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "getLatestConfiguration")
     }
 
-    private static func n53(_ value: Any) -> Bool {
+    private static func n55(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return value.utf16.count >= 1
     }
 
-    private static func n54(_ value: Any) -> Bool {
+    private static func n56(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "provider", "attempt", "authority"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n55(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
+        guard let field2 = value["subject"], n57(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
         guard let field4 = value["provider"], n27(field4) else { return false }
-        guard let field5 = value["attempt"], n56(field5) else { return false }
-        guard let field6 = value["authority"], n57(field6) else { return false }
+        guard let field5 = value["attempt"], n58(field5) else { return false }
+        guard let field6 = value["authority"], n59(field6) else { return false }
         return true
     }
 
-    private static func n55(_ value: Any) -> Bool {
+    private static func n57(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "disconnect")
     }
 
-    private static func n56(_ value: Any) -> Bool {
+    private static func n58(_ value: Any) -> Bool {
         return n3(value)
     }
 
-    private static func n57(_ value: Any) -> Bool {
+    private static func n59(_ value: Any) -> Bool {
         return n14(value)
     }
 
-    private static func n58(_ value: Any) -> Bool {
+    private static func n60(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "requestToken", "maintenance"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n59(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["requestToken"], n60(field4) else { return false }
-        guard let field5 = value["maintenance"], n61(field5) else { return false }
+        guard let field2 = value["subject"], n61(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["requestToken"], n50(field4) else { return false }
+        guard let field5 = value["maintenance"], n62(field5) else { return false }
         return true
-    }
-
-    private static func n59(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "pollResponse")
-    }
-
-    private static func n60(_ value: Any) -> Bool {
-        return n4(value)
     }
 
     private static func n61(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "none") || exactString(value, "interactive")
+        return exactString(value, "pollResponse")
     }
 
     private static func n62(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "requestToken"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n63(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["requestToken"], n60(field4) else { return false }
-        return true
+        guard let value = value as? String else { return false }
+        return exactString(value, "none") || exactString(value, "interactive") || exactString(value, "expire")
     }
 
     private static func n63(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "requestToken"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
+        guard let field2 = value["subject"], n64(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["requestToken"], n50(field4) else { return false }
+        return true
+    }
+
+    private static func n64(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "acknowledgeResponse")
     }
 
-    private static func n64(_ value: Any) -> Bool {
+    private static func n65(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "requestToken"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n65(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["requestToken"], n60(field4) else { return false }
+        guard let field2 = value["subject"], n66(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["requestToken"], n50(field4) else { return false }
         return true
     }
 
-    private static func n65(_ value: Any) -> Bool {
+    private static func n66(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "showApproval")
     }
 
-    private static func n66(_ value: Any) -> Bool {
+    private static func n67(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken"], optional: ["payload", "reviewToken"]) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n67(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
-        if let field = value["payload"], !n68(field) { return false }
-        if let field = value["reviewToken"], !n60(field) { return false }
+        guard let field2 = value["subject"], n68(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
+        if let field = value["payload"], !n69(field) { return false }
+        if let field = value["reviewToken"], !n50(field) { return false }
         return true
     }
 
-    private static func n67(_ value: Any) -> Bool {
+    private static func n68(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "getApprovalState")
     }
 
-    private static func n68(_ value: Any) -> Bool {
+    private static func n69(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["accountPage"], optional: ["networkPage", "messagePage"]) else { return false }
         guard let field0 = value["accountPage"], n28(field0) else { return false }
-        if let field = value["networkPage"], !n69(field) { return false }
-        if let field = value["messagePage"], !n69(field) { return false }
+        if let field = value["networkPage"], !n70(field) { return false }
+        if let field = value["messagePage"], !n70(field) { return false }
         return true
     }
 
-    private static func n69(_ value: Any) -> Bool {
+    private static func n70(_ value: Any) -> Bool {
         guard let value = number(value), value.rounded(.towardZero) == value else { return false }
         return value >= 0.0 && value <= 9007199254740990.0
     }
 
-    private static func n70(_ value: Any) -> Bool {
+    private static func n71(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n71(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
+        guard let field2 = value["subject"], n72(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
         return true
     }
 
-    private static func n71(_ value: Any) -> Bool {
+    private static func n72(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "retryApproval")
     }
 
-    private static func n72(_ value: Any) -> Bool {
+    private static func n73(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n73(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
+        guard let field2 = value["subject"], n74(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
         return true
     }
 
-    private static func n73(_ value: Any) -> Bool {
+    private static func n74(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "rejectRequest")
     }
 
-    private static func n74(_ value: Any) -> Bool {
+    private static func n75(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken", "reviewToken", "payload"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n75(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
-        guard let field4 = value["reviewToken"], n60(field4) else { return false }
-        guard let field5 = value["payload"], n76(field5) else { return false }
+        guard let field2 = value["subject"], n76(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
+        guard let field4 = value["reviewToken"], n50(field4) else { return false }
+        guard let field5 = value["payload"], n77(field5) else { return false }
         return true
     }
 
-    private static func n75(_ value: Any) -> Bool {
+    private static func n76(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "approveRequest")
     }
 
-    private static func n76(_ value: Any) -> Bool {
+    private static func n77(_ value: Any) -> Bool {
         return n29(value)
     }
 
-    private static func n77(_ value: Any) -> Bool {
+    private static func n78(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken", "reviewToken", "payload"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n78(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
-        guard let field4 = value["reviewToken"], n60(field4) else { return false }
-        guard let field5 = value["payload"], n79(field5) else { return false }
+        guard let field2 = value["subject"], n79(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
+        guard let field4 = value["reviewToken"], n50(field4) else { return false }
+        guard let field5 = value["payload"], n80(field5) else { return false }
         return true
     }
 
-    private static func n78(_ value: Any) -> Bool {
+    private static func n79(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "setTransactionSpeed")
     }
 
-    private static func n79(_ value: Any) -> Bool {
+    private static func n80(_ value: Any) -> Bool {
         return n32(value)
     }
 
-    private static func n80(_ value: Any) -> Bool {
+    private static func n81(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken", "reviewToken", "payload"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n81(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
-        guard let field4 = value["reviewToken"], n60(field4) else { return false }
-        guard let field5 = value["payload"], n82(field5) else { return false }
+        guard let field2 = value["subject"], n82(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
+        guard let field4 = value["reviewToken"], n50(field4) else { return false }
+        guard let field5 = value["payload"], n83(field5) else { return false }
         return true
     }
 
-    private static func n81(_ value: Any) -> Bool {
+    private static func n82(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "applyTransactionEdits")
     }
 
-    private static func n82(_ value: Any) -> Bool {
+    private static func n83(_ value: Any) -> Bool {
         return n35(value)
     }
 
-    private static func n83(_ value: Any) -> Bool {
+    private static func n84(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "requestToken", "reviewToken"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n84(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
-        guard let field4 = value["reviewToken"], n60(field4) else { return false }
+        guard let field2 = value["subject"], n85(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
+        guard let field4 = value["reviewToken"], n50(field4) else { return false }
         return true
     }
 
-    private static func n84(_ value: Any) -> Bool {
+    private static func n85(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "retryTransaction")
     }
 
-    private static func n85(_ value: Any) -> Bool {
+    private static func n86(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n86(field2) else { return false }
+        guard let field2 = value["subject"], n87(field2) else { return false }
         return true
     }
 
-    private static func n86(_ value: Any) -> Bool {
+    private static func n87(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "maintainProfile")
     }
 
-    private static func n87(_ value: Any) -> Bool {
+    private static func n88(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "cycleToken", "includeRetries"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n88(field2) else { return false }
-        guard let field3 = value["cycleToken"], n56(field3) else { return false }
-        guard let field4 = value["includeRetries"], n89(field4) else { return false }
+        guard let field2 = value["subject"], n89(field2) else { return false }
+        guard let field3 = value["cycleToken"], n58(field3) else { return false }
+        guard let field4 = value["includeRetries"], n90(field4) else { return false }
         return true
     }
 
-    private static func n88(_ value: Any) -> Bool {
+    private static func n89(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "takeConfigurationNotifications")
     }
 
-    private static func n89(_ value: Any) -> Bool {
+    private static func n90(_ value: Any) -> Bool {
         return boolean(value) != nil
     }
 
-    private static func n90(_ value: Any) -> Bool {
+    private static func n91(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "tokens"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n91(field2) else { return false }
-        guard let field3 = value["tokens"], n92(field3) else { return false }
+        guard let field2 = value["subject"], n92(field2) else { return false }
+        guard let field3 = value["tokens"], n93(field3) else { return false }
         return true
     }
 
-    private static func n91(_ value: Any) -> Bool {
+    private static func n92(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "acknowledgeConfigurationNotifications")
     }
 
-    private static func n92(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 1, values.count <= 16 else { return false }
-        return values.allSatisfy { n60($0) }
-    }
-
     private static func n93(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "requestToken"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n94(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["requestToken"], n60(field4) else { return false }
-        return true
+        guard let values = value as? [Any], values.count >= 1, values.count <= 16 else { return false }
+        return values.allSatisfy { n50($0) }
     }
 
     private static func n94(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "requestToken"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
+        guard let field2 = value["subject"], n95(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["requestToken"], n50(field4) else { return false }
+        return true
+    }
+
+    private static func n95(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "confirmResponse")
     }
 
-    private static func n95(_ value: Any) -> Bool {
+    private static func n96(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "subject", "configurationKey", "requestToken"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["subject"], n96(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["requestToken"], n60(field4) else { return false }
+        guard let field2 = value["subject"], n97(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["requestToken"], n50(field4) else { return false }
         return true
     }
 
-    private static func n96(_ value: Any) -> Bool {
+    private static func n97(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "releaseResponse")
     }
 
-    private static func n97(_ value: Any) -> Bool {
+    private static func n98(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["address"], optional: ["chainId", "object"]) else { return false }
         guard let field0 = value["address"], n17(field0) else { return false }
-        if let field = value["chainId"], !n98(field) { return false }
-        if let field = value["object"], !n99(field) { return false }
+        if let field = value["chainId"], !n99(field) { return false }
+        if let field = value["object"], !n100(field) { return false }
         return true
-    }
-
-    private static func n98(_ value: Any) -> Bool {
-        return n17(value) || n25(value)
     }
 
     private static func n99(_ value: Any) -> Bool {
-        return true
+        return n17(value) || n25(value)
     }
 
     private static func n100(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: [], optional: ["params"]) else { return false }
-        if let field = value["params"], !n101(field) { return false }
         return true
     }
 
     private static func n101(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: [], optional: ["onlyIfTrusted", "message", "messageEncoding", "display", "transaction", "messages", "options"]) else { return false }
-        if let field = value["onlyIfTrusted"], !n99(field) { return false }
-        if let field = value["message"], !n17(field) { return false }
-        if let field = value["messageEncoding"], !n17(field) { return false }
-        if let field = value["display"], !n17(field) { return false }
-        if let field = value["transaction"], !n17(field) { return false }
-        if let field = value["messages"], !n102(field) { return false }
-        if let field = value["options"], !n99(field) { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: [], optional: ["params"]) else { return false }
+        if let field = value["params"], !n102(field) { return false }
         return true
     }
 
     private static func n102(_ value: Any) -> Bool {
-        return n103(value) || n25(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: [], optional: ["onlyIfTrusted", "message", "messageEncoding", "display", "transaction", "messages", "options"]) else { return false }
+        if let field = value["onlyIfTrusted"], !n100(field) { return false }
+        if let field = value["message"], !n17(field) { return false }
+        if let field = value["messageEncoding"], !n17(field) { return false }
+        if let field = value["display"], !n17(field) { return false }
+        if let field = value["transaction"], !n17(field) { return false }
+        if let field = value["messages"], !n103(field) { return false }
+        if let field = value["options"], !n100(field) { return false }
+        return true
     }
 
     private static func n103(_ value: Any) -> Bool {
+        return n104(value) || n25(value)
+    }
+
+    private static func n104(_ value: Any) -> Bool {
         guard let values = value as? [Any], values.count >= 0 else { return false }
         return values.allSatisfy { n17($0) }
     }
 
-    private static func n104(_ value: Any) -> Bool {
+    private static func n105(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["publicKey", "object"], optional: []) else { return false }
         guard let field0 = value["publicKey"], n17(field0) else { return false }
-        guard let field1 = value["object"], n105(field1) else { return false }
+        guard let field1 = value["object"], n106(field1) else { return false }
         return true
     }
 
-    private static func n105(_ value: Any) -> Bool {
-        return n100(value)
+    private static func n106(_ value: Any) -> Bool {
+        return n101(value)
     }
 
-    private static func n106(_ value: Any) -> Bool {
+    private static func n107(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: [], optional: []) else { return false }
         return true
     }
 
-    private static func n107(_ value: Any) -> Bool {
-        return n108(value) || n112(value)
-    }
-
     private static func n108(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "provider", "name", "body"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["provider"], n109(field1) else { return false }
-        guard let field2 = value["name"], n110(field2) else { return false }
-        guard let field3 = value["body"], n111(field3) else { return false }
-        return true
+        return n109(value) || n113(value)
     }
 
     private static func n109(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "ethereum")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "provider", "name", "body"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["provider"], n110(field1) else { return false }
+        guard let field2 = value["name"], n111(field2) else { return false }
+        guard let field3 = value["body"], n112(field3) else { return false }
+        return true
     }
 
     private static func n110(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "signTransaction") || exactString(value, "signPersonalMessage") || exactString(value, "signTypedMessage") || exactString(value, "ecRecover") || exactString(value, "requestAccounts") || exactString(value, "addEthereumChain") || exactString(value, "switchEthereumChain")
+        return exactString(value, "ethereum")
     }
 
     private static func n111(_ value: Any) -> Bool {
-        return n97(value)
+        guard let value = value as? String else { return false }
+        return exactString(value, "signTransaction") || exactString(value, "signPersonalMessage") || exactString(value, "signTypedMessage") || exactString(value, "ecRecover") || exactString(value, "requestAccounts") || exactString(value, "addEthereumChain") || exactString(value, "switchEthereumChain")
     }
 
     private static func n112(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "provider", "name", "body"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["provider"], n113(field1) else { return false }
-        guard let field2 = value["name"], n114(field2) else { return false }
-        guard let field3 = value["body"], n115(field3) else { return false }
-        return true
+        return n98(value)
     }
 
     private static func n113(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "solana")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "provider", "name", "body"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["provider"], n114(field1) else { return false }
+        guard let field2 = value["name"], n115(field2) else { return false }
+        guard let field3 = value["body"], n116(field3) else { return false }
+        return true
     }
 
     private static func n114(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "connect") || exactString(value, "signMessage") || exactString(value, "signTransaction") || exactString(value, "signAllTransactions") || exactString(value, "signAndSendTransaction")
+        return exactString(value, "solana")
     }
 
     private static func n115(_ value: Any) -> Bool {
-        return n104(value)
+        guard let value = value as? String else { return false }
+        return exactString(value, "connect") || exactString(value, "signMessage") || exactString(value, "signTransaction") || exactString(value, "signAllTransactions") || exactString(value, "signAndSendTransaction")
     }
 
     private static func n116(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["deadline", "remaining"], optional: []) else { return false }
-        guard let field0 = value["deadline"], n117(field0) else { return false }
-        guard let field1 = value["remaining"], n118(field1) else { return false }
-        return true
+        return n105(value)
     }
 
     private static func n117(_ value: Any) -> Bool {
-        return n2(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["deadline", "remaining"], optional: []) else { return false }
+        guard let field0 = value["deadline"], n118(field0) else { return false }
+        guard let field1 = value["remaining"], n119(field1) else { return false }
+        return true
     }
 
     private static func n118(_ value: Any) -> Bool {
+        return n2(value)
+    }
+
+    private static func n119(_ value: Any) -> Bool {
         guard let value = number(value), value.rounded(.towardZero) == value else { return false }
         return value >= 0.0 && value <= 900000.0
     }
 
-    private static func n119(_ value: Any) -> Bool {
-        return n120(value) || n122(value) || n123(value)
-    }
-
     private static func n120(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "host", "configurationKey", "enqueueAttempt", "admissionDeadline", "authority", "provider", "name", "body"], optional: ["approvalWindow", "replayOnly"]) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["host"], n53(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["enqueueAttempt"], n56(field4) else { return false }
-        guard let field5 = value["admissionDeadline"], n117(field5) else { return false }
-        guard let field6 = value["authority"], n57(field6) else { return false }
-        guard let field7 = value["provider"], n109(field7) else { return false }
-        guard let field8 = value["name"], n110(field8) else { return false }
-        guard let field9 = value["body"], n111(field9) else { return false }
-        if let field = value["approvalWindow"], !n121(field) { return false }
-        if let field = value["replayOnly"], !n89(field) { return false }
-        return true
+        return n121(value) || n123(value) || n124(value)
     }
 
     private static func n121(_ value: Any) -> Bool {
-        return n116(value)
-    }
-
-    private static func n122(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "host", "configurationKey", "enqueueAttempt", "admissionDeadline", "authority", "provider", "name", "body"], optional: ["approvalWindow", "replayOnly"]) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["host"], n53(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["enqueueAttempt"], n56(field4) else { return false }
-        guard let field5 = value["admissionDeadline"], n117(field5) else { return false }
-        guard let field6 = value["authority"], n57(field6) else { return false }
-        guard let field7 = value["provider"], n113(field7) else { return false }
-        guard let field8 = value["name"], n114(field8) else { return false }
-        guard let field9 = value["body"], n115(field9) else { return false }
-        if let field = value["approvalWindow"], !n121(field) { return false }
-        if let field = value["replayOnly"], !n89(field) { return false }
+        guard let field2 = value["host"], n55(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["enqueueAttempt"], n58(field4) else { return false }
+        guard let field5 = value["admissionDeadline"], n118(field5) else { return false }
+        guard let field6 = value["authority"], n59(field6) else { return false }
+        guard let field7 = value["provider"], n110(field7) else { return false }
+        guard let field8 = value["name"], n111(field8) else { return false }
+        guard let field9 = value["body"], n112(field9) else { return false }
+        if let field = value["approvalWindow"], !n122(field) { return false }
+        if let field = value["replayOnly"], !n90(field) { return false }
         return true
     }
 
+    private static func n122(_ value: Any) -> Bool {
+        return n117(value)
+    }
+
     private static func n123(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "host", "configurationKey", "enqueueAttempt", "admissionDeadline", "authority", "provider", "name", "body"], optional: ["replayOnly"]) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "host", "configurationKey", "enqueueAttempt", "admissionDeadline", "authority", "provider", "name", "body"], optional: ["approvalWindow", "replayOnly"]) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["host"], n53(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["enqueueAttempt"], n56(field4) else { return false }
-        guard let field5 = value["admissionDeadline"], n117(field5) else { return false }
-        guard let field6 = value["authority"], n57(field6) else { return false }
-        guard let field7 = value["provider"], n124(field7) else { return false }
-        guard let field8 = value["name"], n125(field8) else { return false }
-        guard let field9 = value["body"], n126(field9) else { return false }
-        if let field = value["replayOnly"], !n89(field) { return false }
+        guard let field2 = value["host"], n55(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["enqueueAttempt"], n58(field4) else { return false }
+        guard let field5 = value["admissionDeadline"], n118(field5) else { return false }
+        guard let field6 = value["authority"], n59(field6) else { return false }
+        guard let field7 = value["provider"], n114(field7) else { return false }
+        guard let field8 = value["name"], n115(field8) else { return false }
+        guard let field9 = value["body"], n116(field9) else { return false }
+        if let field = value["approvalWindow"], !n122(field) { return false }
+        if let field = value["replayOnly"], !n90(field) { return false }
         return true
     }
 
     private static func n124(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "unknown")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "host", "configurationKey", "enqueueAttempt", "admissionDeadline", "authority", "provider", "name", "body"], optional: ["replayOnly"]) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
+        guard let field2 = value["host"], n55(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["enqueueAttempt"], n58(field4) else { return false }
+        guard let field5 = value["admissionDeadline"], n118(field5) else { return false }
+        guard let field6 = value["authority"], n59(field6) else { return false }
+        guard let field7 = value["provider"], n125(field7) else { return false }
+        guard let field8 = value["name"], n126(field8) else { return false }
+        guard let field9 = value["body"], n127(field9) else { return false }
+        if let field = value["replayOnly"], !n90(field) { return false }
+        return true
     }
 
     private static func n125(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "switchAccount")
+        return exactString(value, "unknown")
     }
 
     private static func n126(_ value: Any) -> Bool {
-        return n106(value)
+        guard let value = value as? String else { return false }
+        return exactString(value, "switchAccount")
     }
 
     private static func n127(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["code", "message"], optional: ["data"]) else { return false }
-        guard let field0 = value["code"], n128(field0) else { return false }
-        guard let field1 = value["message"], n17(field1) else { return false }
-        if let field = value["data"], !n99(field) { return false }
-        return true
+        return n107(value)
     }
 
     private static func n128(_ value: Any) -> Bool {
-        return n325(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["code", "message"], optional: ["data"]) else { return false }
+        guard let field0 = value["code"], n129(field0) else { return false }
+        guard let field1 = value["message"], n17(field1) else { return false }
+        if let field = value["data"], !n100(field) { return false }
+        return true
     }
 
     private static func n129(_ value: Any) -> Bool {
-        return n25(value) || n17(value) || n103(value) || n130(value)
+        return n327(value)
     }
 
     private static func n130(_ value: Any) -> Bool {
+        return n25(value) || n17(value) || n104(value) || n131(value)
+    }
+
+    private static func n131(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["publicKey"], optional: []) else { return false }
         guard let field0 = value["publicKey"], n17(field0) else { return false }
         return true
     }
 
-    private static func n131(_ value: Any) -> Bool {
-        return n132(value) || n136(value) || n139(value) || n142(value)
-    }
-
     private static func n132(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "approvalCommitted", "kind", "result"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n133(field1) else { return false }
-        guard let field2 = value["provider"], n27(field2) else { return false }
-        guard let field3 = value["approvalCommitted"], n89(field3) else { return false }
-        guard let field4 = value["kind"], n134(field4) else { return false }
-        guard let field5 = value["result"], n135(field5) else { return false }
-        return true
+        return n133(value) || n137(value) || n140(value) || n143(value)
     }
 
     private static func n133(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return !exactString(value, "switchAccount")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "approvalCommitted", "kind", "result"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["name"], n134(field1) else { return false }
+        guard let field2 = value["provider"], n27(field2) else { return false }
+        guard let field3 = value["approvalCommitted"], n90(field3) else { return false }
+        guard let field4 = value["kind"], n135(field4) else { return false }
+        guard let field5 = value["result"], n136(field5) else { return false }
+        return true
     }
 
     private static func n134(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "result")
+        return !exactString(value, "switchAccount")
     }
 
     private static func n135(_ value: Any) -> Bool {
-        return n129(value)
+        guard let value = value as? String else { return false }
+        return exactString(value, "result")
     }
 
     private static func n136(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "approvalCommitted", "kind", "error", "authorizationFailure"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n133(field1) else { return false }
-        guard let field2 = value["provider"], n27(field2) else { return false }
-        guard let field3 = value["approvalCommitted"], n89(field3) else { return false }
-        guard let field4 = value["kind"], n137(field4) else { return false }
-        guard let field5 = value["error"], n138(field5) else { return false }
-        guard let field6 = value["authorizationFailure"], n89(field6) else { return false }
-        return true
+        return n130(value)
     }
 
     private static func n137(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "approvalCommitted", "kind", "error", "authorizationFailure"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["name"], n134(field1) else { return false }
+        guard let field2 = value["provider"], n27(field2) else { return false }
+        guard let field3 = value["approvalCommitted"], n90(field3) else { return false }
+        guard let field4 = value["kind"], n138(field4) else { return false }
+        guard let field5 = value["error"], n139(field5) else { return false }
+        guard let field6 = value["authorizationFailure"], n90(field6) else { return false }
+        return true
+    }
+
+    private static func n138(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "error")
     }
 
-    private static func n138(_ value: Any) -> Bool {
-        return n127(value)
+    private static func n139(_ value: Any) -> Bool {
+        return n128(value)
     }
 
-    private static func n139(_ value: Any) -> Bool {
+    private static func n140(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "approvalCommitted", "kind", "result"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n140(field1) else { return false }
-        guard let field2 = value["provider"], n141(field2) else { return false }
-        guard let field3 = value["approvalCommitted"], n89(field3) else { return false }
-        guard let field4 = value["kind"], n134(field4) else { return false }
+        guard let field1 = value["name"], n141(field1) else { return false }
+        guard let field2 = value["provider"], n142(field2) else { return false }
+        guard let field3 = value["approvalCommitted"], n90(field3) else { return false }
+        guard let field4 = value["kind"], n135(field4) else { return false }
         guard let field5 = value["result"], n25(field5) else { return false }
         return true
     }
 
-    private static func n140(_ value: Any) -> Bool {
+    private static func n141(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "switchAccount")
     }
 
-    private static func n141(_ value: Any) -> Bool {
+    private static func n142(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "multiple")
     }
 
-    private static func n142(_ value: Any) -> Bool {
+    private static func n143(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "approvalCommitted", "kind", "error", "authorizationFailure"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n140(field1) else { return false }
-        guard let field2 = value["provider"], n141(field2) else { return false }
-        guard let field3 = value["approvalCommitted"], n89(field3) else { return false }
-        guard let field4 = value["kind"], n137(field4) else { return false }
-        guard let field5 = value["error"], n143(field5) else { return false }
-        guard let field6 = value["authorizationFailure"], n89(field6) else { return false }
-        return true
-    }
-
-    private static func n143(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["code", "message"], optional: ["data"]) else { return false }
-        guard let field0 = value["code"], n128(field0) else { return false }
-        guard let field1 = value["message"], n53(field1) else { return false }
-        if let field = value["data"], !n99(field) { return false }
+        guard let field1 = value["name"], n141(field1) else { return false }
+        guard let field2 = value["provider"], n142(field2) else { return false }
+        guard let field3 = value["approvalCommitted"], n90(field3) else { return false }
+        guard let field4 = value["kind"], n138(field4) else { return false }
+        guard let field5 = value["error"], n144(field5) else { return false }
+        guard let field6 = value["authorizationFailure"], n90(field6) else { return false }
         return true
     }
 
     private static func n144(_ value: Any) -> Bool {
-        return n145(value) || n148(value) || n150(value) || n152(value)
-    }
-
-    private static func n145(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "state"], optional: []) else { return false }
-        guard let field0 = value["kind"], n146(field0) else { return false }
-        guard let field1 = value["state"], n147(field1) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["code", "message"], optional: ["data"]) else { return false }
+        guard let field0 = value["code"], n129(field0) else { return false }
+        guard let field1 = value["message"], n55(field1) else { return false }
+        if let field = value["data"], !n100(field) { return false }
         return true
     }
 
+    private static func n145(_ value: Any) -> Bool {
+        return n146(value) || n149(value) || n151(value) || n153(value)
+    }
+
     private static func n146(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "state"], optional: []) else { return false }
+        guard let field0 = value["kind"], n147(field0) else { return false }
+        guard let field1 = value["state"], n148(field1) else { return false }
+        return true
+    }
+
+    private static func n147(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "configuration")
     }
 
-    private static func n147(_ value: Any) -> Bool {
+    private static func n148(_ value: Any) -> Bool {
         return n21(value)
     }
 
-    private static func n148(_ value: Any) -> Bool {
+    private static func n149(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "error"], optional: []) else { return false }
-        guard let field0 = value["kind"], n149(field0) else { return false }
-        guard let field1 = value["error"], n138(field1) else { return false }
+        guard let field0 = value["kind"], n150(field0) else { return false }
+        guard let field1 = value["error"], n139(field1) else { return false }
         return true
     }
 
-    private static func n149(_ value: Any) -> Bool {
+    private static func n150(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "configurationError")
     }
 
-    private static func n150(_ value: Any) -> Bool {
+    private static func n151(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "state", "kind", "result", "approvalCommitted"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n98(field1) else { return false }
+        guard let field1 = value["name"], n99(field1) else { return false }
         guard let field2 = value["provider"], n27(field2) else { return false }
-        guard let field3 = value["state"], n151(field3) else { return false }
-        guard let field4 = value["kind"], n134(field4) else { return false }
-        guard let field5 = value["result"], n99(field5) else { return false }
-        guard let field6 = value["approvalCommitted"], n89(field6) else { return false }
+        guard let field3 = value["state"], n152(field3) else { return false }
+        guard let field4 = value["kind"], n135(field4) else { return false }
+        guard let field5 = value["result"], n100(field5) else { return false }
+        guard let field6 = value["approvalCommitted"], n90(field6) else { return false }
         return true
-    }
-
-    private static func n151(_ value: Any) -> Bool {
-        return n147(value) || n25(value)
     }
 
     private static func n152(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "state", "kind", "error"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n98(field1) else { return false }
-        guard let field2 = value["provider"], n27(field2) else { return false }
-        guard let field3 = value["state"], n151(field3) else { return false }
-        guard let field4 = value["kind"], n137(field4) else { return false }
-        guard let field5 = value["error"], n138(field5) else { return false }
-        return true
+        return n148(value) || n25(value)
     }
 
     private static func n153(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "requestToken", "approvalRequired", "admissionKind", "state"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "state", "kind", "error"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["requestToken"], n60(field1) else { return false }
-        guard let field2 = value["approvalRequired"], n89(field2) else { return false }
-        guard let field3 = value["admissionKind"], n154(field3) else { return false }
-        guard let field4 = value["state"], n147(field4) else { return false }
+        guard let field1 = value["name"], n99(field1) else { return false }
+        guard let field2 = value["provider"], n27(field2) else { return false }
+        guard let field3 = value["state"], n152(field3) else { return false }
+        guard let field4 = value["kind"], n138(field4) else { return false }
+        guard let field5 = value["error"], n139(field5) else { return false }
         return true
     }
 
     private static func n154(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "requestToken", "approvalRequired", "admissionKind", "state"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["requestToken"], n50(field1) else { return false }
+        guard let field2 = value["approvalRequired"], n90(field2) else { return false }
+        guard let field3 = value["admissionKind"], n155(field3) else { return false }
+        guard let field4 = value["state"], n148(field4) else { return false }
+        return true
+    }
+
+    private static func n155(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "new") || exactString(value, "replay") || exactString(value, "coalesced")
     }
 
-    private static func n155(_ value: Any) -> Bool {
-        return n153(value)
-    }
-
     private static func n156(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "response", "state"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["response"], n157(field1) else { return false }
-        guard let field2 = value["state"], n147(field2) else { return false }
-        return true
+        return n154(value)
     }
 
     private static func n157(_ value: Any) -> Bool {
-        return n131(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "response", "state"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["response"], n158(field1) else { return false }
+        guard let field2 = value["state"], n148(field2) else { return false }
+        return true
     }
 
     private static func n158(_ value: Any) -> Bool {
-        return n159(value) || n160(value) || n162(value) || n163(value)
+        return n132(value)
     }
 
     private static func n159(_ value: Any) -> Bool {
-        return n156(value)
+        return n160(value) || n161(value) || n163(value) || n164(value)
     }
 
     private static func n160(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "pending"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["pending"], n161(field1) else { return false }
-        return true
+        return n157(value)
     }
 
     private static func n161(_ value: Any) -> Bool {
-        return boolean(value) == true
-    }
-
-    private static func n162(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "missing"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "pending"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["missing"], n161(field1) else { return false }
+        guard let field1 = value["pending"], n162(field1) else { return false }
         return true
     }
 
+    private static func n162(_ value: Any) -> Bool {
+        return boolean(value) == true
+    }
+
     private static func n163(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "unavailable"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "missing"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["unavailable"], n161(field1) else { return false }
+        guard let field1 = value["missing"], n162(field1) else { return false }
         return true
     }
 
     private static func n164(_ value: Any) -> Bool {
-        return n160(value) || n165(value) || n162(value) || n163(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "unavailable"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["unavailable"], n162(field1) else { return false }
+        return true
     }
 
     private static func n165(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "ready"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["ready"], n161(field1) else { return false }
-        return true
+        return n161(value) || n166(value) || n163(value) || n164(value)
     }
 
     private static func n166(_ value: Any) -> Bool {
-        return n167(value) || n163(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "ready"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["ready"], n162(field1) else { return false }
+        return true
     }
 
     private static func n167(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["state"], n147(field1) else { return false }
-        return true
+        return n168(value) || n164(value)
     }
 
     private static func n168(_ value: Any) -> Bool {
-        return n169(value) || n170(value) || n163(value)
-    }
-
-    private static func n169(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "revoked"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["state"], n147(field1) else { return false }
-        guard let field2 = value["revoked"], n161(field2) else { return false }
+        guard let field1 = value["state"], n148(field1) else { return false }
         return true
     }
 
+    private static func n169(_ value: Any) -> Bool {
+        return n170(value) || n171(value) || n164(value)
+    }
+
     private static func n170(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "stale"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "revoked"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["state"], n147(field1) else { return false }
-        guard let field2 = value["stale"], n161(field2) else { return false }
+        guard let field1 = value["state"], n148(field1) else { return false }
+        guard let field2 = value["revoked"], n162(field2) else { return false }
         return true
     }
 
     private static func n171(_ value: Any) -> Bool {
-        return n172(value) || n162(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "stale"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["state"], n148(field1) else { return false }
+        guard let field2 = value["stale"], n162(field2) else { return false }
+        return true
     }
 
     private static func n172(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "acknowledged"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["acknowledged"], n161(field1) else { return false }
-        return true
+        return n173(value) || n163(value)
     }
 
     private static func n173(_ value: Any) -> Bool {
-        return n174(value) || n175(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "acknowledged"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["acknowledged"], n162(field1) else { return false }
+        return true
     }
 
     private static func n174(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "opened"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["opened"], n89(field1) else { return false }
-        return true
+        return n175(value) || n176(value)
     }
 
     private static func n175(_ value: Any) -> Bool {
-        return n164(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "opened"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["opened"], n90(field1) else { return false }
+        return true
     }
 
     private static func n176(_ value: Any) -> Bool {
-        return n177(value) || n163(value)
+        return n165(value)
     }
 
     private static func n177(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "active", "completedOrigins", "manual"], optional: ["hasDeferredRequests", "hasNotifications"]) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["active"], n89(field1) else { return false }
-        guard let field2 = value["completedOrigins"], n178(field2) else { return false }
-        guard let field3 = value["manual"], n179(field3) else { return false }
-        if let field = value["hasDeferredRequests"], !n161(field) { return false }
-        if let field = value["hasNotifications"], !n161(field) { return false }
-        return true
+        return n178(value) || n164(value)
     }
 
     private static func n178(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 0, values.count <= 16 else { return false }
-        return values.allSatisfy { n53($0) }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "active", "completedOrigins", "manual"], optional: ["hasDeferredRequests", "hasNotifications"]) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["active"], n90(field1) else { return false }
+        guard let field2 = value["completedOrigins"], n179(field2) else { return false }
+        guard let field3 = value["manual"], n180(field3) else { return false }
+        if let field = value["hasDeferredRequests"], !n162(field) { return false }
+        if let field = value["hasNotifications"], !n162(field) { return false }
+        return true
     }
 
     private static func n179(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 0, values.count <= 8 else { return false }
-        return values.allSatisfy { n180($0) }
+        guard let values = value as? [Any], values.count >= 0, values.count <= 16 else { return false }
+        return values.allSatisfy { n55($0) }
     }
 
     private static func n180(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "configurationKey", "requestToken"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["configurationKey"], n53(field1) else { return false }
-        guard let field2 = value["requestToken"], n60(field2) else { return false }
-        return true
+        guard let values = value as? [Any], values.count >= 0, values.count <= 8 else { return false }
+        return values.allSatisfy { n181($0) }
     }
 
     private static func n181(_ value: Any) -> Bool {
-        return n182(value) || n163(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "configurationKey", "requestToken"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["configurationKey"], n55(field1) else { return false }
+        guard let field2 = value["requestToken"], n50(field2) else { return false }
+        return true
     }
 
     private static func n182(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "notifications"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["notifications"], n183(field1) else { return false }
-        return true
+        return n183(value) || n164(value)
     }
 
     private static func n183(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 0, values.count <= 16 else { return false }
-        return values.allSatisfy { n184($0) }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "notifications"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["notifications"], n184(field1) else { return false }
+        return true
     }
 
     private static func n184(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["configurationKey", "token"], optional: []) else { return false }
-        guard let field0 = value["configurationKey"], n53(field0) else { return false }
-        guard let field1 = value["token"], n60(field1) else { return false }
-        return true
+        guard let values = value as? [Any], values.count >= 0, values.count <= 16 else { return false }
+        return values.allSatisfy { n185($0) }
     }
 
     private static func n185(_ value: Any) -> Bool {
-        return n186(value) || n188(value)
-    }
-
-    private static func n186(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "result"], optional: ["jsonrpc"]) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["result"], n99(field1) else { return false }
-        if let field = value["jsonrpc"], !n187(field) { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["configurationKey", "token"], optional: []) else { return false }
+        guard let field0 = value["configurationKey"], n55(field0) else { return false }
+        guard let field1 = value["token"], n50(field1) else { return false }
         return true
     }
 
+    private static func n186(_ value: Any) -> Bool {
+        return n187(value) || n189(value)
+    }
+
     private static func n187(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "result"], optional: ["jsonrpc"]) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["result"], n100(field1) else { return false }
+        if let field = value["jsonrpc"], !n188(field) { return false }
+        return true
+    }
+
+    private static func n188(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "2.0")
     }
 
-    private static func n188(_ value: Any) -> Bool {
+    private static func n189(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "error"], optional: ["jsonrpc"]) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["error"], n99(field1) else { return false }
-        if let field = value["jsonrpc"], !n187(field) { return false }
+        guard let field1 = value["error"], n100(field1) else { return false }
+        if let field = value["jsonrpc"], !n188(field) { return false }
         return true
     }
 
-    private static func n189(_ value: Any) -> Bool {
+    private static func n190(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["name", "croppedAddress"], optional: ["icon"]) else { return false }
         guard let field0 = value["name"], n17(field0) else { return false }
         guard let field1 = value["croppedAddress"], n17(field1) else { return false }
@@ -1766,53 +1777,52 @@ public enum WireProtocol {
         return true
     }
 
-    private static func n190(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["name", "croppedAddress", "address", "coin", "isSelected", "accountIndex"], optional: ["icon"]) else { return false }
+    private static func n191(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["name", "croppedAddress", "address", "coin", "accountIndex"], optional: ["icon"]) else { return false }
         guard let field0 = value["name"], n17(field0) else { return false }
         guard let field1 = value["croppedAddress"], n17(field1) else { return false }
         guard let field2 = value["address"], n17(field2) else { return false }
         guard let field3 = value["coin"], n27(field3) else { return false }
-        guard let field4 = value["isSelected"], n89(field4) else { return false }
-        guard let field5 = value["accountIndex"], n28(field5) else { return false }
+        guard let field4 = value["accountIndex"], n28(field4) else { return false }
         if let field = value["icon"], !n17(field) { return false }
         return true
     }
 
-    private static func n191(_ value: Any) -> Bool {
+    private static func n192(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["chainId", "name", "isSelected"], optional: ["isCustom"]) else { return false }
         guard let field0 = value["chainId"], n18(field0) else { return false }
         guard let field1 = value["name"], n17(field1) else { return false }
-        guard let field2 = value["isSelected"], n89(field2) else { return false }
-        if let field = value["isCustom"], !n89(field) { return false }
-        return true
-    }
-
-    private static func n192(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["value", "label", "isSelected"], optional: []) else { return false }
-        guard let field0 = value["value"], n31(field0) else { return false }
-        guard let field1 = value["label"], n17(field1) else { return false }
-        guard let field2 = value["isSelected"], n89(field2) else { return false }
+        guard let field2 = value["isSelected"], n90(field2) else { return false }
+        if let field = value["isCustom"], !n90(field) { return false }
         return true
     }
 
     private static func n193(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["value", "label", "isSelected"], optional: []) else { return false }
+        guard let field0 = value["value"], n31(field0) else { return false }
+        guard let field1 = value["label"], n17(field1) else { return false }
+        guard let field2 = value["isSelected"], n90(field2) else { return false }
+        return true
+    }
+
+    private static func n194(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["visible", "position", "maximum"], optional: []) else { return false }
-        guard let field0 = value["visible"], n89(field0) else { return false }
+        guard let field0 = value["visible"], n90(field0) else { return false }
         guard let field1 = value["position"], n34(field1) else { return false }
         guard let field2 = value["maximum"], n34(field2) else { return false }
         return true
     }
 
-    private static func n194(_ value: Any) -> Bool {
-        return n195(value) || n197(value)
+    private static func n195(_ value: Any) -> Bool {
+        return n196(value) || n198(value)
     }
 
-    private static func n195(_ value: Any) -> Bool {
+    private static func n196(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["usesEIP1559", "nonce", "gasPriceGwei"], optional: ["canResetNonce", "suggestedGasPriceGwei", "maxPriorityFeePerGasGwei", "maxFeePerGasGwei", "suggestedMaxPriorityFeePerGasGwei", "suggestedMaxFeePerGasGwei"]) else { return false }
-        guard let field0 = value["usesEIP1559"], n196(field0) else { return false }
+        guard let field0 = value["usesEIP1559"], n197(field0) else { return false }
         guard let field1 = value["nonce"], n17(field1) else { return false }
         guard let field2 = value["gasPriceGwei"], n17(field2) else { return false }
-        if let field = value["canResetNonce"], !n161(field) { return false }
+        if let field = value["canResetNonce"], !n162(field) { return false }
         if let field = value["suggestedGasPriceGwei"], !n17(field) { return false }
         if let field = value["maxPriorityFeePerGasGwei"], !n17(field) { return false }
         if let field = value["maxFeePerGasGwei"], !n17(field) { return false }
@@ -1821,17 +1831,17 @@ public enum WireProtocol {
         return true
     }
 
-    private static func n196(_ value: Any) -> Bool {
+    private static func n197(_ value: Any) -> Bool {
         return boolean(value) == false
     }
 
-    private static func n197(_ value: Any) -> Bool {
+    private static func n198(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["usesEIP1559", "nonce", "maxPriorityFeePerGasGwei", "maxFeePerGasGwei"], optional: ["canResetNonce", "suggestedMaxPriorityFeePerGasGwei", "suggestedMaxFeePerGasGwei", "gasPriceGwei", "suggestedGasPriceGwei"]) else { return false }
-        guard let field0 = value["usesEIP1559"], n161(field0) else { return false }
+        guard let field0 = value["usesEIP1559"], n162(field0) else { return false }
         guard let field1 = value["nonce"], n17(field1) else { return false }
         guard let field2 = value["maxPriorityFeePerGasGwei"], n17(field2) else { return false }
         guard let field3 = value["maxFeePerGasGwei"], n17(field3) else { return false }
-        if let field = value["canResetNonce"], !n161(field) { return false }
+        if let field = value["canResetNonce"], !n162(field) { return false }
         if let field = value["suggestedMaxPriorityFeePerGasGwei"], !n17(field) { return false }
         if let field = value["suggestedMaxFeePerGasGwei"], !n17(field) { return false }
         if let field = value["gasPriceGwei"], !n17(field) { return false }
@@ -1839,150 +1849,146 @@ public enum WireProtocol {
         return true
     }
 
-    private static func n198(_ value: Any) -> Bool {
+    private static func n199(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["title"], optional: ["message"]) else { return false }
         guard let field0 = value["title"], n17(field0) else { return false }
         if let field = value["message"], !n17(field) { return false }
         return true
     }
 
-    private static func n199(_ value: Any) -> Bool {
-        return n200(value) || n209(value) || n212(value) || n215(value) || n222(value)
+    private static func n200(_ value: Any) -> Bool {
+        return n201(value) || n210(value) || n213(value) || n216(value) || n223(value)
     }
 
-    private static func n200(_ value: Any) -> Bool {
+    private static func n201(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "accounts", "canSelectNetwork", "allowsEmptySelection", "accountPage", "accountPageCount", "selectedAccounts", "networkPage", "networkPageCount", "networkCatalogRevision"], optional: ["networks", "emptyMessage", "primaryTitle"]) else { return false }
-        guard let field0 = value["reviewToken"], n60(field0) else { return false }
+        guard let field0 = value["reviewToken"], n50(field0) else { return false }
         guard let field1 = value["title"], n17(field1) else { return false }
-        guard let field2 = value["kind"], n201(field2) else { return false }
-        guard let field3 = value["accounts"], n202(field3) else { return false }
-        guard let field4 = value["canSelectNetwork"], n89(field4) else { return false }
-        guard let field5 = value["allowsEmptySelection"], n89(field5) else { return false }
+        guard let field2 = value["kind"], n202(field2) else { return false }
+        guard let field3 = value["accounts"], n203(field3) else { return false }
+        guard let field4 = value["canSelectNetwork"], n90(field4) else { return false }
+        guard let field5 = value["allowsEmptySelection"], n90(field5) else { return false }
         guard let field6 = value["accountPage"], n28(field6) else { return false }
-        guard let field7 = value["accountPageCount"], n204(field7) else { return false }
-        guard let field8 = value["selectedAccounts"], n205(field8) else { return false }
-        guard let field9 = value["networkPage"], n69(field9) else { return false }
+        guard let field7 = value["accountPageCount"], n205(field7) else { return false }
+        guard let field8 = value["selectedAccounts"], n206(field8) else { return false }
+        guard let field9 = value["networkPage"], n70(field9) else { return false }
         guard let field10 = value["networkPageCount"], n2(field10) else { return false }
         guard let field11 = value["networkCatalogRevision"], n4(field11) else { return false }
-        if let field = value["networks"], !n207(field) { return false }
+        if let field = value["networks"], !n208(field) { return false }
         if let field = value["emptyMessage"], !n17(field) { return false }
         if let field = value["primaryTitle"], !n17(field) { return false }
         return true
     }
 
-    private static func n201(_ value: Any) -> Bool {
+    private static func n202(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "accountSelection")
     }
 
-    private static func n202(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 0, values.count <= 32 else { return false }
-        return values.allSatisfy { n203($0) }
-    }
-
     private static func n203(_ value: Any) -> Bool {
-        return n190(value)
+        guard let values = value as? [Any], values.count >= 0, values.count <= 32 else { return false }
+        return values.allSatisfy { n204($0) }
     }
 
     private static func n204(_ value: Any) -> Bool {
+        return n191(value)
+    }
+
+    private static func n205(_ value: Any) -> Bool {
         guard let value = number(value), value.rounded(.towardZero) == value else { return false }
         return value >= 1.0 && value <= 16384.0
     }
 
-    private static func n205(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 0, values.count <= 2 else { return false }
-        return values.allSatisfy { n206($0) }
-    }
-
     private static func n206(_ value: Any) -> Bool {
-        return n26(value)
+        guard let values = value as? [Any], values.count >= 0, values.count <= 2 else { return false }
+        return values.allSatisfy { n207($0) }
     }
 
     private static func n207(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 0, values.count <= 64 else { return false }
-        return values.allSatisfy { n208($0) }
+        return n26(value)
     }
 
     private static func n208(_ value: Any) -> Bool {
-        return n191(value)
+        guard let values = value as? [Any], values.count >= 0, values.count <= 64 else { return false }
+        return values.allSatisfy { n209($0) }
     }
 
     private static func n209(_ value: Any) -> Bool {
+        return n192(value)
+    }
+
+    private static func n210(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "meta", "account", "messagePage", "messagePageCount"], optional: []) else { return false }
-        guard let field0 = value["reviewToken"], n60(field0) else { return false }
+        guard let field0 = value["reviewToken"], n50(field0) else { return false }
         guard let field1 = value["title"], n17(field1) else { return false }
-        guard let field2 = value["kind"], n210(field2) else { return false }
+        guard let field2 = value["kind"], n211(field2) else { return false }
         guard let field3 = value["meta"], n17(field3) else { return false }
-        guard let field4 = value["account"], n211(field4) else { return false }
-        guard let field5 = value["messagePage"], n69(field5) else { return false }
+        guard let field4 = value["account"], n212(field4) else { return false }
+        guard let field5 = value["messagePage"], n70(field5) else { return false }
         guard let field6 = value["messagePageCount"], n2(field6) else { return false }
         return true
     }
 
-    private static func n210(_ value: Any) -> Bool {
+    private static func n211(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "signMessage")
     }
 
-    private static func n211(_ value: Any) -> Bool {
-        return n189(value)
+    private static func n212(_ value: Any) -> Bool {
+        return n190(value)
     }
 
-    private static func n212(_ value: Any) -> Bool {
+    private static func n213(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "meta", "account", "clusters", "requiresClusterSelection", "messagePage", "messagePageCount"], optional: []) else { return false }
-        guard let field0 = value["reviewToken"], n60(field0) else { return false }
+        guard let field0 = value["reviewToken"], n50(field0) else { return false }
         guard let field1 = value["title"], n17(field1) else { return false }
-        guard let field2 = value["kind"], n210(field2) else { return false }
+        guard let field2 = value["kind"], n211(field2) else { return false }
         guard let field3 = value["meta"], n17(field3) else { return false }
-        guard let field4 = value["account"], n211(field4) else { return false }
-        guard let field5 = value["clusters"], n213(field5) else { return false }
-        guard let field6 = value["requiresClusterSelection"], n89(field6) else { return false }
-        guard let field7 = value["messagePage"], n69(field7) else { return false }
+        guard let field4 = value["account"], n212(field4) else { return false }
+        guard let field5 = value["clusters"], n214(field5) else { return false }
+        guard let field6 = value["requiresClusterSelection"], n90(field6) else { return false }
+        guard let field7 = value["messagePage"], n70(field7) else { return false }
         guard let field8 = value["messagePageCount"], n2(field8) else { return false }
         return true
     }
 
-    private static func n213(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 1 else { return false }
-        return values.allSatisfy { n214($0) }
-    }
-
     private static func n214(_ value: Any) -> Bool {
-        return n192(value)
+        guard let values = value as? [Any], values.count >= 1 else { return false }
+        return values.allSatisfy { n215($0) }
     }
 
     private static func n215(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "account", "networkName", "destination", "feeLines", "slider", "editor"], optional: ["manualNonce", "balance", "valueLine", "dataInterpretation", "canBackOffRefresh", "notice"]) else { return false }
-        guard let field0 = value["reviewToken"], n60(field0) else { return false }
-        guard let field1 = value["title"], n17(field1) else { return false }
-        guard let field2 = value["kind"], n216(field2) else { return false }
-        guard let field3 = value["account"], n211(field3) else { return false }
-        guard let field4 = value["networkName"], n17(field4) else { return false }
-        guard let field5 = value["destination"], n217(field5) else { return false }
-        guard let field6 = value["feeLines"], n103(field6) else { return false }
-        guard let field7 = value["slider"], n218(field7) else { return false }
-        guard let field8 = value["editor"], n219(field8) else { return false }
-        if let field = value["manualNonce"], !n220(field) { return false }
-        if let field = value["balance"], !n17(field) { return false }
-        if let field = value["valueLine"], !n17(field) { return false }
-        if let field = value["dataInterpretation"], !n17(field) { return false }
-        if let field = value["canBackOffRefresh"], !n89(field) { return false }
-        if let field = value["notice"], !n221(field) { return false }
-        return true
+        return n193(value)
     }
 
     private static func n216(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "sendTransaction")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "account", "networkName", "destination", "feeLines", "slider", "editor"], optional: ["manualNonce", "balance", "valueLine", "dataInterpretation", "canBackOffRefresh", "notice"]) else { return false }
+        guard let field0 = value["reviewToken"], n50(field0) else { return false }
+        guard let field1 = value["title"], n17(field1) else { return false }
+        guard let field2 = value["kind"], n217(field2) else { return false }
+        guard let field3 = value["account"], n212(field3) else { return false }
+        guard let field4 = value["networkName"], n17(field4) else { return false }
+        guard let field5 = value["destination"], n218(field5) else { return false }
+        guard let field6 = value["feeLines"], n104(field6) else { return false }
+        guard let field7 = value["slider"], n219(field7) else { return false }
+        guard let field8 = value["editor"], n220(field8) else { return false }
+        if let field = value["manualNonce"], !n221(field) { return false }
+        if let field = value["balance"], !n17(field) { return false }
+        if let field = value["valueLine"], !n17(field) { return false }
+        if let field = value["dataInterpretation"], !n17(field) { return false }
+        if let field = value["canBackOffRefresh"], !n90(field) { return false }
+        if let field = value["notice"], !n222(field) { return false }
+        return true
     }
 
     private static func n217(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return value.utf16.count <= 42
+        return exactString(value, "sendTransaction")
     }
 
     private static func n218(_ value: Any) -> Bool {
-        return n193(value)
+        guard let value = value as? String else { return false }
+        return value.utf16.count <= 42
     }
 
     private static func n219(_ value: Any) -> Bool {
@@ -1990,781 +1996,789 @@ public enum WireProtocol {
     }
 
     private static func n220(_ value: Any) -> Bool {
+        return n195(value)
+    }
+
+    private static func n221(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return value.utf16.count >= 1 && value.utf16.count <= 78
     }
 
-    private static func n221(_ value: Any) -> Bool {
-        return n198(value)
-    }
-
     private static func n222(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "chainName", "rpcURL", "chainId", "currencySymbol", "currencyDecimals"], optional: []) else { return false }
-        guard let field0 = value["reviewToken"], n60(field0) else { return false }
-        guard let field1 = value["title"], n17(field1) else { return false }
-        guard let field2 = value["kind"], n223(field2) else { return false }
-        guard let field3 = value["chainName"], n17(field3) else { return false }
-        guard let field4 = value["rpcURL"], n17(field4) else { return false }
-        guard let field5 = value["chainId"], n53(field5) else { return false }
-        guard let field6 = value["currencySymbol"], n17(field6) else { return false }
-        guard let field7 = value["currencyDecimals"], n224(field7) else { return false }
-        return true
+        return n199(value)
     }
 
     private static func n223(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["reviewToken", "title", "kind", "chainName", "rpcURL", "chainId", "currencySymbol", "currencyDecimals"], optional: []) else { return false }
+        guard let field0 = value["reviewToken"], n50(field0) else { return false }
+        guard let field1 = value["title"], n17(field1) else { return false }
+        guard let field2 = value["kind"], n224(field2) else { return false }
+        guard let field3 = value["chainName"], n17(field3) else { return false }
+        guard let field4 = value["rpcURL"], n17(field4) else { return false }
+        guard let field5 = value["chainId"], n55(field5) else { return false }
+        guard let field6 = value["currencySymbol"], n17(field6) else { return false }
+        guard let field7 = value["currencyDecimals"], n225(field7) else { return false }
+        return true
+    }
+
+    private static func n224(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "addChain")
     }
 
-    private static func n224(_ value: Any) -> Bool {
+    private static func n225(_ value: Any) -> Bool {
         guard let value = number(value), value.rounded(.towardZero) == value else { return false }
         return value >= 0.0 && value <= 255.0
     }
 
-    private static func n225(_ value: Any) -> Bool {
-        return n226(value) || n231(value) || n234(value)
+    private static func n226(_ value: Any) -> Bool {
+        return n227(value) || n232(value) || n235(value)
     }
 
-    private static func n226(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "host", "state", "actions", "review"], optional: ["error"]) else { return false }
+    private static func n227(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "actions", "review"], optional: ["error"]) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["host"], n53(field1) else { return false }
-        guard let field2 = value["state"], n227(field2) else { return false }
-        guard let field3 = value["actions"], n228(field3) else { return false }
-        guard let field4 = value["review"], n230(field4) else { return false }
+        guard let field1 = value["state"], n228(field1) else { return false }
+        guard let field2 = value["actions"], n229(field2) else { return false }
+        guard let field3 = value["review"], n231(field3) else { return false }
         if let field = value["error"], !n17(field) { return false }
         return true
     }
 
-    private static func n227(_ value: Any) -> Bool {
+    private static func n228(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "review")
     }
 
-    private static func n228(_ value: Any) -> Bool {
+    private static func n229(_ value: Any) -> Bool {
         guard let values = value as? [Any], values.count >= 0 else { return false }
-        return values.allSatisfy { n229($0) }
+        return values.allSatisfy { n230($0) }
     }
 
-    private static func n229(_ value: Any) -> Bool {
+    private static func n230(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "approve") || exactString(value, "reject") || exactString(value, "editTransaction") || exactString(value, "setTransactionSpeed") || exactString(value, "retryTransaction")
     }
 
-    private static func n230(_ value: Any) -> Bool {
-        return n199(value)
-    }
-
     private static func n231(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "actions", "error"], optional: ["host"]) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["state"], n137(field1) else { return false }
-        guard let field2 = value["actions"], n232(field2) else { return false }
-        guard let field3 = value["error"], n17(field3) else { return false }
-        if let field = value["host"], !n53(field) { return false }
-        return true
+        return n200(value)
     }
 
     private static func n232(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 1 else { return false }
-        return values.allSatisfy { n233($0) }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "actions", "error"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["state"], n138(field1) else { return false }
+        guard let field2 = value["actions"], n233(field2) else { return false }
+        guard let field3 = value["error"], n17(field3) else { return false }
+        return true
     }
 
     private static func n233(_ value: Any) -> Bool {
+        guard let values = value as? [Any], values.count >= 1 else { return false }
+        return values.allSatisfy { n234($0) }
+    }
+
+    private static func n234(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "retry") || exactString(value, "reject")
     }
 
-    private static func n234(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "actions"], optional: ["host"]) else { return false }
+    private static func n235(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "state", "actions"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["state"], n235(field1) else { return false }
-        guard let field2 = value["actions"], n236(field2) else { return false }
-        if let field = value["host"], !n53(field) { return false }
+        guard let field1 = value["state"], n236(field1) else { return false }
+        guard let field2 = value["actions"], n237(field2) else { return false }
         return true
     }
 
-    private static func n235(_ value: Any) -> Bool {
+    private static func n236(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "missing") || exactString(value, "authenticating") || exactString(value, "working")
     }
 
-    private static func n236(_ value: Any) -> Bool {
+    private static func n237(_ value: Any) -> Bool {
         guard let values = value as? [Any], values.count >= 0, values.count <= 0 else { return false }
         return values.allSatisfy { n17($0) }
     }
 
-    private static func n237(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["requests", "completedResponses"], optional: ["strings", "layoutDirection"]) else { return false }
-        guard let field0 = value["requests"], n238(field0) else { return false }
-        guard let field1 = value["completedResponses"], n238(field1) else { return false }
-        if let field = value["strings"], !n240(field) { return false }
-        if let field = value["layoutDirection"], !n241(field) { return false }
+    private static func n238(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["pendingCount", "currentReviewPending", "completedResponses"], optional: ["currentRequest", "strings", "layoutDirection"]) else { return false }
+        guard let field0 = value["pendingCount"], n239(field0) else { return false }
+        guard let field1 = value["currentReviewPending"], n90(field1) else { return false }
+        guard let field2 = value["completedResponses"], n240(field2) else { return false }
+        if let field = value["currentRequest"], !n241(field) { return false }
+        if let field = value["strings"], !n242(field) { return false }
+        if let field = value["layoutDirection"], !n243(field) { return false }
         return true
     }
 
-    private static func n238(_ value: Any) -> Bool {
-        guard let values = value as? [Any], values.count >= 0 else { return false }
-        return values.allSatisfy { n239($0) }
-    }
-
     private static func n239(_ value: Any) -> Bool {
-        return n360(value)
+        guard let value = number(value), value.rounded(.towardZero) == value else { return false }
+        return value >= 0.0 && value <= 8.0
     }
 
     private static func n240(_ value: Any) -> Bool {
+        guard let values = value as? [Any], values.count >= 0 else { return false }
+        return values.allSatisfy { n241($0) }
+    }
+
+    private static func n241(_ value: Any) -> Bool {
+        return n362(value)
+    }
+
+    private static func n242(_ value: Any) -> Bool {
         guard let values = value as? [String: Any] else { return false }
         return values.values.allSatisfy { n17($0) }
     }
 
-    private static func n241(_ value: Any) -> Bool {
+    private static func n243(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "ltr") || exactString(value, "rtl")
     }
 
-    private static func n242(_ value: Any) -> Bool {
-        return n243(value) || n246(value) || n249(value)
+    private static func n244(_ value: Any) -> Bool {
+        return n245(value) || n248(value) || n251(value)
     }
 
-    private static func n243(_ value: Any) -> Bool {
+    private static func n245(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["status", "approval"], optional: ["editsError"]) else { return false }
-        guard let field0 = value["status"], n244(field0) else { return false }
-        guard let field1 = value["approval"], n245(field1) else { return false }
-        if let field = value["editsError"], !n161(field) { return false }
+        guard let field0 = value["status"], n246(field0) else { return false }
+        guard let field1 = value["approval"], n247(field1) else { return false }
+        if let field = value["editsError"], !n162(field) { return false }
         return true
     }
 
-    private static func n244(_ value: Any) -> Bool {
+    private static func n246(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "ok")
     }
 
-    private static func n245(_ value: Any) -> Bool {
-        return n225(value)
+    private static func n247(_ value: Any) -> Bool {
+        return n226(value)
     }
 
-    private static func n246(_ value: Any) -> Bool {
+    private static func n248(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["status", "approval"], optional: []) else { return false }
-        guard let field0 = value["status"], n247(field0) else { return false }
-        guard let field1 = value["approval"], n248(field1) else { return false }
+        guard let field0 = value["status"], n249(field0) else { return false }
+        guard let field1 = value["approval"], n250(field1) else { return false }
         return true
     }
 
-    private static func n247(_ value: Any) -> Bool {
+    private static func n249(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "ignored")
     }
 
-    private static func n248(_ value: Any) -> Bool {
-        return n245(value) || n25(value)
+    private static func n250(_ value: Any) -> Bool {
+        return n247(value) || n25(value)
     }
 
-    private static func n249(_ value: Any) -> Bool {
+    private static func n251(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["status", "approval"], optional: []) else { return false }
-        guard let field0 = value["status"], n250(field0) else { return false }
+        guard let field0 = value["status"], n252(field0) else { return false }
         guard let field1 = value["approval"], n25(field1) else { return false }
         return true
     }
 
-    private static func n250(_ value: Any) -> Bool {
+    private static func n252(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "unavailable")
     }
 
-    private static func n251(_ value: Any) -> Bool {
-        return n252(value) || n253(value) || n254(value)
-    }
-
-    private static func n252(_ value: Any) -> Bool {
-        return n237(value)
-    }
-
     private static func n253(_ value: Any) -> Bool {
-        return n242(value)
+        return n254(value) || n255(value) || n256(value)
     }
 
     private static func n254(_ value: Any) -> Bool {
-        return n324(value)
+        return n238(value)
     }
 
     private static func n255(_ value: Any) -> Bool {
-        return n256(value) || n257(value)
+        return n244(value)
     }
 
     private static func n256(_ value: Any) -> Bool {
+        return n326(value)
+    }
+
+    private static func n257(_ value: Any) -> Bool {
+        return n258(value) || n259(value)
+    }
+
+    private static func n258(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["provider", "subject", "id"], optional: []) else { return false }
-        guard let field0 = value["provider"], n109(field0) else { return false }
-        guard let field1 = value["subject"], n55(field1) else { return false }
+        guard let field0 = value["provider"], n110(field0) else { return false }
+        guard let field1 = value["subject"], n57(field1) else { return false }
         guard let field2 = value["id"], n42(field2) else { return false }
         return true
     }
 
-    private static func n257(_ value: Any) -> Bool {
+    private static func n259(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["provider", "subject"], optional: ["id"]) else { return false }
-        guard let field0 = value["provider"], n113(field0) else { return false }
-        guard let field1 = value["subject"], n55(field1) else { return false }
+        guard let field0 = value["provider"], n114(field0) else { return false }
+        guard let field1 = value["subject"], n57(field1) else { return false }
         if let field = value["id"], !n42(field) { return false }
         return true
     }
 
-    private static func n258(_ value: Any) -> Bool {
+    private static func n260(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "body", "chainId", "subject"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["body"], n17(field1) else { return false }
         guard let field2 = value["chainId"], n17(field2) else { return false }
-        guard let field3 = value["subject"], n50(field3) else { return false }
-        return true
-    }
-
-    private static func n259(_ value: Any) -> Bool {
-        return n260(value) || n264(value) || n266(value)
-    }
-
-    private static func n260(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "message", "observedRevision", "providerGeneration"], optional: []) else { return false }
-        guard let field0 = value["direction"], n261(field0) else { return false }
-        guard let field1 = value["kind"], n262(field1) else { return false }
-        guard let field2 = value["message"], n263(field2) else { return false }
-        guard let field3 = value["observedRevision"], n12(field3) else { return false }
-        guard let field4 = value["providerGeneration"], n53(field4) else { return false }
+        guard let field3 = value["subject"], n52(field3) else { return false }
         return true
     }
 
     private static func n261(_ value: Any) -> Bool {
+        return n262(value) || n266(value) || n268(value)
+    }
+
+    private static func n262(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "message", "observedRevision", "providerGeneration"], optional: []) else { return false }
+        guard let field0 = value["direction"], n263(field0) else { return false }
+        guard let field1 = value["kind"], n264(field1) else { return false }
+        guard let field2 = value["message"], n265(field2) else { return false }
+        guard let field3 = value["observedRevision"], n12(field3) else { return false }
+        guard let field4 = value["providerGeneration"], n55(field4) else { return false }
+        return true
+    }
+
+    private static func n263(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "big-wallet-provider-v1")
     }
 
-    private static func n262(_ value: Any) -> Bool {
+    private static func n264(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "request")
     }
 
-    private static func n263(_ value: Any) -> Bool {
-        return n107(value)
-    }
-
-    private static func n264(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "message", "providerGeneration"], optional: []) else { return false }
-        guard let field0 = value["direction"], n261(field0) else { return false }
-        guard let field1 = value["kind"], n50(field1) else { return false }
-        guard let field2 = value["message"], n265(field2) else { return false }
-        guard let field3 = value["providerGeneration"], n53(field3) else { return false }
-        return true
-    }
-
     private static func n265(_ value: Any) -> Bool {
-        return n258(value)
+        return n108(value)
     }
 
     private static func n266(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "message", "observedRevision", "providerGeneration"], optional: []) else { return false }
-        guard let field0 = value["direction"], n261(field0) else { return false }
-        guard let field1 = value["kind"], n55(field1) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "message", "providerGeneration"], optional: []) else { return false }
+        guard let field0 = value["direction"], n263(field0) else { return false }
+        guard let field1 = value["kind"], n52(field1) else { return false }
         guard let field2 = value["message"], n267(field2) else { return false }
-        guard let field3 = value["observedRevision"], n12(field3) else { return false }
-        guard let field4 = value["providerGeneration"], n53(field4) else { return false }
+        guard let field3 = value["providerGeneration"], n55(field3) else { return false }
         return true
     }
 
     private static func n267(_ value: Any) -> Bool {
-        return n255(value)
+        return n260(value)
     }
 
     private static func n268(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "response", "providerGeneration"], optional: ["id"]) else { return false }
-        guard let field0 = value["direction"], n269(field0) else { return false }
-        guard let field1 = value["kind"], n270(field1) else { return false }
-        guard let field2 = value["response"], n271(field2) else { return false }
-        guard let field3 = value["providerGeneration"], n53(field3) else { return false }
-        if let field = value["id"], !n42(field) { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "message", "observedRevision", "providerGeneration"], optional: []) else { return false }
+        guard let field0 = value["direction"], n263(field0) else { return false }
+        guard let field1 = value["kind"], n57(field1) else { return false }
+        guard let field2 = value["message"], n269(field2) else { return false }
+        guard let field3 = value["observedRevision"], n12(field3) else { return false }
+        guard let field4 = value["providerGeneration"], n55(field4) else { return false }
         return true
     }
 
     private static func n269(_ value: Any) -> Bool {
+        return n257(value)
+    }
+
+    private static func n270(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["direction", "kind", "response", "providerGeneration"], optional: ["id"]) else { return false }
+        guard let field0 = value["direction"], n271(field0) else { return false }
+        guard let field1 = value["kind"], n272(field1) else { return false }
+        guard let field2 = value["response"], n273(field2) else { return false }
+        guard let field3 = value["providerGeneration"], n55(field3) else { return false }
+        if let field = value["id"], !n42(field) { return false }
+        return true
+    }
+
+    private static func n271(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "big-wallet-content-v1")
     }
 
-    private static func n270(_ value: Any) -> Bool {
+    private static func n272(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "response") || exactString(value, "rpc")
     }
 
-    private static func n271(_ value: Any) -> Bool {
-        return n354(value)
-    }
-
-    private static func n272(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject"], optional: []) else { return false }
-        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n273(field1) else { return false }
-        return true
-    }
-
     private static func n273(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "pendingRequestAvailable")
+        return n356(value)
     }
 
     private static func n274(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "configurationKey"], optional: ["responsesReady"]) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
         guard let field1 = value["subject"], n275(field1) else { return false }
-        guard let field2 = value["configurationKey"], n53(field2) else { return false }
-        if let field = value["responsesReady"], !n161(field) { return false }
         return true
     }
 
     private static func n275(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "configurationInvalidated")
+        return exactString(value, "pendingRequestAvailable")
     }
 
     private static func n276(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "configurationKey"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "configurationKey"], optional: ["responsesReady"]) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
         guard let field1 = value["subject"], n277(field1) else { return false }
-        guard let field2 = value["configurationKey"], n53(field2) else { return false }
+        guard let field2 = value["configurationKey"], n55(field2) else { return false }
+        if let field = value["responsesReady"], !n162(field) { return false }
         return true
     }
 
     private static func n277(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "responsesReady")
+        return exactString(value, "configurationInvalidated")
     }
 
     private static func n278(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "configurationKey", "requestToken", "approvalRequired", "state"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "configurationKey"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
         guard let field1 = value["subject"], n279(field1) else { return false }
-        guard let field2 = value["id"], n42(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["requestToken"], n60(field4) else { return false }
-        guard let field5 = value["approvalRequired"], n89(field5) else { return false }
-        guard let field6 = value["state"], n147(field6) else { return false }
+        guard let field2 = value["configurationKey"], n55(field2) else { return false }
         return true
     }
 
     private static func n279(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "manualSwitchAcknowledged")
+        return exactString(value, "responsesReady")
     }
 
     private static func n280(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "nonce"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "configurationKey", "requestToken", "approvalRequired", "state"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
         guard let field1 = value["subject"], n281(field1) else { return false }
-        guard let field2 = value["nonce"], n56(field2) else { return false }
+        guard let field2 = value["id"], n42(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["requestToken"], n50(field4) else { return false }
+        guard let field5 = value["approvalRequired"], n90(field5) else { return false }
+        guard let field6 = value["state"], n148(field6) else { return false }
         return true
     }
 
     private static func n281(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "workflowProbe")
+        return exactString(value, "manualSwitchAcknowledged")
     }
 
     private static func n282(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "nonce", "buildVersion"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "nonce"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n281(field1) else { return false }
-        guard let field2 = value["nonce"], n56(field2) else { return false }
-        guard let field3 = value["buildVersion"], n53(field3) else { return false }
+        guard let field1 = value["subject"], n283(field1) else { return false }
+        guard let field2 = value["nonce"], n58(field2) else { return false }
         return true
     }
 
     private static func n283(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "configurationKey"], optional: []) else { return false }
-        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n284(field1) else { return false }
-        guard let field2 = value["configurationKey"], n53(field2) else { return false }
-        return true
+        guard let value = value as? String else { return false }
+        return exactString(value, "workflowProbe")
     }
 
     private static func n284(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "manualSwitchIntent")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "nonce", "buildVersion"], optional: []) else { return false }
+        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
+        guard let field1 = value["subject"], n283(field1) else { return false }
+        guard let field2 = value["nonce"], n58(field2) else { return false }
+        guard let field3 = value["buildVersion"], n55(field3) else { return false }
+        return true
     }
 
     private static func n285(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "documentSession"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "configurationKey"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n284(field1) else { return false }
-        guard let field2 = value["documentSession"], n56(field2) else { return false }
+        guard let field1 = value["subject"], n286(field1) else { return false }
+        guard let field2 = value["configurationKey"], n55(field2) else { return false }
         return true
     }
 
     private static func n286(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "documentSession"], optional: []) else { return false }
-        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n52(field1) else { return false }
-        guard let field2 = value["documentSession"], n56(field2) else { return false }
-        return true
+        guard let value = value as? String else { return false }
+        return exactString(value, "manualSwitchIntent")
     }
 
     private static func n287(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "message", "enqueueAttempt", "admissionDeadline", "approvalWindow", "authority", "documentSession"], optional: ["replayOnly"]) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "documentSession"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n288(field1) else { return false }
-        guard let field2 = value["message"], n263(field2) else { return false }
-        guard let field3 = value["enqueueAttempt"], n56(field3) else { return false }
-        guard let field4 = value["admissionDeadline"], n117(field4) else { return false }
-        guard let field5 = value["approvalWindow"], n121(field5) else { return false }
-        guard let field6 = value["authority"], n57(field6) else { return false }
-        guard let field7 = value["documentSession"], n56(field7) else { return false }
-        if let field = value["replayOnly"], !n161(field) { return false }
+        guard let field1 = value["subject"], n286(field1) else { return false }
+        guard let field2 = value["documentSession"], n58(field2) else { return false }
         return true
     }
 
     private static func n288(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "message-to-wallet")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "documentSession"], optional: []) else { return false }
+        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
+        guard let field1 = value["subject"], n54(field1) else { return false }
+        guard let field2 = value["documentSession"], n58(field2) else { return false }
+        return true
     }
 
     private static func n289(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "provider", "attempt", "authority", "documentSession"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "message", "enqueueAttempt", "admissionDeadline", "approvalWindow", "authority", "documentSession"], optional: ["replayOnly"]) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n55(field1) else { return false }
-        guard let field2 = value["id"], n42(field2) else { return false }
-        guard let field3 = value["provider"], n27(field3) else { return false }
-        guard let field4 = value["attempt"], n56(field4) else { return false }
-        guard let field5 = value["authority"], n57(field5) else { return false }
-        guard let field6 = value["documentSession"], n56(field6) else { return false }
+        guard let field1 = value["subject"], n290(field1) else { return false }
+        guard let field2 = value["message"], n265(field2) else { return false }
+        guard let field3 = value["enqueueAttempt"], n58(field3) else { return false }
+        guard let field4 = value["admissionDeadline"], n118(field4) else { return false }
+        guard let field5 = value["approvalWindow"], n122(field5) else { return false }
+        guard let field6 = value["authority"], n59(field6) else { return false }
+        guard let field7 = value["documentSession"], n58(field7) else { return false }
+        if let field = value["replayOnly"], !n162(field) { return false }
         return true
     }
 
     private static func n290(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "body", "chainId", "documentSession"], optional: []) else { return false }
-        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n50(field1) else { return false }
-        guard let field2 = value["id"], n42(field2) else { return false }
-        guard let field3 = value["body"], n17(field3) else { return false }
-        guard let field4 = value["chainId"], n18(field4) else { return false }
-        guard let field5 = value["documentSession"], n56(field5) else { return false }
-        return true
+        guard let value = value as? String else { return false }
+        return exactString(value, "message-to-wallet")
     }
 
     private static func n291(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "requestToken", "documentSession"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "provider", "attempt", "authority", "documentSession"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n292(field1) else { return false }
+        guard let field1 = value["subject"], n57(field1) else { return false }
         guard let field2 = value["id"], n42(field2) else { return false }
-        guard let field3 = value["requestToken"], n60(field3) else { return false }
-        guard let field4 = value["documentSession"], n56(field4) else { return false }
+        guard let field3 = value["provider"], n27(field3) else { return false }
+        guard let field4 = value["attempt"], n58(field4) else { return false }
+        guard let field5 = value["authority"], n59(field5) else { return false }
+        guard let field6 = value["documentSession"], n58(field6) else { return false }
         return true
     }
 
     private static func n292(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return exactString(value, "getResponse") || exactString(value, "releaseResponse")
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "body", "chainId", "documentSession"], optional: []) else { return false }
+        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
+        guard let field1 = value["subject"], n52(field1) else { return false }
+        guard let field2 = value["id"], n42(field2) else { return false }
+        guard let field3 = value["body"], n17(field3) else { return false }
+        guard let field4 = value["chainId"], n18(field4) else { return false }
+        guard let field5 = value["documentSession"], n58(field5) else { return false }
+        return true
     }
 
     private static func n293(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "requestToken", "documentSession"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
         guard let field1 = value["subject"], n294(field1) else { return false }
+        guard let field2 = value["id"], n42(field2) else { return false }
+        guard let field3 = value["requestToken"], n50(field3) else { return false }
+        guard let field4 = value["documentSession"], n58(field4) else { return false }
         return true
     }
 
     private static func n294(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "updatePendingRequestBadge")
+        return exactString(value, "getResponse") || exactString(value, "expireResponse") || exactString(value, "releaseResponse")
     }
 
     private static func n295(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "configurationKey", "requestToken", "__bwContext"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject"], optional: []) else { return false }
         guard let field0 = value["workflowVersion"], n43(field0) else { return false }
         guard let field1 = value["subject"], n296(field1) else { return false }
-        guard let field2 = value["id"], n42(field2) else { return false }
-        guard let field3 = value["configurationKey"], n53(field3) else { return false }
-        guard let field4 = value["requestToken"], n60(field4) else { return false }
-        guard let field5 = value["__bwContext"], n297(field5) else { return false }
         return true
     }
 
     private static func n296(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "applyCompletedResponse")
+        return exactString(value, "updatePendingRequestBadge")
     }
 
     private static func n297(_ value: Any) -> Bool {
-        return n336(value)
-    }
-
-    private static func n298(_ value: Any) -> Bool {
-        return n299(value) || n300(value) || n301(value) || n302(value) || n303(value) || n304(value)
-    }
-
-    private static func n299(_ value: Any) -> Bool {
-        return n290(value)
-    }
-
-    private static func n300(_ value: Any) -> Bool {
-        return n287(value)
-    }
-
-    private static func n301(_ value: Any) -> Bool {
-        return n285(value)
-    }
-
-    private static func n302(_ value: Any) -> Bool {
-        return n291(value)
-    }
-
-    private static func n303(_ value: Any) -> Bool {
-        return n286(value)
-    }
-
-    private static func n304(_ value: Any) -> Bool {
-        return n289(value)
-    }
-
-    private static func n305(_ value: Any) -> Bool {
-        return n306(value) || n307(value) || n308(value)
-    }
-
-    private static func n306(_ value: Any) -> Bool {
-        return n295(value)
-    }
-
-    private static func n307(_ value: Any) -> Bool {
-        return n344(value)
-    }
-
-    private static func n308(_ value: Any) -> Bool {
-        return n293(value)
-    }
-
-    private static func n309(_ value: Any) -> Bool {
-        return n310(value) || n311(value) || n312(value) || n313(value)
-    }
-
-    private static func n310(_ value: Any) -> Bool {
-        return n280(value)
-    }
-
-    private static func n311(_ value: Any) -> Bool {
-        return n283(value)
-    }
-
-    private static func n312(_ value: Any) -> Bool {
-        return n274(value)
-    }
-
-    private static func n313(_ value: Any) -> Bool {
-        return n276(value)
-    }
-
-    private static func n314(_ value: Any) -> Bool {
-        return n310(value) || n311(value)
-    }
-
-    private static func n315(_ value: Any) -> Bool {
-        return n272(value)
-    }
-
-    private static func n316(_ value: Any) -> Bool {
-        return n317(value) || n318(value)
-    }
-
-    private static func n317(_ value: Any) -> Bool {
-        return n298(value)
-    }
-
-    private static func n318(_ value: Any) -> Bool {
-        return n305(value)
-    }
-
-    private static func n319(_ value: Any) -> Bool {
-        return n259(value)
-    }
-
-    private static func n320(_ value: Any) -> Bool {
-        return n321(value) || n322(value)
-    }
-
-    private static func n321(_ value: Any) -> Bool {
-        return n309(value)
-    }
-
-    private static func n322(_ value: Any) -> Bool {
-        return n314(value)
-    }
-
-    private static func n323(_ value: Any) -> Bool {
-        return number(value) == 5
-    }
-
-    private static func n324(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["status"], optional: []) else { return false }
-        guard let field0 = value["status"], n250(field0) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "id", "configurationKey", "requestToken", "__bwContext"], optional: []) else { return false }
+        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
+        guard let field1 = value["subject"], n298(field1) else { return false }
+        guard let field2 = value["id"], n42(field2) else { return false }
+        guard let field3 = value["configurationKey"], n55(field3) else { return false }
+        guard let field4 = value["requestToken"], n50(field4) else { return false }
+        guard let field5 = value["__bwContext"], n299(field5) else { return false }
         return true
     }
 
+    private static func n298(_ value: Any) -> Bool {
+        guard let value = value as? String else { return false }
+        return exactString(value, "applyCompletedResponse")
+    }
+
+    private static func n299(_ value: Any) -> Bool {
+        return n338(value)
+    }
+
+    private static func n300(_ value: Any) -> Bool {
+        return n301(value) || n302(value) || n303(value) || n304(value) || n305(value) || n306(value)
+    }
+
+    private static func n301(_ value: Any) -> Bool {
+        return n292(value)
+    }
+
+    private static func n302(_ value: Any) -> Bool {
+        return n289(value)
+    }
+
+    private static func n303(_ value: Any) -> Bool {
+        return n287(value)
+    }
+
+    private static func n304(_ value: Any) -> Bool {
+        return n293(value)
+    }
+
+    private static func n305(_ value: Any) -> Bool {
+        return n288(value)
+    }
+
+    private static func n306(_ value: Any) -> Bool {
+        return n291(value)
+    }
+
+    private static func n307(_ value: Any) -> Bool {
+        return n308(value) || n309(value) || n310(value)
+    }
+
+    private static func n308(_ value: Any) -> Bool {
+        return n297(value)
+    }
+
+    private static func n309(_ value: Any) -> Bool {
+        return n346(value)
+    }
+
+    private static func n310(_ value: Any) -> Bool {
+        return n295(value)
+    }
+
+    private static func n311(_ value: Any) -> Bool {
+        return n312(value) || n313(value) || n314(value) || n315(value)
+    }
+
+    private static func n312(_ value: Any) -> Bool {
+        return n282(value)
+    }
+
+    private static func n313(_ value: Any) -> Bool {
+        return n285(value)
+    }
+
+    private static func n314(_ value: Any) -> Bool {
+        return n276(value)
+    }
+
+    private static func n315(_ value: Any) -> Bool {
+        return n278(value)
+    }
+
+    private static func n316(_ value: Any) -> Bool {
+        return n312(value) || n313(value)
+    }
+
+    private static func n317(_ value: Any) -> Bool {
+        return n274(value)
+    }
+
+    private static func n318(_ value: Any) -> Bool {
+        return n319(value) || n320(value)
+    }
+
+    private static func n319(_ value: Any) -> Bool {
+        return n300(value)
+    }
+
+    private static func n320(_ value: Any) -> Bool {
+        return n307(value)
+    }
+
+    private static func n321(_ value: Any) -> Bool {
+        return n261(value)
+    }
+
+    private static func n322(_ value: Any) -> Bool {
+        return n323(value) || n324(value)
+    }
+
+    private static func n323(_ value: Any) -> Bool {
+        return n311(value)
+    }
+
+    private static func n324(_ value: Any) -> Bool {
+        return n316(value)
+    }
+
     private static func n325(_ value: Any) -> Bool {
+        return number(value) == 5
+    }
+
+    private static func n326(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["status"], optional: []) else { return false }
+        guard let field0 = value["status"], n252(field0) else { return false }
+        return true
+    }
+
+    private static func n327(_ value: Any) -> Bool {
         guard let value = number(value), value.rounded(.towardZero) == value else { return false }
         return value >= -9223372036854776000.0 && value <= 9223372036854776000.0
     }
 
-    private static func n326(_ value: Any) -> Bool {
-        return n327(value) || n162(value)
-    }
-
-    private static func n327(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["applied"], optional: []) else { return false }
-        guard let field0 = value["applied"], n161(field0) else { return false }
-        return true
-    }
-
     private static func n328(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["host", "configurationKey"], optional: []) else { return false }
-        guard let field0 = value["host"], n53(field0) else { return false }
-        guard let field1 = value["configurationKey"], n53(field1) else { return false }
-        return true
+        return n329(value) || n163(value)
     }
 
     private static func n329(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["tabId", "frameId", "documentSession"], optional: ["documentId"]) else { return false }
-        guard let field0 = value["tabId"], n12(field0) else { return false }
-        guard let field1 = value["frameId"], n330(field1) else { return false }
-        guard let field2 = value["documentSession"], n56(field2) else { return false }
-        if let field = value["documentId"], !n331(field) { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["applied"], optional: []) else { return false }
+        guard let field0 = value["applied"], n162(field0) else { return false }
         return true
     }
 
     private static func n330(_ value: Any) -> Bool {
-        return number(value) == 0
+        guard let value = value as? [String: Any], exactKeys(value, required: ["host", "configurationKey"], optional: []) else { return false }
+        guard let field0 = value["host"], n55(field0) else { return false }
+        guard let field1 = value["configurationKey"], n55(field1) else { return false }
+        return true
     }
 
     private static func n331(_ value: Any) -> Bool {
-        guard let value = value as? String else { return false }
-        return value.utf16.count >= 1 && value.utf16.count <= 128
+        guard let value = value as? [String: Any], exactKeys(value, required: ["tabId", "frameId", "documentSession"], optional: ["documentId"]) else { return false }
+        guard let field0 = value["tabId"], n12(field0) else { return false }
+        guard let field1 = value["frameId"], n332(field1) else { return false }
+        guard let field2 = value["documentSession"], n58(field2) else { return false }
+        if let field = value["documentId"], !n333(field) { return false }
+        return true
     }
 
     private static func n332(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["source", "privateBrowsing", "site", "document"], optional: []) else { return false }
-        guard let field0 = value["source"], n333(field0) else { return false }
-        guard let field1 = value["privateBrowsing"], n89(field1) else { return false }
-        guard let field2 = value["site"], n334(field2) else { return false }
-        guard let field3 = value["document"], n335(field3) else { return false }
-        return true
+        return number(value) == 0
     }
 
     private static func n333(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "site")
+        return value.utf16.count >= 1 && value.utf16.count <= 128
     }
 
     private static func n334(_ value: Any) -> Bool {
-        return n328(value)
-    }
-
-    private static func n335(_ value: Any) -> Bool {
-        return n329(value)
-    }
-
-    private static func n336(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["source", "privateBrowsing"], optional: []) else { return false }
-        guard let field0 = value["source"], n337(field0) else { return false }
-        guard let field1 = value["privateBrowsing"], n89(field1) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["source", "privateBrowsing", "site", "document"], optional: []) else { return false }
+        guard let field0 = value["source"], n335(field0) else { return false }
+        guard let field1 = value["privateBrowsing"], n90(field1) else { return false }
+        guard let field2 = value["site"], n336(field2) else { return false }
+        guard let field3 = value["document"], n337(field3) else { return false }
         return true
     }
 
-    private static func n337(_ value: Any) -> Bool {
+    private static func n335(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "popup")
+        return exactString(value, "site")
+    }
+
+    private static func n336(_ value: Any) -> Bool {
+        return n330(value)
+    }
+
+    private static func n337(_ value: Any) -> Bool {
+        return n331(value)
     }
 
     private static func n338(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["source", "privateBrowsing"], optional: []) else { return false }
         guard let field0 = value["source"], n339(field0) else { return false }
-        guard let field1 = value["privateBrowsing"], n89(field1) else { return false }
+        guard let field1 = value["privateBrowsing"], n90(field1) else { return false }
         return true
     }
 
     private static func n339(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
-        return exactString(value, "worker")
+        return exactString(value, "popup")
     }
 
     private static func n340(_ value: Any) -> Bool {
-        return n341(value) || n297(value) || n342(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["source", "privateBrowsing"], optional: []) else { return false }
+        guard let field0 = value["source"], n341(field0) else { return false }
+        guard let field1 = value["privateBrowsing"], n90(field1) else { return false }
+        return true
     }
 
     private static func n341(_ value: Any) -> Bool {
-        return n332(value)
+        guard let value = value as? String else { return false }
+        return exactString(value, "worker")
     }
 
     private static func n342(_ value: Any) -> Bool {
-        return n338(value)
+        return n343(value) || n299(value) || n344(value)
     }
 
     private static func n343(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["tabId", "configurationKey"], optional: []) else { return false }
-        guard let field0 = value["tabId"], n12(field0) else { return false }
-        guard let field1 = value["configurationKey"], n53(field1) else { return false }
-        return true
+        return n334(value)
     }
 
     private static func n344(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "target", "__bwContext"], optional: []) else { return false }
-        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
-        guard let field1 = value["subject"], n52(field1) else { return false }
-        guard let field2 = value["target"], n345(field2) else { return false }
-        guard let field3 = value["__bwContext"], n297(field3) else { return false }
-        return true
+        return n340(value)
     }
 
     private static func n345(_ value: Any) -> Bool {
-        return n343(value)
-    }
-
-    private static func n346(_ value: Any) -> Bool {
-        return n347(value) || n351(value)
-    }
-
-    private static func n347(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "nativeAdmissionRejected", "reason", "code", "dispatched"], optional: ["retryAfterMilliseconds"]) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["nativeAdmissionRejected"], n161(field2) else { return false }
-        guard let field3 = value["reason"], n348(field3) else { return false }
-        guard let field4 = value["code"], n349(field4) else { return false }
-        guard let field5 = value["dispatched"], n196(field5) else { return false }
-        if let field = value["retryAfterMilliseconds"], !n350(field) { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["tabId", "configurationKey"], optional: []) else { return false }
+        guard let field0 = value["tabId"], n12(field0) else { return false }
+        guard let field1 = value["configurationKey"], n55(field1) else { return false }
         return true
     }
 
+    private static func n346(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["workflowVersion", "subject", "target", "__bwContext"], optional: []) else { return false }
+        guard let field0 = value["workflowVersion"], n43(field0) else { return false }
+        guard let field1 = value["subject"], n54(field1) else { return false }
+        guard let field2 = value["target"], n347(field2) else { return false }
+        guard let field3 = value["__bwContext"], n299(field3) else { return false }
+        return true
+    }
+
+    private static func n347(_ value: Any) -> Bool {
+        return n345(value)
+    }
+
     private static func n348(_ value: Any) -> Bool {
+        return n349(value) || n353(value)
+    }
+
+    private static func n349(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "nativeAdmissionRejected", "reason", "code", "dispatched"], optional: ["retryAfterMilliseconds"]) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["workflowVersion"], n43(field1) else { return false }
+        guard let field2 = value["nativeAdmissionRejected"], n162(field2) else { return false }
+        guard let field3 = value["reason"], n350(field3) else { return false }
+        guard let field4 = value["code"], n351(field4) else { return false }
+        guard let field5 = value["dispatched"], n197(field5) else { return false }
+        if let field = value["retryAfterMilliseconds"], !n352(field) { return false }
+        return true
+    }
+
+    private static func n350(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "busy")
     }
 
-    private static func n349(_ value: Any) -> Bool {
+    private static func n351(_ value: Any) -> Bool {
         return number(value) == -32005
     }
 
-    private static func n350(_ value: Any) -> Bool {
+    private static func n352(_ value: Any) -> Bool {
         return number(value) == 500
     }
 
-    private static func n351(_ value: Any) -> Bool {
+    private static func n353(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["id", "workflowVersion", "nativeAdmissionRejected", "reason", "code", "dispatched"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
         guard let field1 = value["workflowVersion"], n43(field1) else { return false }
-        guard let field2 = value["nativeAdmissionRejected"], n161(field2) else { return false }
-        guard let field3 = value["reason"], n352(field3) else { return false }
-        guard let field4 = value["code"], n349(field4) else { return false }
-        guard let field5 = value["dispatched"], n196(field5) else { return false }
+        guard let field2 = value["nativeAdmissionRejected"], n162(field2) else { return false }
+        guard let field3 = value["reason"], n354(field3) else { return false }
+        guard let field4 = value["code"], n351(field4) else { return false }
+        guard let field5 = value["dispatched"], n197(field5) else { return false }
         return true
     }
 
-    private static func n352(_ value: Any) -> Bool {
+    private static func n354(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "request_too_large") || exactString(value, "request_too_complex")
     }
 
-    private static func n353(_ value: Any) -> Bool {
+    private static func n355(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["revisions", "ethereum", "solana"], optional: []) else { return false }
         guard let field0 = value["revisions"], n13(field0) else { return false }
         guard let field1 = value["ethereum"], n22(field1) else { return false }
@@ -2772,92 +2786,92 @@ public enum WireProtocol {
         return true
     }
 
-    private static func n354(_ value: Any) -> Bool {
-        return n355(value) || n148(value) || n357(value) || n359(value)
-    }
-
-    private static func n355(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "state"], optional: []) else { return false }
-        guard let field0 = value["kind"], n146(field0) else { return false }
-        guard let field1 = value["state"], n356(field1) else { return false }
-        return true
-    }
-
     private static func n356(_ value: Any) -> Bool {
-        return n353(value)
+        return n357(value) || n149(value) || n359(value) || n361(value)
     }
 
     private static func n357(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "state", "kind", "result", "approvalCommitted"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n98(field1) else { return false }
-        guard let field2 = value["provider"], n27(field2) else { return false }
-        guard let field3 = value["state"], n358(field3) else { return false }
-        guard let field4 = value["kind"], n134(field4) else { return false }
-        guard let field5 = value["result"], n99(field5) else { return false }
-        guard let field6 = value["approvalCommitted"], n89(field6) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "state"], optional: []) else { return false }
+        guard let field0 = value["kind"], n147(field0) else { return false }
+        guard let field1 = value["state"], n358(field1) else { return false }
         return true
     }
 
     private static func n358(_ value: Any) -> Bool {
-        return n356(value) || n25(value)
+        return n355(value)
     }
 
     private static func n359(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "state", "kind", "error"], optional: []) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "state", "kind", "result", "approvalCommitted"], optional: []) else { return false }
         guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["name"], n98(field1) else { return false }
+        guard let field1 = value["name"], n99(field1) else { return false }
         guard let field2 = value["provider"], n27(field2) else { return false }
-        guard let field3 = value["state"], n358(field3) else { return false }
-        guard let field4 = value["kind"], n137(field4) else { return false }
-        guard let field5 = value["error"], n138(field5) else { return false }
+        guard let field3 = value["state"], n360(field3) else { return false }
+        guard let field4 = value["kind"], n135(field4) else { return false }
+        guard let field5 = value["result"], n100(field5) else { return false }
+        guard let field6 = value["approvalCommitted"], n90(field6) else { return false }
         return true
     }
 
     private static func n360(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "requestToken", "configurationKey"], optional: []) else { return false }
-        guard let field0 = value["id"], n42(field0) else { return false }
-        guard let field1 = value["requestToken"], n60(field1) else { return false }
-        guard let field2 = value["configurationKey"], n53(field2) else { return false }
-        return true
+        return n358(value) || n25(value)
     }
 
     private static func n361(_ value: Any) -> Bool {
-        return n362(value) || n148(value)
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "name", "provider", "state", "kind", "error"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["name"], n99(field1) else { return false }
+        guard let field2 = value["provider"], n27(field2) else { return false }
+        guard let field3 = value["state"], n360(field3) else { return false }
+        guard let field4 = value["kind"], n138(field4) else { return false }
+        guard let field5 = value["error"], n139(field5) else { return false }
+        return true
     }
 
     private static func n362(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "ethereumAddress", "solanaPublicKey"], optional: []) else { return false }
-        guard let field0 = value["kind"], n146(field0) else { return false }
-        guard let field1 = value["ethereumAddress"], n17(field1) else { return false }
-        guard let field2 = value["solanaPublicKey"], n363(field2) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["id", "requestToken", "configurationKey"], optional: []) else { return false }
+        guard let field0 = value["id"], n42(field0) else { return false }
+        guard let field1 = value["requestToken"], n50(field1) else { return false }
+        guard let field2 = value["configurationKey"], n55(field2) else { return false }
         return true
     }
 
     private static func n363(_ value: Any) -> Bool {
-        return n20(value) || n25(value)
+        return n364(value) || n149(value)
     }
 
     private static func n364(_ value: Any) -> Bool {
-        return n365(value) || n367(value)
-    }
-
-    private static func n365(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "configurationKey"], optional: []) else { return false }
-        guard let field0 = value["kind"], n366(field0) else { return false }
-        guard let field1 = value["configurationKey"], n53(field1) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "ethereumAddress", "solanaPublicKey"], optional: []) else { return false }
+        guard let field0 = value["kind"], n147(field0) else { return false }
+        guard let field1 = value["ethereumAddress"], n17(field1) else { return false }
+        guard let field2 = value["solanaPublicKey"], n365(field2) else { return false }
         return true
     }
 
+    private static func n365(_ value: Any) -> Bool {
+        return n20(value) || n25(value)
+    }
+
     private static func n366(_ value: Any) -> Bool {
+        return n367(value) || n369(value)
+    }
+
+    private static func n367(_ value: Any) -> Bool {
+        guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "configurationKey"], optional: []) else { return false }
+        guard let field0 = value["kind"], n368(field0) else { return false }
+        guard let field1 = value["configurationKey"], n55(field1) else { return false }
+        return true
+    }
+
+    private static func n368(_ value: Any) -> Bool {
         guard let value = value as? String else { return false }
         return exactString(value, "accepted")
     }
 
-    private static func n367(_ value: Any) -> Bool {
+    private static func n369(_ value: Any) -> Bool {
         guard let value = value as? [String: Any], exactKeys(value, required: ["kind", "message"], optional: []) else { return false }
-        guard let field0 = value["kind"], n137(field0) else { return false }
-        guard let field1 = value["message"], n53(field1) else { return false }
+        guard let field0 = value["kind"], n138(field0) else { return false }
+        guard let field1 = value["message"], n55(field1) else { return false }
         return true
     }
 }

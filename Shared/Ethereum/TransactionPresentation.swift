@@ -11,11 +11,7 @@ extension EthereumNetwork {
 
 extension Transaction {
     var nonEmptyDataWithLabel: String? {
-        if data.count > 2 {
-            return dataWithLabel
-        } else {
-            return nil
-        }
+        data.isEmpty || data == "0x" ? nil : dataWithLabel
     }
 
 

@@ -20,16 +20,13 @@ enum PopupResponseEncoder: Sendable {
         guard case .command(let command) = response else {
             return try validated(PopupResponse.queueUnavailable, using: encoder)
         }
-        var fallback = PopupApprovalState(
+        let fallback = PopupApprovalState(
             id: request.id,
-            host: original?.host,
             content: .error(
                 message: messages[.somethingWentWrong],
                 actions: original?.canReject == true ? [.reject] : [.retry]
             )
         )
-        if let object = bounded(.command(command.replacingApprovalState(fallback)), using: encoder) { return object }
-        fallback.host = nil
         return try validated(PopupResponse.command(command.replacingApprovalState(fallback)), using: encoder)
     }
 

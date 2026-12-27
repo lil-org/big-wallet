@@ -9,6 +9,21 @@ public struct NativeRequestContext: Sendable {
         public let host: String
         public let configurationKey: String
 
+        static func host(for key: String) -> String {
+            if key.hasPrefix("file:") { return key }
+            guard let separator = key.range(of: "://") else { return "" }
+            return String(key[separator.upperBound...])
+        }
+
+        static func validatedURL(for key: String) -> URL? {
+            guard !key.isEmpty, let url = URL(string: key),
+                  url.fragment == nil, url.query == nil else { return nil }
+            if url.scheme == "file" { return url }
+            guard url.scheme == "http" || url.scheme == "https", url.user == nil,
+                  url.password == nil, url.path.isEmpty, !host(for: key).isEmpty else { return nil }
+            return url
+        }
+
         public init(
             host: String,
             configurationKey: String
@@ -62,7 +77,7 @@ public struct NativeRequestContext: Sendable {
             return true
         }
 
-        func journalDigest(configurationKey: String) throws -> Data {
+        func digest(configurationKey: String) throws -> Data {
             struct Identity: Encodable {
                 let configurationKey: String
                 let owner: ResponseOwner
@@ -78,9 +93,13 @@ public struct NativeRequestContext: Sendable {
         case popup
         case worker
 
-        func authorizes(_ owner: ResponseOwner) -> Bool {
+        func authorizes(_ record: ExtensionRequestProfile.Record) -> Bool {
             switch self {
-            case .document(let document): return document.isValid && owner == .document(document)
+            case .document(let document):
+                guard document.isValid,
+                      let digest = try? ResponseOwner.document(document).digest(configurationKey: record.configurationKey)
+                else { return false }
+                return digest == record.responseOwnerDigest
             case .popup, .worker: return true
             }
         }
@@ -163,7 +182,7 @@ public struct NativeRequestContext: Sendable {
     public func authorizes(_ request: SafariRequest) -> Bool {
         switch source {
         case .site(let site, _):
-            return request.host == site.host && request.configurationKey == site.configurationKey
+            return request.host.utf8.elementsEqual(site.host.utf8) && request.configurationKey.utf8.elementsEqual(site.configurationKey.utf8)
         case .popup:
             return false
         case .worker:
@@ -209,7 +228,7 @@ public struct NativeRequestContext: Sendable {
 
     private func matches(configurationKey: String) -> Bool {
         guard case .site(let site, _) = source else { return true }
-        return site.configurationKey == configurationKey
+        return site.configurationKey.utf8.elementsEqual(configurationKey.utf8)
     }
 }
 
@@ -223,7 +242,7 @@ public protocol NativeMessageBridge: Sendable {
         profileIdentifier: UUID?,
         privateBrowsing: Bool
     ) async -> ExtensionBridge.EnqueueResult
-    func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityReadResult
+    func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?, includeNonceEpoch: Bool) async -> ExtensionBridge.AuthorityReadResult
     func revoke(
         configurationKey: String,
         provider: InpageProvider,

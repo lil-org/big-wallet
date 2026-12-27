@@ -5,9 +5,26 @@ import Foundation
 public enum TransactionParsingError: Error, Equatable, Sendable {
     case invalidParameters
     case unsupportedTransactionType
+
+    package var providerCode: Int {
+        switch self {
+        case .invalidParameters: -32_602
+        case .unsupportedTransactionType: 4200
+        }
+    }
 }
 
 extension SafariRequest.Ethereum {
+    package var rejectsTransactionInput: Bool {
+        transactionInputError != nil || transactionType == .unsupported
+    }
+
+    @concurrent
+    package func transactionRejection() async -> TransactionParsingError {
+        guard !Task.isCancelled else { return .invalidParameters }
+        if case .failure(let error) = transactionParsingResult { return error }
+        return .invalidParameters
+    }
     
     public var message: Data? {
         if let dataString = parameters?["data"] as? String {
@@ -22,6 +39,7 @@ extension SafariRequest.Ethereum {
     }
     
     public var transactionParsingResult: Result<Transaction, TransactionParsingError> {
+        if let transactionInputError { return .failure(transactionInputError) }
         do {
             return .success(try parsedTransaction())
         } catch let error as TransactionParsingError {
@@ -37,25 +55,13 @@ extension SafariRequest.Ethereum {
         }
         try validateTransactionSource(in: parameters)
 
-        let data: String
-        if parameters.keys.contains("data") {
-            guard let suppliedData = parameters["data"] as? String,
-                  WalletEncoding.hexData(
-                      string: suppliedData.cleanEvenHex
-                  ) != nil else {
-                throw TransactionParsingError.invalidParameters
-            }
-            data = suppliedData
-        } else {
-            data = "0x"
-        }
+        let data = parameters["data"] as? String ?? "0x"
         guard let to = transactionDestination(parameters: parameters, data: data) else {
             throw TransactionParsingError.invalidParameters
         }
 
         let gas = try quantity(named: "gas", in: parameters)
         let value = try quantity(named: "value", in: parameters)
-        let transactionType = try transactionType(in: parameters)
         let gasPrice = try quantity(named: "gasPrice", in: parameters)
         let maxFeePerGas = try quantity(named: "maxFeePerGas", in: parameters)
         let maxPriorityFeePerGas = try quantity(
@@ -165,7 +171,7 @@ extension SafariRequest.Ethereum {
         return WalletEncoding.isValidNonEmptyHexData(data)
     }
 
-    private enum ParsedTransactionType {
+    enum ParsedTransactionType: Sendable {
         case legacy
         case eip1559
         case unsupported
@@ -191,17 +197,8 @@ extension SafariRequest.Ethereum {
         let value: BigUInt
     }
 
-    private func transactionType(
-        in parameters: [String: Any]
-    ) throws -> ParsedTransactionType? {
-        guard parameters.keys.contains("type") else {
-            return nil
-        }
-        guard let rawValue = parameters["type"] as? String,
-              let value = EthereumQuantity.parseUInt256(rawValue) else {
-            throw TransactionParsingError.invalidParameters
-        }
-
+    static func parseTransactionType(_ rawValue: String) -> ParsedTransactionType? {
+        guard let value = EthereumQuantity.parseUInt256(rawValue) else { return nil }
         switch value {
         case BigUInt(0):
             return .legacy

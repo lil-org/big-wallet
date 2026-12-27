@@ -41,12 +41,7 @@ public struct SafariRequest: Sendable {
             case .unknown:
                 return [:]
             case .ethereum(let request):
-                switch request.method {
-                case .addEthereumChain, .signTransaction:
-                    return body
-                case .requestAccounts, .switchEthereumChain, .signPersonalMessage, .signTypedMessage, .ecRecover:
-                    result["object"] = request.parameters
-                }
+                result["object"] = request.parameters
             case .solana(let request):
                 guard let object = body["object"] as? [String: Any],
                       let parameters = object["params"] as? [String: Any] else {

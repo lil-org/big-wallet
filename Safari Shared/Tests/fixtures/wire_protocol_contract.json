@@ -346,6 +346,33 @@
     }
   },
   {
+    "name": "reconcile pending popup review",
+    "type": "NativeCommand",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "getPendingRequests",
+      "payload": {
+        "id": 91,
+        "requestToken": "00000000-0000-4000-8000-000000000091"
+      }
+    }
+  },
+  {
+    "name": "reject popup membership query without token",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "getPendingRequests",
+      "payload": {
+        "id": 91
+      }
+    }
+  },
+  {
     "name": "native command rpc 3",
     "type": "NativeCommand",
     "valid": true,
@@ -3395,13 +3422,13 @@
     "type": "PopupQueue",
     "valid": true,
     "value": {
-      "requests": [
-        {
-          "id": 91,
-          "requestToken": "00000000-0000-4000-8000-000000000091",
-          "configurationKey": "https://wallet.example"
-        }
-      ],
+      "pendingCount": 1,
+      "currentReviewPending": false,
+      "currentRequest": {
+        "id": 91,
+        "requestToken": "00000000-0000-4000-8000-000000000091",
+        "configurationKey": "https://wallet.example"
+      },
       "completedResponses": [
         {
           "id": 92,
@@ -3420,13 +3447,13 @@
     "type": "PopupResponse",
     "valid": true,
     "value": {
-      "requests": [
-        {
-          "id": 91,
-          "requestToken": "00000000-0000-4000-8000-000000000091",
-          "configurationKey": "https://wallet.example"
-        }
-      ],
+      "pendingCount": 1,
+      "currentReviewPending": false,
+      "currentRequest": {
+        "id": 91,
+        "requestToken": "00000000-0000-4000-8000-000000000091",
+        "configurationKey": "https://wallet.example"
+      },
       "completedResponses": [
         {
           "id": 92,
@@ -3485,7 +3512,6 @@
       "approval": {
         "id": 91,
         "state": "working",
-        "host": "wallet.example",
         "actions": []
       }
     }
@@ -3499,7 +3525,6 @@
       "approval": {
         "id": 91,
         "state": "working",
-        "host": "wallet.example",
         "actions": []
       }
     }
@@ -3511,7 +3536,6 @@
     "value": {
       "id": 91,
       "state": "working",
-      "host": "wallet.example",
       "actions": []
     }
   },
@@ -3524,7 +3548,6 @@
       "approval": {
         "id": 91,
         "state": "authenticating",
-        "host": "wallet.example",
         "actions": []
       }
     }
@@ -3538,7 +3561,6 @@
       "approval": {
         "id": 91,
         "state": "authenticating",
-        "host": "wallet.example",
         "actions": []
       }
     }
@@ -3550,7 +3572,6 @@
     "value": {
       "id": 91,
       "state": "authenticating",
-      "host": "wallet.example",
       "actions": []
     }
   },
@@ -3563,7 +3584,6 @@
       "approval": {
         "id": 91,
         "state": "error",
-        "host": "wallet.example",
         "error": "Failed to load",
         "actions": [
           "retry"
@@ -3580,7 +3600,6 @@
       "approval": {
         "id": 91,
         "state": "error",
-        "host": "wallet.example",
         "error": "Failed to load",
         "actions": [
           "retry"
@@ -3595,7 +3614,6 @@
     "value": {
       "id": 91,
       "state": "error",
-      "host": "wallet.example",
       "error": "Failed to load",
       "actions": [
         "retry"
@@ -3656,7 +3674,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -3671,7 +3688,6 @@
               "croppedAddress": "0x1111…1111",
               "coin": "ethereum",
               "address": "0x1111111111111111111111111111111111111111",
-              "isSelected": true,
               "accountIndex": 0
             }
           ],
@@ -3711,7 +3727,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -3726,7 +3741,6 @@
               "croppedAddress": "0x1111…1111",
               "coin": "ethereum",
               "address": "0x1111111111111111111111111111111111111111",
-              "isSelected": true,
               "accountIndex": 0
             }
           ],
@@ -3764,7 +3778,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -3779,7 +3792,6 @@
             "croppedAddress": "0x1111…1111",
             "coin": "ethereum",
             "address": "0x1111111111111111111111111111111111111111",
-            "isSelected": true,
             "accountIndex": 0
           }
         ],
@@ -3823,7 +3835,6 @@
           "croppedAddress": "0x1111…1111",
           "coin": "ethereum",
           "address": "0x1111111111111111111111111111111111111111",
-          "isSelected": true,
           "accountIndex": 0
         }
       ],
@@ -3861,7 +3872,6 @@
       "croppedAddress": "0x1111…1111",
       "coin": "ethereum",
       "address": "0x1111111111111111111111111111111111111111",
-      "isSelected": true,
       "accountIndex": 0
     }
   },
@@ -3885,7 +3895,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -3917,7 +3926,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -3947,7 +3955,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -3998,7 +4005,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -4028,7 +4034,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -4056,7 +4061,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -4113,7 +4117,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -4160,7 +4163,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -4205,7 +4207,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -4325,7 +4326,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -4352,7 +4352,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject"
@@ -4377,7 +4376,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject"
@@ -4490,7 +4488,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject",
@@ -4539,7 +4536,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject",
@@ -4586,7 +4582,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject",
@@ -4699,7 +4694,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject",
@@ -4750,7 +4744,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject",
@@ -4799,7 +4792,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject",
@@ -4927,7 +4919,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject",
@@ -4976,7 +4967,6 @@
       "approval": {
         "id": 91,
         "state": "review",
-        "host": "wallet.example",
         "actions": [
           "approve",
           "reject",
@@ -5023,7 +5013,6 @@
     "value": {
       "id": 91,
       "state": "review",
-      "host": "wallet.example",
       "actions": [
         "approve",
         "reject",
@@ -6912,6 +6901,95 @@
         1e+300,
         1.7976931348623157e+308
       ]
+    }
+  },
+  {
+    "name": "native command pollResponse expire",
+    "type": "NativeCommand",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "pollResponse",
+      "configurationKey": "https://wallet.example",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "maintenance": "expire"
+    }
+  },
+  {
+    "name": "extra native command pollResponse expire",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "pollResponse",
+      "configurationKey": "https://wallet.example",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "unexpected": true,
+      "maintenance": "expire"
+    }
+  },
+  {
+    "name": "expireResponse",
+    "type": "RuntimeResponseRequest",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "expireResponse",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  {
+    "name": "content hop expireResponse",
+    "type": "ContentToWorker",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "expireResponse",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  {
+    "name": "WorkerRequest content hop expireResponse",
+    "type": "WorkerRequest",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "expireResponse",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  {
+    "name": "expireResponse rejects message",
+    "type": "ContentToWorker",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "expireResponse",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef",
+      "message": {}
+    }
+  },
+  {
+    "name": "expireResponse rejects configurationKey",
+    "type": "ContentToWorker",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "workflowVersion": 5,
+      "subject": "expireResponse",
+      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "documentSession": "0123456789abcdef0123456789abcdef",
+      "configurationKey": "https://other.example"
     }
   },
   {

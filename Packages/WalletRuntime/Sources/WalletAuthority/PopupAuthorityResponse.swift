@@ -13,7 +13,8 @@ public struct PopupNetworkCatalog: Equatable, Sendable {
 
 @MainActor
 public enum PopupAuthorityResponse {
-    case queue(pending: [ExtensionBridge.QueueEntry], completed: [ExtensionBridge.QueueEntry])
+    case queue(current: ExtensionBridge.QueueEntry?, pendingCount: Int, currentReviewPending: Bool,
+               completed: [ExtensionBridge.QueueEntry])
     case queueUnavailable
     case command(status: PopupCommandStatus, state: PopupAuthorityState?)
 }
@@ -27,13 +28,11 @@ public struct PopupAuthorityState {
     }
 
     public let id: Int
-    public let host: String?
     public let content: Content
     public let transactionMutationAllowed: Bool
 
-    init(id: Int, host: String? = nil, content: Content, transactionMutationAllowed: Bool = false) {
+    init(id: Int, content: Content, transactionMutationAllowed: Bool = false) {
         self.id = id
-        self.host = host
         self.content = content
         self.transactionMutationAllowed = transactionMutationAllowed
     }

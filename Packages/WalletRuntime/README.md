@@ -11,9 +11,11 @@ inside the existing processes and uses the existing entitlements.
 | `WalletFlows` | Browser/native dispatch, popup presentation, native observation/retry, helper launch orchestration and application composition | Domain and Authority |
 | `WalletNetworking` | Ethereum and Solana RPC, request admission and streaming, preparation, fees, broadcast and confirmation, Alchemy credentials | Domain, private storage support |
 
-`WalletStorageSupport` holds the shared file-lock implementation. It has no library
-product. `CWalletCrypto` is reachable only through Authority. Authority and
-Networking cannot import one another. Flows cannot import Networking, private storage support, Security, LocalAuthentication or private crypto.
+`WalletStorageSupport` owns cross-process file locks, anchored directory access
+and bounded file reads. It has no library product. Only Authority can reach
+`CWalletCrypto`. Authority and Networking cannot import one another. Flows
+cannot import Networking, private storage support, Security, LocalAuthentication
+or private crypto.
 `ApplicationServices` privately owns `AuthorityRuntime` and constructs native
 approval coordinators from its authority services. `SafariExtensionServices` constructs
 the extension's narrower runtime directly. App-owned extensions format values for UI.
@@ -45,7 +47,13 @@ Default actor isolation is `nonisolated`, with `NonisolatedNonsendingByDefault` 
 
 ## Approval and secret access
 
-Authority owns the request from admission through durable completion. UI adapters
+`NativeIngressGate` validates the caller and request limits before dispatch.
+For `personal_ecRecover`, `EthereumAddressRecovery` checks the document, privacy
+mode, deadlines and current profile context. It returns a direct reply without
+storing the message, signature or result. Reading the profile can still
+initialize or repair its permissions.
+
+Authority owns approvals from admission through durable completion. UI adapters
 receive review values and opaque reference handles. Authentication challenges are
 bound to the authority instance and a specific purpose. Only credential
 verification can issue a grant. Copies share consumption and invalidation state;
@@ -89,6 +97,12 @@ elements per array. Repeated traversal and encoding share budgets of 65,536 work
 steps and 8 MiB of processed bytes. Invalid or over-budget data follows the normal
 request failure path without opening a signing prompt. Existing supported values
 within the limits retain their signing semantics.
+
+Ethereum admission keeps the fields defined for each method in the shared wire
+contract. It checks nested access lists, rejects unsupported instructions such
+as blob and authorization fields, and stores equivalent `input` and `data` as
+one normalized `data` value. Conflicting values fail validation. The wallet
+selects the initial nonce and ignores the site's suggested nonce.
 
 Transaction edits are applied to the existing review. Preparation emits nonce,
 gas, fee, estimate, and interpretation updates; Authority keeps the transaction
@@ -221,7 +235,12 @@ A pre-broadcast abandonment releases the operation lock and allows another autom
 
 ### Execution and recovery
 
-Claiming a request reserves ownership; it does not authorize privileged work. Accepting the current review produces process-local consent bound to the stored request and authority revisions. The store issues a one-use execution permit for account grants, signing, and new-network additions, and a separate dispatch permit only after a transaction broadcast checkpoint is durable. Stored responses and delivery receipts cannot recreate these capabilities. Ordinary completion is limited to failures, existing connections, address recovery, and known-chain selection.
+Claiming a request reserves ownership. Privileged work requires consent bound to
+the current review, stored request and authority revisions. The store issues a
+one-use execution permit for account grants, signing and network additions.
+It issues a separate dispatch permit only after a durable broadcast checkpoint.
+Stored responses and receipts cannot recreate either permit. Ordinary completion
+covers failures, existing connections and known-chain selection.
 
 A shared execution lifecycle owns the request lock and tracks preparation, authorization, execution, signing use, and broadcast dispatch. Claims capture the stored request binding and authorize directly; there is no intermediate reservation. Copied capabilities share consumption state, and cleanup from an old claim cannot release an approved execution. Consent consumption remains independent so a new claim cannot reuse an earlier acceptance.
 
@@ -259,10 +278,13 @@ Fresh user consent may authorize another signing attempt after an ordinary reque
 
 On iOS and visionOS, the approval vault encrypts each enabled account's private key in a separate record bound to its identity, catalog, and publication generation. Each record uses an independent random encryption key protected by Keychain user presence. An approval reads only the selected account's encryption key and decrypts only its record. The vault payload excludes passwords, mnemonics, and stored-wallet JSON. A disclosed encryption key decrypts only its matching record, though the shared Keychain access group and authentication context do not isolate accounts from compromised extension code.
 
-Publication sizing counts the password's encoded length without serializing
-the password. A coordinated rebuild computes the catalog and source
-authentication code once for the same immutable input. Retirement verifies
-its own current source independently.
+Publication feeds CryptoKit HMAC-SHA256 a fixed domain, canonical catalog,
+borrowed password bytes, wallet count and ordered pairs of wallet IDs and stored
+key bytes. Each field length and the count use eight bytes in big-endian order.
+Sizing counts the same bytes against the 8 MiB source limit. Neither operation
+builds a combined credential buffer. A rebuild reuses the catalog and source
+authentication code for the same immutable input. Retirement verifies its own
+current source independently.
 
 The vault publishes a generation only after every account key is stored. If an account key later disappears, its account is hidden while the other accounts remain available; the app rebuilds the full generation during reconciliation. Metadata checks do not read protected key values or prompt for authentication. Generation changes and changes to the published envelope invalidate existing signing sessions.
 
@@ -318,14 +340,21 @@ after awaiting them. Host publication metadata remains advisory.
 
 ## Safari request storage
 
-Each Safari profile has one atomic file for permissions and request records.
-A worker or popup can restart while the requesting document remains live.
-The queue survives those process changes. Consent stays with the execution
-that obtained it. A fresh review requires a fresh decision.
+Each Safari profile has one atomic file for permissions, requests and change
+notifications. A separate Ethereum journal coordinates nonces across profiles
+and preserves broadcast evidence if a profile rolls back. The queue survives
+worker and popup restarts. Consent stays with the execution that obtained it.
+
+After admission, the document uses the request ID and private token to poll or
+expire its request. Native code binds them to the Safari profile and verifies
+the site and a digest of the original response owner. A new document at the same
+URL cannot collect the reply. An expiry request completes pending work or
+shortens a live claim's deadline. It leaves committed broadcasts and completed
+replies intact.
 
 | Stage | What the store retains |
 | --- | --- |
-| Pending or claimed | Normalized input and bound account, request identity, owner, revisions and deadlines |
+| Pending or claimed | Normalized input, bound account, request identity, site, owner digest, revisions and deadlines |
 | Broadcast prepared | The active binding and evidence needed to finish or reconcile the operation |
 | Completed | Bounded response and delivery metadata, without the active account descriptor or body |
 | Released ordinary response | A short-lived marker to prevent readmission and recognize duplicate receipts |
@@ -333,8 +362,8 @@ that obtained it. A fresh review requires a fresh decision.
 The marker keeps the attempt, ID, token, original wall and elapsed times and digests
 for the owner and origin. It rejects reuse of the attempt even if the caller
 changes the request. It counts against the storage budget. Both wall time
-and elapsed time must pass the admission retry window before cleanup or
-storage pressure can discard the marker or the original completion.
+and elapsed time must pass the 16-minute admission retry window before
+cleanup or storage pressure can discard the marker or the original completion.
 Once the one-hour response lifetime and the original wall-clock admission
 window both end, ordinary replies disappear from the popup and worker
 queues and cannot be delivered, even if a reboot delays record cleanup.
@@ -349,11 +378,10 @@ still prevent replay after both delivery windows close. The popup and
 worker omit expired replies from completion listings while the admission
 remains protected.
 
-Configuration changes queue an independent notification in the same
-atomic write. The queue retains an origin, a change token, a creation date
-and the recovery cycles that attempted delivery. A site has at most one outstanding change.
-Each new change replaces the old token. Acknowledging or releasing a
-response has no effect on this queue.
+A permission change and its notification commit together. The queue retains
+a site key, change token, creation date and the recovery cycles that attempted
+delivery. Each site key has at most one outstanding change. A new change replaces
+the token. Acknowledging or releasing a response leaves this queue intact.
 
 A worker takes up to 16 notifications per call and drains up to 512 in
 one recovery pass. Each change has three attempts across worker restarts.
@@ -367,14 +395,28 @@ first. If all entries are new, the oldest goes first. These limits are
 separate from the permission and response limits. Damaged advisory entries
 are discarded without resetting permissions or request history.
 
-A popup listing reads metadata for ordering. Helper routing observes the
-phase, site, delivery nonce and receipt without constructing a review.
+The popup receives the pending count and confirmation that its current review
+is still pending, or the next request to show. It receives completion references
+separately. Helper routing checks the phase, site, delivery nonce and receipt.
 Loading a request for review or execution constructs its binding.
 
-Passive observation, recovery and mutation have separate entry points. A locked recovery validates the same snapshot that it uses for
-the initial ownership check. Publication invalidates the local decode cache,
-including when the outcome of a write is uncertain. Other processes check
-the current file bytes and profile identity before reusing a decoded value.
+`ExtensionRequestFileStore.pollResponse` checks ownership and prepares an
+ordinary reply from one locked profile read. It samples both clocks before
+reading so a clock correction during the read cannot extend an approval.
+Polling checks cancellation after the read, before starting maintenance,
+and again after reconciliation, before explicit expiry or delivery.
+Passive polls of ordinary pending requests leave storage untouched. Ready
+replies require durable publication.
+An interactive Mac poll checks access before reconciling with the helper and
+checks again before delivery. Missing or uncertain results and pending Ethereum
+transfers can require a separate journal lookup. Ordinary replies omit the nonce
+epoch. Configuration reads supply it for new Ethereum transfers.
+
+Each store caches one decoded profile and the SHA-256 digest of the file.
+Reuse requires the same profile identifier and a matching digest from a fresh
+file read. The first cached read schedules eviction after 15 seconds. Further
+reads do not postpone it. Publication invalidates the cache even when the write
+outcome is uncertain.
 
 When the last request and disconnect receipt expire, maintenance can remove a
 disconnected default origin whose revisions match those of an absent site.
@@ -383,7 +425,16 @@ revisions during routine cleanup. Storage pressure has its own eviction rules.
 
 ## Site permissions and revocation
 
-Native storage owns connected accounts, selected chains, and permission revisions, partitioned by Safari profile and origin. Permission changes and request results commit together.
+Native storage partitions connected accounts, selected chains and permission
+revisions by Safari profile and origin. Permission changes and request results
+commit together.
+
+HTTP and HTTPS sites use their browser origin. Local file permissions and
+disconnect receipts use a digest of the profile's authority epoch and the full
+file URL without query or fragment. The same path in that profile retains its
+connection even if the file is replaced. The request record still carries the
+URL for review and delivery until release or cleanup. A single `local-files`
+notification tells eligible file tabs to refresh their own configuration.
 
 Switch Account advances a provider's revision only when its selected account
 changes or, for Ethereum, its chain changes. Account identity includes the
@@ -409,8 +460,10 @@ inside completion remain terminal. Immediate switches remain pending and return 
 retryable result. Successful custom-network insertion finishes recording its result
 even if cancellation or expiry occurs during the insertion.
 
-An add-network request uses the preferred RPC endpoint throughout review,
-retry and replay. A concurrent addition must match its endpoint, symbol and decimals.
+A new network proposal keeps the first valid HTTPS endpoint, falling back to
+the first valid HTTP endpoint. Approval, retry, replay and storage use this
+one endpoint. Existing networks keep their saved routes and overrides.
+A concurrent addition must match the endpoint, symbol and decimals.
 Transaction reviews include the chain ID alongside the sanitized network name.
 Account selection binds the displayed chain ID, RPC endpoint, authorization
 policy and native currency scale to the decision. The popup renews the review
@@ -419,11 +472,26 @@ grant rereads that route under the network storage lock and holds the lock
 through publication. A competing network writer delays the attempt. A
 replacement route requires fresh consent.
 
-Repair Custom Networks keeps a separate reset record under the request-store
-lock. After backing up the damaged archive, it records the previous and proposed
-reset IDs before clearing the archive. If interrupted, the next profile access
-checks the synchronized archive. An empty replacement or a missing archive
-confirms the reset. Both paths invalidate cached routes and notify other
+Repair Custom Networks checks that the damaged archive and overrides still
+match the reviewed snapshot. It verifies the backup by reading it back before
+reset. Two slots hold the last successful backup and at most one pending copy.
+A matching snapshot reuses its slot. If cleanup was interrupted, a new repair
+protects the valid pending backup even if the retained marker is missing or
+stale. After synchronizing the reset, repair verifies that the archive is
+empty and the pending slot still holds the reviewed snapshot. A mismatch
+triggers rollback of the archive and pending marker. A verified reset
+invalidates cached routes even if cleanup fails. Later network reads and
+insertions retry pending cleanup once per access. Cleanup verifies the
+retained backup and removes unchanged
+overrides with valid chain IDs only while the archive remains empty or missing.
+A repopulated archive keeps its overrides.
+
+Under the request-store lock, repair records the previous and proposed reset
+IDs before clearing the archive. If interrupted, the next profile access checks
+the synchronized archive under that same lock, even when an approval already
+holds the network lock. An empty replacement or a missing archive confirms the
+reset. Backup cleanup takes the network lock separately and waits for a later
+access if it is busy. Both reset paths invalidate cached routes and notify other
 processes before recording completion. If the reset record itself is malformed,
 the store creates one fresh reset ID and keeps the network archive. Temporary
 read errors leave the record untouched for retry.
@@ -445,7 +513,20 @@ Disconnect revokes uncommitted requests immediately. Explicitly approved work ca
 
 Removing a wallet or account durably records its revocation before changing the wallet. Each Safari profile applies outstanding revocations before its next authoritative operation, so an unrelated damaged profile does not block removal. Reimporting or re-enabling the account requires reconnecting. Committed transaction results remain available for recovery until their normal expiry.
 
-Revocation history coalesces repeated removals and is bounded to 8 MiB and 65,536 combined wallet/account entries. If a new removal would exceed either limit, a new history generation records the complete current removal batch and disconnects existing sites as their profiles are next accessed. Sites must reconnect; dependent approvals are invalidated, while selected chains, completed responses, and committed transaction recovery records remain available. A batch too large for an empty history is rejected before changing the wallet or approval vault. Publication precedes the wallet mutation; a later mutation failure does not restore old permissions.
+Revocation history stores digests scoped to its generation. A wallet removal
+covers all its accounts. An account removal binds the wallet, coin, normalized
+address and derivation path. Each profile applies outstanding removals as one
+batch. For both removals and network resets, the profile checks uncommitted
+requests against the affected sites in one pass, using the validated permission
+context for each local file. The ledger coalesces repeated removals and is bounded to 8 MiB and 65,536
+combined wallet and account entries.
+
+If a removal would exceed either limit, a new generation records the whole
+batch. Each profile disconnects sites and invalidates dependent approvals on
+next access. Selected chains, completed responses and committed transaction
+recovery records survive. A batch too large for an empty ledger fails before
+the wallet or vault changes. A later wallet mutation failure leaves the
+published revocation in effect.
 
 Lost or structurally corrupted history retains its existing generation-reset recovery. Already oversized history, unsafe files, and unreadable storage prevent removal without replacing the stored history. Failed durable publication also prevents removal, but a replacement may already be visible if rename succeeded before synchronization failed; the replacement is not rolled back.
 
@@ -555,10 +636,19 @@ derives the first Ethereum address from the extended public key, and checks it
 against the corresponding private key before revealing the phrase. The recovery
 leaves the stored wallets untouched.
 
-Disabling an account retains its saved name for when it is enabled again.
-Names for deleted wallets are cleaned up asynchronously after successful deletion,
-separately from ordinary label reads; name storage failures never block wallet
-edits or deletion. A failed cleanup may leave unused labels in preferences.
+A confirmed wallet deletion queues asynchronous cleanup of that wallet's names.
+The name service records pending IDs in shared preferences. A writable refresh
+retries once if cleanup fails or the first read fails before it can load
+pending IDs after a restart.
+Later refreshes pick up remaining work. Cleanup waits for legacy name
+import and keeps labels for disabled accounts and unreadable
+wallets. The popup only reads names. A process exit before the pending write
+can leave unused labels.
+
+On its first access to shared names, the main app also removes the shipped
+Safari request ID array and old replies whose method, fields and integer ID
+match the mailbox format and key. Unrecognized entries stay in place.
+
 Renaming validates current access and its target wallet immediately before the
 write, and updates only the selected label. Changes to other enabled accounts in
 the same wallet, unrelated catalog failures, and external wallet changes do not
@@ -748,8 +838,9 @@ retry identical signed bytes once after an HTTP 401 with a valid RPC error reply
 Native RPC replies must carry version 2.0, the matching numeric request ID, and
 exactly one valid result or error. Malformed submission replies remain uncertain
 and cannot authorize another submission. Public RPC admission and
-response budgets are independent of approval execution. Networking retains only
-its separate RPC-auth Keychain credentials.
+response budgets are independent of approval execution. Alchemy RPC requests
+use a valid credential from memory or Keychain and fetch one on demand if
+necessary. Starting the app or extension does not schedule token refreshes.
 
 Native Ethereum and Solana RPC reject redirects and limit each response to 16 MiB,
 64 JSON nesting levels, and 65,536 JSON tokens. Byte limits apply while streaming
@@ -764,15 +855,19 @@ valid `confirmations` count or null instead of `confirmationStatus`. Missing
 evidence keeps the poll pending, including after `AlreadyProcessed`. A
 transaction error takes precedence over an unrecognized confirmation status.
 
-Optional metadata uses the same bounded streaming transport. Price responses are
-limited to 64 KiB and 10 seconds total, with 16 JSON nesting levels and 4,096
-tokens; the byte limit also applies after UTF-8 normalization. Function-signature
-responses are limited to 16 KiB and 5 seconds total, with 32 levels of tuple/array
-nesting and 1,024 type nodes before caching or decoding. Both reject redirects and
-discard partial responses on failure. Deadlines do not restart when data arrives
-or another subscriber joins. Failed price refreshes retain the previous prices;
-failed signature lookups are not cached. One signature subscriber's cancellation
-does not stop other subscribers, but the last cancellation stops the request.
+Eligible transaction reviews share one in-flight CoinGecko price request per
+`PriceService`. A successful, nonempty batch stays available for five minutes.
+An open macOS review redraws at the displayed quote's original deadline
+to hide expired estimates without fetching again. A later review can retry
+after failure. There is no periodic price request. The fetch rejects redirects and limits responses
+to 64 KiB, 10 seconds, 16 JSON nesting levels and 4,096 tokens. The byte limit
+also applies after UTF-8 normalization.
+
+Both review surfaces use `TransactionInspector` locally. It matches the
+four-byte selector and exact argument length against a bundled set of common
+fixed signatures. It sends no selector lookup to an external service. A match
+is a possible interpretation and cannot change the signed bytes. Contract
+creation, unknown selectors and decoding failures keep the raw data visible.
 
 ABI interpretation also limits decoded expansion. Each call shares budgets of
 16,384 decoded values, 65,536 work steps, 1 MiB of decoded string data, and 1 MiB

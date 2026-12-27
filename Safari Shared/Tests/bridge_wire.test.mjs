@@ -45,6 +45,26 @@ test("native site context requires a valid isolated document session", () => {
     assert.equal(Object.isFrozen(first.document), true);
 });
 
+test("approval bodies ignore inherited errors and retain explicit failures", () => {
+    const local = vm.createContext({URL});
+    new vm.Script(source).runInContext(local);
+    vm.runInContext('Object.prototype.error = {code: 4001}', local);
+    const {approvalBody} = local.BigWalletBridgeWire;
+    for (const [provider, name, body] of [
+        ["ethereum", "requestAccounts", {address: ""}],
+        ["ethereum", "signPersonalMessage", {object: {data: "0x01"}}],
+        ["ethereum", "signTransaction", {object: {value: "0x1"}}],
+        ["ethereum", "addEthereumChain", {object: {chainId: "0x2"}}],
+        ["solana", "connect", {publicKey: "", object: {params: {onlyIfTrusted: true}}}],
+    ]) {
+        const result = approvalBody({provider, name, body});
+        assert.equal(result.error, undefined, name);
+        assert.deepEqual(normalized(result.body), body);
+    }
+    const invalid = approvalBody({provider: "ethereum", name: "signTransaction", body: {object: {value: 1}}});
+    assert.equal(invalid.error.code, -32602);
+});
+
 test("RPC request byte limits count UTF-8 without allocating an encoded copy", () => {
     const maximum = wire.RPC_POLICY.maximumRequestBytes;
     for (const value of ["", "ascii", "é", "中", "😀", "\ud800", "\udfff", "\ud800x\udfff", "a😀中é"]) {
@@ -408,6 +428,7 @@ test("runtime sender policy permits only the complete sender receiver subject ma
         "content:worker:message-to-wallet",
         "content:worker:manualSwitchIntent",
         "content:worker:getResponse",
+        "content:worker:expireResponse",
         "content:worker:getLatestConfiguration",
         "content:worker:disconnect",
 

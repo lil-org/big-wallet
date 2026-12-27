@@ -379,6 +379,14 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
         bigWalletDeliverFailure(message, generation);
         return;
     }
+    const projection = bigWalletWire.approvalBody(message);
+    if (projection.error) {
+        window.postMessage({
+            direction: bigWalletContentDirection, kind: "response", id: message.id, providerGeneration: generation,
+            response: {...bigWalletErrorResponse(message.id, message.provider, message.name), error: projection.error},
+        }, "*");
+        return;
+    }
     const requestLifetime = bigWalletWire.WORKFLOW_POLICY.requestTTLMilliseconds;
     const admissionDeadline = Date.now() + requestLifetime;
     const state = {
@@ -390,7 +398,7 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
         generation,
         key,
         message: {
-            body: bigWalletWire.approvalBody(message),
+            body: projection.body,
             id: message.id,
             name: message.name,
             provider: message.provider,
@@ -415,8 +423,8 @@ function bigWalletAdmissionRemaining(state, now = Date.now()) {
     return Math.min(state.admissionDeadline - now, state.monotonicAdmissionDeadline - performance.now());
 }
 
-function bigWalletRecoveryRemaining(state) {
-    return bigWalletAdmissionRemaining(state) + bigWalletWire.WORKFLOW_POLICY.responseExpiryMilliseconds;
+function bigWalletRecoveryRemaining(state, admissionRemaining = bigWalletAdmissionRemaining(state)) {
+    return admissionRemaining + (state.message.name === "ecRecover" ? 0 : bigWalletWire.WORKFLOW_POLICY.responseExpiryMilliseconds);
 }
 
 function bigWalletRun(state) {
@@ -482,25 +490,16 @@ function bigWalletSendAttempt(state, now, budget) {
     });
 }
 
-async function bigWalletExpirePending(state) {
-    if (!state.checkExpiry) { return; }
-    const now = Date.now();
-    const remaining = bigWalletAdmissionRemaining(state, now);
-    if ((!state.replayOnly && remaining >= 1) || remaining <= -bigWalletWire.WORKFLOW_POLICY.responseExpiryMilliseconds) { return; }
-    state.replayOnly = true;
-    state.checkExpiry = false;
-    try {
-        const reply = await bigWalletWire.withTimeout(bigWalletSendAttempt(state, now, 0), bigWalletTransportTimeout);
-        if (bigWalletWire.isNativeEnqueueAcknowledgement(reply, state.message.id) &&
-            reply.admissionKind === "replay" && reply.requestToken === state.requestToken && !reply.approvalRequired) { return; }
-    } catch {}
-    if (bigWalletIsCurrent(state, "waiting")) { state.checkExpiry = true; }
+function bigWalletBeginExpiry(state) {
+    if (state.expiring || !state.approvalPending || bigWalletAdmissionRemaining(state) >= 1) { return false; }
+    state.expiring = true;
+    return true;
 }
 
 async function bigWalletSendEnqueue(state) {
     const now = Date.now();
     const admissionRemaining = Math.floor(bigWalletAdmissionRemaining(state, now));
-    const remaining = admissionRemaining + bigWalletWire.WORKFLOW_POLICY.responseExpiryMilliseconds;
+    const remaining = bigWalletRecoveryRemaining(state, admissionRemaining);
     if (remaining <= 0 || (!state.enqueueSent && admissionRemaining <= 0)) {
         bigWalletFail(state);
         return;
@@ -535,11 +534,17 @@ async function bigWalletSendEnqueue(state) {
     if (bigWalletWire.isNativeEnqueueAcknowledgement(response, state.message.id)) {
         state.requestToken = response.requestToken;
         state.phase = "waiting";
-        state.checkExpiry = response.approvalRequired && !state.replayOnly;
-        void bigWalletExpirePending(state);
+        state.approvalPending = response.approvalRequired;
+        state.expiring = response.approvalRequired && state.replayOnly;
+        const {id, provider, name} = state.message;
+        state.message = {id, provider, name};
+        state.authority = null;
+        state.enqueueAttempt = null;
         bigWalletPublishConfiguration(response.state, state.configurationKey, state.generation);
         if (bigWalletIsCurrent(state, "waiting")) {
-            bigWalletSchedule(state, response.approvalRequired && !bigWalletProviderReplacement ? 1000 : 0);
+            bigWalletBeginExpiry(state);
+            const immediate = state.expiring || !state.approvalPending || bigWalletProviderReplacement;
+            bigWalletSchedule(state, immediate ? 0 : 1000);
         }
         return;
     }
@@ -566,10 +571,11 @@ async function bigWalletSendEnqueue(state) {
 
 async function bigWalletReadResponse(state) {
     const startedAt = Date.now();
+    bigWalletBeginExpiry(state);
     let response;
     try {
         response = await bigWalletWire.withTimeout(bigWalletSendRuntimeMessage({
-            subject: "getResponse",
+            subject: state.expiring ? "expireResponse" : "getResponse",
             id: state.message.id,
             requestToken: state.requestToken,
             workflowVersion: bigWalletWorkflowVersion,
@@ -578,7 +584,7 @@ async function bigWalletReadResponse(state) {
     if (!bigWalletIsCurrent(state, "waiting")) { return; }
     const rejection = bigWalletWire.decodeNativeAdmissionRejection(response, state.message.id);
     if (rejection) {
-        bigWalletRetryResponse(state, false, startedAt);
+        bigWalletRetryResponse(state, null, startedAt);
         return;
     }
     const status = bigWalletWire.decodeMessage("NativeStatus", response);
@@ -592,15 +598,19 @@ async function bigWalletReadResponse(state) {
         bigWalletDeliver(state, terminal);
         return;
     }
-    bigWalletRetryResponse(state, correlatedStatus?.pending === true, startedAt);
+    bigWalletRetryResponse(state, correlatedStatus, startedAt);
 }
 
-function bigWalletRetryResponse(state, isPending, startedAt) {
-    const retryDelay = document.visibilityState === "visible" ? 1000 : 5000;
-    if (isPending) {
-        void bigWalletExpirePending(state);
+function bigWalletRetryResponse(state, status, startedAt) {
+    // Avoid repeatedly colliding with the native claim observer's one-second storage checks.
+    const retryDelay = (document.visibilityState === "visible" ? 1000 : 5000) + (status?.unavailable ? 250 : 0);
+    if (status?.pending) {
         state.responseFailureMilliseconds = 0;
         state.lastResponseFailureAt = null;
+        if (bigWalletBeginExpiry(state)) {
+            bigWalletSchedule(state, 0);
+            return;
+        }
     } else {
         const now = Date.now();
         state.responseFailureMilliseconds += Math.min(

@@ -24,34 +24,14 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 #else
         let popupSessions = services.popupSessions
 #endif
-        let poller = ResponseDeliveryPoller(
-            authorize: { await bridge.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
-            responseStatus: { await bridge.responseStatus(handle: $0, configurationKey: $1, access: $2) },
-            maintain: { handle, configurationKey, maintenance, access in
 #if os(macOS)
-                let result = await nativeApprovals.reconcile(
-                    .init(handle: handle, configurationKey: configurationKey),
-                    intent: .maintenance(allowDelivery: maintenance == .interactive)
-                )
-                switch result {
-                case .pending:
-                    return await bridge.responseStatus(handle: handle, configurationKey: configurationKey, access: access)
-                case .opened: return .pending
-                case .responseReady: return .ready
-                case .missing: return .missing
-                case .unavailable: return .unavailable
-                }
-#else
-                await bridge.performMaintenance(profileIdentifier: handle.profileIdentifier)
-                return await bridge.responseStatus(handle: handle, configurationKey: configurationKey, access: access)
-#endif
-            },
-            prepareDelivery: { await bridge.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
-            recoverMissing: { await bridge.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
-        )
-#if os(macOS)
+        let poller = ResponseDeliveryPoller(bridge: bridge) { handle, key in
+            await nativeApprovals.reconcile(.init(handle: handle, configurationKey: key),
+                                            intent: .maintenance(allowDelivery: true))
+        }
         let policy = NativeMessageDispatcher.ApprovalPolicy.native
 #else
+        let poller = ResponseDeliveryPoller(bridge: bridge)
         let policy = NativeMessageDispatcher.ApprovalPolicy.popup
 #endif
         return NativeMessageDispatcher(policy: policy, dependencies: .init(

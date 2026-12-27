@@ -1,7 +1,6 @@
 import WalletFlows
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
 // ∅ 2026 lil org
 
 import Cocoa
@@ -53,7 +52,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             access: ApplicationServices.shared.access,
             containingAppURL: DockAppLauncher.enclosingAppURL(forHelperAt: Bundle.main.bundleURL)
         )
-        prewarmAlchemy()
         installCommandQBlocker()
         guard let runtimeIdentity else {
             Self.logger.error("Cannot establish helper runtime identity")
@@ -77,7 +75,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         accessLifecycle?.checkActivation()
-        prewarmAlchemy()
         agent.applicationDidBecomeActive()
     }
 
@@ -121,17 +118,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func processInput(url: URL) -> Bool {
         guard let route = NativeAgentRoute(url: url) else { return false }
-        process(route: route)
-        return true
-    }
-
-    private func process(route: NativeAgentRoute) {
-        prewarmAlchemy()
         agent.process(route: route)
-    }
-
-    private func prewarmAlchemy() {
-        ApplicationServices.shared.prewarm()
+        return true
     }
 
     private func installCommandQBlocker() {

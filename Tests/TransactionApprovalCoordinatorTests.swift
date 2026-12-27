@@ -6,6 +6,7 @@ import WalletDomain
 #if os(macOS)
 import AppKit
 @testable import Big_Wallet
+@testable import WalletNetworking
 
 @MainActor
 final class TransactionApprovalCoordinatorTests: XCTestCase {
@@ -167,6 +168,61 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             XCTAssertTrue(view.string.contains(name))
             XCTAssertTrue(view.string.contains(detail))
         }
+    }
+
+    func testCachedPriceExpiresInOpenReviewWithoutRefetching() async throws {
+        let transaction = Self.makeReadyTransaction()
+        let network = EthereumNetwork(chainId: 10, name: "Test", symbol: "ETH", nativeCurrencyDecimals: 18,
+            rpcEndpoint: Self.makeNetwork().rpcEndpoint, isTestnet: false, mightShowPrice: true, explorer: nil)
+        let account = WalletAccount(address: transaction.from, coin: .ethereum, derivation: .default,
+            derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
+        let clock = TestClock()
+        let start = clock.instant
+        let uptime = clock.uptimeNanoseconds
+        let fetches = Mutex(0)
+        let prices = PriceService(fetchPrices: {
+            fetches.withLock { $0 += 1 }
+            return ["ETH": 2_000]
+        }, now: { clock.instant })
+        await prices.updateIfNeeded(for: network)
+        clock.advance(by: 299_000_000_000)
+
+        let review = try nativeReviewForTesting()
+        defer { review.invalidate() }
+        let stub = ApprovalOperationsStub()
+        let controller = ApproveTransactionViewController.with(
+            transaction: transaction, network: .init(network: network, source: .fallback), account: account,
+            walletId: "price-expiry", review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting()),
+            operations: stub.operations
+        ) { _ in XCTFail("Price expiry must not approve the transaction") }
+        controller.priceService = prices
+        controller.sleepUntilPriceExpiry = { deadline in
+            let duration = start.duration(to: deadline).components
+            let nanoseconds = UInt64(duration.seconds) * 1_000_000_000 + UInt64(duration.attoseconds / 1_000_000_000)
+            try await clock.sleep(until: uptime + nanoseconds)
+        }
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+        try XCTUnwrap(stub.preparationCalls.last).ready()
+        let text = try XCTUnwrap(controller.metaTextView)
+        guard await expectEventually({ controller.okButton.isEnabled && clock.pendingSleeps.count == 1 }) else { return }
+        XCTAssertTrue(text.string.contains("$"))
+        XCTAssertEqual(clock.registrations.count, 1)
+        XCTAssertEqual(clock.pendingSleeps.first?.durationNanoseconds, 1_000_000_000)
+
+        clock.advance(by: 1_000_000_000)
+        await expectEventually { !text.string.contains("$") }
+        XCTAssertTrue(text.string.contains(transaction.to))
+        XCTAssertTrue(text.string.contains("ETH"))
+        XCTAssertTrue(controller.okButton.isEnabled)
+        XCTAssertEqual(fetches.withLock { $0 }, 1)
+        XCTAssertTrue(clock.pendingSleeps.isEmpty)
+
+        await prices.updateIfNeeded(for: network)
+        NotificationCenter.default.post(name: .walletDisplayNamesChanged, object: nil)
+        await expectEventually { text.string.contains("$") && clock.pendingSleeps.count == 1 }
+        controller.retire()
+        await expectEventually { clock.activeSleepCount == 0 }
     }
 
     func testNewFeeNoticeIsVisibleAfterScrollingTransactionDetails() async throws {

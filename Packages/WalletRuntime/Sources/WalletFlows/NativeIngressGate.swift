@@ -58,6 +58,7 @@ public final class NativeIngressGate: Sendable {
 
     enum Request: Sendable {
         case command(InternalSafariRequest)
+        case addressRecovery(EthereumAddressRecovery)
         case dapp(ExtensionBridge.Ingress)
     }
 
@@ -69,6 +70,7 @@ public final class NativeIngressGate: Sendable {
         public var id: Int {
             switch request {
             case .command(let request): request.id
+            case .addressRecovery(let recovery): recovery.request.id
             case .dapp(let ingress): ingress.request.id
             }
         }
@@ -209,14 +211,14 @@ public final class NativeIngressGate: Sendable {
             guard let snapshot = WireProtocol.JSONObject(object),
                   let ingress = NativeRequestContext.extract(from: snapshot, profileIdentifier: profileIdentifier)
             else { throw Failure.invalidMessage }
-            let (request, lane) = try Self.validatedRequest(message: ingress.message, context: ingress.context, receivedAt: receivedAt)
-            guard lane == provisionalLane else { throw Failure.invalidMessage }
-            if lane != .rpc {
+            if provisionalLane != .rpc {
                 guard let encoded = ExtensionBridge.payloadData(ingress.message.json) else { throw Failure.invalidMessage }
                 guard encoded.count <= limits.maximumPayloadBytes else {
                     throw InspectionFailure.rejected(.requestTooLarge)
                 }
             }
+            let (request, lane) = try Self.validatedRequest(message: ingress.message, context: ingress.context, receivedAt: receivedAt)
+            guard lane == provisionalLane else { throw Failure.invalidMessage }
             guard reserveDispatch(request: request, lane: lane, context: ingress.context, lease: lease) else {
                 throw InspectionFailure.rejected(.busy)
             }
@@ -316,6 +318,11 @@ public final class NativeIngressGate: Sendable {
     ) throws -> (Request, Lane) {
         if message["subject"] == nil {
             guard let wire = WireProtocol.object(.dappRequest, snapshot: message) else { throw Failure.invalidMessage }
+            if message["name"] as? String == SafariRequest.Ethereum.Method.ecRecover.rawValue {
+                guard let recovery = EthereumAddressRecovery(wire: wire, context: context, receivedAt: receivedAt)
+                else { throw Failure.invalidMessage }
+                return (.addressRecovery(recovery), .ordinary)
+            }
             switch ExtensionBridge.admittedIngress(wire: wire, context: context, receivedAt: receivedAt) {
             case .accepted(let ingress): return (.dapp(ingress), .ordinary)
             case .payloadTooLarge: throw InspectionFailure.rejected(.requestTooLarge)

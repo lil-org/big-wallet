@@ -141,7 +141,7 @@ public struct InternalSafariRequest: Decodable, Sendable {
     }
 
     public enum PopupCommand: Sendable {
-        case getPendingRequests
+        case getPendingRequests(current: (id: Int, token: RequestToken)?)
         case getApprovalState(PopupIdentity, accountPage: Int = 0, networkPage: Int = 0, messagePage: Int = 0)
         case retryApproval(PopupIdentity)
         case approveRequest(PopupIdentity, ApprovalPayload)
@@ -232,7 +232,12 @@ public struct InternalSafariRequest: Decodable, Sendable {
             default: command = .page(.acknowledgeResponse(identity))
             }
         case "getPendingRequests":
-            command = .popup(.getPendingRequests)
+            let payload: [String: Any]? = try fields.optional("payload")
+            let current: (id: Int, token: RequestToken)? = try payload.map {
+                let identity = NativeRequestFields($0)
+                return try (identity.value("id"), identity.token())
+            }
+            command = .popup(.getPendingRequests(current: current))
         case "rejectRequest":
             command = .popup(.rejectRequest(try fields.popupIdentity()))
         case "getApprovalState":

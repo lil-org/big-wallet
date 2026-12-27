@@ -4,7 +4,57 @@ import Foundation
 import WalletDomain
 
 public struct TransactionInspector: Sendable {
-    static let responsePolicy = HTTPResponsePolicy(maximumResponseBytes: 16_384, totalTimeout: .seconds(5))
+    private struct FixedCall: Sendable {
+        enum Word: String {
+            case address, bool, uint8, uint256, bytes32
+        }
+
+        let signature: String
+        let hexLength: Int
+
+        init(_ name: String, _ inputs: Word...) {
+            signature = name + "(" + inputs.map(\.rawValue).joined(separator: ",") + ")"
+            hexLength = 8 + inputs.count * 64
+        }
+
+        var selector: String {
+            WalletEncoding.hexString(WalletEncoding.keccak256(data: Data(signature.utf8)).prefix(4))
+        }
+    }
+
+    private static let calls: [String: FixedCall] = {
+        let signatures: [FixedCall] = [
+            .init("transfer", .address, .uint256),
+            .init("transferFrom", .address, .address, .uint256),
+            .init("approve", .address, .uint256),
+            .init("increaseAllowance", .address, .uint256),
+            .init("decreaseAllowance", .address, .uint256),
+            .init("permit", .address, .address, .uint256, .uint256, .uint8, .bytes32, .bytes32),
+            .init("setApprovalForAll", .address, .bool),
+            .init("safeTransferFrom", .address, .address, .uint256),
+            .init("mint", .uint256),
+            .init("mint", .address, .uint256),
+            .init("mint", .uint256, .address),
+            .init("burn", .uint256),
+            .init("burnFrom", .address, .uint256),
+            .init("deposit"),
+            .init("deposit", .uint256),
+            .init("deposit", .uint256, .address),
+            .init("withdraw", .uint256),
+            .init("withdraw", .uint256, .address, .address),
+            .init("redeem", .uint256, .address, .address),
+            .init("stake", .uint256),
+            .init("unstake", .uint256),
+            .init("claim"),
+            .init("getReward"),
+            .init("delegate", .address),
+            .init("castVote", .uint256, .uint8),
+            .init("transferOwnership", .address),
+            .init("acceptOwnership"),
+            .init("renounceOwnership")
+        ]
+        return Dictionary(grouping: signatures, by: \.selector).compactMapValues { $0.count == 1 ? $0.first : nil }
+    }()
 
     private enum ParsedArgument {
         case type(String)
@@ -25,48 +75,19 @@ public struct TransactionInspector: Sendable {
         }
     }
 
-    private let methodSignatures: MethodSignatureStore
-    private let decoder:
-    (@Sendable (_ data: String, _ nameHex: String, _ signature: String) -> String?)?
-
-    public init(
-        urlSession: URLSession = WalletHTTPSession.make(),
-        onSubscriberRegistered: (@Sendable () -> Void)? = nil,
-        decoder:
-            (@Sendable (_ data: String, _ nameHex: String, _ signature: String) -> String?)?
-            = nil
-    ) {
-        self.init(urlSession: urlSession, responsePolicy: Self.responsePolicy,
-                  onSubscriberRegistered: onSubscriberRegistered, decoder: decoder)
-    }
-
-    init(
-        urlSession: URLSession,
-        responsePolicy: HTTPResponsePolicy,
-        timing: HTTPResponseTiming = .live,
-        onSubscriberRegistered: (@Sendable () -> Void)? = nil,
-        decoder: (@Sendable (_ data: String, _ nameHex: String, _ signature: String) -> String?)? = nil
-    ) {
-        methodSignatures = MethodSignatureStore(urlSession: urlSession, responsePolicy: responsePolicy, timing: timing,
-                                               onSubscriberRegistered: onSubscriberRegistered)
-        self.decoder = decoder
-    }
+    public init() {}
 
     @concurrent
     public func interpret(data: String) async throws -> String? {
         try Task.checkCancellation()
-        let nameHex = String(data.cleanHex.prefix(8)).lowercased()
-        guard nameHex.count == 8, nameHex.allSatisfy(\.isHexDigit) else { return nil }
-        guard let signature = try await methodSignatures.resolve(nameHex: nameHex) else { return nil }
+        let hex = data.hasPrefix("0x") ? data.dropFirst(2) : data[...]
+        let selector = hex.prefix(8).lowercased()
+        guard selector.utf8.count == 8, let call = Self.calls[selector],
+              hex.utf8.count == call.hexLength else { return nil }
         try Task.checkCancellation()
-        let decoded: String?
-        if let decoder {
-            decoded = decoder(data, nameHex, signature)
-        } else {
-            decoded = decode(data: data, nameHex: nameHex, signature: signature)
-        }
+        let decoded = decode(data: data, nameHex: selector, signature: call.signature)
         try Task.checkCancellation()
-        return decoded ?? (signature + "\n\n" + data)
+        return decoded
     }
 
     public func decode(data: String, nameHex: String, signature: String) -> String? {
@@ -86,7 +107,7 @@ public struct TransactionInspector: Sendable {
            let decodedInputs = (try? JSONSerialization.jsonObject(with: decodedData) as? [String: Any])?["inputs"] as? [[String: Any]] {
             let values = decodedInputs.compactMap { flatValueFrom(input: $0) }
             guard values.count == decodedInputs.count else { return nil }
-            guard values.contains(where: { !$0.isEmpty }) else { return nil }
+            guard values.isEmpty || values.contains(where: { !$0.isEmpty }) else { return nil }
             let flat = [signature] + values
             return flat.joined(separator: "\n\n")
         } else {
@@ -94,8 +115,8 @@ public struct TransactionInspector: Sendable {
         }
     }
 
-    fileprivate static func hasSafeSignatureResources(_ signature: String) -> Bool {
-        guard signature.utf8.count <= responsePolicy.maximumResponseBytes else { return false }
+    private static func hasSafeSignatureResources(_ signature: String) -> Bool {
+        guard signature.utf8.count <= 16_384 else { return false }
         guard let start = signature.firstIndex(of: "(") else { return true }
         var nodes = 0
         var frames = [SignatureResourceFrame()]
@@ -273,93 +294,4 @@ public struct TransactionInspector: Sendable {
         return String(json.dropFirst().dropLast())
     }
 
-}
-
-private actor MethodSignatureStore {
-    private struct PendingRequest {
-        let identifier: UUID
-        let task: Task<Void, Never>
-        var subscribers: [UUID: CheckedContinuation<String?, Error>]
-    }
-
-    private let urlSession: URLSession
-    private let responsePolicy: HTTPResponsePolicy
-    private let timing: HTTPResponseTiming
-    private let onSubscriberRegistered: (@Sendable () -> Void)?
-    private var cache = [String: String]()
-    private var cacheOrder = [String]()
-    private var pendingRequests = [String: PendingRequest]()
-
-    init(urlSession: URLSession, responsePolicy: HTTPResponsePolicy, timing: HTTPResponseTiming, onSubscriberRegistered: (@Sendable () -> Void)?) {
-        self.urlSession = urlSession
-        self.responsePolicy = responsePolicy
-        self.timing = timing
-        self.onSubscriberRegistered = onSubscriberRegistered
-    }
-
-    func resolve(nameHex: String) async throws -> String? {
-        try Task.checkCancellation()
-        if let signature = cache[nameHex] { return signature }
-        guard
-            let url = URL(
-                string: "https://raw.githubusercontent.com/ethereum-lists/4bytes/master/signatures/\(nameHex)")
-        else { return nil }
-        let subscriberID = UUID()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                defer { onSubscriberRegistered?() }
-                if pendingRequests[nameHex] != nil {
-                    pendingRequests[nameHex]?.subscribers[subscriberID] = continuation
-                    return
-                }
-                let requestID = UUID()
-                let task = Task { [weak self, urlSession, responsePolicy, timing] in
-                    let result: Result<String?, Error>
-                    do {
-                        let response = try await urlSession.responsePreservingTransportError(for: URLRequest(url: url), policy: responsePolicy, timing: timing)
-                        try Task.checkCancellation()
-                        if let error = response.error { throw error }
-                        let statusCode = (response.response as? HTTPURLResponse)?.statusCode ?? 0
-                        let signature = response.data.flatMap { String(data: $0, encoding: .utf8) }
-                        result = .success(
-                            (200...299).contains(statusCode) && signature?.isEmpty == false &&
-                                signature.map(TransactionInspector.hasSafeSignatureResources) == true ? signature : nil)
-                    } catch {
-                        result = .failure(error)
-                    }
-                    await self?.complete(nameHex: nameHex, requestID: requestID, result: result)
-                }
-                pendingRequests[nameHex] = PendingRequest(
-                    identifier: requestID, task: task, subscribers: [subscriberID: continuation])
-            }
-        } onCancel: {
-            Task { await self.cancel(nameHex: nameHex, subscriberID: subscriberID) }
-        }
-    }
-
-    private func cancel(nameHex: String, subscriberID: UUID) {
-        guard let continuation = pendingRequests[nameHex]?.subscribers.removeValue(forKey: subscriberID) else { return }
-        continuation.resume(throwing: CancellationError())
-        if pendingRequests[nameHex]?.subscribers.isEmpty == true {
-            pendingRequests.removeValue(forKey: nameHex)?.task.cancel()
-        }
-    }
-
-    private func complete(nameHex: String, requestID: UUID, result: Result<String?, Error>) {
-        guard let pending = pendingRequests[nameHex], pending.identifier == requestID else { return }
-        pendingRequests.removeValue(forKey: nameHex)
-        if case .success(let signature?) = result {
-            cache[nameHex] = signature
-            cacheOrder.removeAll { $0 == nameHex }
-            cacheOrder.append(nameHex)
-            if cacheOrder.count > 256 { cache.removeValue(forKey: cacheOrder.removeFirst()) }
-        }
-        for continuation in pending.subscribers.values {
-            continuation.resume(with: result)
-        }
-    }
 }

@@ -61,14 +61,13 @@ final class AlchemyJWTProviderTests: XCTestCase {
         )
         XCTAssertFalse(extreme.isStructurallyValid(at: 0))
         XCTAssertFalse(extreme.isUsable(at: 0))
-        XCTAssertFalse(extreme.shouldRefresh(at: 0))
 
         let ordinary = makeRecord(
             issuedAt: 2_000_000_000,
             expiresAt: 2_000_021_600
         )
         XCTAssertFalse(ordinary.isTimeUsable(at: Int64.max))
-        XCTAssertFalse(ordinary.shouldRefresh(at: Int64.min))
+        XCTAssertFalse(ordinary.isTimeUsable(at: Int64.min))
     }
 
     func testJWTLifetimeAcceptsOneThroughSixHoursOnly() {
@@ -249,7 +248,7 @@ final class AlchemyJWTProviderTests: XCTestCase {
         )
     }
 
-    func testInitializationDoesNotLoadAndPrewarmCreatesWarmMemoryCache()
+    func testFirstRPCLoadsPersistedAuthorizationAndLaterCallsUseMemory()
         async throws {
         let now: Int64 = 2_000_000_000
         let record = makeRecord(issuedAt: now - 60, expiresAt: now + 21_540)
@@ -262,7 +261,8 @@ final class AlchemyJWTProviderTests: XCTestCase {
         )
 
         XCTAssertEqual(store.loadCount, 0)
-        await provider.prewarm().value
+        let first = try await provider.authorization(for: alchemyURL)
+        XCTAssertEqual(first?.token, record.token)
         XCTAssertEqual(store.loadCount, 1)
         store.resetCounts()
 
@@ -276,133 +276,6 @@ final class AlchemyJWTProviderTests: XCTestCase {
         XCTAssertEqual(store.saveCount, 0)
         let fetchCount = await broker.fetchCount
         XCTAssertEqual(fetchCount, 0)
-    }
-
-    func testApplicationLifecyclePrewarmSkipsTestsAndPreviews() async {
-        let now: Int64 = 2_000_000_000
-        let record = makeRecord(
-            marker: "lifecycle",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let broker = TestAlchemyJWTBroker(records: [record])
-        let provider = makeProvider(store: store, broker: broker, now: now)
-        var providerAccessCount = 0
-        let providerFactory = {
-            providerAccessCount += 1
-            return provider
-        }
-
-        XCTAssertNil(
-            AlchemyJWTProvider.prewarmForApplicationLifecycle(
-                environment: [
-                    "XCTestConfigurationFilePath": "tests.xctest",
-                ],
-                provider: providerFactory
-            )
-        )
-        XCTAssertNil(
-            AlchemyJWTProvider.prewarmForApplicationLifecycle(
-                environment: ["XCODE_RUNNING_FOR_PREVIEWS": "1"],
-                provider: providerFactory
-            )
-        )
-        XCTAssertEqual(providerAccessCount, 0)
-        XCTAssertEqual(store.loadCount, 0)
-        let skippedFetchCount = await broker.fetchCount
-        XCTAssertEqual(skippedFetchCount, 0)
-
-        let lifecyclePrewarm = AlchemyJWTProvider
-            .prewarmForApplicationLifecycle(
-                environment: [:],
-                provider: providerFactory
-            )
-        XCTAssertNotNil(lifecyclePrewarm)
-        await lifecyclePrewarm?.value
-
-        XCTAssertEqual(providerAccessCount, 1)
-        XCTAssertEqual(store.record, record)
-        let finalFetchCount = await broker.fetchCount
-        XCTAssertEqual(finalFetchCount, 1)
-    }
-
-    func testImmediateUsePrewarmUsesCoalescedDemandAcquisition()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let record = makeRecord(
-            marker: "immediate-demand",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [record],
-            firstFetchGate: firstFetchGate
-        )
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: TestAlchemyJWTRefreshLock(isAvailable: false),
-            refreshLockTimeoutNanoseconds: 0,
-            now: now
-        )
-
-        let entered = expectation(description: "all prewarm callers entered")
-        entered.expectedFulfillmentCount = 20
-        let calls = Task {
-            await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<20 {
-                group.addTask {
-                    entered.fulfill()
-                    await provider.prewarmForImmediateUse()
-                }
-            }
-        }
-        }
-        await fulfillment(of: [entered], timeout: 2)
-        await firstFetchGate.waitUntilStarted()
-        firstFetchGate.release()
-        await calls.value
-
-        let prewarmFetchCount = await broker.fetchCount
-        XCTAssertEqual(prewarmFetchCount, 1)
-        XCTAssertNil(store.record)
-
-        let authorization = try await provider.authorization(for: alchemyURL)
-        XCTAssertEqual(authorization?.token, record.token)
-        let finalFetchCount = await broker.fetchCount
-        XCTAssertEqual(finalFetchCount, 1)
-    }
-
-    func testFailedImmediateUsePrewarmDoesNotBackOffColdDemand()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let replacement = makeRecord(
-            marker: "replacement",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            errors: [TestBrokerError.unavailable]
-        )
-        let provider = makeProvider(store: store, broker: broker, now: now)
-
-        await provider.prewarmForImmediateUse()
-        await provider.prewarmForImmediateUse()
-
-        let prewarmFetchCount = await broker.fetchCount
-        XCTAssertEqual(prewarmFetchCount, 1)
-
-        let authorization = try await provider.authorization(for: alchemyURL)
-
-        XCTAssertEqual(authorization?.token, replacement.token)
-        let finalFetchCount = await broker.fetchCount
-        XCTAssertEqual(finalFetchCount, 2)
     }
 
     func testNonAlchemyURLNeverLoadsTokenOrCallsBroker() async throws {
@@ -466,52 +339,6 @@ final class AlchemyJWTProviderTests: XCTestCase {
         let fetchCount = await broker.fetchCount
         XCTAssertEqual(fetchCount, 1)
         XCTAssertEqual(store.saveCount, 1)
-    }
-
-    func testOverlappingImmediateUsePrewarmAndColdRPCShareBrokerFlight()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let record = makeRecord(issuedAt: now, expiresAt: now + 21_600)
-        let store = TestAlchemyJWTStore(record: nil)
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [record],
-            firstFetchGate: firstFetchGate
-        )
-        let refreshLock = TestAlchemyJWTRefreshLock()
-        let observeDemand = Mutex(false)
-        let contended = expectation(description: "overlapping demand attempted held lock")
-        contended.assertForOverFulfill = false
-        let observedLock = ObservedAlchemyJWTRefreshLock(refreshLock) { acquired in
-            if !acquired, observeDemand.withLock({ $0 }) { contended.fulfill() }
-        }
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: observedLock,
-            now: now
-        )
-
-        let prewarm = Task {
-            await provider.prewarmForImmediateUse()
-        }
-        await firstFetchGate.waitUntilStarted()
-        observeDemand.withLock { $0 = true }
-        let rpc = Task {
-            try await provider.authorization(for: alchemyURL)?.token
-        }
-        await fulfillment(of: [contended], timeout: 2)
-        firstFetchGate.release()
-
-        let resolvedRPCToken = try await rpc.value
-        await prewarm.value
-
-        XCTAssertEqual(resolvedRPCToken, record.token)
-        XCTAssertGreaterThanOrEqual(refreshLock.attemptCount, 2)
-        XCTAssertEqual(store.saveCount, 1)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 1)
     }
 
     func testTwoProvidersCoalesceRefreshThroughSharedAdvisoryLock() async throws {
@@ -627,439 +454,31 @@ final class AlchemyJWTProviderTests: XCTestCase {
         XCTAssertEqual(fetchCount, 1)
     }
 
-    func testOpportunisticRefreshDoesNotFetchWithoutCrossProcessLock()
-        async {
+    func testAuthorizationRefreshesOnDemandAtTheExpirationSafetyMargin() async throws {
         let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let replacement = makeRecord(
-            marker: "replacement",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: current)
-        let broker = TestAlchemyJWTBroker(records: [replacement])
-        let contendedLock = TestAlchemyJWTRefreshLock(isAvailable: false)
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: contendedLock,
-            refreshLockTimeoutNanoseconds: 0,
-            now: now
-        )
-
-        await provider.prewarm().value
-
-        XCTAssertEqual(contendedLock.acquireCount, 0)
-        XCTAssertEqual(contendedLock.attemptCount, 1)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 0)
-        XCTAssertEqual(store.record, current)
-    }
-
-    func testFinalQuarterReturnsCurrentTokenWhileRefreshingInBackground() async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let replacement = makeRecord(
-            marker: "replacement",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: current)
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            firstFetchGate: firstFetchGate
-        )
-        let provider = makeProvider(store: store, broker: broker, now: now)
-
-        let authorization = try await provider.authorization(for: alchemyURL)
-
-        XCTAssertEqual(authorization?.token, current.token)
-        await firstFetchGate.waitUntilStarted()
-        XCTAssertEqual(store.record, current)
-        let refresh = provider.prewarm()
-        firstFetchGate.release()
-        await refresh.value
-        XCTAssertEqual(store.record, replacement)
-        let refreshedAuthorization = try await provider.authorization(
-            for: alchemyURL
-        )
-        XCTAssertEqual(refreshedAuthorization?.token, replacement.token)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 1)
-    }
-
-    func testFreshTokenSchedulesOneRefreshAtThreeQuarterLifetime()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "scheduled-current",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let broker = TestAlchemyJWTBroker(records: [])
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            now: now,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        for _ in 0..<20 {
-            let authorization = try await provider.authorization(
-                for: alchemyURL
-            )
-            XCTAssertEqual(authorization?.token, current.token)
-        }
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-
-        let durations = await sleeper.requestedDurations()
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(durations, [16_200_000_000_000])
-        XCTAssertEqual(fetchCount, 0)
-    }
-
-    func testScheduledWakeRefreshesAndSchedulesTheReplacement()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "scheduled-old",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let replacement = makeRecord(
-            marker: "scheduled-new",
-            issuedAt: now + 16_200,
-            expiresAt: now + 37_800
-        )
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let broker = TestAlchemyJWTBroker(records: [replacement])
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        let original = try await provider.authorization(for: alchemyURL)
-        XCTAssertEqual(original?.token, current.token)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-
-        clock.advance(by: 16_200_000_000_000)
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 2 }
-        let checkpointFetchCount2 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount2, 1)
-
-        let refreshed = try await provider.authorization(for: alchemyURL)
-        let durations = await sleeper.requestedDurations()
-        XCTAssertEqual(refreshed?.token, replacement.token)
-        XCTAssertEqual(
-            durations,
-            [
-                16_200_000_000_000,
-                16_200_000_000_000,
-            ]
-        )
-    }
-
-    func testScheduledRefreshStaysSingleFlightDuringRPCAndLifecyclePrewarm()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "scheduled-in-flight-current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let replacement = makeRecord(
-            marker: "scheduled-in-flight-replacement",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            firstFetchGate: firstFetchGate
-        )
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        let initial = try await provider.authorization(for: alchemyURL)
-        XCTAssertEqual(initial?.token, current.token)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-        await sleeper.resumeNext()
-        await firstFetchGate.waitUntilStarted()
-
-        clock.advanceUptime(by: 2_000_000_000)
-        let lifecyclePrewarm = provider.prewarm()
-        var concurrentTokens: [String?] = []
-        for _ in 0..<20 {
-            do {
-                let authorization = try await provider.authorization(
-                    for: alchemyURL
-                )
-                concurrentTokens.append(authorization?.token)
-            } catch {
-                XCTFail("Authorization failed while refresh was in flight")
-                concurrentTokens.append(nil)
-            }
-        }
-
-        let inFlightDurations = await sleeper.requestedDurations()
-        let inFlightPendingCount = await sleeper.pendingCount()
-        let inFlightFetchCount = await broker.fetchCount
-        firstFetchGate.release()
-        await lifecyclePrewarm.value
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 2 }
-        let checkpointFetchCount4 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount4, 1)
-
-        XCTAssertEqual(
-            Set(concurrentTokens.compactMap { $0 }),
-            [current.token]
-        )
-        XCTAssertEqual(inFlightDurations, [0])
-        XCTAssertEqual(inFlightPendingCount, 0)
-        XCTAssertEqual(inFlightFetchCount, 1)
-        let refreshed = try await provider.authorization(for: alchemyURL)
-        XCTAssertEqual(refreshed?.token, replacement.token)
-    }
-
-    func testLifecyclePrewarmCannotRefetchStillDueScheduledResult()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "scheduled-still-due",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let unexpectedSecond = makeRecord(
-            marker: "unexpected-second",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [current, unexpectedSecond],
-            firstFetchGate: firstFetchGate
-        )
         let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now)))
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
+        let current = makeRecord(marker: "current", issuedAt: now, expiresAt: now + 3_600)
+        let replacement = makeRecord(marker: "replacement", issuedAt: now + 3_570, expiresAt: now + 7_170)
+        let store = TestAlchemyJWTStore(record: current)
+        let broker = TestAlchemyJWTBroker(records: [replacement])
+        let provider = makeProvider(store: store, broker: broker, clock: clock)
+        let first = try await provider.authorization(for: alchemyURL)
+        XCTAssertEqual(first?.token, current.token)
 
-        _ = try await provider.authorization(for: alchemyURL)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-        await sleeper.resumeNext()
-        await firstFetchGate.waitUntilStarted()
+        clock.advance(by: 3_569_000_000_000)
+        provider.reloadFromPersistence()
+        let lastUsable = try await provider.authorization(for: alchemyURL)
+        XCTAssertEqual(lastUsable?.token, current.token)
+        clock.advance(by: 1_000_000_000)
+        let idleFetchCount = await broker.fetchCount
+        XCTAssertEqual(idleFetchCount, 0)
+        XCTAssertEqual(store.saveCount, 0)
 
-        let overlappingPrewarm = provider.prewarm()
-        firstFetchGate.release()
-        await overlappingPrewarm.value
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 2 }
-        let checkpointFetchCount6 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount6, 1)
-
-        await provider.prewarm().value
-        let durations = await sleeper.requestedDurations()
+        let refreshed = try await provider.authorization(for: alchemyURL)
+        XCTAssertEqual(refreshed?.token, replacement.token)
+        XCTAssertEqual(store.record, replacement)
         let fetchCount = await broker.fetchCount
         XCTAssertEqual(fetchCount, 1)
-        XCTAssertEqual(durations, [0, 1_000_000_000])
-    }
-
-    func testClockChangeNotificationReschedulesWithoutRPCOrLifecycleEvent()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "clock-jump",
-            issuedAt: now - 10_000,
-            expiresAt: now + 11_600
-        )
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let notificationCenter = NotificationCenter()
-        let broker = TestAlchemyJWTBroker(records: [])
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            },
-            notificationCenter: notificationCenter
-        )
-
-        _ = try await provider.authorization(for: alchemyURL)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-        clock.setDate(clock.date.addingTimeInterval(3_600))
-        notificationCenter.post(
-            name: .NSSystemClockDidChange,
-            object: nil
-        )
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 2 && pendingCount == 1 }
-        clock.setDate(clock.date.addingTimeInterval(-7_200))
-        notificationCenter.post(
-            name: .NSSystemClockDidChange,
-            object: nil
-        )
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 3 && pendingCount == 1 }
-
-        let durations = await sleeper.requestedDurations()
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(
-            durations,
-            [
-                6_200_000_000_000,
-                2_600_000_000_000,
-                9_800_000_000_000,
-            ]
-        )
-        XCTAssertEqual(fetchCount, 0)
-    }
-
-    func testPersistenceReloadReplacesAndCancelsTheOldTokenWake()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let first = makeRecord(
-            marker: "reload-first",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let second = makeRecord(
-            marker: "reload-second",
-            issuedAt: now + 1,
-            expiresAt: now + 21_601
-        )
-        let store = TestAlchemyJWTStore(record: first)
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let broker = TestAlchemyJWTBroker(records: [])
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            now: now,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        _ = try await provider.authorization(for: alchemyURL)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-        store.record = second
-        provider.reloadFromPersistence()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 2 && pendingCount == 1 }
-
-        let authorization = try await provider.authorization(for: alchemyURL)
-        let durations = await sleeper.requestedDurations()
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(authorization?.token, second.token)
-        XCTAssertEqual(
-            durations,
-            [
-                16_200_000_000_000,
-                16_201_000_000_000,
-            ]
-        )
-        XCTAssertEqual(fetchCount, 0)
-    }
-
-    func testFreshPersistenceReloadResetsOpportunisticBackoff()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "reload-backed-off-current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let replacement = makeRecord(
-            marker: "reload-backed-off-replacement",
-            issuedAt: now + 2,
-            expiresAt: now + 21_602
-        )
-        let store = TestAlchemyJWTStore(record: current)
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let broker = TestAlchemyJWTBroker(
-            errors: [
-                TestBrokerError.unavailable,
-                TestBrokerError.unavailable,
-                TestBrokerError.unavailable,
-            ]
-        )
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        _ = try await provider.authorization(for: alchemyURL)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 2 }
-        let checkpointFetchCount13 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount13, 1)
-        clock.advance(by: 2_000_000_000)
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 3 }
-        let checkpointFetchCount14 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount14, 2)
-
-        store.record = replacement
-        provider.reloadFromPersistence()
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 && durations.count == 4 }
-
-        clock.advance(by: 16_200_000_000_000)
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 5 }
-        let checkpointFetchCount16 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount16, 3)
-
-        let durations = await sleeper.requestedDurations()
-        XCTAssertGreaterThan(durations[1], 750_000_000)
-        XCTAssertLessThanOrEqual(durations[1], 1_000_000_000)
-        XCTAssertGreaterThan(durations[2], 1_750_000_000)
-        XCTAssertLessThanOrEqual(durations[2], 2_000_000_000)
-        XCTAssertGreaterThan(durations[3], 16_199_750_000_000)
-        XCTAssertLessThanOrEqual(durations[3], 16_200_000_000_000)
-        XCTAssertGreaterThan(durations[4], 750_000_000)
-        XCTAssertLessThanOrEqual(durations[4], 1_000_000_000)
     }
 
     func testFreshPersistenceReloadResetsDemandBackoff()
@@ -1112,258 +531,24 @@ final class AlchemyJWTProviderTests: XCTestCase {
         XCTAssertEqual(fetchCount, 3)
     }
 
-    func testRejectedTokenAndProviderDeinitCancelScheduledWake()
-        async throws {
+    func testStaleDemandResultCannotDowngradeNewerSharedPersistence() async throws {
         let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "cancel-current",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let rejectedSleeper = TestAlchemyJWTProactiveSleeper()
-        let rejectedBroker = TestAlchemyJWTBroker(records: [])
-        let rejectedProvider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: rejectedBroker,
-            now: now,
-            proactiveRefreshSleep: {
-                try await rejectedSleeper.sleep($0)
-            }
-        )
-        let loadedAuthorization = try await rejectedProvider.authorization(
-            for: alchemyURL
-        )
-        let authorization = try XCTUnwrap(loadedAuthorization)
-        await waitForSleeper(rejectedSleeper) { durations, pendingCount in pendingCount == 1 }
-
-        await rejectedProvider.invalidateAuthorization(
-            afterUnauthorized: authorization,
-            for: alchemyURL
-        )
-        await waitForSleeper(rejectedSleeper) { durations, pendingCount in pendingCount == 0 }
-        let rejectedFetchCount = await rejectedBroker.fetchCount
-        XCTAssertEqual(rejectedFetchCount, 0)
-
-        let deinitSleeper = TestAlchemyJWTProactiveSleeper()
-        weak var weakProvider: AlchemyJWTProvider?
-        var provider: AlchemyJWTProvider? = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: TestAlchemyJWTBroker(records: []),
-            now: now,
-            proactiveRefreshSleep: {
-                try await deinitSleeper.sleep($0)
-            }
-        )
-        weakProvider = provider
-        _ = try await provider?.authorization(for: alchemyURL)
-        await waitForSleeper(deinitSleeper) { durations, pendingCount in pendingCount == 1 }
-
-        provider = nil
-        await waitForSleeper(deinitSleeper) { _, pending in pending == 0 }
-        XCTAssertNil(weakProvider)
-    }
-
-    func testRepeatedNoProgressWakesUseBoundedExponentialBackoff()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "no-progress-current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let expectedBackoffs: [UInt64] = [
-            1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300,
-        ]
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let broker = TestAlchemyJWTBroker(
-            records: Array(
-                repeating: current,
-                count: expectedBackoffs.count
-            )
-        )
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        let authorization = try await provider.authorization(for: alchemyURL)
-        XCTAssertEqual(authorization?.token, current.token)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-
-        for (index, expectedSeconds) in expectedBackoffs.enumerated() {
-            await sleeper.resumeNext()
-            await waitForSleeper(sleeper) { durations, _ in durations.count == index + 2 }
-            let fetchCount = await broker.fetchCount
-            XCTAssertEqual(fetchCount, index + 1)
-
-            let durations = await sleeper.requestedDurations()
-            XCTAssertEqual(durations.first, 0)
-            let expectedNanoseconds = expectedSeconds * 1_000_000_000
-            XCTAssertGreaterThan(
-                durations[index + 1],
-                expectedNanoseconds - 250_000_000
-            )
-            XCTAssertLessThanOrEqual(
-                durations[index + 1],
-                expectedNanoseconds
-            )
-            clock.advance(by: UInt64(expectedSeconds + 1) * 1_000_000_000)
-        }
-    }
-
-    func testUsefulProactiveRefreshResetsNoProgressBackoff()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "no-progress-current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let replacement = makeRecord(
-            marker: "no-progress-replacement",
-            issuedAt: now + 10,
-            expiresAt: now + 21_610
-        )
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let broker = TestAlchemyJWTBroker(
-            records: [
-                current,
-                current,
-                current,
-                replacement,
-                replacement,
-            ]
-        )
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        _ = try await provider.authorization(for: alchemyURL)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-
-        for (index, advance) in [0, 2, 3, 5].enumerated() {
-            clock.advance(by: UInt64(advance) * 1_000_000_000)
-            await sleeper.resumeNext()
-            await waitForSleeper(sleeper) { durations, _ in durations.count == index + 2 }
-            let fetchCount = await broker.fetchCount
-            XCTAssertEqual(fetchCount, index + 1)
-        }
-
-        var durations = await sleeper.requestedDurations()
-        XCTAssertEqual(durations.first, 0)
-        XCTAssertGreaterThan(durations[1], 750_000_000)
-        XCTAssertLessThanOrEqual(durations[1], 1_000_000_000)
-        XCTAssertGreaterThan(durations[2], 1_750_000_000)
-        XCTAssertLessThanOrEqual(durations[2], 2_000_000_000)
-        XCTAssertGreaterThan(durations[3], 3_750_000_000)
-        XCTAssertLessThanOrEqual(durations[3], 4_000_000_000)
-        XCTAssertGreaterThan(durations[4], 16_199_750_000_000)
-        XCTAssertLessThanOrEqual(durations[4], 16_200_000_000_000)
-
-        clock.advance(by: 16_200_000_000_000)
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 6 }
-        let checkpointFetchCount24 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount24, 5)
-
-        durations = await sleeper.requestedDurations()
-        XCTAssertGreaterThan(durations[5], 750_000_000)
-        XCTAssertLessThanOrEqual(durations[5], 1_000_000_000)
-    }
-
-    func testScheduledRateLimitRearmsAtRetryAfter()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "scheduled-rate-limit-current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let replacement = makeRecord(
-            marker: "scheduled-rate-limit-replacement",
-            issuedAt: now + 61,
-            expiresAt: now + 21_661
-        )
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            errors: [
-                AlchemyJWTBrokerError.rateLimited(
-                    retryAfterSeconds: 60
-                ),
-            ]
-        )
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let provider = makeProvider(
-            store: TestAlchemyJWTStore(record: current),
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: {
-                try await sleeper.sleep($0)
-            }
-        )
-
-        _ = try await provider.authorization(for: alchemyURL)
-        await waitForSleeper(sleeper) { durations, pendingCount in pendingCount == 1 }
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 2 }
-        let checkpointFetchCount26 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount26, 1)
-
-        let throttled = try await provider.authorization(for: alchemyURL)
-        let throttledDurations = await sleeper.requestedDurations()
-        let throttledFetchCount = await broker.fetchCount
-        XCTAssertEqual(throttled?.token, current.token)
-        XCTAssertEqual(throttledDurations.first, 0)
-        XCTAssertEqual(throttledDurations[1], 60_000_000_000)
-        XCTAssertEqual(throttledFetchCount, 1)
-
-        clock.advance(by: 61_000_000_000)
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pendingCount in durations.count == 3 }
-        let checkpointFetchCount27 = await broker.fetchCount
-        XCTAssertEqual(checkpointFetchCount27, 2)
-        let refreshed = try await provider.authorization(for: alchemyURL)
-        XCTAssertEqual(refreshed?.token, replacement.token)
-    }
-
-    func testStaleOpportunisticFetchCannotDowngradeSharedPersistence()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let staleFetch = makeRecord(
-            marker: "stale-fetch",
-            issuedAt: now - 16_201,
-            expiresAt: now + 5_399
-        )
-        let store = TestAlchemyJWTStore(record: current)
-        let broker = TestAlchemyJWTBroker(records: [staleFetch])
+        let current = makeRecord(marker: "current", issuedAt: now, expiresAt: now + 3_600)
+        let stale = makeRecord(marker: "stale", issuedAt: now - 1, expiresAt: now + 3_599)
+        let store = TestAlchemyJWTStore(record: nil)
+        let gate = TestAlchemyJWTBrokerFirstFetchGate()
+        defer { gate.release() }
+        let broker = TestAlchemyJWTBroker(records: [stale], firstFetchGate: gate)
         let provider = makeProvider(store: store, broker: broker, now: now)
 
-        await provider.prewarm().value
-        let authorization = try await provider.authorization(for: alchemyURL)
+        let request = Task { try await provider.authorization(for: alchemyURL) }
+        await gate.waitUntilStarted()
+        store.record = current
+        gate.release()
 
+        let authorization = try await request.value
         XCTAssertEqual(authorization?.token, current.token)
         XCTAssertEqual(store.record, current)
-        XCTAssertEqual(store.saveCount, 1)
         let fetchCount = await broker.fetchCount
         XCTAssertEqual(fetchCount, 1)
     }
@@ -1945,7 +1130,7 @@ final class AlchemyJWTProviderTests: XCTestCase {
             record: persisted,
             loadError: .transient
         )
-        let cooldown = TestAlchemyJWTProactiveSleeper()
+        let cooldown = TestAlchemyJWTRepairSleeper()
         let provider = makeProvider(
             store: store,
             broker: TestAlchemyJWTBroker(records: [memoryOnly]),
@@ -1961,74 +1146,32 @@ final class AlchemyJWTProviderTests: XCTestCase {
         XCTAssertEqual(store.saveCount, 0)
     }
 
-    func testRefreshFailuresUseBoundedBackoffWithoutDiscardingValidToken() async throws {
+    func testDemandFailuresUseBoundedExponentialBackoff() async throws {
         let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let store = TestAlchemyJWTStore(record: current)
-        let broker = TestAlchemyJWTBroker(
-            errors: [TestBrokerError.unavailable, TestBrokerError.unavailable]
-        )
         let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now)))
-        let sleeper = TestAlchemyJWTProactiveSleeper()
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            clock: clock,
-            proactiveRefreshSleep: { try await sleeper.sleep($0) }
-        )
+        let delays: [UInt64] = [250, 500, 1_000, 2_000, 4_000, 4_000]
+        let record = makeRecord(issuedAt: now, expiresAt: now + 3_600)
+        let broker = TestAlchemyJWTBroker(records: [record],
+                                          errors: Array(repeating: TestBrokerError.unavailable, count: delays.count))
+        let provider = makeProvider(store: TestAlchemyJWTStore(record: nil), broker: broker, clock: clock)
 
-        let firstAuthorization = try await provider.authorization(
-            for: alchemyURL
-        )
-        XCTAssertEqual(firstAuthorization?.token, current.token)
-        await waitForSleeper(sleeper) { durations, pending in durations.last == 0 && pending == 1 }
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pending in durations.last == 1_000_000_000 && pending == 1 }
+        for (index, delay) in delays.enumerated() {
+            do {
+                _ = try await provider.authorization(for: alchemyURL)
+                XCTFail("Expected broker failure")
+            } catch TestBrokerError.unavailable {}
+            clock.advance(by: delay * 1_000_000 - 1)
+            do {
+                _ = try await provider.authorization(for: alchemyURL)
+                XCTFail("Retry before cooldown expired")
+            } catch {}
+            let count = await broker.fetchCount
+            XCTAssertEqual(count, index + 1)
+            clock.advance(by: 1)
+        }
 
-        let backedOffAuthorization = try await provider.authorization(
-            for: alchemyURL
-        )
-        XCTAssertEqual(backedOffAuthorization?.token, current.token)
-        let backedOffFetchCount = await broker.fetchCount
-        XCTAssertEqual(backedOffFetchCount, 1)
-
-        clock.advance(by: 2_000_000_000)
-        let retryAuthorization = try await provider.authorization(
-            for: alchemyURL
-        )
-        XCTAssertEqual(retryAuthorization?.token, current.token)
-        await waitForSleeper(sleeper) { durations, pending in durations.last == 0 && pending == 1 }
-        await sleeper.resumeNext()
-        await waitForSleeper(sleeper) { durations, pending in durations.last == 2_000_000_000 && pending == 1 }
-        let retryFetchCount = await broker.fetchCount
-        XCTAssertEqual(retryFetchCount, 2)
-    }
-
-    func testOpportunisticFailureDoesNotSuppressColdDemandAcquisition()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let replacement = makeRecord(
-            marker: "replacement",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            errors: [TestBrokerError.unavailable]
-        )
-        let provider = makeProvider(store: store, broker: broker, now: now)
-
-        await provider.prewarm().value
-        let authorization = try await provider.authorization(for: alchemyURL)
-
-        XCTAssertEqual(authorization?.token, replacement.token)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 2)
+        let recovered = try await provider.authorization(for: alchemyURL)
+        XCTAssertEqual(recovered?.token, record.token)
     }
 
     func testDemandBackoffStillRechecksNewCrossProcessToken() async throws {
@@ -2056,254 +1199,6 @@ final class AlchemyJWTProviderTests: XCTestCase {
         XCTAssertEqual(authorization?.token, crossProcessRecord.token)
         let fetchCount = await broker.fetchCount
         XCTAssertEqual(fetchCount, 1)
-    }
-
-    func testColdDemandDoesNotJoinBlockedOpportunisticRefresh() async throws {
-        let now: Int64 = 2_000_000_000
-        let replacement = makeRecord(
-            marker: "replacement",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let fetched = expectation(description: "demand fetched without blocked opportunistic lock")
-        let broker = TestAlchemyJWTBroker(records: [replacement], onFetch: { _ in fetched.fulfill() })
-        let refreshLock = BlockingFirstAlchemyJWTRefreshLock()
-        defer { refreshLock.unblockFirstAttempt() }
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: refreshLock,
-            refreshLockTimeoutNanoseconds: 0,
-            now: now
-        )
-
-        let prewarm = provider.prewarm()
-        let firstAttemptStarted = await refreshLock.waitForFirstAttempt()
-        XCTAssertTrue(firstAttemptStarted)
-        let demand = Task {
-            try await provider.authorization(for: alchemyURL)
-        }
-        await fulfillment(of: [fetched], timeout: 2)
-        refreshLock.unblockFirstAttempt()
-
-        let authorization = try await demand.value
-        await prewarm.value
-
-        XCTAssertEqual(authorization?.token, replacement.token)
-        XCTAssertEqual(store.saveCount, 0)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 1)
-    }
-
-    func testColdDemandJoinsActiveOpportunisticBrokerFetch() async throws {
-        let now: Int64 = 2_000_000_000
-        let replacement = makeRecord(
-            marker: "shared-prewarm",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            firstFetchGate: firstFetchGate
-        )
-        let contended = expectation(description: "cold demand reached the held lock")
-        contended.assertForOverFulfill = false
-        let refreshLock = ObservedAlchemyJWTRefreshLock(TestAlchemyJWTRefreshLock()) { acquired in
-            if !acquired { contended.fulfill() }
-        }
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: refreshLock,
-            now: now
-        )
-
-        let prewarm = provider.prewarm()
-        await firstFetchGate.waitUntilStarted()
-        let demand = Task { try await provider.authorization(for: alchemyURL) }
-        await fulfillment(of: [contended], timeout: 2)
-        firstFetchGate.release()
-        let authorization = try await demand.value
-        await prewarm.value
-
-        XCTAssertEqual(authorization?.token, replacement.token)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 1)
-        XCTAssertEqual(store.record, replacement)
-        XCTAssertEqual(store.saveCount, 1)
-    }
-
-    func testColdDemandBoundsJoinOnHungOpportunisticBrokerFetch()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let demandRecord = makeRecord(
-            marker: "independent-demand",
-            issuedAt: now + 1,
-            expiresAt: now + 21_601
-        )
-        let prewarmRecord = makeRecord(
-            marker: "delayed-prewarm",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let demandFetched = expectation(description: "real join timeout released demand")
-        let broker = TestAlchemyJWTBroker(
-            records: [demandRecord, prewarmRecord],
-            firstFetchGate: firstFetchGate,
-            onFetch: { count in if count == 2 { demandFetched.fulfill() } }
-        )
-        let refreshLock = TestAlchemyJWTRefreshLock()
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: refreshLock,
-            refreshLockTimeoutNanoseconds: 50_000_000,
-            refreshLockPollNanoseconds: 5_000_000,
-            now: now
-        )
-
-        let prewarm = provider.prewarm()
-        await firstFetchGate.waitUntilStarted()
-        let demand = Task {
-            try await provider.authorization(for: alchemyURL)
-        }
-
-        await fulfillment(of: [demandFetched], timeout: 2)
-        let fetchCountBeforePrewarmRelease = await broker.fetchCount
-        let authorization = try await demand.value
-        firstFetchGate.release()
-        await prewarm.value
-
-        XCTAssertEqual(fetchCountBeforePrewarmRelease, 2)
-        XCTAssertEqual(authorization?.token, demandRecord.token)
-        let finalAuthorization = try await provider.authorization(
-            for: alchemyURL
-        )
-        XCTAssertEqual(finalAuthorization?.token, demandRecord.token)
-        let finalFetchCount = await broker.fetchCount
-        XCTAssertEqual(finalFetchCount, 2)
-    }
-
-    func testDemandRetriesAfterOverlappingImmediatePrewarmFailure()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let replacement = makeRecord(
-            marker: "demand-retry",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            errors: [TestBrokerError.unavailable],
-            firstFetchGate: firstFetchGate
-        )
-        let refreshLock = TestAlchemyJWTRefreshLock(isAvailable: false)
-        let observeDemand = Mutex(false)
-        let contended = expectation(description: "overlapping demand attempted held lock")
-        contended.assertForOverFulfill = false
-        let observedLock = ObservedAlchemyJWTRefreshLock(refreshLock) { acquired in
-            if !acquired, observeDemand.withLock({ $0 }) { contended.fulfill() }
-        }
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: observedLock,
-            now: now
-        )
-
-        let prewarm = Task {
-            await provider.prewarmForImmediateUse()
-        }
-        await firstFetchGate.waitUntilStarted()
-        observeDemand.withLock { $0 = true }
-        let demand = Task {
-            try await provider.authorization(for: alchemyURL)
-        }
-        await fulfillment(of: [contended], timeout: 2)
-        firstFetchGate.release()
-
-        let authorization = try await demand.value
-        await prewarm.value
-
-        XCTAssertEqual(authorization?.token, replacement.token)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 2)
-        XCTAssertNil(store.record)
-    }
-
-    func testDemandPropagatesOverlappingImmediatePrewarmRateLimit()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let rateLimit = AlchemyJWTBrokerError.rateLimited(
-            retryAfterSeconds: 60
-        )
-        let sentinel = makeRecord(
-            marker: "must-not-fetch",
-            issuedAt: now,
-            expiresAt: now + 21_600
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let firstFetchGate = TestAlchemyJWTBrokerFirstFetchGate()
-        defer { firstFetchGate.release() }
-        let broker = TestAlchemyJWTBroker(
-            records: [sentinel],
-            errors: [rateLimit],
-            firstFetchGate: firstFetchGate
-        )
-        let refreshLock = TestAlchemyJWTRefreshLock()
-        let observeDemand = Mutex(false)
-        let contended = expectation(description: "overlapping demand attempted held lock")
-        contended.assertForOverFulfill = false
-        let observedLock = ObservedAlchemyJWTRefreshLock(refreshLock) { acquired in
-            if !acquired, observeDemand.withLock({ $0 }) { contended.fulfill() }
-        }
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: observedLock,
-            now: now
-        )
-
-        let prewarm = Task {
-            await provider.prewarmForImmediateUse()
-        }
-        await firstFetchGate.waitUntilStarted()
-        observeDemand.withLock { $0 = true }
-        let demand = Task {
-            try await provider.authorization(for: alchemyURL)
-        }
-        await fulfillment(of: [contended], timeout: 2)
-        firstFetchGate.release()
-
-        do {
-            _ = try await demand.value
-            XCTFail("Expected the overlapping broker rate limit")
-        } catch let error as AlchemyJWTBrokerError {
-            XCTAssertEqual(error, rateLimit)
-        } catch {
-            XCTFail("Unexpected demand error: \(error)")
-        }
-        await prewarm.value
-
-        do {
-            _ = try await provider.authorization(for: alchemyURL)
-            XCTFail("Expected the shared Retry-After backoff")
-        } catch {
-        }
-
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 1)
-        XCTAssertNil(store.record)
     }
 
     func testReloadNeverDowngradesOrClearsFreshMemoryOnlyToken()
@@ -2524,7 +1419,7 @@ final class AlchemyJWTProviderTests: XCTestCase {
         let store = TestAlchemyJWTStore(record: rejected)
         let broker = TestAlchemyJWTBroker(records: [replacement])
         let contendedLock = TestAlchemyJWTRefreshLock(isAvailable: false)
-        let cooldownSleeper = TestAlchemyJWTProactiveSleeper()
+        let cooldownSleeper = TestAlchemyJWTRepairSleeper()
         let provider = makeProvider(
             store: store,
             broker: broker,
@@ -2677,7 +1572,7 @@ final class AlchemyJWTProviderTests: XCTestCase {
         let store = TestAlchemyJWTStore(record: rejected)
         let broker = TestAlchemyJWTBroker(records: [replacement])
         let contendedLock = TestAlchemyJWTRefreshLock(isAvailable: false)
-        let cooldownSleeper = TestAlchemyJWTProactiveSleeper()
+        let cooldownSleeper = TestAlchemyJWTRepairSleeper()
         let provider = makeProvider(
             store: store,
             broker: broker,
@@ -3182,89 +2077,6 @@ final class AlchemyJWTProviderTests: XCTestCase {
         XCTAssertEqual(finalFetchCount, 2)
     }
 
-    func testRateLimitDeadlineAlsoSuppressesOpportunisticRefresh()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let clock = TestClock(date: Date(timeIntervalSince1970: TimeInterval(now))
-        )
-        let replacement = makeRecord(
-            marker: "replacement",
-            issuedAt: now + 61,
-            expiresAt: now + 21_661
-        )
-        let store = TestAlchemyJWTStore(record: nil)
-        let broker = TestAlchemyJWTBroker(
-            records: [replacement],
-            errors: [
-                AlchemyJWTBrokerError.rateLimited(
-                    retryAfterSeconds: 60
-                ),
-            ]
-        )
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            clock: clock
-        )
-
-        await provider.prewarm().value
-        await provider.prewarm().value
-        let throttledFetchCount = await broker.fetchCount
-        XCTAssertEqual(throttledFetchCount, 1)
-
-        clock.advance(by: 61_000_000_000)
-        await provider.prewarm().value
-
-        let finalFetchCount = await broker.fetchCount
-        XCTAssertEqual(finalFetchCount, 2)
-        let authorization = try await provider.authorization(
-            for: alchemyURL
-        )
-        XCTAssertEqual(authorization?.token, replacement.token)
-    }
-
-    func testRateLimitDeadlineDoesNotScheduleWarmBackgroundReloads()
-        async throws {
-        let now: Int64 = 2_000_000_000
-        let current = makeRecord(
-            marker: "current",
-            issuedAt: now - 16_200,
-            expiresAt: now + 5_400
-        )
-        let store = TestAlchemyJWTStore(record: current)
-        let broker = TestAlchemyJWTBroker(
-            errors: [
-                AlchemyJWTBrokerError.rateLimited(
-                    retryAfterSeconds: 60
-                ),
-            ]
-        )
-        let refreshLock = TestAlchemyJWTRefreshLock()
-        let provider = makeProvider(
-            store: store,
-            broker: broker,
-            refreshLock: refreshLock,
-            now: now
-        )
-
-        await provider.prewarm().value
-        store.resetCounts()
-        let lockAttempts = refreshLock.attemptCount
-
-        for _ in 0..<5 {
-            let authorization = try await provider.authorization(
-                for: alchemyURL
-            )
-            XCTAssertEqual(authorization?.token, current.token)
-        }
-
-        XCTAssertEqual(store.loadCount, 0)
-        XCTAssertEqual(store.saveCount, 0)
-        XCTAssertEqual(refreshLock.attemptCount, lockAttempts)
-        let fetchCount = await broker.fetchCount
-        XCTAssertEqual(fetchCount, 1)
-    }
-
     func testRateLimitRecoveryRechecksCrossProcessTokenBeforeDeadline()
         async throws {
         let now: Int64 = 2_000_000_000
@@ -3592,16 +2404,11 @@ final class AlchemyJWTProviderTests: XCTestCase {
         sleep: @escaping @Sendable (UInt64) async throws -> Void = {
             try await Task.sleep(nanoseconds: $0)
         },
-        proactiveRefreshSleep:
-            @escaping @Sendable (UInt64) async throws -> Void = {
-                try await Task.sleep(nanoseconds: $0)
-            },
         persistenceRepairCooldownSleep:
             @escaping @Sendable (UInt64) async throws -> Void = {
                 try await Task.sleep(nanoseconds: $0)
             },
-        persistenceRepairDidSucceed: @escaping @Sendable () -> Void = {},
-        notificationCenter: NotificationCenter = .default
+        persistenceRepairDidSucceed: @escaping @Sendable () -> Void = {}
     ) -> AlchemyJWTProvider {
         return AlchemyJWTProvider(
             tokenStore: store,
@@ -3618,11 +2425,8 @@ final class AlchemyJWTProviderTests: XCTestCase {
             persistenceRepairMaximumDelayNanoseconds:
                 persistenceRepairMaximumDelayNanoseconds,
             sleep: sleep,
-            proactiveRefreshSleep: proactiveRefreshSleep,
-            persistenceRepairCooldownSleep:
-                persistenceRepairCooldownSleep,
-            persistenceRepairDidSucceed: persistenceRepairDidSucceed,
-            notificationCenter: notificationCenter
+            persistenceRepairCooldownSleep: persistenceRepairCooldownSleep,
+            persistenceRepairDidSucceed: persistenceRepairDidSucceed
         )
     }
 
@@ -3639,15 +2443,10 @@ final class AlchemyJWTProviderTests: XCTestCase {
         sleep: @escaping @Sendable (UInt64) async throws -> Void = {
             try await Task.sleep(nanoseconds: $0)
         },
-        proactiveRefreshSleep:
-            @escaping @Sendable (UInt64) async throws -> Void = {
-                try await Task.sleep(nanoseconds: $0)
-            },
         persistenceRepairCooldownSleep:
             @escaping @Sendable (UInt64) async throws -> Void = {
                 try await Task.sleep(nanoseconds: $0)
-            },
-        notificationCenter: NotificationCenter = .default
+            }
     ) -> AlchemyJWTProvider {
         return AlchemyJWTProvider(
             tokenStore: store,
@@ -3664,10 +2463,7 @@ final class AlchemyJWTProviderTests: XCTestCase {
             persistenceRepairMaximumDelayNanoseconds:
                 persistenceRepairMaximumDelayNanoseconds,
             sleep: sleep,
-            proactiveRefreshSleep: proactiveRefreshSleep,
-            persistenceRepairCooldownSleep:
-                persistenceRepairCooldownSleep,
-            notificationCenter: notificationCenter
+            persistenceRepairCooldownSleep: persistenceRepairCooldownSleep
         )
     }
 
@@ -3716,7 +2512,7 @@ final class AlchemyJWTProviderTests: XCTestCase {
     }
 
     private func waitForSleeper(
-        _ sleeper: TestAlchemyJWTProactiveSleeper,
+        _ sleeper: TestAlchemyJWTRepairSleeper,
         file: StaticString = #filePath,
         line: UInt = #line,
         _ condition: @escaping @Sendable ([UInt64], Int) -> Bool
@@ -3960,29 +2756,6 @@ private final class TestAlchemyJWTRefreshLock: Sendable, AlchemyJWTRefreshLockin
     func makeAvailable() { semaphore.signal() }
 }
 
-private final class BlockingFirstAlchemyJWTRefreshLock: Sendable, AlchemyJWTRefreshLocking {
-    private let firstAttemptRelease = DispatchSemaphore(value: 0)
-    private let firstAttemptStarted = XCTestExpectation(description: "first lock attempt entered")
-    private let isFirstAttempt = Mutex(true)
-
-    func tryAcquire() throws -> Bool {
-        let shouldBlock = isFirstAttempt.withLock { value in
-            defer { value = false }
-            return value
-        }
-        if shouldBlock { firstAttemptStarted.fulfill(); firstAttemptRelease.wait() }
-        return false
-    }
-
-    func release() {}
-
-    func waitForFirstAttempt() async -> Bool {
-        await XCTWaiter.fulfillment(of: [firstAttemptStarted], timeout: 2) == .completed
-    }
-
-    func unblockFirstAttempt() { firstAttemptRelease.signal() }
-}
-
 private final class TestAlchemyJWTSleeper: Sendable {
     private let recordedDurations = Mutex([UInt64]())
     var durations: [UInt64] { recordedDurations.withLock { $0 } }
@@ -3991,7 +2764,7 @@ private final class TestAlchemyJWTSleeper: Sendable {
     }
 }
 
-private actor TestAlchemyJWTProactiveSleeper {
+private actor TestAlchemyJWTRepairSleeper {
     private var nextIdentifier: UInt64 = 0
     private var requested = [UInt64]()
     private var pending = [UInt64: TestDeferred<Void>]()
@@ -4030,24 +2803,20 @@ private actor TestAlchemyJWTBroker: AlchemyJWTBrokerFetching {
     private var records: [AlchemyJWTRecord]
     private var errors: [Error]
     private let firstFetchGate: TestAlchemyJWTBrokerFirstFetchGate?
-    private let onFetch: (@Sendable (Int) -> Void)?
     private(set) var fetchCount = 0
 
     init(
         records: [AlchemyJWTRecord] = [],
         errors: [Error] = [],
-        firstFetchGate: TestAlchemyJWTBrokerFirstFetchGate? = nil,
-        onFetch: (@Sendable (Int) -> Void)? = nil
+        firstFetchGate: TestAlchemyJWTBrokerFirstFetchGate? = nil
     ) {
         self.records = records
         self.errors = errors
         self.firstFetchGate = firstFetchGate
-        self.onFetch = onFetch
     }
 
     func fetchToken() async throws -> AlchemyJWTRecord {
         fetchCount += 1
-        onFetch?(fetchCount)
         if fetchCount == 1, let firstFetchGate {
             await firstFetchGate.pause()
         }

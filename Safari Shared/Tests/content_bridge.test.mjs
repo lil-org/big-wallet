@@ -240,6 +240,7 @@ function makeHarness({
             return timer ? Math.max(0, timer.due - monotonic) : null;
         },
         now: () => clock,
+        adjustWall(milliseconds) { clock += milliseconds; },
         dispatchPage(kind, message, generation = context.bigWalletProviderGeneration,
             observedRevision = context.bigWalletConfigurationState?.state.revisions[message.provider]) {
             for (const listener of pageListeners) {
@@ -304,6 +305,10 @@ function publicConfiguration({ethereum, solana, revisions}) {
     return {ethereum, solana, revisions};
 }
 
+function isResponsePoll(message) {
+    return message.subject === "getResponse" || message.subject === "expireResponse";
+}
+
 function dappRequest(id = 7) {
     return {
         id,
@@ -335,6 +340,31 @@ test("content projects requests again before admitting page messages", async () 
         await settle();
         const admission = harness.runtimeMessages.find(message => message.subject === "message-to-wallet");
         assert.deepEqual(admission.message.body, expected);
+    }
+});
+
+test("isolated content applies the same Ethereum approval cases as native admission", async () => {
+    const fixtures = JSON.parse(await readFile(new URL(
+        "../../Packages/WalletRuntime/Tests/Support/Fixtures/ethereum_approval.json", import.meta.url
+    ), "utf8"));
+    for (const {name, source, expected, error} of fixtures) {
+        const state = {...configurationState(), ethereumNonceEpoch: "a".repeat(64)};
+        const harness = makeHarness({configurationResponse: {kind: "configuration", state}});
+        await settle();
+        harness.dispatchPage("request", {id: 7, provider: "ethereum", name,
+            body: {address: "", chainId: "0x1", object: source}});
+        await settle();
+        const sent = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+        if (error) {
+            assert.equal(sent.length, 0);
+            assert.equal(harness.context.bigWalletRequests.size, 0);
+            assert.equal(harness.postedMessages.at(-1).message.response.error.code, error);
+        } else {
+            assert.equal(sent.length, 1);
+            assert.deepEqual(sent[0].message.body.object, expected);
+            await harness.runTimer();
+            assert.deepEqual(harness.runtimeMessages.at(-1).message.body.object, expected);
+        }
     }
 });
 
@@ -1569,6 +1599,43 @@ test("enqueues a trusted transient request with one generated attempt", async ()
     assert.deepEqual(enqueue.message, dappRequest());
 });
 
+test("a lost transaction acknowledgement retains one projected attempt and expires with only a handle", async () => {
+    const state = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    let admissions = 0;
+    const harness = makeHarness({
+        configurationResponse: () => ({kind: "configuration", state}),
+        sendMessage(message) {
+            if (message.subject === "message-to-wallet" && ++admissions === 2) {
+                return {id: 7, requestToken, admissionKind: "replay", approvalRequired: true, state};
+            }
+            if (message.subject === "expireResponse") { return {id: 7, missing: true}; }
+        },
+    });
+    await settle();
+    const to = "0x" + "12".repeat(20);
+    const data = "0x" + "ab".repeat(2048);
+    const source = {to, input: data, traceMetadata: "x".repeat(8192), nonce: "0x7"};
+    harness.dispatchPage("request", {...dappRequest(), name: "signTransaction",
+        body: {address: "", chainId: "0x1", object: source}});
+    await settle();
+    await harness.runTimer();
+    const attempts = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+    assert.equal(attempts.length, 2);
+    assertAdmissionRetry(attempts[0], attempts[1], harness.now());
+    assert.deepEqual(attempts[0].message.body.object, {to, data});
+    const [waiting] = harness.context.bigWalletRequests.values();
+    assert.equal(Object.hasOwn(waiting.message, "body"), false);
+    harness.advance(900_000);
+    await harness.runTimer();
+    const expiry = harness.runtimeMessages.at(-1);
+    assert.equal(expiry.subject, "expireResponse");
+    assert.equal(expiry.requestToken, requestToken);
+    const size = value => Buffer.byteLength(JSON.stringify(value));
+    assert.ok(size(expiry) < 256);
+    assert.ok(size(attempts[0]) < size(source));
+    assert.equal(harness.context.bigWalletRequests.size, 0);
+});
+
 test("a lost enqueue reply retries the identical attempt", async () => {
     let calls = 0;
     const harness = makeHarness({sendMessage: message => {
@@ -2017,7 +2084,7 @@ test("an enqueue first reaching the wallet after a clock rollback has only its l
 
 test("a late pending acknowledgement expires its attempt without losing a committed transfer during replacement", async () => {
     for (const approvalRequired of [false, true]) {
-        const ack = deferred(), correction = deferred();
+        const ack = deferred();
         const initial = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
         const hash = "0x" + "ab".repeat(32);
         let configuration = initial;
@@ -2026,10 +2093,9 @@ test("a late pending acknowledgement expires its attempt without losing a commit
             configurationResponse: () => ({kind: "configuration", state: configuration}),
             sendMessage: message => {
                 if (message.subject === "message-to-wallet") {
-                    if (message.replayOnly) { return correction.promise; }
                     return ++sends === 1 ? undefined : ack.promise;
                 }
-                if (message.subject === "getResponse") {
+                if (message.subject === "getResponse" || message.subject === "expireResponse") {
                     return {kind: "result", id: 7, provider: "ethereum", name: "signTransaction",
                         result: hash, approvalCommitted: true, state: initial};
                 }
@@ -2050,13 +2116,11 @@ test("a late pending acknowledgement expires its attempt without losing a commit
         await settle();
         const attempts = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
         assert.equal(attempts[1].approvalWindow.remaining, 1_000);
-        assert.equal(attempts.length, approvalRequired ? 3 : 2);
-        if (approvalRequired) {
-            assert.deepEqual(attempts[2], {...attempts[1], replayOnly: true, approvalWindow: {deadline: harness.now(), remaining: 0}});
-        }
-        assert.deepEqual(harness.runtimeMessages.filter(message => message.subject === "getResponse").map(message => message.requestToken), [requestToken]);
-        correction.resolve({id: 7, requestToken, admissionKind: "replay", approvalRequired: false, state: initial});
-        await settle();
+        assert.equal(attempts.length, 2);
+        const reads = harness.runtimeMessages.filter(message => ["getResponse", "expireResponse"].includes(message.subject));
+        assert.deepEqual(reads.map(message => message.subject), [approvalRequired ? "expireResponse" : "getResponse"]);
+        assert.equal(reads[0].requestToken, requestToken);
+        assert.equal(Object.hasOwn(reads[0], "message"), false);
         const replies = harness.postedMessages.filter(({message}) => message.response?.id === 7);
         assert.equal(replies.length, 1);
         assert.equal(replies[0].message.providerGeneration, generation);
@@ -2067,36 +2131,97 @@ test("a late pending acknowledgement expires its attempt without losing a commit
     }
 });
 
-test("expired pending polls retry a busy or lost correction only until the original token is confirmed", async () => {
+test("after admission the document drops the request body and retries expiry by handle", async () => {
     let corrections = 0;
-    let polls = 0;
     const state = configurationState();
     const harness = makeHarness({sendMessage: message => {
         if (message.subject === "message-to-wallet") {
-            if (!message.replayOnly) { return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state}; }
+            return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state};
+        }
+        if (message.subject === "expireResponse") {
             if (++corrections === 1) { return nativeAdmissionRejection(7); }
             if (corrections === 2) { throw new Error("Transport failed"); }
-            const token = corrections === 3 ? "123e4567-e89b-12d3-a456-426614174001" : requestToken;
-            return {id: 7, requestToken: token, admissionKind: "replay", approvalRequired: false, state};
-        }
-        if (message.subject === "getResponse") {
-            return ++polls <= 5 ? {id: 7, pending: true} : {kind: "error", id: 7, provider: "ethereum",
+            if (corrections === 3) { return {id: 7, pending: true}; }
+            return {kind: "error", id: 7, provider: "ethereum",
                 name: "requestAccounts", state, error: {code: 4001, message: "Canceled"}};
         }
     }});
     await settle();
     harness.dispatchPage("request", dappRequest());
     await settle();
+    const [waiting] = harness.context.bigWalletRequests.values();
+    assert.deepEqual(Object.keys(waiting.message).sort(), ["id", "name", "provider"]);
     harness.advance(900_000);
     harness.advance(-60_000);
-    for (const expected of [1, 2, 3, 4, 4, 4]) {
+    for (const expected of [1, 2, 3, 4]) {
         assert.equal(await harness.runTimer(), true);
         assert.equal(corrections, expected);
     }
-    const reads = harness.runtimeMessages.filter(message => message.subject === "getResponse");
-    assert.deepEqual(reads.map(message => message.requestToken), Array(6).fill(requestToken));
+    const reads = harness.runtimeMessages.filter(message => message.subject === "expireResponse");
+    assert.equal(harness.runtimeMessages.filter(message => message.subject === "message-to-wallet").length, 1);
+    for (const read of reads) {
+        assert.deepEqual(Object.keys(read).sort(), ["documentSession", "id", "requestToken", "subject", "workflowVersion"]);
+        assert.equal(read.requestToken, requestToken);
+    }
     assert.equal(harness.postedMessages.at(-1).message.response.error.code, 4001);
     assert.equal(harness.pendingTimers(), 0);
+});
+
+for (const [clock, visibility, retryDelay] of [["wall", "visible", 1000], ["elapsed", "hidden", 5000]]) {
+    test(`a pending poll crossing the ${clock} deadline in a ${visibility} tab immediately expires once`, async () => {
+        const read = deferred();
+        const harness = makeHarness({sendMessage(message) {
+            if (message.subject === "message-to-wallet") {
+                return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state: configurationState()};
+            }
+            if (message.subject === "getResponse") { return read.promise; }
+            if (message.subject === "expireResponse") { return {id: 7, pending: true}; }
+        }});
+        await settle();
+        harness.context.document.visibilityState = visibility;
+        harness.dispatchPage("request", dappRequest());
+        await settle();
+        const lifetime = harness.context.bigWalletWire.WORKFLOW_POLICY.requestTTLMilliseconds;
+        if (clock === "elapsed") {
+            harness.adjustWall(-10_000);
+            harness.advance(lifetime - 100);
+        }
+        await harness.runTimer();
+        const polls = () => harness.runtimeMessages.filter(isResponsePoll);
+        assert.deepEqual(polls().map(message => message.subject), ["getResponse"]);
+        if (clock === "wall") { harness.adjustWall(lifetime); }
+        else { harness.advance(200); }
+        read.resolve({id: 7, pending: true});
+        await settle();
+        const [original, correction] = polls();
+        assert.deepEqual(correction, {...original, subject: "expireResponse"});
+        assert.equal(correction.requestToken, requestToken);
+        assert.equal(Object.hasOwn(correction, "message"), false);
+        assert.equal(polls().length, 2);
+        assert.equal(harness.nextTimerDelay(), retryDelay);
+        if (clock === "wall") { harness.adjustWall(-lifetime); }
+        await harness.runTimer();
+        assert.deepEqual(polls(), [original, correction, correction]);
+        assert.equal(harness.nextTimerDelay(), retryDelay);
+        assert.equal(harness.pendingTimers(), 1);
+    });
+}
+
+test("a lost expiry poll cannot resume approval after a wall clock rewind", async () => {
+    const harness = makeHarness({sendMessage(message) {
+        if (message.subject === "message-to-wallet") {
+            return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state: configurationState()};
+        }
+    }});
+    await settle();
+    harness.dispatchPage("request", dappRequest());
+    await settle();
+    harness.adjustWall(900_000);
+    await harness.runTimer();
+    harness.adjustWall(-900_000);
+    await harness.runTimer();
+    const polls = harness.runtimeMessages.filter(message => message.requestToken === requestToken);
+    assert.deepEqual(polls.map(message => message.subject), ["expireResponse", "expireResponse"]);
 });
 
 test("clock rollback allows only recovery after the original elapsed admission interval", async () => {
@@ -2165,7 +2290,7 @@ test("local recovery ends with unknown submission for a broadcast sent before su
         const harness = makeHarness({
             configurationResponse: {kind: "configuration", state},
             sendMessage: message => {
-                if (message.subject === "getResponse") { return {id: request.id, missing: true}; }
+                if (isResponsePoll(message)) { return {id: request.id, missing: true}; }
                 if (message.subject !== "message-to-wallet") { return; }
                 if (scenario === "enqueue in flight") { return new Promise(() => {}); }
                 if (scenario === "missing receipt") {
@@ -2633,7 +2758,7 @@ test("late enqueue acknowledgement preserves native-owned work past the recovery
                 state: configurationState(),
             };
         }
-        if (message.subject === "getResponse") {
+        if (isResponsePoll(message)) {
             return ready ? {
                 kind: "result", id: 15, name: "requestAccounts", provider: "ethereum",
                 state: null, result: [], approvalCommitted: false,
@@ -2652,9 +2777,9 @@ test("late enqueue acknowledgement preserves native-owned work past the recovery
     assert.equal(harness.postedMessages.some(value => {
         return value.message.response?.id === 15;
     }), false);
-    assert.equal(harness.runtimeMessages.filter(message => {
-        return message.subject === "getResponse";
-    }).length, 1);
+    const reads = harness.runtimeMessages.filter(isResponsePoll);
+    assert.ok(reads.length > 0);
+    assert.ok(reads.every(message => message.subject === "expireResponse" && message.requestToken === requestToken));
     ready = true;
     await harness.runTimer();
     assert.equal(harness.postedMessages.at(-1).message.response.id, 15);
@@ -2683,7 +2808,7 @@ test("native results survive suspension past the recovery horizon", async () => 
                     state: configurationState(),
                 };
             }
-            if (message.subject !== "getResponse") { return undefined; }
+            if (!isResponsePoll(message)) { return undefined; }
             reads += 1;
             return delivery !== "ready" && reads === 1
                 ? new Promise(resolve => { resolveRead = resolve; })
@@ -2708,6 +2833,34 @@ test("native results survive suspension past the recovery horizon", async () => 
         assert.deepEqual(harness.postedMessages.at(-1).message.response, response);
         assert.equal(harness.context.bigWalletRequests.size, 0);
         assert.equal(harness.pendingTimers(), 0);
+    }
+});
+
+test("unavailable polls move off the native claim observer's one-second schedule", async () => {
+    for (const visibility of ["visible", "hidden"]) {
+        const polls = [];
+        const harness = makeHarness({sendMessage(message) {
+            if (message.subject === "message-to-wallet") {
+                return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state: configurationState()};
+            }
+            if (!isResponsePoll(message)) { return; }
+            polls.push(message);
+            if (harness.now() % 1000 === 0) { return {id: 7, unavailable: true}; }
+            return {id: 7, kind: "result", provider: "ethereum", name: "requestAccounts",
+                result: [], approvalCommitted: false, state: configurationState()};
+        }});
+        await settle();
+        harness.context.document.visibilityState = visibility;
+        harness.dispatchPage("request", dappRequest());
+        await settle();
+        await harness.runTimer();
+        assert.equal(harness.context.bigWalletRequests.size, 1);
+        assert.equal(polls.length, 1);
+        await harness.runTimer();
+        assert.equal(polls.length, 2);
+        assert.deepEqual(polls[1], polls[0]);
+        assert.equal(harness.postedMessages.at(-1).message.response.kind, "result");
+        assert.equal(harness.context.bigWalletRequests.size, 0);
     }
 });
 
@@ -2755,7 +2908,7 @@ test("transport and delivery failures share one budget while terminal success st
             if (message.subject === "message-to-wallet") {
                 return {id: 7, requestToken, admissionKind: "new", approvalRequired: true, state: configurationState()};
             }
-            if (message.subject === "getResponse") { return response; }
+            if (isResponsePoll(message)) { return response; }
         }});
         await settle();
         harness.context.document.visibilityState = "hidden";
@@ -2799,7 +2952,7 @@ test("an unresolved response read cannot end a native-owned request", async () =
                 state: configurationState(),
             };
         }
-        if (message.subject === "getResponse") {
+        if (isResponsePoll(message)) {
             reads += 1;
             if (reads === 1) {
                 return new Promise(resolve => { resolveRead = resolve; });

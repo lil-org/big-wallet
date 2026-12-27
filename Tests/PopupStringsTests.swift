@@ -51,7 +51,6 @@ final class PopupStringsTests: XCTestCase {
     ) -> PopupResponse {
         .command(.init(status: .ok(), approvalState: PopupApprovalState(
             id: 91,
-            host: "wallet.example",
             content: .review(PopupReview(
                 reviewToken: UUID(uuidString: reviewToken)!,
                 title: title,
@@ -78,8 +77,7 @@ final class PopupStringsTests: XCTestCase {
             accounts: (0..<count).map { index in
                 .init(
                     display: .init(name: name(index), croppedAddress: "0000...0000", icon: icon),
-                    choice: .init(accountIndex: index, address: "0x" + String(format: "%040x", index), coin: .ethereum),
-                    isSelected: false
+                    choice: .init(accountIndex: index, address: "0x" + String(format: "%040x", index), coin: .ethereum)
                 )
             },
             networks: (0..<(networkCount ?? count)).map { index in
@@ -249,11 +247,10 @@ final class PopupStringsTests: XCTestCase {
     func testApprovalErrorHasExactRefreshOnlyEnvelope() {
         let error = popupApprovalJSON(PopupApprovalStatePresenter.errorState(
             id: 91,
-            host: "wallet.example",
             error: Strings.failedToLoad
         ))
 
-        XCTAssertEqual(Set(error.keys), ["id", "state", "actions", "host", "error"])
+        XCTAssertEqual(Set(error.keys), ["id", "state", "actions", "error"])
         XCTAssertEqual(error["state"] as? String, "error")
         XCTAssertEqual(error["error"] as? String, Strings.failedToLoad)
         XCTAssertNil(error["review"])
@@ -263,12 +260,12 @@ final class PopupStringsTests: XCTestCase {
     @MainActor
     func testSecureSetupRequiredStateAllowsRefreshAndRejection() {
         let approval = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
-            .secureSetupRequiredState(id: 91, host: "wallet.example")
+            .secureSetupRequiredState(id: 91)
         let state = popupApprovalJSON(approval)
 
         XCTAssertEqual(
             Set(state.keys),
-            ["id", "state", "actions", "host", "error"]
+            ["id", "state", "actions", "error"]
         )
         XCTAssertEqual(state["state"] as? String, "error")
         XCTAssertEqual(
@@ -313,7 +310,6 @@ final class PopupStringsTests: XCTestCase {
         func renderedPresentation(transactionMutationAllowed: Bool) -> [String: Any] {
             popupApprovalJSON(presenter.state(
                 id: session.handle.id,
-                host: session.request.host,
                 presentation: session.publicPresentation,
                 transactionMutationAllowed: transactionMutationAllowed
             ))
@@ -333,7 +329,7 @@ final class PopupStringsTests: XCTestCase {
             XCTAssertEqual(busy["state"] as? String, expectedState)
             XCTAssertEqual(busy["actions"] as? [String], [])
             XCTAssertNil(busy["review"])
-            XCTAssertEqual(Set(busy.keys), ["id", "state", "actions", "host"])
+            XCTAssertEqual(Set(busy.keys), ["id", "state", "actions"])
         }
         XCTAssertTrue(session.finishAuthentication(token: token))
         let working = renderedPresentation(transactionMutationAllowed: true)
@@ -347,20 +343,19 @@ final class PopupStringsTests: XCTestCase {
         XCTAssertEqual(error["error"] as? String, Strings.approvalInterrupted)
         XCTAssertEqual(error["actions"] as? [String], ["retry", "reject"])
         XCTAssertNil(error["review"])
-        XCTAssertEqual(Set(error.keys), ["id", "state", "actions", "host", "error"])
+        XCTAssertEqual(Set(error.keys), ["id", "state", "actions", "error"])
     }
 
     func testRejectableErrorHasExactRejectOnlyEnvelope() {
         let error = popupApprovalJSON(PopupApprovalStatePresenter.errorState(
             id: 91,
             actions: [.reject],
-            host: "wallet.example",
             error: Strings.failedToLoad
         ))
 
         XCTAssertEqual(
             Set(error.keys),
-            ["id", "state", "actions", "host", "error"]
+            ["id", "state", "actions", "error"]
         )
         XCTAssertEqual(error["state"] as? String, "error")
         XCTAssertNil(error["review"])
@@ -446,7 +441,7 @@ final class PopupStringsTests: XCTestCase {
         )
         var presentedAddresses = [String]()
         for page in 0..<126 {
-            let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review), accountPage: page)
+            let state = presenter.state(id: 91, presentation: .review(review), accountPage: page)
             let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)),
                 for: approvalStateRequest())
             let rendered = try XCTUnwrap(response["review"] as? [String: Any])
@@ -467,7 +462,7 @@ final class PopupStringsTests: XCTestCase {
             }
         }
         XCTAssertEqual(presentedAddresses, accounts.map(\.account.address))
-        let clamped = popupApprovalJSON(presenter.state(id: 91, host: "wallet.example", presentation: .review(review), accountPage: 16_383))
+        let clamped = popupApprovalJSON(presenter.state(id: 91, presentation: .review(review), accountPage: 16_383))
         XCTAssertEqual((clamped["review"] as? [String: Any])?["accountPage"] as? Int, 125)
     }
 
@@ -485,7 +480,7 @@ final class PopupStringsTests: XCTestCase {
                 ), draft: .init(selectedAccounts: [], network: nil)),
                 reviewCatalog: catalog, feedback: nil
             )
-            let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+            let state = presenter.state(id: 91, presentation: .review(review))
             let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
             let rendered = try XCTUnwrap(response["review"] as? [String: Any])
             XCTAssertEqual(rendered["emptyMessage"] as? String, Strings.manageWalletsToConnect)
@@ -514,7 +509,7 @@ final class PopupStringsTests: XCTestCase {
             feedback: nil, networkCatalog: .init(networks: [network], customNetworkIDs: [network.chainId])
         )
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
-        let state = popupApprovalJSON(presenter.state(id: 91, host: "wallet.example", presentation: .review(review), accountPage: 1))
+        let state = popupApprovalJSON(presenter.state(id: 91, presentation: .review(review), accountPage: 1))
         let rendered = try XCTUnwrap(state["review"] as? [String: Any])
         XCTAssertEqual(rendered["canSelectNetwork"] as? Bool, true)
         XCTAssertEqual((rendered["accounts"] as? [[String: Any]])?.count, 1)
@@ -555,7 +550,7 @@ final class PopupStringsTests: XCTestCase {
         let review = PopupReviewSnapshot(reviewToken: UUID(), content: .addEthereumChain(.init(chainToAdd: network)),
             reviewCatalog: nil, feedback: nil)
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
-        let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+        let state = presenter.state(id: 91, presentation: .review(review))
         let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
         let rendered = try XCTUnwrap(response["review"] as? [String: Any])
         XCTAssertEqual(rendered["chainId"] as? String, network.chainId)
@@ -571,7 +566,7 @@ final class PopupStringsTests: XCTestCase {
         let review = PopupReviewSnapshot(reviewToken: UUID(), content: .addEthereumChain(.init(chainToAdd: network)),
             reviewCatalog: nil, feedback: nil)
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
-        let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+        let state = presenter.state(id: 91, presentation: .review(review))
         let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
         let rendered = try XCTUnwrap(response["review"] as? [String: Any])
 
@@ -610,7 +605,7 @@ final class PopupStringsTests: XCTestCase {
             transaction: .init(snapshot: coordinator.snapshot, balance: network.network.balanceWithSymbol(BigUInt(1)))),
             reviewCatalog: nil, feedback: nil)
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
-        let state = presenter.state(id: 91, host: "wallet.example", presentation: .review(review))
+        let state = presenter.state(id: 91, presentation: .review(review))
         let response = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
         let rendered = try XCTUnwrap(response["review"] as? [String: Any])
         let displaySymbol = String(repeating: "x", count: 61) + "..."
@@ -730,14 +725,14 @@ final class PopupStringsTests: XCTestCase {
             transaction: .init(snapshot: coordinator.snapshot, balance: "1 ETH")), reviewCatalog: nil, feedback: nil)
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
         return .command(.init(status: .ok(), approvalState: presenter.state(
-            id: 91, host: "wallet.example", presentation: .review(review), transactionMutationAllowed: true)))
+            id: 91, presentation: .review(review), transactionMutationAllowed: true)))
     }
 
     func testOversizedPopupResponseBecomesRejectOnlyErrorWithoutTruncation() throws {
         let bounded = try boundedResponse(oversizedResponse(), for: approvalStateRequest())
         XCTAssertEqual(bounded["id"] as? Int, 91)
         XCTAssertEqual(bounded["state"] as? String, "error")
-        XCTAssertEqual(bounded["host"] as? String, "wallet.example")
+        XCTAssertNil(bounded["host"])
         XCTAssertEqual(bounded["actions"] as? [String], ["reject"])
         XCTAssertEqual(bounded["error"] as? String, Strings.somethingWentWrong)
         XCTAssertNil(bounded["review"])
@@ -747,26 +742,16 @@ final class PopupStringsTests: XCTestCase {
     func testOversizedResponsePreservesExistingRecoveryCapability() throws {
         for action in [PopupApprovalState.RecoveryAction.retry, .reject] {
             let response = PopupResponse.command(.init(status: .ok(), approvalState: .init(
-                id: 91, host: "wallet.example",
+                id: 91,
                 content: .error(message: String(repeating: "x", count: PopupResponseEncoder.maximumResponseBytes), actions: [action])
             )))
             let bounded = try boundedResponse(response, for: approvalStateRequest())
             XCTAssertEqual(bounded["state"] as? String, "error")
-            XCTAssertEqual(bounded["host"] as? String, "wallet.example")
+            XCTAssertNil(bounded["host"])
             XCTAssertEqual(bounded["actions"] as? [String], [action.rawValue])
             XCTAssertEqual(bounded["error"] as? String, Strings.somethingWentWrong)
             XCTAssertNil(bounded["review"])
         }
-    }
-
-    func testOversizedHostCannotOverflowErrorEnvelope() throws {
-        var state = try XCTUnwrap(oversizedResponse().approvalState)
-        state.host = String(repeating: "h", count: PopupResponseEncoder.maximumResponseBytes)
-        let bounded = try boundedResponse(.command(.init(status: .ok(), approvalState: state)), for: approvalStateRequest())
-        XCTAssertNil(bounded["host"])
-        XCTAssertEqual(bounded["state"] as? String, "error")
-        XCTAssertEqual(bounded["actions"] as? [String], ["reject"])
-        XCTAssertNil(bounded["review"])
     }
 
     func testOversizedIgnoredCommandPreservesDispositionAndRecovery() throws {
@@ -796,7 +781,7 @@ final class PopupStringsTests: XCTestCase {
             let bounded = try boundedResponse(oversizedResponse(), for: request)
             XCTAssertEqual(bounded["id"] as? Int, 91)
             XCTAssertEqual(bounded["state"] as? String, "error")
-            XCTAssertEqual(bounded["host"] as? String, "wallet.example")
+            XCTAssertNil(bounded["host"])
             XCTAssertEqual(bounded["actions"] as? [String], ["reject"])
             XCTAssertEqual(bounded["error"] as? String, Strings.somethingWentWrong)
             XCTAssertNil(bounded["review"])
@@ -806,7 +791,7 @@ final class PopupStringsTests: XCTestCase {
 
     func testOversizedQueueUsesUnavailableStatus() throws {
         let response = PopupResponse.queue(.init(
-            requests: [], completedResponses: [],
+            currentRequest: nil, pendingCount: 0, currentReviewPending: false, completedResponses: [],
             strings: ["ok": String(repeating: "x", count: PopupResponseEncoder.maximumResponseBytes)],
             layoutDirection: .ltr
         ))
@@ -826,7 +811,6 @@ final class PopupStringsTests: XCTestCase {
         let token = try XCTUnwrap(UUID(uuidString: "ABCDEFAB-ABCD-4ABC-8ABC-ABCDEFABCDEF"))
         let response = PopupResponse.command(.init(status: .ok(), approvalState: .init(
             id: 91,
-            host: "wallet.example",
             content: .review(.init(
                 reviewToken: token,
                 title: "Add Network",
@@ -864,25 +848,24 @@ final class PopupStringsTests: XCTestCase {
     func testTypedResponsesMatchSharedPopupContract() throws {
         let responses: [String: PopupResponse] = [
             "queue": .queue(.init(
-                requests: [.init(
+                currentRequest: .init(
                     id: 91,
                     requestToken: "00000000-0000-4000-8000-000000000091",
                     configurationKey: "https://wallet.example"
-                )],
+                ), pendingCount: 1, currentReviewPending: false,
                 completedResponses: [.init(
                     id: 92, requestToken: reviewToken, configurationKey: "https://wallet.example"
                 )], strings: ["ok": "OK"], layoutDirection: .ltr
             )),
             "missing": .command(.init(status: .ok(), approvalState: .init(id: 91, content: .missing))),
-            "working": .command(.init(status: .ok(), approvalState: .init(id: 91, host: "wallet.example", content: .working))),
-            "authenticating": .command(.init(status: .ok(), approvalState: .init(id: 91, host: "wallet.example", content: .authenticating))),
-            "retryError": .command(.init(status: .ok(), approvalState: .init(id: 91, host: "wallet.example", content: .error(message: "Failed to load", actions: [.retry])))),
+            "working": .command(.init(status: .ok(), approvalState: .init(id: 91, content: .working))),
+            "authenticating": .command(.init(status: .ok(), approvalState: .init(id: 91, content: .authenticating))),
+            "retryError": .command(.init(status: .ok(), approvalState: .init(id: 91, content: .error(message: "Failed to load", actions: [.retry])))),
             "rejectError": .command(.init(status: .ok(), approvalState: .init(id: 91, content: .error(message: "Review unavailable", actions: [.reject])))),
             "selectAccount": reviewResponse(.accountSelection(.init(
                 accounts: [.init(
                     display: .init(name: "Primary", croppedAddress: "0x1111…1111", icon: nil),
-                    choice: .init(accountIndex: 0, address: "0x" + String(repeating: "1", count: 40), coin: .ethereum),
-                    isSelected: true
+                    choice: .init(accountIndex: 0, address: "0x" + String(repeating: "1", count: 40), coin: .ethereum)
                 )],
                 selectedAccounts: [.init(accountIndex: 0, address: "0x" + String(repeating: "1", count: 40), coin: .ethereum)],
                 networks: [.init(chainId: "0x1", name: "Ethereum", isCustom: false, isSelected: true)],

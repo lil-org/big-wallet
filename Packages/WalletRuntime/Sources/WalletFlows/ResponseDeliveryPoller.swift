@@ -3,44 +3,14 @@ import WalletDomain
 import Foundation
 
 public struct ResponseDeliveryPoller: Sendable {
-    private let authorize: @Sendable (
-        RequestHandle, String, NativeRequestContext.ResponseAccess
-    ) async -> ExtensionBridge.ResponseAccessResult
-    private let responseStatus: @Sendable (
-        RequestHandle, String, NativeRequestContext.ResponseAccess
-    ) async -> ExtensionBridge.ResponseStatusResult
-    private let maintain: @Sendable (
-        RequestHandle, String, ResponseMaintenance, NativeRequestContext.ResponseAccess
-    ) async -> ExtensionBridge.ResponseStatusResult
-    private let prepareDelivery: @Sendable (
-        RequestHandle, String, NativeRequestContext.DocumentIdentity
-    ) async -> ExtensionBridge.ResponseReadResult
-    private let recoverMissing: @Sendable (
-        RequestHandle, String, NativeRequestContext.ResponseAccess
-    ) async -> ExtensionBridge.ResponseReadResult
+    public typealias Reconcile = @Sendable (RequestHandle, String) async -> NativeApprovalReconciliationResult
 
-    public init(
-        authorize: @escaping @Sendable (
-            RequestHandle, String, NativeRequestContext.ResponseAccess
-        ) async -> ExtensionBridge.ResponseAccessResult,
-        responseStatus: @escaping @Sendable (
-            RequestHandle, String, NativeRequestContext.ResponseAccess
-        ) async -> ExtensionBridge.ResponseStatusResult,
-        maintain: @escaping @Sendable (
-            RequestHandle, String, ResponseMaintenance, NativeRequestContext.ResponseAccess
-        ) async -> ExtensionBridge.ResponseStatusResult,
-        prepareDelivery: @escaping @Sendable (
-            RequestHandle, String, NativeRequestContext.DocumentIdentity
-        ) async -> ExtensionBridge.ResponseReadResult,
-        recoverMissing: @escaping @Sendable (
-            RequestHandle, String, NativeRequestContext.ResponseAccess
-        ) async -> ExtensionBridge.ResponseReadResult
-    ) {
-        self.authorize = authorize
-        self.responseStatus = responseStatus
-        self.maintain = maintain
-        self.prepareDelivery = prepareDelivery
-        self.recoverMissing = recoverMissing
+    private let bridge: ExtensionBridge
+    private let reconcile: Reconcile?
+
+    public init(bridge: ExtensionBridge, reconcile: Reconcile? = nil) {
+        self.bridge = bridge
+        self.reconcile = reconcile
     }
 
     public func poll(
@@ -50,42 +20,29 @@ public struct ResponseDeliveryPoller: Sendable {
         document: NativeRequestContext.DocumentIdentity
     ) async -> ExtensionBridge.ResponseReadResult {
         guard !Task.isCancelled else { return .unavailable }
-        let access = NativeRequestContext.ResponseAccess.document(document)
-        let status: ExtensionBridge.ResponseStatusResult
-        if maintenance == .none {
-            status = await responseStatus(handle, configurationKey, access)
-        } else {
-            switch await authorize(handle, configurationKey, access) {
-            case .authorized:
+        var mode = maintenance
+        if maintenance == .interactive, let reconcile {
+            let access = NativeRequestContext.ResponseAccess.document(document)
+            let ownership = await bridge.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: access)
+            guard !Task.isCancelled else { return .unavailable }
+            if ownership == .authorized {
+                let result = await reconcile(handle, configurationKey)
                 guard !Task.isCancelled else { return .unavailable }
-                status = await maintain(handle, configurationKey, maintenance, access)
-            case .missing: status = .missing
-            case .unavailable: status = .unavailable
+                if case .opened = result { return .pending }
+                if case .unavailable = result {
+                    let receipt = await bridge.recoverMissingEthereumResponse(handle: handle, configurationKey: configurationKey, access: access)
+                    guard !Task.isCancelled else { return .unavailable }
+                    switch receipt {
+                    case .response, .journalReceipt: return receipt
+                    case .expired: return .missing
+                    default: return .unavailable
+                    }
+                }
             }
+            mode = .none
         }
-        guard !Task.isCancelled else { return .unavailable }
-        let delivery: ExtensionBridge.ResponseReadResult
-        switch status {
-        case .pending: return .pending
-        case .ethereumTransfer: delivery = .pending
-        case .missing: delivery = .missing
-        case .unavailable: delivery = .unavailable
-        case .ready, .readyWithNetworkChange:
-            delivery = await prepareDelivery(handle, configurationKey, document)
-        }
-        guard !Task.isCancelled else { return .unavailable }
-        switch delivery {
-        case .missing, .unavailable: break
-        case .pending where status == .ethereumTransfer: break
-        case .expired: return .missing
-        case .pending, .response, .journalReceipt: return delivery
-        }
-        let recovery = await recoverMissing(handle, configurationKey, access)
-        guard !Task.isCancelled else { return .unavailable }
-        switch (delivery, recovery) {
-        case (_, .expired): return .missing
-        case (.unavailable, .pending), (.unavailable, .missing): return .unavailable
-        default: return recovery
-        }
+        let reply = await bridge.pollResponse(handle: handle, configurationKey: configurationKey,
+                                              maintenance: mode, document: document)
+        return Task.isCancelled ? .unavailable : reply
     }
 }

@@ -10,9 +10,18 @@ public struct CustomNetworkRecovery: Sendable {
     let archive: Data
     let backupKey: String
 
-    init(archive: Data) {
+    static let firstBackup = "customNetworkRepair.first"
+    static let secondBackup = "customNetworkRepair.second"
+    static let pendingBackup = "customNetworkRepair.pending"
+    static let retainedBackup = "customNetworkRepair.retained"
+
+    init(archive: Data, backupKey: String = firstBackup) {
         self.archive = archive
-        backupKey = "customEthereumNetworksCorruptBackup_" + UUID().uuidString.lowercased()
+        self.backupKey = backupKey
+    }
+
+    static func alternative(to key: String) -> String {
+        key == firstBackup ? secondBackup : firstBackup
     }
 }
 
@@ -23,10 +32,7 @@ public enum CustomNetworkRecoveryError: Error {
 struct CustomNetworkRecoveryOperations: Sendable {
     var prepare: @Sendable (@Sendable () throws -> Void) throws -> CustomNetworkRecovery? = SharedDefaults.prepareCustomNetworkRecovery
     var recover: @Sendable (CustomNetworkRecovery, @Sendable () throws -> Void, () throws -> Void) throws -> Void = SharedDefaults.recoverCustomNetworks
-    var archiveWasCleared: @Sendable () throws -> Bool = {
-        guard let defaults = SharedDefaults.defaults else { throw CustomNetworkRecoveryError.unavailable }
-        return try SharedDefaults.customNetworkArchiveWasCleared(in: defaults)
-    }
+    var archiveWasCleared: @Sendable () throws -> Bool = SharedDefaults.customNetworkArchiveWasCleared
 }
 
 protocol SharedPreferenceStorage: AnyObject, Sendable {
@@ -98,12 +104,28 @@ struct SharedDefaults {
         defaults?.synchronize()
     }
 
-    static func customNetworkArchiveWasCleared(in defaults: any SharedPreferenceStorage) throws -> Bool {
-        try withCustomNetworksStorageLock {
-            guard defaults.synchronize() else { throw CustomNetworkRecoveryError.unavailable }
-            guard let value = defaults.object(forKey: customEthereumNetworksKey) else { return true }
-            return value as? Data == clearedCustomNetworks
+    static func customNetworkArchiveWasCleared() throws -> Bool {
+        guard let defaults else { throw CustomNetworkRecoveryError.unavailable }
+        return try customNetworkArchiveWasCleared(in: defaults, crossProcessLock: customNetworksStorageFileLock)
+    }
+
+    static func customNetworkArchiveWasCleared(
+        in defaults: any SharedPreferenceStorage, crossProcessLock: CrossProcessFileLock? = nil,
+        synchronizeDefaults: (any SharedPreferenceStorage) -> Bool = { $0.synchronize() }
+    ) throws -> Bool {
+        let (cleared, pending) = try withRecoveryStorage(defaults, crossProcessLock: nil, synchronizeDefaults: synchronizeDefaults) {
+            let value = defaults.object(forKey: customEthereumNetworksKey)
+            return (value == nil || value as? Data == clearedCustomNetworks,
+                    defaults.object(forKey: CustomNetworkRecovery.pendingBackup) != nil)
         }
+        guard cleared && pending else { return cleared }
+        if let crossProcessLock, (try? crossProcessLock.tryAcquire()) != true { return true }
+        defer { crossProcessLock?.release() }
+        withCustomNetworksStorageLock {
+            guard synchronizeDefaults(defaults) else { return }
+            finishNetworkRepair(in: defaults, synchronize: synchronizeDefaults)
+        }
+        return true
     }
 
     static func prepareCustomNetworkRecovery(validateAccess: @Sendable () throws -> Void) throws -> CustomNetworkRecovery? {
@@ -128,11 +150,12 @@ struct SharedDefaults {
         try withRecoveryStorage(defaults, crossProcessLock: crossProcessLock, synchronizeDefaults: synchronizeDefaults) {
             try validateAccess()
             try Task.checkCancellation()
+            finishNetworkRepair(in: defaults, synchronize: synchronizeDefaults)
             guard case .corrupt = customNetworksArchive(in: defaults) else { return nil }
             guard let snapshot = customNetworkRecoverySnapshot(in: defaults),
                   let archive = try? PropertyListSerialization.data(fromPropertyList: snapshot,
                       format: .binary, options: 0) else { throw CustomNetworkRecoveryError.unavailable }
-            return CustomNetworkRecovery(archive: archive)
+            return CustomNetworkRecovery(archive: archive, backupKey: repairSlot(for: snapshot, in: defaults))
         }
     }
 
@@ -154,23 +177,99 @@ struct SharedDefaults {
                   recoveryPropertyListsMatch(snapshot, expected) else {
                 throw CustomNetworkRecoveryError.changed
             }
-            guard let backup = try? PropertyListSerialization.data(fromPropertyList: snapshot,
-                format: .binary, options: 0) else { throw CustomNetworkRecoveryError.unavailable }
-            defaults.set(backup, forKey: recovery.backupKey)
-            guard synchronizeDefaults(defaults) else { throw CustomNetworkRecoveryError.unavailable }
+            guard repairSlot(for: snapshot, in: defaults) == recovery.backupKey else {
+                throw CustomNetworkRecoveryError.changed
+            }
+            if !backupMatches(snapshot, key: recovery.backupKey, in: defaults) {
+                defaults.set(recovery.archive, forKey: recovery.backupKey)
+            }
+            guard synchronizeDefaults(defaults),
+                  backupMatches(snapshot, key: recovery.backupKey, in: defaults)
+            else { throw CustomNetworkRecoveryError.unavailable }
             try Task.checkCancellation()
             try validateAccess()
             try Task.checkCancellation()
             try beforeReset()
             try validateAccess()
             try Task.checkCancellation()
+            let previousPending = defaults.object(forKey: CustomNetworkRecovery.pendingBackup)
+            defaults.set(recovery.backupKey, forKey: CustomNetworkRecovery.pendingBackup)
+            guard defaults.string(forKey: CustomNetworkRecovery.pendingBackup) == recovery.backupKey else {
+                restore(previousPending, forKey: CustomNetworkRecovery.pendingBackup, in: defaults)
+                throw CustomNetworkRecoveryError.unavailable
+            }
             defaults.set(clearedCustomNetworks, forKey: customEthereumNetworksKey)
-            guard synchronizeDefaults(defaults) else {
+            guard synchronizeDefaults(defaults),
+                  defaults.object(forKey: customEthereumNetworksKey) as? Data == clearedCustomNetworks,
+                  let pending = pendingNetworkRepair(in: defaults, matching: snapshot),
+                  pending.key == recovery.backupKey else {
                 defaults.set(original, forKey: customEthereumNetworksKey)
+                restore(previousPending, forKey: CustomNetworkRecovery.pendingBackup, in: defaults)
                 _ = synchronizeDefaults(defaults)
                 throw CustomNetworkRecoveryError.unavailable
             }
+            finishNetworkRepair(pending, in: defaults, synchronize: synchronizeDefaults)
         }
+    }
+
+    private static func repairSlot(for snapshot: [String: Any], in defaults: any SharedPreferenceStorage) -> String {
+        let first = CustomNetworkRecovery.firstBackup
+        let second = CustomNetworkRecovery.secondBackup
+        if backupMatches(snapshot, key: first, in: defaults) { return first }
+        if backupMatches(snapshot, key: second, in: defaults) { return second }
+        let protectedKey = pendingNetworkRepair(in: defaults)?.key
+            ?? defaults.string(forKey: CustomNetworkRecovery.retainedBackup)
+        return protectedKey == first ? second : first
+    }
+
+    private static func backupMatches(_ snapshot: [String: Any], key: String, in defaults: any SharedPreferenceStorage) -> Bool {
+        guard let data = defaults.object(forKey: key) as? Data,
+              let saved = try? PropertyListSerialization.propertyList(from: data, format: nil) else { return false }
+        return recoveryPropertyListsMatch(snapshot, saved)
+    }
+
+    private typealias PendingNetworkRepair = (key: String, data: Data, overrides: [String: Any])
+
+    private static func pendingNetworkRepair(
+        in defaults: any SharedPreferenceStorage, matching expected: [String: Any]? = nil
+    ) -> PendingNetworkRepair? {
+        guard let key = defaults.string(forKey: CustomNetworkRecovery.pendingBackup),
+              key == CustomNetworkRecovery.firstBackup || key == CustomNetworkRecovery.secondBackup,
+              let data = defaults.object(forKey: key) as? Data,
+              let snapshot = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              snapshot["archive"] != nil, let overrides = snapshot["nodeOverrides"] as? [String: Any] else { return nil }
+        if let expected, !recoveryPropertyListsMatch(snapshot, expected) { return nil }
+        return (key, data, overrides)
+    }
+
+    private static func finishNetworkRepair(_ verified: PendingNetworkRepair? = nil, in defaults: any SharedPreferenceStorage,
+                                            synchronize: (any SharedPreferenceStorage) -> Bool) {
+        guard let (key, data, overrides) = verified ?? pendingNetworkRepair(in: defaults) else { return }
+        let archive = defaults.object(forKey: customEthereumNetworksKey)
+        var removed = [String]()
+        if archive == nil || archive as? Data == clearedCustomNetworks {
+            for (name, original) in overrides where name.hasPrefix(customEthereumNetworkNodeKeyPrefix) {
+                guard let chainID = Int(name.dropFirst(customEthereumNetworkNodeKeyPrefix.count)), chainID > 0,
+                      name == customEthereumNetworkNodeKey(chainId: chainID),
+                      let current = defaults.object(forKey: name), recoveryPropertyListsMatch(current, original) else { continue }
+                defaults.removeObject(forKey: name)
+                removed.append(name)
+            }
+        } else if case .corrupt = customNetworksArchive(in: defaults) {
+            return
+        }
+
+        let previous = CustomNetworkRecovery.alternative(to: key)
+        defaults.set(key, forKey: CustomNetworkRecovery.retainedBackup)
+        defaults.removeObject(forKey: previous)
+        guard synchronize(defaults),
+              defaults.object(forKey: key) as? Data == data,
+              defaults.string(forKey: CustomNetworkRecovery.retainedBackup) == key,
+              defaults.object(forKey: previous) == nil,
+              removed.allSatisfy({ defaults.object(forKey: $0) == nil }),
+              defaults.string(forKey: CustomNetworkRecovery.pendingBackup) == key else { return }
+        defaults.removeObject(forKey: CustomNetworkRecovery.pendingBackup)
+        _ = synchronize(defaults)
     }
 
     private static func customNetworkRecoverySnapshot(in defaults: any SharedPreferenceStorage) -> [String: Any]? {
@@ -278,6 +377,7 @@ struct SharedDefaults {
 
         return customNetworksStorageLock.withLockIfAvailable { _ in
             guard synchronizeDefaults(defaults) else { return .unavailable }
+            finishNetworkRepair(in: defaults, synchronize: synchronizeDefaults)
 
             let storedNetworks: [EthereumNetworkFromDapp]
             let requiresRepair: Bool
@@ -389,6 +489,7 @@ struct SharedDefaults {
         defer { crossProcessLock?.release() }
         return withCustomNetworksStorageLock {
             guard synchronizeDefaults(defaults) else { return .unavailable }
+            finishNetworkRepair(in: defaults, synchronize: synchronizeDefaults)
             return customNetworkSnapshotResult(in: defaults)
         }
     }

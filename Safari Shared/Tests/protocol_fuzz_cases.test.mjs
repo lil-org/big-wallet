@@ -67,6 +67,16 @@ test("structural mutations preserve own prototype-named fields", () => {
     assert.ok(cases.some(value => value.name.startsWith("boundary:array:PopupApprovalState.variant2.actions:") && value.value.actions.length === 1));
 });
 
+test("Ethereum approval metadata reaches the wire depth boundary before projection", () => {
+    const cases = generate({iterations: 0}).filter(value => value.name.startsWith("boundary:ethereum-approval:"));
+    const limit = definition.constants.MAX_JSON_DEPTH;
+    for (const method of ["signTransaction", "addEthereumChain"]) {
+        assert.deepEqual(cases.filter(value => value.value.name === method)
+            .map(value => [Number(value.name.split(":").at(-1)), value.expectedValid]),
+            [[limit - 1, true], [limit, true], [limit + 1, false]]);
+    }
+});
+
 test("depth boundaries account for response envelopes and reserved delivery nesting", () => {
     const depth = value => !value || typeof value !== "object" ? 0
         : 1 + Math.max(0, ...Object.values(value).map(depth));

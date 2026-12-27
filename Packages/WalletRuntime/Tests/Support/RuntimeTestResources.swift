@@ -3,6 +3,7 @@ import Foundation
 public enum RuntimeTestResources {
     public static func wireProtocolFixture() throws -> Data { try fixture(named: "wire_protocol_contract") }
     public static func nativeResponseFixture() throws -> Data { try fixture(named: "native_response_contract") }
+    public static func ethereumApprovalFixture() throws -> Data { try fixture(named: "ethereum_approval") }
 
     private static func fixture(named name: String) throws -> Data {
 #if SWIFT_PACKAGE

@@ -10,8 +10,6 @@ import Foundation
 @MainActor
 struct SafariVMApplicationServices {
     let runtime: AuthorityRuntime
-    let authorization: any AlchemyAuthorizationProviding
-    let prices: PriceService
 #if os(iOS) || os(visionOS)
     static func invalidateVault(_ runtime: AuthorityRuntime) async throws {
         try await runtime.invalidateVaultForTesting()
@@ -38,19 +36,17 @@ struct SafariVMApplicationServices {
         ) : .live
         management.credentialAuthentication = fixtures.isLocal
             ? .init(canUseBiometrics: { false }, attemptBiometrics: { _ in .failed }) : nil
-        let authorization = SafariVMRPCFixtureAuthorization()
-        let prices = PriceService(fetchPrices: { ["ETH": 2_000] })
 #if os(macOS)
+        let authorization = SafariVMRPCFixtureAuthorization()
         let rpc = EthereumRPC(authorizationProvider: authorization, authorizeRequest: environment.routing.authorize)
-        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        let ethereum = EthereumTransactionPreparation(rpc: rpc)
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,
             messages: .init(failedToSend: Strings.failedToSend, blockhashNotFound: Strings.solanaBlockhashNotFound),
             authorizeRequest: environment.routing.authorize)
         let runtime = AuthorityRuntime(composition: environment.composition, management: management,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled,
             broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: rpc), solana: solana))
-        return SafariVMApplicationServices(runtime: runtime,
-            authorization: authorization, prices: prices, ethereum: ethereum)
+        return SafariVMApplicationServices(runtime: runtime, ethereum: ethereum)
 #else
         management.makeVault = { _, _ in environment.vault() }
         management.makeIntegrityKeyStore = {
@@ -59,8 +55,7 @@ struct SafariVMApplicationServices {
         }
         management.vaultHostDefaults = fixtures.isLocal ? environment.preferences : UserDefaultsPreferenceStorage.standard
         let runtime = AuthorityRuntime(composition: environment.composition, management: management)
-        return SafariVMApplicationServices(runtime: runtime,
-            authorization: authorization, prices: prices)
+        return SafariVMApplicationServices(runtime: runtime)
 #endif
     }
 

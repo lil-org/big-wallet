@@ -1,6 +1,5 @@
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
 // ∅ 2026 lil org
 
 import UIKit
@@ -42,7 +41,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillEnterForeground(_ scene: UIScene) {
         guard !isXCTestHostedLaunch else { return }
-        ApplicationServices.shared.prewarm()
         foregroundTask?.cancel()
         foregroundTask = Task {
             await ApplicationServices.shared.wallets.reloadForForeground()

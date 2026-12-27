@@ -59,8 +59,8 @@
       "source": "Packages/WalletRuntime/Sources/WalletAuthority/NativeRequestContext.swift",
       "edits": [
         {
-          "find": "case .document(let document): return document.isValid && owner == .document(document)",
-          "replace": "case .document(let document): return document.isValid"
+          "find": "return digest == record.responseOwnerDigest",
+          "replace": "return digest.count == record.responseOwnerDigest.count"
         }
       ],
       "witness": {

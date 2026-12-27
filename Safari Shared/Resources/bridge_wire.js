@@ -23,6 +23,9 @@
     const freeze = Object.freeze;
     const apply = Reflect.apply;
     const charCodeAt = String.prototype.charCodeAt;
+    const lowercase = String.prototype.toLowerCase;
+    const slice = String.prototype.slice;
+    const stringify = JSON.stringify;
     const decodeMessage = protocol.decode;
     const isMessage = protocol.isValid;
 
@@ -54,17 +57,107 @@
         return value !== null && typeof value === "object" && !Array.isArray(value);
     }
 
-    function approvalBody({provider, name, body}) {
-        const fields = WORKFLOW_POLICY.approvalFields[provider][name];
-        if (fields === "all") { return body; }
-        const source = provider === "solana" ? body.object.params : body.object;
-        if (source === undefined) { return body; }
-        const selected = {};
+    function selectFields(source, keys) {
+        const selected = {__proto__: null};
         if (isRecord(source)) {
-            for (const key of fields) {
+            for (const key of keys) {
                 if (hasOwn(source, key)) { selected[key] = source[key]; }
             }
         }
+        return selected;
+    }
+
+    function preferredRPC(urls) {
+        let http;
+        for (const value of urls) {
+            if (!/^https?:\/\/[^/?#\\\s\x00-\x1f\x7f]+(?:[/?#]|$)/i.test(value)) { continue; }
+            let url;
+            try { url = new URL(value); } catch { continue; }
+            if (!url.hostname) { continue; }
+            if (url.protocol === "https:") { return [value]; }
+            if (url.protocol === "http:") { http ??= value; }
+        }
+        return http ? [http] : [];
+    }
+
+    function stringArray(value) {
+        return Array.isArray(value) && value.every(item => typeof item === "string");
+    }
+
+    function normalizeTransaction(object, rule) {
+        for (const key of rule.fields) {
+            if (key === "accessList" || !hasOwn(object, key)) { continue; }
+            if (typeof object[key] !== "string" && !(key === "to" && object.to === null)) { return false; }
+        }
+        let data;
+        for (const key of ["data", "input"]) {
+            if (!hasOwn(object, key)) { continue; }
+            const value = object[key];
+            const digits = apply(slice, value, [value[0] === "0" && value[1] === "x" ? 2 : 0]);
+            if (/[^a-fA-F0-9]/.test(digits) || (!object.to && (!digits || digits.length % 2))) { return false; }
+            const normalized = (digits.length % 2 ? "0x0" : "0x") + apply(lowercase, digits, []);
+            if (data !== undefined && data !== normalized) { return false; }
+            data = normalized;
+        }
+        if (data !== undefined) { object.data = data; delete object.input; }
+        if (hasOwn(object, "accessList")) {
+            if (!Array.isArray(object.accessList)) { return false; }
+            const entries = [];
+            for (const entry of object.accessList) {
+                const selected = selectFields(entry, rule.accessListEntry);
+                if (typeof selected.address !== "string" || !stringArray(selected.storageKeys)) { return false; }
+                entries.push(selected);
+            }
+            object.accessList = entries;
+        }
+        return true;
+    }
+
+    function approvalError(code, message) {
+        return {__proto__: null, error: {__proto__: null, code, message}};
+    }
+
+    function ethereumApprovalParameters(name, source) {
+        const invalid = approvalError(-32602, "Invalid parameters");
+        if (!isRecord(source)) { return invalid; }
+        if (utf8ByteCount(stringify(source), protocol.constants.MAX_PAYLOAD_BYTES) === null) {
+            return {__proto__: null, error: nativeAdmissionError({code: -32005, reason: "request_too_large"})};
+        }
+        const rule = WORKFLOW_POLICY.approvalFields.ethereum[name];
+        const object = selectFields(source, rule.fields);
+        if (name === "signTransaction") {
+            if (rule.unsupported.some(key => hasOwn(source, key))) {
+                return approvalError(4200, "Unsupported transaction instructions");
+            }
+            if (!normalizeTransaction(object, rule)) { return invalid; }
+        } else {
+            if (hasOwn(source, "blockExplorerUrls") && !stringArray(source.blockExplorerUrls)) { return invalid; }
+            if (hasOwn(object, "rpcUrls")) {
+                if (!stringArray(object.rpcUrls)) { return invalid; }
+                object.rpcUrls = preferredRPC(object.rpcUrls);
+            }
+            if (hasOwn(object, "nativeCurrency")) {
+                const currency = selectFields(object.nativeCurrency, rule.nativeCurrency);
+                if (typeof currency.name !== "string" || typeof currency.symbol !== "string" ||
+                    !isSafeInteger(currency.decimals) || currency.decimals < 0 || currency.decimals > 255) { return invalid; }
+                object.nativeCurrency = currency;
+            }
+            for (const key of ["chainId", "chainName"]) {
+                if (hasOwn(object, key) && typeof object[key] !== "string") { return invalid; }
+            }
+        }
+        return {__proto__: null, object};
+    }
+
+    function approvalBody({provider, name, body}) {
+        const fields = WORKFLOW_POLICY.approvalFields[provider][name];
+        const source = provider === "solana" ? body.object.params : body.object;
+        if (source === undefined) { return {__proto__: null, body}; }
+        if (provider === "ethereum" && (name === "signTransaction" || name === "addEthereumChain")) {
+            const result = ethereumApprovalParameters(name, source);
+            return result.error ? result : {__proto__: null, body: {...body, object: result.object}};
+        }
+        const selected = selectFields(source, fields);
         if (provider === "solana") {
             if (hasOwn(selected, "options")) {
                 const options = selected.options;
@@ -76,9 +169,9 @@
                     }
                 }
             }
-            return {publicKey: body.publicKey, object: {params: selected}};
+            return {__proto__: null, body: {publicKey: body.publicKey, object: {params: selected}}};
         }
-        return {...body, object: selected};
+        return {__proto__: null, body: {...body, object: selected}};
     }
 
     function hasExactKeys(value, expectedKeys) {
@@ -105,7 +198,10 @@
     function isAuthorityVersion(value) { return isMessage("AuthorityVersion", value); }
 
     function rpcRequestByteCount(body) {
-        const maximum = RPC_POLICY.maximumRequestBytes;
+        return utf8ByteCount(body, RPC_POLICY.maximumRequestBytes);
+    }
+
+    function utf8ByteCount(body, maximum) {
         if (typeof body !== "string" || body.length > maximum) { return null; }
         let bytes = 0;
         for (let index = 0; index < body.length; index += 1) {
@@ -421,6 +517,8 @@
         RPC_POLICY,
         WORKFLOW_VERSION,
         approvalBody,
+        ethereumApprovalParameters,
+        maximumApprovalDepth: protocol.constants.MAX_JSON_DEPTH - 3,
         authorizeRuntimeMessage,
         configurationIdentityForURL,
         decodeMessage,

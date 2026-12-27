@@ -10,274 +10,116 @@ final class ResponseDeliveryPollerTests: XCTestCase {
     private let modes: [ResponseMaintenance] = [.none, .interactive]
     private nonisolated let configurationKey = "https://wallet.example"
 
-    private nonisolated static func unexpectedRecovery(_ handle: RequestHandle, _ key: String, _ access: NativeRequestContext.ResponseAccess) -> ExtensionBridge.ResponseReadResult {
-        XCTFail("Unexpected nonce journal recovery")
-        return .unavailable
-    }
-
-    func testEachModeForwardsTheExactIdentityAndPreparesOnlyAfterReadiness() async {
-        let expectedConfigurationKey = configurationKey
-        let document = NativeRequestContext.DocumentIdentity(tabID: 7, frameID: 0,
-            documentID: nil, documentSession: String(repeating: "a", count: 32))
-        let access = NativeRequestContext.ResponseAccess.document(document)
-        for mode in modes {
-            let handle = makeHandle()
-            let expected = delivery(handle)
-            let calls = LockedTestValue([String]())
-            let poller = ResponseDeliveryPoller(
-                authorize: { receivedHandle, key, receivedAccess in
-                    XCTAssertEqual(receivedHandle, handle)
-                    XCTAssertEqual(key, expectedConfigurationKey)
-                    XCTAssertEqual(receivedAccess, access)
-                    calls.withValue { $0.append("authorize") }
-                    return .authorized
-                },
-                responseStatus: { receivedHandle, key, receivedAccess in
-                    XCTAssertEqual(receivedHandle, handle)
-                    XCTAssertEqual(key, expectedConfigurationKey)
-                    XCTAssertEqual(receivedAccess, access)
-                    calls.withValue { $0.append("status") }
-                    return .ready
-                },
-                maintain: { receivedHandle, key, receivedMode, receivedAccess in
-                    XCTAssertEqual(receivedHandle, handle)
-                    XCTAssertEqual(key, expectedConfigurationKey)
-                    XCTAssertEqual(receivedMode, mode)
-                    XCTAssertEqual(receivedAccess, access)
-                    calls.withValue { $0.append("maintain:\(receivedMode.rawValue)") }
-                    return .ready
-                },
-                prepareDelivery: { receivedHandle, key, receivedDocument in
-                    XCTAssertEqual(receivedHandle, handle)
-                    XCTAssertEqual(key, expectedConfigurationKey)
-                    XCTAssertEqual(receivedDocument, document)
-                    calls.withValue { $0.append("prepare") }
-                    return .response(expected)
-                },
-                recoverMissing: Self.unexpectedRecovery
-            )
-
-            let result = await poller.poll(
-                handle: handle, configurationKey: configurationKey, maintenance: mode, document: document
-            )
-
-            assertResult(result, equals: .response(expected))
-            XCTAssertEqual(calls.value, (mode == .none ? [] : ["authorize"]) + [statusCall(mode), "prepare"])
+    func testOnlyOwnedInteractiveRequestsMayLaunchTheHelper() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let (root, store) = try makeStore(clock: { now })
+        let handle = try enqueue(store: store, now: now)
+        let calls = LockedTestValue(0)
+        let expected = configurationKey
+        let poller = ResponseDeliveryPoller(bridge: ExtensionBridge(store: store)) { received, key in
+            XCTAssertEqual(handle, received)
+            XCTAssertEqual(expected, key)
+            calls.withValue { $0 += 1 }
+            return .opened
         }
-    }
-
-    func testNonreadyStatusesNeverPrepareDeliveryInAnyMode() async {
-        let statuses: [(ExtensionBridge.ResponseStatusResult, ExtensionBridge.ResponseReadResult)] = [
-            (.pending, .pending), (.missing, .missing), (.unavailable, .unavailable),
-        ]
-        for mode in modes {
-            for (status, expected) in statuses {
-                let calls = LockedTestValue([String]())
-                let poller = ResponseDeliveryPoller(
-                    authorize: { _, _, _ in .authorized },
-                    responseStatus: { _, _, _ in
-                        calls.withValue { $0.append("status") }
-                        return status
-                    },
-                    maintain: { _, _, receivedMode, _ in
-                        calls.withValue { $0.append("maintain:\(receivedMode.rawValue)") }
-                        return status
-                    },
-                    prepareDelivery: { _, _, _ in
-                        XCTFail("A nonready request must not prepare delivery")
-                        return .unavailable
-                    },
-                    recoverMissing: { _, _, access in
-                        XCTAssertEqual(access, .document(testDocumentIdentity))
-                        calls.withValue { $0.append("recover") }
-                        return .missing
-                    }
-                )
-
-                let result = await poller.poll(
-                    handle: makeHandle(), configurationKey: configurationKey, maintenance: mode, document: testDocumentIdentity
-                )
-
-                assertResult(result, equals: expected)
-                XCTAssertEqual(calls.value, [statusCall(mode)] + (status == .pending ? [] : ["recover"]))
-            }
-        }
-    }
-
-    func testDocumentAccessIsCheckedBeforeEveryPollingSideEffect() async {
-        let document = NativeRequestContext.DocumentIdentity(tabID: 7, frameID: 0,
-            documentID: nil, documentSession: String(repeating: "a", count: 32))
-        let access = NativeRequestContext.ResponseAccess.document(document)
-        for mode in modes {
-            let calls = LockedTestValue([String]())
-            let poller = ResponseDeliveryPoller(
-                authorize: { _, _, receivedAccess in
-                    XCTAssertEqual(receivedAccess, access)
-                    calls.withValue { $0.append("authorize") }
-                    return .missing
-                },
-                responseStatus: { _, _, receivedAccess in
-                    XCTAssertEqual(receivedAccess, access)
-                    calls.withValue { $0.append("status") }
-                    return .missing
-                },
-                maintain: { _, _, _, _ in XCTFail("Unauthorized access must not maintain or launch approvals"); return .ready },
-                prepareDelivery: { _, _, _ in XCTFail("Unauthorized access must not prepare delivery"); return .unavailable },
-                recoverMissing: { _, _, _ in calls.withValue { $0.append("recover") }; return .missing }
-            )
-            let result = await poller.poll(handle: makeHandle(), configurationKey: configurationKey,
-                maintenance: mode, document: document)
+        let foreign = NativeRequestContext.DocumentIdentity(tabID: testDocumentIdentity.tabID, frameID: 0,
+            documentID: testDocumentIdentity.documentID, documentSession: String(repeating: "f", count: 32))
+        let file = root.appendingPathComponent("profiles-v10/default.state")
+        let bytes = try Data(contentsOf: file)
+        XCTAssertNil(bytes.range(of: Data(testDocumentIdentity.documentSession.utf8)))
+        let profile = try XCTUnwrap(PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any])
+        let record = try XCTUnwrap((profile["records"] as? [[String: Any]])?.first)
+        XCTAssertEqual((record["responseOwnerDigest"] as? Data)?.count, 32)
+        XCTAssertNil(record["host"])
+        XCTAssertEqual(record["configurationKey"] as? String, configurationKey)
+        for mode in [ResponseMaintenance.none, .interactive, .expire] {
+            let result = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: mode, document: foreign)
             assertResult(result, equals: .missing)
-            XCTAssertEqual(calls.value, [mode == .none ? "status" : "authorize", "recover"])
         }
+        XCTAssertEqual(bytes, try Data(contentsOf: file))
+        for mode in modes {
+            let result = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: mode, document: testDocumentIdentity)
+            assertResult(result, equals: .pending)
+            XCTAssertEqual(calls.value, mode == .none ? 0 : 1)
+        }
+        let expired = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: .expire, document: testDocumentIdentity)
+        guard case .response(let reply) = expired else { return XCTFail("Expected terminal expiry") }
+        XCTAssertEqual((reply["response"] as? [String: Any])?["kind"] as? String, "error")
+        let duplicate = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: .expire, document: testDocumentIdentity)
+        assertResult(duplicate, equals: expired)
+        XCTAssertEqual(calls.value, 1)
     }
 
-    func testPreparationCanDowngradeAnObservedReadyStatusInAnyMode() async {
-        let cases: [(ExtensionBridge.ResponseReadResult, ExtensionBridge.ResponseReadResult, Int)] = [
-            (.pending, .pending, 0), (.missing, .missing, 1), (.unavailable, .unavailable, 1), (.expired, .missing, 0),
-        ]
-        for mode in modes {
-            for (prepared, expected, recoveryCount) in cases {
-                let preparations = LockedTestValue(0)
-                let recoveries = LockedTestValue(0)
-                let poller = ResponseDeliveryPoller(
-                    authorize: { _, _, _ in .authorized },
-                    responseStatus: { _, _, _ in .ready },
-                    maintain: { _, _, _, _ in .ready },
-                    prepareDelivery: { _, _, _ in
-                        preparations.withValue { $0 += 1 }
-                        return prepared
-                    },
-                    recoverMissing: { _, _, access in
-                        XCTAssertEqual(access, .document(testDocumentIdentity))
-                        recoveries.increment()
-                        return .missing
-                    }
-                )
-
-                let result = await poller.poll(
-                    handle: makeHandle(), configurationKey: configurationKey, maintenance: mode, document: testDocumentIdentity
-                )
-
-                assertResult(result, equals: expected)
-                XCTAssertEqual(preparations.value, 1)
-                XCTAssertEqual(recoveries.value, recoveryCount)
-            }
+    func testCancellationBeforeAndDuringReconciliationSuppressesDelivery() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let (_, store) = try makeStore(clock: { now })
+        let handle = try enqueue(store: store, now: now)
+        let calls = LockedTestValue(0)
+        let poller = ResponseDeliveryPoller(bridge: ExtensionBridge(store: store)) { _, _ in
+            calls.withValue { $0 += 1 }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return .opened
         }
-    }
-
-    func testCancellationBeforePollingDoesNotStartAnyOperation() async {
-        for mode in modes {
-            let gate = TestGate<Void>()
-            let poller = ResponseDeliveryPoller(
-                authorize: { _, _, _ in .authorized },
-                responseStatus: { _, _, _ in
-                    XCTFail("Canceled polling must not read status")
-                    return .ready
-                },
-                maintain: { _, _, _, _ in
-                    XCTFail("Canceled polling must not maintain requests")
-                    return .ready
-                },
-                prepareDelivery: { _, _, _ in
-                    XCTFail("Canceled polling must not prepare delivery")
-                    return .pending
-                },
-                recoverMissing: Self.unexpectedRecovery
-            )
-            var result: ExtensionBridge.ResponseReadResult?
-            let task = Task { @MainActor in
-                await gate.wait()
-                result = await poller.poll(
-                    handle: self.makeHandle(), configurationKey: self.configurationKey, maintenance: mode, document: testDocumentIdentity
-                )
-            }
-            task.cancel()
-            gate.resolve(())
-            await task.value
-
-            guard let result else { return XCTFail("Expected canceled poll result") }
+        for cancelled in [true, false] {
+            let result = await Task { [configurationKey] in
+                if cancelled { withUnsafeCurrentTask { $0?.cancel() } }
+                return await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: .interactive,
+                                         document: testDocumentIdentity)
+            }.value
             assertResult(result, equals: .unavailable)
+            XCTAssertEqual(calls.value, cancelled ? 0 : 1)
         }
     }
 
-    func testCancellationDuringStatusOrMaintenanceDiscardsItsResultAndSkipsPreparation() async {
-        for mode in modes {
-            for status in [ExtensionBridge.ResponseStatusResult.ready, .readyWithNetworkChange, .pending, .missing] {
-                let started = expectation(description: "status operation started")
-                let gate = TestGate<Void>()
-                let calls = LockedTestValue([String]())
-                let poller = ResponseDeliveryPoller(
-                    authorize: { _, _, _ in .authorized },
-                    responseStatus: { _, _, _ in
-                        calls.withValue { $0.append("status") }
-                        started.fulfill()
-                        await gate.wait()
-                        return status
-                    },
-                    maintain: { _, _, receivedMode, _ in
-                        calls.withValue { $0.append("maintain:\(receivedMode.rawValue)") }
-                        started.fulfill()
-                        await gate.wait()
-                        return status
-                    },
-                    prepareDelivery: { _, _, _ in
-                        XCTFail("Cancellation must prevent subsequent preparation")
-                        return .pending
-                    },
-                    recoverMissing: Self.unexpectedRecovery
-                )
-                var result: ExtensionBridge.ResponseReadResult?
-                let task = Task { @MainActor in
-                    result = await poller.poll(
-                        handle: self.makeHandle(), configurationKey: self.configurationKey, maintenance: mode, document: testDocumentIdentity
-                    )
+    func testCancellationDuringProfileReadSkipsMaintenanceExpiryAndDelivery() async throws {
+        for mode in [ResponseMaintenance.none, .interactive, .expire] {
+            let now = LockedTestValue(Date(timeIntervalSince1970: 1_800_000_000))
+            let cancelOnRead = LockedTestValue<String?>(nil)
+            let (root, store) = try makeStore(clock: { now.value }) { io in
+                let base = io
+                io.readSnapshot = { url, limit in
+                    let result = base.readSnapshot(url, limit)
+                    if url.lastPathComponent == cancelOnRead.value { withUnsafeCurrentTask { $0?.cancel() } }
+                    return result
                 }
-                await fulfillment(of: [started], timeout: 1)
-                task.cancel()
-                gate.resolve(())
-                await task.value
-
-                guard let result else { return XCTFail("Expected canceled poll result") }
+                io.replace = { data, url in
+                    XCTAssertFalse(Task.isCancelled, "Cancelled poll wrote \(url.lastPathComponent)")
+                    try base.replace(data, url)
+                }
+                io.synchronizePublishedFile = { url in
+                    XCTAssertFalse(Task.isCancelled, "Cancelled poll synchronized \(url.lastPathComponent)")
+                    try base.synchronizePublishedFile(url)
+                }
+                io.removeItem = { url in
+                    XCTAssertFalse(Task.isCancelled, "Cancelled poll removed \(url.lastPathComponent)")
+                    try base.removeItem(url)
+                }
+            }
+            let handle = try enqueue(store: store, now: now.value)
+            switch mode {
+            case .none:
+                let result = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
+                XCTAssertEqual(result, .persisted)
+            case .interactive:
+                now.withValue { $0.addTimeInterval(151) }
+            case .expire:
+                break
+            }
+            let poller = storePoller(store)
+            let profile = root.appendingPathComponent("profiles-v10/default.state")
+            let before = try Data(contentsOf: profile)
+            let reads = mode == .expire ? [profile.lastPathComponent, "wallet-authority-revocations.state"] : [profile.lastPathComponent]
+            for file in reads {
+                cancelOnRead.value = file
+                let result = await Task { [configurationKey] in
+                    let reply = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: mode,
+                                                  document: testDocumentIdentity)
+                    XCTAssertTrue(Task.isCancelled)
+                    return reply
+                }.value
                 assertResult(result, equals: .unavailable)
-                XCTAssertEqual(calls.value, [statusCall(mode)])
+                XCTAssertEqual(try Data(contentsOf: profile), before)
             }
-        }
-    }
-
-    func testCancellationDuringPreparationDiscardsTheLateDelivery() async {
-        for mode in modes {
-            let handle = makeHandle()
-            let expected = delivery(handle)
-            let started = expectation(description: "delivery preparation started")
-            let gate = TestGate<Void>()
-            let preparations = LockedTestValue(0)
-            let poller = ResponseDeliveryPoller(
-                authorize: { _, _, _ in .authorized },
-                responseStatus: { _, _, _ in .ready },
-                maintain: { _, _, _, _ in .ready },
-                prepareDelivery: { _, _, _ in
-                    preparations.withValue { $0 += 1 }
-                    started.fulfill()
-                    await gate.wait()
-                    return .response(expected)
-                },
-                recoverMissing: Self.unexpectedRecovery
-            )
-            var result: ExtensionBridge.ResponseReadResult?
-            let task = Task { @MainActor in
-                result = await poller.poll(
-                    handle: handle, configurationKey: self.configurationKey, maintenance: mode, document: testDocumentIdentity
-                )
-            }
-            await fulfillment(of: [started], timeout: 1)
-            task.cancel()
-            gate.resolve(())
-            await task.value
-
-            guard let result else { return XCTFail("Expected canceled poll result") }
-            assertResult(result, equals: .unavailable)
-            XCTAssertEqual(preparations.value, 1)
         }
     }
 
@@ -322,6 +164,60 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         XCTAssertEqual(synchronizations.value, 0)
         XCTAssertEqual(try Data(contentsOf: profileURL), originalData)
         XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: root.path).sorted(), originalPaths)
+    }
+
+    func testMobilePollStorageBudget() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reads = LockedTestValue(0)
+        let bytes = LockedTestValue(0)
+        let writes = LockedTestValue(0)
+        let syncs = LockedTestValue(0)
+        let (_, store) = try makeStore(clock: { now }) { io in
+            let base = io
+            io.readSnapshot = { url, limit in
+                let result = base.readSnapshot(url, limit)
+                if url.lastPathComponent == "default.state", case .data(let data) = result {
+                    reads.withValue { $0 += 1 }
+                    bytes.withValue { $0 += data.count }
+                }
+                return result
+            }
+            io.replace = { data, url in
+                writes.withValue { $0 += 1 }
+                try base.replace(data, url)
+            }
+            io.synchronizePublishedFile = { url in
+                syncs.withValue { $0 += 1 }
+                try base.synchronizePublishedFile(url)
+            }
+        }
+        let handle = try enqueue(store: store, now: now)
+        let poller = storePoller(store)
+        guard case .document(let document) = testDocumentResponseOwner else { return XCTFail() }
+        for completed in [false, true] {
+            if completed {
+                let outcome = await ExtensionBridge(store: store).completeImmediate(handle: handle, resolution: .failure(.userRejected))
+                XCTAssertEqual(outcome, .persisted)
+            }
+            for mode in modes {
+                reads.value = 0
+                bytes.value = 0
+                writes.value = 0
+                syncs.value = 0
+                let result = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: mode, document: document)
+                if completed {
+                    guard case .response(let delivery) = result,
+                          let state = delivery["state"] as? [String: Any] else { return XCTFail() }
+                    XCTAssertNil(state["ethereumNonceEpoch"])
+                } else {
+                    assertResult(result, equals: .pending)
+                }
+                print("Poll budget completed=\(completed) mode=\(mode.rawValue) reads=\(reads.value) bytes=\(bytes.value) writes=\(writes.value) syncs=\(syncs.value)")
+                XCTAssertEqual(reads.value, 1)
+                XCTAssertEqual(writes.value, 0)
+                XCTAssertEqual(syncs.value, completed ? 1 : 0)
+            }
+        }
     }
 
     func testCompletedPollRequiresDurabilityAndLeavesAcknowledgementExplicit() async throws {
@@ -441,7 +337,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
             from: Data(contentsOf: profileURL), format: nil
         ) as? [String: Any])
         var records = try XCTUnwrap(profile["records"] as? [[String: Any]])
-        records[0].removeValue(forKey: "responseOwner")
+        records[0].removeValue(forKey: "responseOwnerDigest")
         profile["records"] = records
         let damaged = try PropertyListSerialization.data(fromPropertyList: profile, format: .binary, options: 0)
         try damaged.write(to: profileURL)
@@ -476,37 +372,26 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
         XCTAssertEqual(fixture.store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
         let revokedRevision = LockedTestValue<Int?>(nil)
-        let poller = ResponseDeliveryPoller(
-            authorize: { fixture.store.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
-            responseStatus: { handle, key, access in
-                let status = fixture.store.responseStatus(handle: handle, configurationKey: key, access: access)
-                XCTAssertEqual(status, .ready)
-                guard case .snapshot(let current) = fixture.store.configurationSnapshot(
-                    configurationKey: key, profileIdentifier: handle.profileIdentifier
-                ), case .revoked(let revoked) = fixture.store.revoke(
-                    configurationKey: key, provider: .ethereum,
-                    attempt: String(repeating: "c", count: 32), expected: current.version,
-                    profileIdentifier: handle.profileIdentifier
-                ) else {
-                    XCTFail("Expected revocation between status and preparation")
-                    return .unavailable
-                }
-                revokedRevision.value = revoked.version.revisions.ethereum
-                return status
-            },
-            maintain: { _, _, _, _ in
-                XCTFail("Ordinary polling must not maintain requests")
+        let poller = ResponseDeliveryPoller(bridge: ExtensionBridge(store: fixture.store)) { handle, key in
+            let status = fixture.store.responseStatus(handle: handle, configurationKey: key, access: .document(testDocumentIdentity))
+            XCTAssertEqual(status, .ready)
+            guard case .snapshot(let current) = fixture.store.configurationSnapshot(
+                configurationKey: key, profileIdentifier: handle.profileIdentifier
+            ), case .revoked(let revoked) = fixture.store.revoke(
+                configurationKey: key, provider: .ethereum,
+                attempt: String(repeating: "c", count: 32), expected: current.version,
+                profileIdentifier: handle.profileIdentifier
+            ) else {
+                XCTFail("Expected revocation between status and preparation")
                 return .unavailable
-            },
-            prepareDelivery: { handle, key, document in
-                fixture.store.prepareResponseDelivery(handle: handle, configurationKey: key, document: document)
-            },
-            recoverMissing: { fixture.store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
-        )
+            }
+            revokedRevision.value = revoked.version.revisions.ethereum
+            return .responseReady
+        }
 
         guard case .document(let document) = testDocumentResponseOwner else { return XCTFail("Expected document owner") }
         let result = await poller.poll(
-            handle: snapshot.handle, configurationKey: configurationKey, maintenance: .none, document: document
+            handle: snapshot.handle, configurationKey: configurationKey, maintenance: .interactive, document: document
         )
 
         guard case .response(let envelope) = result else { return XCTFail("Expected completed grant response") }
@@ -521,22 +406,6 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         ) else { return XCTFail("Expected current authority") }
         XCTAssertNil(current.ethereumAccount)
         XCTAssertEqual(current.version.revisions.ethereum, revokedRevision.value)
-    }
-
-    private func makeHandle() -> RequestHandle {
-        .init(id: 42, token: .init(value: UUID()), profileIdentifier: UUID())
-    }
-
-    private func statusCall(_ mode: ResponseMaintenance) -> String {
-        mode == .none ? "status" : "maintain:\(mode.rawValue)"
-    }
-
-    private func delivery(_ handle: RequestHandle) -> WireProtocol.JSONObject {
-        WireProtocol.JSONObject([
-            "id": handle.id,
-            "response": ["id": handle.id, "result": ["signed"], "approvalCommitted": true],
-            "state": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 3, "solana": 2]],
-        ])!
     }
 
     private func assertResult(
@@ -602,15 +471,6 @@ final class ResponseDeliveryPollerTests: XCTestCase {
     }
 
     private func storePoller(_ store: ExtensionRequestFileStore) -> ResponseDeliveryPoller {
-        ResponseDeliveryPoller(
-            authorize: { store.authorizeResponseAccess(handle: $0, configurationKey: $1, access: $2) },
-            responseStatus: { store.responseStatus(handle: $0, configurationKey: $1, access: $2) },
-            maintain: { _, _, _, _ in
-                XCTFail("Ordinary polling must not maintain requests")
-                return .unavailable
-            },
-            prepareDelivery: { store.prepareResponseDelivery(handle: $0, configurationKey: $1, document: $2) },
-            recoverMissing: { store.recoverMissingEthereumResponse(handle: $0, configurationKey: $1, access: $2) }
-        )
+        ResponseDeliveryPoller(bridge: ExtensionBridge(store: store))
     }
 }

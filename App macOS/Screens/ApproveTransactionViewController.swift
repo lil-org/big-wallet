@@ -40,7 +40,11 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     @IBOutlet weak var peerNameLabel: NSTextField!
 
     private let ethereum = ApplicationServices.shared.ethereum
-    private let priceService = ApplicationServices.shared.prices
+    var priceService = ApplicationServices.shared.prices
+    var sleepUntilPriceExpiry: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await ContinuousClock().sleep(until: $0)
+    }
+
     struct ApprovedTransaction {
         let transaction: Transaction
         let authorization: WalletAuthenticationGrant
@@ -68,6 +72,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     private var authenticationFailed = false
     private var balanceTask: Task<Void, Never>?
     private var priceTask: Task<Void, Never>?
+    private var priceExpiry: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
     private var coordinator: TransactionApprovalCoordinator!
     private var approvalSnapshot: TransactionApprovalSnapshot!
     private var resolvedNetwork: ResolvedEthereumNetwork!
@@ -134,6 +139,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         approvalAttempt?.task.cancel()
         balanceTask?.cancel()
         priceTask?.cancel()
+        priceExpiry?.task.cancel()
     }
 
     override func viewDidLoad() {
@@ -153,8 +159,9 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         okButton.setAccessibilityIdentifier("safari.approval.approve")
         cancelButton.setAccessibilityIdentifier("safari.approval.reject")
         
+        let network = chain
         priceTask = Task { [weak self, priceService] in
-            await priceService.update()
+            await priceService.updateIfNeeded(for: network)
             guard let self, !Task.isCancelled, validateReview() else { return }
             updateTextView()
         }
@@ -176,7 +183,6 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         updateInterface()
         coordinator.startPreparation(forceGasCheck: review.isRetryingReplacementTransaction)
         
-        let network = chain
         let address = account.address
         balanceTask = Task { [weak self, ethereum] in
             guard let balance = try? await ethereum.getBalance(network: network, address: address),
@@ -333,13 +339,29 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         guard validateReview() else { return }
         updateTextView()
     }
+
+    private func schedulePriceExpiry(at deadline: ContinuousClock.Instant?) {
+        guard priceExpiry?.deadline != deadline else { return }
+        priceExpiry?.task.cancel()
+        priceExpiry = nil
+        guard let deadline else { return }
+        let task = Task { [weak self, sleepUntilPriceExpiry] in
+            do { try await sleepUntilPriceExpiry(deadline) } catch { return }
+            guard !Task.isCancelled, let self, validateReview() else { return }
+            priceExpiry = nil
+            updateTextView()
+        }
+        priceExpiry = (deadline, task)
+    }
     
     private func updateTextView(revealNotice: Bool = false) {
         guard !isRetiredForAccess else { return }
+        let quote = priceService.quote(for: chain)
+        schedulePriceExpiry(at: quote?.expiresAt)
         let meta = Self.approvalDescription(
             transaction: transaction,
             network: resolvedNetwork,
-            price: priceService.forNetwork(chain),
+            price: quote?.usd,
             notice: approvalSnapshot.notice
         )
         let balanceString = balance ?? ""
@@ -618,6 +640,8 @@ extension ApproveTransactionViewController:
         NotificationCenter.default.removeObserver(self, name: .walletDisplayNamesChanged, object: nil)
         balanceTask?.cancel()
         priceTask?.cancel()
+        priceExpiry?.task.cancel()
+        priceExpiry = nil
         cancelApproval()
         sheetState = .idle
         resetGasSliderInteraction()

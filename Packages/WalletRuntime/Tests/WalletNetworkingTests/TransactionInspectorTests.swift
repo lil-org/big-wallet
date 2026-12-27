@@ -1,7 +1,6 @@
 // ∅ 2026 lil org
 
 import Foundation
-import Synchronization
 import XCTest
 import WalletDomain
 import WalletRuntimeTestSupport
@@ -12,161 +11,45 @@ private typealias Vectors = NetworkTestVectors
 @MainActor
 final class TransactionInspectorTests: XCTestCase {
 
-    func testInterpretationSharesRequestAndRemovesCancelledSubscriber() async throws {
-        let requestStarted = expectation(description: "method-signature request started")
-        let subscribersRegistered = expectation(description: "both subscribers registered")
-        subscribersRegistered.expectedFulfillmentCount = 2
-        MetadataURLProtocol.configure(onStart: { requestStarted.fulfill() }, onStop: {})
-        let session = makeMetadataSession()
-        let inspector = TransactionInspector(urlSession: session, onSubscriberRegistered: {
-            subscribersRegistered.fulfill()
-        })
-        let data = "0x12345678" + abiWord("1")
-        defer {
-            session.invalidateAndCancel()
-            MetadataURLProtocol.reset()
+    func testLocalSignaturesDecodeCommonCalls() async throws {
+        let inspector = TransactionInspector()
+        let address = String(repeating: "1", count: 40)
+        let recipient = String(repeating: "2", count: 40)
+        let sender = abiWord(address)
+        let target = abiWord(recipient)
+        let amount = abiWord("2a")
+        let vectors = [
+            ("0xA9059CBB" + target + amount, "transfer(address,uint256)\n\n0x\(recipient)\n\n42"),
+            ("095ea7b3" + target + amount, "approve(address,uint256)\n\n0x\(recipient)\n\n42"),
+            ("0x23b872dd" + sender + target + amount, "transferFrom(address,address,uint256)\n\n0x\(address)\n\n0x\(recipient)\n\n42"),
+            ("0xa22cb465" + target + abiWord("1"), "setApprovalForAll(address,bool)\n\n0x\(recipient)\n\ntrue"),
+            ("0xd0e30db0", "deposit()"),
+            ("0x2e1a7d4d" + amount, "withdraw(uint256)\n\n42")
+        ]
+        for (data, expected) in vectors {
+            let label = try await inspector.interpret(data: data)
+            XCTAssertEqual(label, expected)
         }
-        let first = Task { try await inspector.interpret(data: data) }
-        let second = Task { try await inspector.interpret(data: data) }
-        await fulfillment(of: [requestStarted, subscribersRegistered], timeout: 2)
-        first.cancel()
-        do {
-            _ = try await first.value
-            XCTFail("Expected canceled subscriber to throw")
-        } catch is CancellationError {
-        }
-        XCTAssertEqual(MetadataURLProtocol.stopLoadingCount, 0)
-        MetadataURLProtocol.complete(data: Data("set(uint256)".utf8))
-        let result = try await second.value
-        XCTAssertEqual(result, "set(uint256)\n\n1")
-        let cached = try await inspector.interpret(data: data)
-        XCTAssertEqual(cached, result)
-        XCTAssertEqual(MetadataURLProtocol.requestCount, 1)
     }
 
-    func testInterpretationCancellationStopsLastSubscriberRequest() async throws {
-        let requestStarted = expectation(description: "method-signature request started")
-        let requestStopped = expectation(description: "method-signature request stopped")
-        MetadataURLProtocol.configure(
-            onStart: { requestStarted.fulfill() }, onStop: { requestStopped.fulfill() })
-        let session = makeMetadataSession()
-        let inspector = TransactionInspector(urlSession: session)
-        let data = "0x87654321" + abiWord("1")
-        defer {
-            session.invalidateAndCancel()
-            MetadataURLProtocol.reset()
+    func testLocalSignaturesRequireAnExactAndValidCall() async throws {
+        let inspector = TransactionInspector()
+        let transfer = "0xa9059cbb" + abiWord("1") + abiWord("2")
+        for data in ["", "0x", "0x123456", "0x12345678" + abiWord("1"), "0xa9059cbb", transfer + "00",
+                     transfer + abiWord("3"), "0x095ea7b3" + String(repeating: "f", count: 64) + abiWord("2"),
+                     "0xa22cb465" + abiWord("1") + abiWord("2"), "0x2e1a7d4d" + abiWord("z")] {
+            let label = try await inspector.interpret(data: data)
+            XCTAssertNil(label, data)
         }
-        let task = Task { try await inspector.interpret(data: data) }
-        await fulfillment(of: [requestStarted], timeout: 2)
+    }
+
+    func testCancelledLocalInterpretationDoesNotPublishALabel() async throws {
+        let task = Task { @MainActor in try await TransactionInspector().interpret(data: "0xd0e30db0") }
         task.cancel()
         do {
             _ = try await task.value
-            XCTFail("Expected canceled interpretation to throw")
-        } catch is CancellationError {
-        }
-        await fulfillment(of: [requestStopped], timeout: 2)
-        XCTAssertEqual(MetadataURLProtocol.requestCount, 1)
-        XCTAssertEqual(MetadataURLProtocol.stopLoadingCount, 1)
-    }
-
-    func testCancellationDoesNotWaitForDecodingAndSuppressesCompletion() async throws {
-        let requestStarted = expectation(description: "method-signature request started")
-        let decoderStarted = expectation(description: "decoder started")
-        let decoderFinished = expectation(description: "decoder finished")
-        let releaseDecoder = DispatchSemaphore(value: 0)
-        MetadataURLProtocol.configure(onStart: { requestStarted.fulfill() }, onStop: {})
-        let session = makeMetadataSession()
-        let inspector = TransactionInspector(urlSession: session, decoder: { _, _, _ in
-            decoderStarted.fulfill()
-            releaseDecoder.wait()
-            decoderFinished.fulfill()
-            return "decoded"
-        })
-        let data = "0x12345678" + abiWord("1")
-        defer {
-            releaseDecoder.signal()
-            session.invalidateAndCancel()
-            MetadataURLProtocol.reset()
-        }
-        let task = Task { try await inspector.interpret(data: data) }
-        await fulfillment(of: [requestStarted], timeout: 2)
-        MetadataURLProtocol.complete(data: Data("set(uint256)".utf8))
-        await fulfillment(of: [decoderStarted], timeout: 2)
-        task.cancel()
-        XCTAssertTrue(task.isCancelled)
-        releaseDecoder.signal()
-        do {
-            _ = try await task.value
-            XCTFail("Canceled decoding must not publish its result")
-        } catch is CancellationError {
-        }
-        await fulfillment(of: [decoderFinished], timeout: 2)
-    }
-
-    func testSignatureResponseAcceptsExactByteBudgetAndRejectsOneExtraByte() async throws {
-        let session = makeMetadataSession()
-        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
-        let suffix = "(uint256)"
-        let exact = String(repeating: "a", count: 16_384 - suffix.utf8.count) + suffix
-        let inspector = TransactionInspector(urlSession: session, decoder: { _, _, signature in signature })
-        do {
-            _ = try await lookup(inspector, data: Data(("a" + exact).utf8))
-            XCTFail("Expected an oversized signature to fail")
-        } catch {
-            XCTAssertEqual(error as? HTTPResponsePolicyError, .responseTooLarge)
-        }
-        let result = try await lookup(inspector, data: Data(exact.utf8))
-        XCTAssertEqual(result, exact)
-        let cached = try await inspector.interpret(data: "0x12345678" + abiWord("1"))
-        XCTAssertEqual(cached, exact)
-        XCTAssertEqual(MetadataURLProtocol.requestCount, 1)
-    }
-
-    func testSignatureBudgetAcceptsExactTupleArrayAndNodeBoundaries() async throws {
-        let session = makeMetadataSession()
-        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
-        let signatures = [
-            "f(" + String(repeating: "(", count: 32) + "uint256" + String(repeating: ")", count: 32) + ")",
-            "f(uint256" + String(repeating: "[]", count: 32) + ")",
-            "f((uint256" + String(repeating: "[]", count: 15) + ")" + String(repeating: "[]", count: 16) + ")",
-            "f(" + Array(repeating: "uint256", count: 1_024).joined(separator: ",") + ")",
-            "f(" + Array(repeating: "(uint256)", count: 512).joined(separator: ",") + ")",
-            "f(" + Array(repeating: "uint256[]", count: 512).joined(separator: ",") + ")",
-        ]
-        for signature in signatures {
-            let inspector = TransactionInspector(urlSession: session, decoder: { _, _, signature in signature })
-            let result = try await lookup(inspector, data: Data(signature.utf8))
-            XCTAssertEqual(result, signature)
-            let cached = try await inspector.interpret(data: "0x12345678" + abiWord("1"))
-            XCTAssertEqual(cached, signature)
-            XCTAssertEqual(MetadataURLProtocol.requestCount, 1)
-        }
-    }
-
-    func testSignatureBudgetFailuresAreNotDecodedOrCached() async throws {
-        let session = makeMetadataSession()
-        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
-        let signatures = [
-            "f(" + String(repeating: "(", count: 33) + "uint256" + String(repeating: ")", count: 33) + ")",
-            "f(uint256" + String(repeating: "[]", count: 33) + ")",
-            "f((uint256" + String(repeating: "[]", count: 16) + ")" + String(repeating: "[]", count: 16) + ")",
-            "f(" + Array(repeating: "uint256", count: 1_025).joined(separator: ",") + ")",
-            "f(" + Array(repeating: "(uint256)", count: 512).joined(separator: ",") + ",uint256)",
-            "f(" + Array(repeating: "uint256[]", count: 512).joined(separator: ",") + ",uint256)",
-        ]
-        for signature in signatures {
-            let decoderCalls = Mutex(0)
-            let inspector = TransactionInspector(urlSession: session, decoder: { _, _, _ in
-                decoderCalls.withLock { $0 += 1 }
-                return "decoded"
-            })
-            let rejected = try await lookup(inspector, data: Data(signature.utf8))
-            XCTAssertNil(rejected)
-            XCTAssertEqual(decoderCalls.withLock { $0 }, 0)
-            let retry = try await lookup(inspector, data: Data("set(uint256)".utf8))
-            XCTAssertEqual(retry, "decoded")
-            XCTAssertEqual(decoderCalls.withLock { $0 }, 1)
-        }
+            XCTFail("Cancelled interpretation returned a result")
+        } catch is CancellationError {}
     }
 
     func testPublicDecodeEnforcesSignatureResourceBoundaries() {
@@ -194,85 +77,6 @@ final class TransactionInspectorTests: XCTestCase {
         let exact = String(repeating: "a", count: 16_384 - "(uint256)".utf8.count) + "(uint256)"
         XCTAssertNotNil(inspector.decode(data: data, nameHex: "12345678", signature: exact))
         XCTAssertNil(inspector.decode(data: data, nameHex: "12345678", signature: "a" + exact))
-    }
-
-    func testSignatureFailuresAndMalformedUTF8PermitRetry() async throws {
-        let session = makeMetadataSession()
-        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
-        let inspector = TransactionInspector(urlSession: session)
-        for status in [302, 404, 503] {
-            let result = try await lookup(inspector, data: Data("set(uint256)".utf8), status: status)
-            XCTAssertNil(result)
-        }
-        let malformed = try await lookup(inspector, data: Data("set(uint256)".utf8) + Data([0xFF]))
-        XCTAssertNil(malformed)
-        do {
-            _ = try await lookup(inspector, data: Data("set(uint256)".utf8), error: URLError(.networkConnectionLost))
-            XCTFail("Expected a transport failure")
-        } catch {
-            XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
-        }
-        let retry = try await lookup(inspector, data: Data("set(uint256)".utf8))
-        XCTAssertEqual(retry, "set(uint256)\n\n1")
-    }
-
-    func testSignatureWithinBudgetPreservesUndecodableFallback() async throws {
-        let session = makeMetadataSession()
-        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
-        for signature in ["set(unknown)", "set((uint256)", "not a signature"] {
-            let inspector = TransactionInspector(urlSession: session)
-            let result = try await lookup(inspector, data: Data(signature.utf8))
-            XCTAssertEqual(result, signature + "\n\n0x12345678" + abiWord("1"))
-        }
-    }
-
-    func testSignatureSubscribersKeepOriginalDeadlineAndRetryAfterTimeout() async throws {
-        let requestStarted = expectation(description: "signature request started")
-        let deadlineScheduled = expectation(description: "signature deadline scheduled")
-        let requestStopped = expectation(description: "signature request stopped")
-        let subscribers = expectation(description: "signature subscribers registered")
-        subscribers.expectedFulfillmentCount = 2
-        let sleepCount = Mutex(0)
-        let subscriberCount = Mutex(0)
-        let clock = MetadataTestClock {
-            if sleepCount.withLock({ $0 += 1; return $0 }) == 1 { deadlineScheduled.fulfill() }
-        }
-        MetadataURLProtocol.configure(onStart: { requestStarted.fulfill() }, onStop: { requestStopped.fulfill() })
-        let session = makeMetadataSession()
-        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
-        let inspector = TransactionInspector(urlSession: session, responsePolicy: TransactionInspector.responsePolicy, timing: clock.timing,
-                                             onSubscriberRegistered: {
-            if subscriberCount.withLock({ $0 += 1; return $0 }) <= 2 { subscribers.fulfill() }
-        })
-        let data = "0x12345678" + abiWord("1")
-        let first = Task { try await inspector.interpret(data: data) }
-        await fulfillment(of: [requestStarted, deadlineScheduled], timeout: 2)
-        clock.advance(by: .seconds(4))
-        let second = Task { try await inspector.interpret(data: data) }
-        await fulfillment(of: [subscribers], timeout: 2)
-        XCTAssertEqual(clock.deadlines.count, 1)
-        XCTAssertEqual(MetadataURLProtocol.requestCount, 1)
-        clock.advance(by: .seconds(1))
-        for task in [first, second] {
-            do {
-                _ = try await task.value
-                XCTFail("Expected the original request deadline to expire")
-            } catch {
-                XCTAssertEqual(error as? HTTPResponsePolicyError, .deadlineExceeded)
-            }
-        }
-        await fulfillment(of: [requestStopped], timeout: 2)
-        let retry = try await lookup(inspector, data: Data("set(uint256)".utf8))
-        XCTAssertEqual(retry, "set(uint256)\n\n1")
-    }
-
-    private func lookup(_ inspector: TransactionInspector, data: Data, status: Int = 200, error: URLError? = nil) async throws -> String? {
-        let started = expectation(description: "signature response requested")
-        MetadataURLProtocol.configure(onStart: { started.fulfill() })
-        let task = Task { try await inspector.interpret(data: "0x12345678" + abiWord("1")) }
-        await fulfillment(of: [started], timeout: 2)
-        MetadataURLProtocol.complete(data: data, status: status, error: error)
-        return try await task.value
     }
 
     func testEthereumPreparationDoesNotInspectContractCreationInitcode() {
@@ -348,15 +152,6 @@ final class TransactionInspectorTests: XCTestCase {
             String(repeating: abiWord("2000"), count: 256) + abiWord("100") +
             String(repeating: abiWord("1"), count: 256)
         XCTAssertNil(inspector.decode(data: aliases, nameHex: "12345678", signature: "f(uint256[][])"))
-    }
-
-    func testExcessiveDecodedOutputFallsBackToRawTransactionData() async throws {
-        let session = makeMetadataSession()
-        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
-        let inspector = TransactionInspector(urlSession: session)
-        let signature = "f(()[1000000000])"
-        let result = try await lookup(inspector, data: Data(signature.utf8))
-        XCTAssertEqual(result, signature + "\n\n0x12345678" + abiWord("1"))
     }
 
     func testTupleArrayValues() {

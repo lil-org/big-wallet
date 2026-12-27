@@ -130,6 +130,11 @@ public struct NativeMessageDispatcher: Sendable {
             ))
         case .dapp(let ingress):
             return try await handleDapp(ingress: ingress, context: admission.context)
+        case .addressRecovery(let recovery):
+            guard let (response, authority) = await recovery.resolve(using: dependencies.bridge) else { throw Error.bridgeUnavailable }
+            let terminal = try boundedDappResponse(response, for: recovery.request)
+            guard let authority else { return Reply(terminal) }
+            return Reply(try Self.encode(["id": recovery.request.id, "response": terminal.json, "state": authority.json], as: .nativeDelivery))
         }
     }
 
@@ -289,7 +294,7 @@ public struct NativeMessageDispatcher: Sendable {
                 expectedNonce: nativeDeliveryNonce,
                 isToolbarAction: context.source == .worker && request.provider == .unknown && request.name == "switchAccount")
             if !approvalRequired || admissionKind == .coalesced {
-                if policy == .native, reference.isToolbarAction {
+                if policy == .native, reference.isToolbarAction, admissionKind != .coalesced {
                     guard await dependencies.reconcile(reference, .admission) == .opened else { throw Error.bridgeUnavailable }
                 }
                 return try Self.admissionResponse(
@@ -299,7 +304,7 @@ public struct NativeMessageDispatcher: Sendable {
             }
             switch await dependencies.materialize(handle) {
             case .approvalRequired:
-                if policy == .native {
+                if policy == .native, !reference.isToolbarAction {
                     switch await dependencies.reconcile(
                         reference,
                         .admission
@@ -339,6 +344,9 @@ public struct NativeMessageDispatcher: Sendable {
             return Reply(reply, refusal: broadcast ? (staleNonceEpoch ? .staleNonceEpoch : .unauthorized) : nil)
         case .rejected where ingress.replayOnly, .expired:
             return try response(.init(for: request, error: userRejected), for: request, refusal: broadcast ? .expired : nil)
+        case .invalidTransaction(let error):
+            let failure = ProviderResponseError(message: messages[.somethingWentWrong], code: error.providerCode)
+            return try response(.init(for: request, error: failure), for: request)
         case .submissionUnknown:
             return try response(.init(for: request, error: .init(message: messages[.transactionSubmissionUnknownWithoutID],
                                                                  code: ProviderResponseError.transactionSubmissionUnknownCode)), for: request)
@@ -372,7 +380,7 @@ public struct NativeMessageDispatcher: Sendable {
         switch command {
         case .getLatestConfiguration(let configurationKey):
             switch await dependencies.bridge.configurationSnapshot(
-                configurationKey: configurationKey, profileIdentifier: profileIdentifier
+                configurationKey: configurationKey, profileIdentifier: profileIdentifier, includeNonceEpoch: true
             ) {
             case .snapshot(let snapshot):
                 return try Self.encode(["id": request.id, "state": snapshot.json], as: .nativeConfigurationReply)

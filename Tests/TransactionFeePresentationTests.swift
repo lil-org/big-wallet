@@ -16,6 +16,26 @@ final class TransactionFeePresentationTests: XCTestCase {
         return .init(network: network, source: source)
     }
 
+    func testLocalInterpretationPreservesTransactionBytesAndShowsCompleteUnknownData() async throws {
+        let presentation = PopupPresentation.make(prices: PriceService(fetchPrices: { nil }), accountName: { _, _ in nil })
+#if os(macOS)
+        let network = makeNetwork(chainID: 1)
+#endif
+        let inspector = TransactionInspector()
+        let known = "0x2e1a7d4d" + String(repeating: "0", count: 62) + "2a"
+        for data in [known, "0x12345678" + String(repeating: "ab", count: 8_192), "0xa9059cbb00", "ab"] {
+            var transaction = Transaction(from: "0x0", to: "0x1", value: "0x0", data: data)
+            transaction.interpretation = try await inspector.interpret(data: transaction.data)
+            let expected = data == known ? "withdraw(uint256)\n\n42" : "\(Strings.data): \(data)"
+            XCTAssertEqual(transaction.data, data)
+            XCTAssertEqual(presentation.transactionDataInterpretation(transaction), expected)
+#if os(macOS)
+            let description = ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
+            XCTAssertTrue(description.contains(expected))
+#endif
+        }
+    }
+
     func testSixDecimalAmountsAndFeesUseNativeUnitsInBothPresentations() throws {
         let chain = makeNetwork(chainID: 64_240, decimals: 6)
         let transaction = Transaction(from: "0x0", to: "0x1", nonce: "0x0", gas: "0x3e8", value: "0xf4240", data: "0x",

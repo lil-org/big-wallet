@@ -29,7 +29,7 @@ struct EthereumDappRequestProcessor {
         case .switchEthereumChain:
             return body.switchToChainId
         case .addEthereumChain:
-            guard let network = EthereumNetworkFromDapp.from(body.parameters),
+            guard let network = body.networkProposal,
                   let chainID = Int(hexString: network.chainId), chainID > 0 else { return nil }
             return chainID
         case .requestAccounts, .signTypedMessage, .signPersonalMessage, .ecRecover:
@@ -133,14 +133,7 @@ struct EthereumDappRequestProcessor {
             )
             return .approval(.approveTransaction(action))
         case .ecRecover:
-            if let (signature, message) = body.signatureAndMessage,
-               let recovered = EthereumSigner.recover(signature: signature, message: message) {
-                return .immediate(.ethereumRecoveredAddress(recovered))
-            }
-            return .immediate(immediateFailure(
-                to: request,
-                error: .init(messageKey: .failedToVerify)
-            ))
+            return .immediate(.failure(.internalError))
         case .switchEthereumChain:
             guard let chainId = body.switchToChainId else {
                 return .immediate(immediateFailure(
@@ -250,12 +243,7 @@ struct EthereumDappRequestProcessor {
     static func transactionProviderError(
         for error: TransactionParsingError
     ) -> ProviderResponseError {
-        switch error {
-        case .invalidParameters:
-            return .init(messageKey: .somethingWentWrong, code: -32_602)
-        case .unsupportedTransactionType:
-            return .init(messageKey: .somethingWentWrong, code: 4200)
-        }
+        .init(messageKey: .somethingWentWrong, code: error.providerCode)
     }
 
     static func providerError(for failure: EthereumSendFailure) -> ProviderResponseError {
@@ -285,7 +273,7 @@ struct EthereumDappRequestProcessor {
         networkResolver: (Int) -> ApprovalNetworkResolution,
         customDefinitionResult: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     ) -> UnboundDappRequestPreparation {
-        guard let chainToAdd = EthereumNetworkFromDapp.from(body.parameters),
+        guard let chainToAdd = body.networkProposal,
               let chainId = Int(hexString: chainToAdd.chainId),
               chainId > 0 else {
             return .immediate(immediateGenericFailure(to: request))

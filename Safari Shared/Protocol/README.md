@@ -82,17 +82,30 @@ until the request completes or a broadcast is committed. The changing
 window is excluded from the canonical payload and request fingerprint.
 Toolbar account switches start in the worker and keep their own deadline.
 
-When either clock reaches the deadline, an unsent request expires. An
-unacknowledged request can still look up its original attempt using
-`replayOnly: true`. The worker includes the boolean on the first native
-message as well, so recovery fits the same payload limit. A lookup cannot
-create an approval. Native storage records expiry for a matching pending
-request before acknowledging it, waits for active claims to resolve and
-returns committed results without reopening the approval. Both clocks bound
-the recovery window. If a clock rollback hides a delay in transit, the
-document sends the same lookup when a late acknowledgement or a pending
-poll shows approval is still required past the deadline. Polling continues
-with the original token so committed results remain recoverable.
+Before the first acknowledgement the document keeps the projected body
+and original attempt so a lost reply can be retried. Once either deadline
+passes, only a `replayOnly` lookup of that attempt is allowed. It cannot
+create another approval. The worker includes the boolean on the initial
+native message too, keeping recovery within the same size limit.
+
+After acknowledgement the document discards the body and attempt. It keeps
+the private request token, routing data and original deadlines. If either
+deadline passes during admission or a poll that returns pending, the document
+immediately requests expiry by handle. A clock correction cannot undo that
+decision. Later retries use the normal polling interval.
+
+The worker maps `expireResponse` to an owner-checked poll with
+`maintenance: "expire"`. It expires an unsent approval, shortens a live
+claim or retrieves an already committed result. If ordinary capacity is
+busy, the worker tries one passive poll using reserved completion capacity.
+That poll can deliver a receipt without opening an approval. A pending
+reply leaves expiry due for the next attempt.
+
+Pending replies use a one-second polling interval in visible tabs and five
+seconds in hidden tabs. A native `unavailable` reply adds 250 ms to the
+next interval so repeated polls can move past the native claim observer's
+one-second storage checks. The request handle and approval deadlines stay
+unchanged.
 
 If a Safari profile cannot retain another origin without evicting a protected site, the request ends immediately with error `-32005`, `data.reason` set to `origin_capacity`, and `data.dispatched` set to `false`. This terminal reply releases the document's request slot.
 
@@ -100,7 +113,7 @@ For transaction broadcasts, native admission labels an expired deadline, an auth
 
 ## Caller context
 
-The codecs check structure. Browser ingress constructs one immutable transport context from extension sender metadata before asynchronous work. Content-to-worker requests do not supply host, origin, or privacy assertions. Native messages carry a flat `__bwContext` with a source (`site`, `popup`, or `worker`), explicit privacy, and site/document metadata for site requests. The flat metadata does not add nesting around the existing domain payload. Each content script creates a random `documentSession` in its isolated world and includes it in content-to-worker messages. It survives same-document reinjection, provider resets, SPA navigation, and BFCache restoration, but never appears in page messages or browser storage. Native admission binds responses to that session plus browser-supplied tab/frame IDs and the optional `documentId`. Polling, acknowledgement, admission replay, and approval focusing require the original document owner; missing browser document IDs are supported only when consistently absent. Permissions remain origin-scoped. Native ingress snapshots the original Foundation tree, extracts and validates context once, and adds the OS-provided Safari profile identifier. Source/command restrictions and site/payload consistency are checked before dispatch; native authority revisions, response correlation, ownership, deadlines, account selection, and transaction validity retain their existing checks. Unknown or malformed privacy metadata blocks wallet operations without lookup fallbacks; explicit private evidence takes precedence. The authenticated popup may assert its browser-derived privacy in popup-only runtime messages. Popup-selected tabs and retained requests are operation targets, not caller identities, and worker recovery does not depend on an active tab. Native code trusts these validated extension assertions about sites; the context is not independent OS attestation of webpage origins and does not protect against a compromised extension.
+The codecs check structure. Browser ingress constructs one immutable transport context from extension sender metadata before asynchronous work. Content-to-worker requests do not supply host, origin, or privacy assertions. Native messages carry a flat `__bwContext` with a source (`site`, `popup`, or `worker`), explicit privacy, and site/document metadata for site requests. The flat metadata does not add nesting around the existing domain payload. Each content script creates a random `documentSession` in its isolated world and includes it in content-to-worker messages. It survives same-document reinjection, provider resets, SPA navigation, and BFCache restoration, but never appears in page messages or browser storage. Native admission stores a digest binding the site, that session, browser-supplied tab and frame IDs, and the optional `documentId`. The raw document identity stays in the transport context. Polling, acknowledgement, admission replay, and approval focusing require the original document owner; missing browser document IDs are supported only when consistently absent. Permissions remain origin-scoped. Native ingress snapshots the original Foundation tree, extracts and validates context once, and adds the OS-provided Safari profile identifier. Source/command restrictions and site/payload consistency are checked before dispatch; native authority revisions, response correlation, ownership, deadlines, account selection, and transaction validity retain their existing checks. Unknown or malformed privacy metadata blocks wallet operations without lookup fallbacks; explicit private evidence takes precedence. The authenticated popup may assert its browser-derived privacy in popup-only runtime messages. Popup-selected tabs and retained requests are operation targets, not caller identities, and worker recovery does not depend on an active tab. Native code trusts these validated extension assertions about sites; the context is not independent OS attestation of webpage origins and does not protect against a compromised extension.
 
 External RPC data, transaction parameters, and typed-data contents retain their own validators. Native-only approval mutations, approved account descriptors, profile identities, and execution permits are not wire fields.
 
@@ -110,7 +123,7 @@ External RPC data, transaction parameters, and typed-data contents retain their 
 | --- | --- |
 | Inpage provider | Public addresses, Ethereum chain, revisions and the result or error for the requested operation |
 | Isolated content script | Internal configuration including authority context and nonce epoch, plus the original document session |
-| Popup queue | Ordered ID, request token and configuration key for each item |
+| Popup queue | Pending count, current review status, at most one pending reference and separate completion references |
 | Popup review | Current page of display data and account indices tied to a specific review token |
 | Worker recovery | Active, deferred and notification flags, completed origins and manual switch references |
 | Native authority | Validated method inputs, permission bindings, execution state and recovery evidence |
@@ -120,10 +133,35 @@ both normal replies and provider replacement. The worker answers idle popup
 queries with addresses or an error. It keeps the handle it needs to present a
 macOS toolbar approval and sends only acceptance or an error to mobile callers.
 
+For a pending Mac toolbar switch the worker sends `showApproval` only while
+the clicked tab is still current. Native admission leaves presentation to
+that command. A later click can refocus the same request. Completed switches
+keep their separate completion and focus handling.
+
+A popup can send the current ID and token to `getPendingRequests`. If it
+still owns a pending review, the reply sets `currentReviewPending` and omits
+`currentRequest`. Otherwise the first pending item, if any, supplies the site
+identity for the next review. Only `selectedAccounts` carries account selections.
+Network and cluster selection flags are independent.
+
 The generator checks that `WORKFLOW_POLICY.approvalFields` covers every
 provider method. The isolated script and native code use that same field
 list before transport and fingerprinting. `solanaSendOptionKeys` limits
 nested send options to the settings consumed by the native parser.
+
+For Ethereum transactions both sides select supported fields and nested
+access list values. Equivalent `input` and `data` values become one byte
+sequence. Conflicting values and unsupported instructions fail before
+storage. The wallet selects the nonce unless the user edits it. A chain
+proposal retains the reviewed currency and first usable HTTPS endpoint,
+falling back to the first usable HTTP endpoint. An existing saved network
+keeps its override. Reviewers decode common contract calls locally and show
+raw data for unfamiliar calls. No selector lookup leaves the device.
+
+`personal_ecRecover` uses the native admission limits and sender checks but
+returns the recovered address or an error directly. Its message and signature
+never enter the approval profile. This operation requires neither signing
+access nor an approval token.
 
 Solana connect keeps the validated trust flag. Message signing
 captures the message bytes and encoding before invoking a caller's
@@ -232,6 +270,13 @@ an alarm already due when the worker started. Other alarms join any
 ongoing recovery and wait for its follow-up work. Startup and alarms
 include retries. Other refreshes take only new changes.
 
+Local file grants are keyed by a profile-specific identifier derived from
+the exact file URL without its query or fragment. They survive reloads at
+the same path. The outbox coalesces these changes under `local-files`, a
+refresh hint only. Each normal file tab reads its own configuration and the
+worker acknowledges the hint after every matching tab has refreshed. A
+reply still belongs exclusively to the document that made the request.
+
 One tab query covers all batches and any completed sites with waiting
 documents. The worker skips noncanonical keys in discovery and notification
 replies without redirecting them or losing valid neighbors. A
@@ -263,6 +308,12 @@ Late acknowledgements cannot clear a newer change. Browser storage holds
 neither site notifications nor retry counters.
 
 Only a site request bound to the original document can use `pollResponse`.
+A passive pending poll reads one profile snapshot without a write or sync.
+Ready replies use the same locked snapshot to check the owner, reconcile
+permissions and package the response. Native code checks again following
+asynchronous Mac helper work. Explicit configuration reads supply the
+Ethereum nonce epoch. An ordinary reply can update permissions without
+issuing a new stamp.
 The worker relays the reply to that document. Popup completion and manual
 switch handling use `confirmResponse` to check readiness without receiving a
 signature, terminal error or account snapshot. Native code verifies ownership
@@ -280,9 +331,9 @@ before offering manual refresh. A tab failure cannot block queue progress.
 
 `acknowledgeResponse` marks a queue item as seen. The original document can
 still retry a lost reply. After posting a validated ordinary reply, its
-isolated script sends `releaseResponse` in the background. This confirms the
-handoff to the document. If the receipt is lost, bounded replay remains
-available. A new document cannot collect an old result, even at the same URL.
+isolated script sends `releaseResponse` in the background. The worker retries
+a lost release reply once with the same token. A short-lived marker allows
+duplicate receipts without reviving the response. A new document cannot collect an old result, even at the same URL.
 Manual switch handling and transaction broadcast recovery have separate
 retention rules.
 

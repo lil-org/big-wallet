@@ -46,6 +46,14 @@ export function nativeAdmissionRejection(id, reason = "busy") {
         ...(reason === "busy" ? {retryAfterMilliseconds: 500} : {})};
 }
 
+export function popupQueueSnapshot(requests = [], completedResponses = [], tracked) {
+    const currentReviewPending = requests.some(request =>
+        tracked?.id === request.id && tracked.requestToken === request.requestToken);
+    const response = {pendingCount: requests.length, currentReviewPending, completedResponses};
+    if (!currentReviewPending && requests.length) { response.currentRequest = requests[0]; }
+    return response;
+}
+
 export function notificationFixture(initial = [], fallback) {
     const pending = new Map();
     const attempts = [];

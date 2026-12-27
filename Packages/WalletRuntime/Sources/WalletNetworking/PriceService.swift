@@ -33,40 +33,38 @@ public final class PriceService {
     public typealias PriceFetcher = @Sendable () async -> [String: Double]?
 
     private let fetchPrices: PriceFetcher
-    private var currentPrices: [String: Double]?
-    private var refreshLoop: Task<Void, Never>?
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private var batch: (prices: [String: Double], expiresAt: ContinuousClock.Instant)?
     private var request: (id: UUID, task: Task<[String: Double]?, Never>)?
 
-    public init(fetchPrices: @escaping PriceFetcher) { self.fetchPrices = fetchPrices }
+    public convenience init(fetchPrices: @escaping PriceFetcher) {
+        self.init(fetchPrices: fetchPrices, now: { .now })
+    }
+
+    init(fetchPrices: @escaping PriceFetcher, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.fetchPrices = fetchPrices
+        self.now = now
+    }
 
     public convenience init(urlSession: URLSession) {
         self.init(urlSession: urlSession, responsePolicy: Self.responsePolicy)
     }
 
     convenience init(urlSession: URLSession, responsePolicy: HTTPResponsePolicy, timing: HTTPResponseTiming = .live) {
-        self.init(fetchPrices: { await Self.fetchPrices(using: urlSession, policy: responsePolicy, timing: timing) })
+        self.init(fetchPrices: { await Self.fetchPrices(using: urlSession, policy: responsePolicy, timing: timing) }, now: timing.now)
     }
 
     isolated deinit {
-        refreshLoop?.cancel()
         request?.task.cancel()
     }
 
-    public func start() {
-        guard refreshLoop == nil else { return }
-        refreshLoop = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.update()
-                do {
-                    try await Task.sleep(for: .seconds(300))
-                } catch {
-                    return
-                }
-            }
-        }
+    public func updateIfNeeded(for network: EthereumNetwork) async {
+        guard network.mightShowPrice, !Task.isCancelled else { return }
+        if let batch, now() < batch.expiresAt { return }
+        await update()
     }
 
-    public func update() async {
+    func update() async {
         let current: (id: UUID, task: Task<[String: Double]?, Never>)
         if let request {
             current = request
@@ -79,13 +77,19 @@ public final class PriceService {
         let prices = await current.task.value
         guard request?.id == current.id else { return }
         request = nil
-        if let prices { currentPrices = prices }
-
+        if let prices, !prices.isEmpty {
+            batch = (prices, now() + .seconds(300))
+        }
     }
 
     public func forNetwork(_ network: EthereumNetwork) -> Double? {
-        guard network.mightShowPrice else { return nil }
-        return currentPrices?[network.symbol]
+        quote(for: network)?.usd
+    }
+
+    public func quote(for network: EthereumNetwork) -> (usd: Double, expiresAt: ContinuousClock.Instant)? {
+        guard network.mightShowPrice, let batch, now() < batch.expiresAt,
+              let usd = batch.prices[network.symbol] else { return nil }
+        return (usd, batch.expiresAt)
     }
 
     @concurrent

@@ -1267,6 +1267,86 @@ test("invalid completed and manual sites cannot block valid notifications, wakeu
         [[1, "configurationInvalidated"], [2, "responsesReady"]]);
 });
 
+test("a file change refreshes only normal file tabs and waits for every confirmation", async () => {
+    for (const confirmed of [true, false]) {
+        const queue = notificationFixture([{...firstChange, configurationKey: "local-files"}]);
+        const harness = makeHarness({...queue, tabs: [
+            {id: 1, incognito: false, url: "file:///tmp/a.html?query#part"},
+            {id: 2, incognito: false, url: "file:///tmp/b.html"},
+            {id: 3, incognito: true, url: "file:///tmp/a.html"},
+            {id: 4, incognito: false, url: "https://wallet.example"},
+        ], sendTabMessage: id => id === 1 || confirmed});
+        await settle();
+        assert.deepEqual(harness.tabMessages.map(({message}) => message.configurationKey),
+            ["file:///tmp/a.html", "file:///tmp/b.html"]);
+        assert.deepEqual(queue.acknowledged, confirmed ? [firstChange.token] : []);
+    }
+});
+
+test("expiry uses the site and private document of the sending tab", async () => {
+    const harness = makeHarness({pollNative: message => ({id: message.id, pending: true})});
+    const command = responseRequest("expireResponse");
+    await harness.dispatch(command);
+    const poll = harness.nativeMessages.find(({message}) => message.subject === "pollResponse").message;
+    assert.equal(poll.maintenance, "expire");
+    assert.equal(poll.requestToken, command.requestToken);
+    assert.equal(poll.configurationKey, "https://wallet.example");
+    assert.equal(poll.__bwContext.document.documentSession, documentSession);
+});
+
+test("a busy expiry can still deliver a receipt through reserved completion capacity", async () => {
+    const receipt = nativeResult({id: 7, provider: "ethereum", name: "signTransaction",
+        result: "0x" + "ab".repeat(32), approvalCommitted: true});
+    const harness = makeHarness({pollNative: message => message.maintenance === "none"
+        ? receipt : nativeAdmissionRejection(message.id)});
+    const response = await harness.dispatch(responseRequest("expireResponse"));
+    assert.deepEqual(clone(response), {...receipt, state: null});
+    const polls = harness.pollMessages.map(({message}) => message);
+    assert.equal(polls[0].maintenance, "expire");
+    assert.deepEqual(polls, [polls[0], {...polls[0], maintenance: "none"}]);
+});
+
+test("a passive pending reply leaves expiry due and a busy acknowledgement does not repeat delivery", async () => {
+    const harness = makeHarness({
+        pollNative: message => {
+            if (message.maintenance === "none") { return {id: message.id, pending: true}; }
+            return harness.pollMessages.length === 1 ? nativeAdmissionRejection(message.id) : delivery();
+        },
+        acknowledgeResponse: message => nativeAdmissionRejection(message.id),
+    });
+    const command = responseRequest("expireResponse");
+    assert.deepEqual(clone(await harness.dispatch(command)), {id: command.id, pending: true});
+    assert.deepEqual(clone(await harness.dispatch(command)), nativeAdmissionRejection(command.id));
+    assert.deepEqual(harness.pollMessages.map(({message}) => message.maintenance), ["expire", "none", "expire"]);
+    assert.equal(harness.nativeMessages.filter(({message}) => message.subject === "acknowledgeResponse").length, 1);
+});
+
+test("expiry falls back at most once and only for a busy poll", async () => {
+    for (const reason of ["busy", "request_too_complex", "request_too_large"]) {
+        const harness = makeHarness({pollNative: message => nativeAdmissionRejection(message.id, reason)});
+        const command = responseRequest("expireResponse");
+        assert.deepEqual(clone(await harness.dispatch(command)), nativeAdmissionRejection(command.id, reason));
+        assert.deepEqual(harness.pollMessages.map(({message}) => message.maintenance),
+            reason === "busy" ? ["expire", "none"] : ["expire"]);
+    }
+});
+
+test("a lost release reply gets one retry with the same handle", async () => {
+    const harness = makeHarness({native: () => undefined});
+    await harness.dispatch(responseRequest("releaseResponse"));
+    const attempts = harness.nativeMessages.filter(({message}) => message.subject === "releaseResponse");
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[0].message, attempts[1].message);
+});
+
+test("a Mac update cleans old connections without writing a popup recovery flag", async () => {
+    const storage = new Map([["wallet.example", [{provider: "solana", publicKey: "11111111111111111111111111111111"}]]]);
+    const harness = makeHarness({configuredPopup: false, storage});
+    await harness.install({reason: "update"});
+    assert.deepEqual(harness.storageWrites, []);
+    assert.equal(storage.size, 0);
+});
+
 test("every matching tab must confirm a refresh before the change is acknowledged", async () => {
     for (const reply of [undefined, false, {refreshed: true}]) {
         const queue = notificationFixture([firstChange]);
@@ -2576,6 +2656,7 @@ test("all runtime routes enforce their sender matrix before effects", async () =
         [responseRequest(), ["content"]], [responseRequest("consumeResponse"), []],
         [responseRequest("applyCompletedResponse"), ["popup"]],
         [responseRequest("releaseResponse"), ["content"]],
+        [responseRequest("expireResponse"), ["content"]],
         [{subject: "updatePendingRequestBadge", workflowVersion: 5}, ["popup"]],
         [manualSwitchIntent(), ["content"]],
         ...["approveRequest", "executeNativeApproval", "getExecutionStatus", "pollResponse",

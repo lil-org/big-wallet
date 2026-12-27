@@ -55,6 +55,38 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertNotEqual(silent.fingerprint, interactive.fingerprint)
     }
 
+    func testEthereumApprovalProjectionMatchesBrowserAndSurvivesReplay() throws {
+        let fixtures = try XCTUnwrap(JSONSerialization.jsonObject(with: RuntimeTestResources.ethereumApprovalFixture()) as? [[String: Any]])
+        for fixture in fixtures {
+            let method = try XCTUnwrap(fixture["name"] as? String)
+            let source = try XCTUnwrap(fixture["source"] as? [String: Any])
+            let request = try ethereumRequest(method: method, address: "", parameters: source)
+            guard case .ethereum(let body) = request.body else { return XCTFail("Expected an Ethereum request") }
+            if let code = fixture["error"] as? Int {
+                XCTAssertNil(body.parameters)
+                if body.method == .signTransaction {
+                    guard case .failure(let error) = body.transactionParsingResult else { return XCTFail("Expected a rejected transaction") }
+                    XCTAssertEqual(EthereumDappRequestProcessor.transactionProviderError(for: error).code, code)
+                } else {
+                    XCTAssertNil(body.networkProposal)
+                }
+                continue
+            }
+            let expected = try XCTUnwrap(fixture["expected"] as? [String: Any])
+            XCTAssertEqual(body.parameters as NSDictionary?, expected as NSDictionary)
+            let restored = try XCTUnwrap(SafariRequest.Ethereum(name: method, json: ["address": "", "object": expected]))
+            XCTAssertEqual(restored.parameters as NSDictionary?, expected as NSDictionary)
+            if body.method == .signTransaction {
+                let transaction = try body.transactionParsingResult.get()
+                XCTAssertEqual(transaction.data, expected["data"] as? String)
+                XCTAssertNil(transaction.nonce)
+            } else {
+                XCTAssertEqual(body.networkProposal?.rpcUrls, expected["rpcUrls"] as? [String])
+                XCTAssertEqual(body.networkProposal?.blockExplorerUrls, [])
+            }
+        }
+    }
+
     func testImmediateResultsCannotCompleteSigningOrGrantAnotherAccount() throws {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)

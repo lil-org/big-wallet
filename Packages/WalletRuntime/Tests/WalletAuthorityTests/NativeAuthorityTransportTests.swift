@@ -297,9 +297,16 @@ final class NativeAuthorityTransportTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("recovery-authority-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let writes = LockedTestValue(0)
+        let io = approvalStoreIO(directoryBoundary: directory) { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                writes.withValue { $0 += 1 }
+                try replace(data, url)
+            }
+        }
         let bridge = ExtensionBridge(store: ExtensionRequestFileStore(
-            rootURL: directory, directoryBoundary: directory
-        , dependencies: .init(messages: .testingEnglish)))
+            rootURL: directory, directoryBoundary: directory, dependencies: .init(messages: .testingEnglish, fileIO: io)))
         let origin = "https://wallet.example"
         guard case .snapshot(let initial) = await bridge.configurationSnapshot(
             configurationKey: origin, profileIdentifier: nil
@@ -314,34 +321,49 @@ final class NativeAuthorityTransportTests: XCTestCase {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let message = Data("recover without a connected account".utf8)
         let signature = try EthereumSigner.signPersonalMessage(data: message, privateKey: key)
+        let deadline = Int(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000)
         let object: [String: Any] = [
             "id": 42, "name": "ecRecover", "provider": "ethereum",
             "host": "wallet.example", "configurationKey": origin,
             "authority": initial.version.json,
             "enqueueAttempt": String(repeating: "2", count: 32),
-            "admissionDeadline": Int(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000),
+            "admissionDeadline": deadline,
+            "approvalWindow": ["deadline": deadline, "remaining": 60_000],
             "workflowVersion": ExtensionBridge.workflowVersion,
             "body": ["address": "", "chainId": "0x1", "object": [
                 "signature": signature,
                 "message": WalletCrypto.hexString(data: message).withHexPrefix,
             ]],
         ]
-        let request = try XCTUnwrap(SafariRequest(json: object))
-        guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(request: request, rawObject: object, responseOwner: testDocumentResponseOwner),
-              case .accepted(let handle, _, _, _, _) = await bridge.enqueue(
-                ingress: ingress, profileIdentifier: nil
-              ) else { return XCTFail("Permission-free recovery must admit the original snapshot") }
-        let admission = DappRequestAdmission(store: bridge, requestProcessor: requestProcessorForTesting())
-        let disposition = await admission.materialize(handle: handle)
-        XCTAssertEqual(disposition, .responseReady)
-        guard case .document(let owner) = testDocumentResponseOwner,
-              case .response(let envelope) = await bridge.prepareResponseDelivery(
-            handle: handle, configurationKey: origin, document: owner
-        ) else { return XCTFail("Expected completed recovery") }
-        let terminal = try XCTUnwrap(envelope["response"] as? [String: Any])
+        let wire = try XCTUnwrap(WireProtocol.object(.dappRequest, value: object))
+        var transport = object
+        transport[WireProtocol.nativeContextKey] = [
+            "source": "site", "privateBrowsing": false,
+            "site": ["host": "wallet.example", "configurationKey": origin],
+            "document": ["tabId": 1, "frameId": 0, "documentSession": String(repeating: "f", count: 32)],
+        ]
+        let context = try XCTUnwrap(NativeRequestContext.extract(from: transport, profileIdentifier: nil)).context
+        guard case .invalid = ExtensionBridge.admittedIngress(wire: wire, context: context) else {
+            return XCTFail("Address recovery must not enter durable admission")
+        }
+        let clock = TestClock(date: Date())
+        let recovery = try XCTUnwrap(EthereumAddressRecovery(wire: wire, context: context,
+            receivedAt: .init(clock: { clock.date }, monotonicClock: { clock.instant })))
+        writes.value = 0
+        guard let (response, authority) = await recovery.resolve(using: bridge) else { return XCTFail("Expected direct recovery") }
+        let terminal = response.json(messages: .testingEnglish)
         let expectedAddress = WalletCrypto.addressFromPublicKeyData(key.publicKeyData(coin: .ethereum), coin: .ethereum)
         XCTAssertEqual((terminal["result"] as? String)?.lowercased(), expectedAddress.lowercased())
-        let state = try XCTUnwrap(envelope["state"] as? [String: Any])
+        let state = try XCTUnwrap(authority).json
         XCTAssertEqual((state["ethereum"] as? [String: String])?["address"], "")
+        XCTAssertNil(state["ethereumNonceEpoch"])
+        XCTAssertEqual(writes.value, 0)
+        clock.advanceUptime(by: 60_000_000_000)
+        guard let (expired, expiredAuthority) = await recovery.resolve(using: bridge) else { return XCTFail("Expected elapsed expiry") }
+        XCTAssertNil(expiredAuthority)
+        XCTAssertEqual((expired.json(messages: .testingEnglish)["error"] as? [String: Any])?["code"] as? Int, 4001)
+        XCTAssertEqual(writes.value, 0)
+        guard case .available(let pending) = await bridge.list(profileIdentifier: nil) else { return XCTFail("Expected an empty queue") }
+        XCTAssertTrue(pending.isEmpty)
     }
 }

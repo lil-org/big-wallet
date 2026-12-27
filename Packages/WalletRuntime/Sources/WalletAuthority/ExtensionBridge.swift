@@ -242,10 +242,12 @@ public actor ExtensionBridge {
     package struct ReceiptTime: Sendable {
         let date: Date
         let instant: ContinuousClock.Instant
+        let clock: @Sendable () -> Date
         let monotonicClock: @Sendable () -> ContinuousClock.Instant
 
-        package init(clock: () -> Date = Date.init,
+        package init(clock: @escaping @Sendable () -> Date = Date.init,
                      monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+            self.clock = clock
             self.monotonicClock = monotonicClock
             instant = monotonicClock()
             date = clock()
@@ -257,6 +259,16 @@ public actor ExtensionBridge {
             let deadline: Date
             let elapsedDeadline: ContinuousClock.Instant
             let monotonicClock: @Sendable () -> ContinuousClock.Instant
+
+            init?(raw: Any?, request: SafariRequest, receivedAt: ReceiptTime) {
+                guard let fields = raw as? [String: Any],
+                      let cutoff = fields["deadline"] as? Int, cutoff <= request.admissionDeadlineMilliseconds,
+                      let remaining = fields["remaining"] as? Int else { return nil }
+                deadline = Date(timeIntervalSince1970: TimeInterval(cutoff) / 1_000)
+                let budget = min(TimeInterval(remaining) / 1_000, max(0, deadline.timeIntervalSince(receivedAt.date)))
+                elapsedDeadline = receivedAt.instant + .seconds(budget)
+                monotonicClock = receivedAt.monotonicClock
+            }
 
             func cutoff(at now: Date) -> Date {
                 let remaining = (elapsedDeadline - monotonicClock()) / Duration.seconds(1)
@@ -307,6 +319,7 @@ public actor ExtensionBridge {
             nativeDeliveryNonce: NativeDeliveryNonce
         )
         case unauthorized(RequestAuthoritySnapshot, staleNonceEpoch: Bool = false)
+        case invalidTransaction(TransactionParsingError)
         case expired, rejected, submissionUnknown, submissionRejected, manualSwitchCapacityReached, originCapacityReached, unavailable
     }
 
@@ -432,13 +445,8 @@ public actor ExtensionBridge {
         let replayOnly = rawObject.removeValue(forKey: "replayOnly") as? Bool ?? false
         let window: Ingress.ApprovalWindow?
         if let raw = rawObject.removeValue(forKey: "approvalWindow") {
-            guard let fields = raw as? [String: Any],
-                  let deadline = fields["deadline"] as? Int, deadline <= request.admissionDeadlineMilliseconds,
-                  let remaining = fields["remaining"] as? Int else { return .invalid }
-            let cutoff = Date(timeIntervalSince1970: TimeInterval(deadline) / 1_000)
-            let budget = min(TimeInterval(remaining) / 1_000, max(0, cutoff.timeIntervalSince(receivedAt.date)))
-            window = .init(deadline: cutoff, elapsedDeadline: receivedAt.instant + .seconds(budget),
-                           monotonicClock: receivedAt.monotonicClock)
+            guard let parsed = Ingress.ApprovalWindow(raw: raw, request: request, receivedAt: receivedAt) else { return .invalid }
+            window = parsed
         } else {
             window = nil
         }
@@ -484,19 +492,8 @@ public actor ExtensionBridge {
         host: String,
         configurationKey: String
     ) -> Bool {
-        guard !host.isEmpty, !configurationKey.isEmpty,
-              let url = URL(string: configurationKey),
-              url.fragment == nil else { return false }
-        if url.scheme == "file" {
-            return host == configurationKey
-        }
-        guard url.scheme == "http" || url.scheme == "https",
-              url.user == nil, url.password == nil,
-              url.query == nil, url.path.isEmpty,
-              let separator = configurationKey.range(of: "://") else {
-            return false
-        }
-        return configurationKey[separator.upperBound...] == host
+        NativeRequestContext.SiteIdentity.validatedURL(for: configurationKey) != nil &&
+            NativeRequestContext.SiteIdentity.host(for: configurationKey).utf8.elementsEqual(host.utf8)
     }
 
     public static func isValidEnqueueAttempt(_ value: String) -> Bool {
@@ -529,6 +526,7 @@ public actor ExtensionBridge {
                                         context: NativeRequestContext, receivedAt: ReceiptTime) -> DappIngressResult {
         guard wire.contract == .dappRequest, let request = SafariRequest(wire: wire),
               context.authorizes(request), let responseOwner = context.responseOwner else { return .invalid }
+        if case .ethereum(let body) = request.body, body.method == .ecRecover { return .invalid }
         switch dappIngressResult(request: request, wire: wire, responseOwner: responseOwner, receivedAt: receivedAt) {
         case .accepted(var ingress):
             if case .site = context.source, request.provider != .unknown, ingress.approvalWindow == nil { return .invalid }
@@ -550,8 +548,15 @@ public actor ExtensionBridge {
                   context.responseOwner == ingress.responseOwner else { return .rejected }
         }
         guard !Task.isCancelled else { return .unavailable }
+        let rejection: TransactionParsingError?
+        if case .ethereum(let body) = ingress.request.body, body.rejectsTransactionInput {
+            rejection = await body.transactionRejection()
+            guard !Task.isCancelled else { return .unavailable }
+        } else {
+            rejection = nil
+        }
         let result: EnqueueResult
-        switch store.beginAdmission(ingress: ingress, profileIdentifier: profileIdentifier) {
+        switch store.beginAdmission(ingress: ingress, profileIdentifier: profileIdentifier, transactionRejection: rejection) {
         case .completed(let completed):
             result = completed
         case .needsNetwork(let admission):
@@ -568,8 +573,8 @@ public actor ExtensionBridge {
         return result
     }
 
-    public func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?) -> AuthorityReadResult {
-        store.configurationSnapshot(configurationKey: configurationKey, profileIdentifier: profileIdentifier)
+    public func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?, includeNonceEpoch: Bool = true) -> AuthorityReadResult {
+        store.configurationSnapshot(configurationKey: configurationKey, profileIdentifier: profileIdentifier, includeNonceEpoch: includeNonceEpoch)
     }
 
     public func revoke(configurationKey: String, provider: InpageProvider, attempt: String,
@@ -804,6 +809,13 @@ public actor ExtensionBridge {
 
     func abandon(permit: ApprovedExecutionPermit, retryExpiredPreflight: Bool = false) -> StoreMutationResult {
         store.abandon(permit: permit, retryExpiredPreflight: retryExpiredPreflight)
+    }
+
+    public func pollResponse(
+        handle: RequestHandle, configurationKey: String, maintenance: ResponseMaintenance,
+        document: NativeRequestContext.DocumentIdentity
+    ) -> ResponseReadResult {
+        store.pollResponse(handle: handle, configurationKey: configurationKey, maintenance: maintenance, document: document)
     }
 
     public func prepareResponseDelivery(

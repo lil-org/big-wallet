@@ -14,11 +14,12 @@ const objectKeysNormally = Object.keys;
 const parseJSONNormally = JSON.parse;
 const stringifyJSONNormally = JSON.stringify;
 
-function neutralizeSnapshot(value) {
+function neutralizeSnapshot(value, remainingDepth = Infinity) {
     if (!value || typeof value !== "object") { return value; }
+    if (remainingDepth <= 0) { throw new TypeErrorConstructor("Outbound value too deep"); }
     const names = objectKeysNormally(value);
     for (let index = 0; index < names.length; index += 1) {
-        neutralizeSnapshot(value[names[index]]);
+        neutralizeSnapshot(value[names[index]], remainingDepth - 1);
     }
     if (!hasOwnProperty(value, "toJSON")) {
         definePropertyNormally(value, "toJSON", {
@@ -52,8 +53,8 @@ function nativeJSONClone(value) {
     );
 }
 
-function outboundDataSnapshot(value) {
-    return neutralizeSnapshot(nativeJSONClone(value));
+function outboundDataSnapshot(value, remainingDepth) {
+    return neutralizeSnapshot(nativeJSONClone(value), remainingDepth);
 }
 
 function trustedOutboundRecord(values) {
@@ -68,6 +69,7 @@ function trustedOutboundArray(values) {
 
 export {
     nativeJSONClone,
+    neutralizeSnapshot,
     outboundDataSnapshot,
     outboundJSONSerialize,
     trustedOutboundArray,

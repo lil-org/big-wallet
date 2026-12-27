@@ -75,7 +75,7 @@ enum ImmediateResolution: Sendable {
                           account.normalizedAddress == WalletCoin.ethereum.normalizedAddress(body.address) else { return nil }
                 }
             case .addEthereumChain:
-                guard let definition = EthereumNetworkFromDapp.from(body.parameters),
+                guard let definition = body.networkProposal,
                       Int(hexString: definition.chainId) == target,
                       EthereumDappRequestProcessor.existingChainAdditionMatches(
                         approvedNetwork: definition,

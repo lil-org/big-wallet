@@ -1800,7 +1800,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
     func testPublicationCapacityCountsRawSiblingBytesBeforeCreationAndImport() async throws {
         for createWallet in [false, true] {
             let fixture = try makeRemovalFixture()
-            let padding = Data(repeating: 32, count: 6 * 1_024 * 1_024)
+            let padding = Data(repeating: 32, count: SafariApprovalVault.maximumEnvelopeBytes)
             fixture.keychain.walletData[fixture.siblingID] = try fixture.walletData() + padding
             let manager = fixture.manager { _ in XCTFail("Rejected insertions must not revoke authority") }
             await assertWalletReload(manager)
@@ -1836,7 +1836,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         for useEnabledAccounts in [false, true] {
             let fixture = try makeRemovalFixture()
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.walletData()) as? [String: Any])
-            object["name"] = String(repeating: "n", count: 6 * 1_024 * 1_024)
+            object["name"] = String(repeating: "n", count: SafariApprovalVault.maximumEnvelopeBytes)
             fixture.keychain.walletData[fixture.walletID] = try JSONSerialization.data(withJSONObject: object)
             let manager = fixture.manager { _ in }
             await assertWalletReload(manager)

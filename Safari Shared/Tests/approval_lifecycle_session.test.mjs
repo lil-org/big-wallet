@@ -5,7 +5,7 @@ import {BrowserLifecycle, idleRecovery} from "../../Scripts/approval_lifecycle/b
 import {LifecycleSession} from "../../Scripts/approval_lifecycle/session.mjs";
 import {LifecycleFailure} from "../../Scripts/approval_lifecycle/scheduler.mjs";
 import {FakeRPC, handleKey} from "../../Scripts/approval_lifecycle/oracle.mjs";
-import {deferred, ethereumBroadcastRow, ethereumReservationRow, heldOperationLocks, nativeAdmissionRejection} from "./test_helpers.mjs";
+import {deferred, ethereumBroadcastRow, ethereumReservationRow, heldOperationLocks, nativeAdmissionRejection, popupQueueSnapshot} from "./test_helpers.mjs";
 
 const require = createRequire(new URL("../Inpage Provider/package.json", import.meta.url));
 const {keccak_256} = require("@noble/hashes/sha3");
@@ -856,10 +856,10 @@ async function terminalPopupRecoverySession({queuedSuccessor = false, released =
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
         if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
         if (message.subject === "getPendingRequests") {
-            return {requests: current ? [queueItem(current)] : [], completedResponses: []};
+            return popupQueueSnapshot(current ? [queueItem(current)] : []);
         }
         if (message.subject === "getApprovalState") {
-            return {status: "ok", approval: {id: current.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"], review: {
+            return {status: "ok", approval: {id: current.handle.id, state: "review", actions: ["approve", "reject"], review: {
                 kind: current === terminal ? "signMessage" : "accountSelection", title: "Review",
                 reviewToken: "00000000-0000-0000-0000-000000000101",
                 ...(current === terminal ? {meta: "0x010203", messagePage: 0, messagePageCount: 1,
@@ -953,9 +953,9 @@ test("popup recovery refreshes a failed queue through Check Status before reject
             if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
             if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
             if (message.subject === "getPendingRequests") {
-                if (profile !== profileIdentifier) { return {requests: [], completedResponses: []}; }
+                if (profile !== profileIdentifier) { return popupQueueSnapshot(); }
                 if (failure === "queue" && !failed) { failed = true; return {unavailable: true}; }
-                return {requests: request.phase === "queued" ? [queueItem(request)] : [], completedResponses: hasCompleted ? [completed] : []};
+                return popupQueueSnapshot(request.phase === "queued" ? [queueItem(request)] : [], hasCompleted ? [completed] : []);
             }
             if (message.subject === "confirmResponse") {
                 assert.equal(message.requestToken, completed.requestToken);
@@ -968,7 +968,7 @@ test("popup recovery refreshes a failed queue through Check Status before reject
                 return {id: message.id, acknowledged: true};
             }
             if (message.subject === "getApprovalState") {
-                return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
+                return {status: "ok", approval: {id: request.handle.id, state: "review", actions: ["approve", "reject"],
                     review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", messagePage: 0, messagePageCount: 1, account: {name: "Account", croppedAddress: "1234"},
                         reviewToken: "00000000-0000-0000-0000-000000000101"}}};
             }
@@ -1024,7 +1024,7 @@ for (const failure of ["busy", "timeout"]) {
                 if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
                 if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
                 if (message.subject === "getPendingRequests") {
-                    return {requests: profile === profileIdentifier && request.phase === "queued" ? [queueItem(request)] : [], completedResponses: []};
+                    return popupQueueSnapshot(profile === profileIdentifier && request.phase === "queued" ? [queueItem(request)] : []);
                 }
                 commands.push(message.subject);
                 assert.equal(message.id, request.handle.id);
@@ -1036,7 +1036,7 @@ for (const failure of ["busy", "timeout"]) {
                         return {id: message.id, workflowVersion: 5, nativeAdmissionRejected: true,
                             reason: "busy", code: -32005, dispatched: false, retryAfterMilliseconds: 500};
                     }
-                    return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
+                    return {status: "ok", approval: {id: request.handle.id, state: "review", actions: ["approve", "reject"],
                         review: {kind: "signMessage", title: "Sign Message", meta: "0x010203", messagePage: 0, messagePageCount: 1, account: {name: "Account", croppedAddress: "1234"},
                             reviewToken: "00000000-0000-0000-0000-000000000101"}}};
                 }
@@ -1299,10 +1299,10 @@ test("popup recovery reopens an idle empty queue after a delayed admission outli
                 return {id: message.id, approvalRequired: true, requestToken: request.handle.token, admissionKind: "new", state: disconnected};
             }
             if (message.subject === "getPendingRequests") {
-                return {requests: profile === profileIdentifier && admitted && request.phase === "queued" ? [queueItem(request)] : [], completedResponses: []};
+                return popupQueueSnapshot(profile === profileIdentifier && admitted && request.phase === "queued" ? [queueItem(request)] : []);
             }
             if (message.subject === "getApprovalState") {
-                return {status: "ok", approval: {id: request.handle.id, host: "one.example", state: "review", actions: ["approve", "reject"],
+                return {status: "ok", approval: {id: request.handle.id, state: "review", actions: ["approve", "reject"],
                     review: {kind: "accountSelection", title: "Connect", allowsEmptySelection: false, canSelectNetwork: false, accounts: [],
                         accountPage: 0, accountPageCount: 1, networkPage: 0, networkPageCount: 1, selectedAccounts: [],
                         networkCatalogRevision: "00000000-0000-0000-0000-000000000201",
@@ -1891,10 +1891,10 @@ async function popupSession({approve = () => new Promise(() => {}), transformSta
     const request = {handle, configurationKey: "https://one.example", provider: "ethereum", name: "requestAccounts"};
     const queued = queueItem(request);
     const selected = {accountIndex: 7, coin: "ethereum", address: "0x" + "1".repeat(40)};
-    const state = transformState({id: handle.id, host: "one.example", state: "review", actions: ["approve", "reject"], review: {
+    const state = transformState({id: handle.id, state: "review", actions: ["approve", "reject"], review: {
         kind: "accountSelection", title: "Connect", reviewToken: "00000000-0000-0000-0000-000000000101",
         allowsEmptySelection: false, canSelectNetwork: true, networks: [{chainId: "0x1", name: "Ethereum", isSelected: true}],
-        accounts: [{...selected, name: "Selected", croppedAddress: "1111", isSelected: true}],
+        accounts: [{...selected, name: "Selected", croppedAddress: "1111"}],
         accountPage: 0, accountPageCount: 1, networkPage: 0, networkPageCount: 1,
         networkCatalogRevision: "00000000-0000-0000-0000-000000000201",
         selectedAccounts: [selected],
@@ -1903,7 +1903,7 @@ async function popupSession({approve = () => new Promise(() => {}), transformSta
     session.browser = new BrowserLifecycle({scheduler: session.scheduler, mode: "popup", onNative: event => session.observeNativeMessage(event), native: async message => {
         if (message.subject === "getLatestConfiguration") { return {id: message.id, state: disconnected}; }
         if (message.subject === "getRecoveryRequests") { return idleRecovery(message); }
-        if (message.subject === "getPendingRequests") { return {requests: [queued], completedResponses: []}; }
+        if (message.subject === "getPendingRequests") { return popupQueueSnapshot([queued]); }
         if (message.subject === "getApprovalState" || message.subject === "retryApproval") { return {status: "ok", approval: state}; }
         if (message.subject === "approveRequest") { return approve(message, state); }
         throw new Error(`Unexpected popup command ${message.subject}`);
@@ -2433,7 +2433,7 @@ test("Solana broadcast endpoint expectations preserve the explicitly approved cl
 
 const ethereumTransaction = {
     from: "0x9d8a62f656a8d1615c1294fd71e9cfb3e4855a4f", to: "0x3535353535353535353535353535353535353535",
-    chainId: "0x1", nonce: "0x9", gasLimit: "0x5208", gasPrice: "0x4a817c800", value: "0xde0b6b3a7640000", input: "0x",
+    chainId: "0x1", nonce: "0x9", gas: "0x5208", gasPrice: "0x4a817c800", value: "0xde0b6b3a7640000", input: "0x",
 };
 const ethereumSigned = Buffer.from("f86c098504a817c800825208943535353535353535353535353535353535353535880de0b6b3a76400008025a028ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276a067cbe9d8997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83", "hex");
 const ethereumHash = "0x" + Buffer.from(keccak_256(ethereumSigned)).toString("hex");
@@ -2574,6 +2574,9 @@ test("Ethereum broadcast assertions retain the public transaction across worker 
             const request = session.nativeRequests.get(handleKey(operation.handle));
             assert.deepEqual(request.expectedBody.object, transaction);
             assert.equal(request.body.object.value, ethereumTransaction.value);
+            assert.equal(request.body.object.data, transaction.input);
+            assert.equal(Object.hasOwn(request.body.object, "input"), false);
+            assert.equal(Object.hasOwn(request.body.object, "nonce"), false);
             const verify = () => session.verifySigning({handle: operation.handle, signedTransaction: ethereumSigned.toString("hex"), encoding: "hex", transactionID: ethereumHash});
             if (changed) { assert.throws(verify, error => error.invariant === "payload"); }
             else { verify(); }

@@ -3,7 +3,6 @@ import WalletStorageSupport
 // ∅ 2026 lil org
 
 import CryptoKit
-import CommonCrypto
 import Darwin
 import Foundation
 import Synchronization
@@ -95,7 +94,7 @@ final class SafariApprovalReconciliationActivity: Sendable {
     deinit { finish() }
 }
 
-struct SafariApprovalWalletRecord: Codable, Equatable, Sendable {
+struct SafariApprovalWalletRecord: Equatable, Sendable {
     let walletID: String
     var storedKeyJSON: Data
 }
@@ -687,23 +686,7 @@ final class SafariApprovalVault: Sendable {
         }
     }
 
-    private struct SourceFingerprint: Encodable {
-        let catalog: Data
-        var password: Data
-        var wallets: [SafariApprovalWalletRecord]
-
-        mutating func resetSecrets() {
-            password.resetBytes(in: 0..<password.count)
-            password.removeAll(keepingCapacity: false)
-            for index in wallets.indices {
-                wallets[index].storedKeyJSON.resetBytes(
-                    in: 0..<wallets[index].storedKeyJSON.count
-                )
-            }
-            wallets.removeAll(keepingCapacity: false)
-        }
-    }
-
+    private static let sourceDomain = Data("org.lil.wallet.safari-approval.source.v1".utf8)
     static let envelopeVersion = 1
     static let maximumEnvelopeBytes = 8 * 1_024 * 1_024
     static let coordinationLockTimeoutNanoseconds: UInt64 = 5_000_000_000
@@ -1487,49 +1470,55 @@ final class SafariApprovalVault: Sendable {
         ))
     }
 
+    private static func visitSource(
+        _ source: SafariApprovalSourceSnapshot,
+        catalogData: Data,
+        _ consume: (UnsafeRawBufferPointer) throws -> Void
+    ) throws {
+        func count(_ value: Int) throws {
+            try withUnsafeBytes(of: UInt64(value).bigEndian, consume)
+        }
+        func field(_ bytes: UnsafeRawBufferPointer) throws {
+            try count(bytes.count)
+            if !bytes.isEmpty { try consume(bytes) }
+        }
+        try sourceDomain.withUnsafeBytes(consume)
+        try catalogData.withUnsafeBytes(field)
+        try source.password.withUnsafeBytes(field)
+        try count(source.wallets.count)
+        for record in source.wallets {
+            var identifier = record.walletID
+            try identifier.withUTF8 { try field(UnsafeRawBufferPointer($0)) }
+            try record.storedKeyJSON.withUnsafeBytes(field)
+        }
+    }
+
     fileprivate static func sourceAuthenticationCode(
         source: SafariApprovalSourceSnapshot,
         catalogData: Data,
         integrityKey: SecretBytes
     ) throws -> Data {
-        try source.password.withTemporaryData { password in
-            var fingerprint = SourceFingerprint(catalog: catalogData, password: password, wallets: source.wallets)
-            defer { fingerprint.resetSecrets() }
-            var data = try canonicalEncoder().encode(fingerprint)
-            defer { data.resetBytes(in: 0..<data.count) }
-            guard data.count <= maximumEnvelopeBytes else { throw Error.payloadTooLarge }
-            return try authenticationCode(for: data, key: integrityKey)
+        var mac = try integrityKey.withUnsafeBytes { HMAC<SHA256>(key: SymmetricKey(data: $0)) }
+        var remaining = maximumEnvelopeBytes
+        try visitSource(source, catalogData: catalogData) { bytes in
+            guard bytes.count <= remaining else { throw Error.payloadTooLarge }
+            remaining -= bytes.count
+            mac.update(data: bytes)
         }
+        return Data(mac.finalize())
     }
 
     static func publicationSize(source: SafariApprovalSourceSnapshot) throws -> PublicationSize {
         let catalogData = try source.catalog.canonicalData()
-        let sourceBytes: Int
-        do {
-            let projection = SourceFingerprint(catalog: catalogData, password: Data(), wallets: source.wallets)
-            var data = try canonicalEncoder().encode(projection)
-            defer { data.resetBytes(in: 0..<data.count) }
-            sourceBytes = try data.count + source.password.withUnsafeBytes(escapedBase64Length)
+        var sourceBytes = 0
+        try visitSource(source, catalogData: catalogData) { bytes in
+            guard bytes.count <= Int.max - sourceBytes else { throw Error.payloadTooLarge }
+            sourceBytes += bytes.count
         }
         return try PublicationSize(
             sourceBytes: sourceBytes,
             envelopeBytes: maximumEncodedEnvelopeSize(catalog: source.catalog, catalogData: catalogData)
         )
-    }
-
-    private static func escapedBase64Length(_ bytes: UnsafeRawBufferPointer) -> Int {
-        var length = (bytes.count + 2) / 3 * 4
-        // JSONEncoder escapes each Base64 slash. Count sextets equal to 63 without encoding the credential.
-        for index in stride(from: 0, to: bytes.count, by: 3) {
-            let first = Int(bytes[index])
-            let second = index + 1 < bytes.count ? Int(bytes[index + 1]) : 0
-            let third = index + 2 < bytes.count ? Int(bytes[index + 2]) : 0
-            let block = (first << 16) | (second << 8) | third
-            for shift in stride(from: 0, to: 24, by: 6) where ((block >> shift) & 63) == 63 {
-                length += 1
-            }
-        }
-        return length
     }
 
     private static func maximumEncodedEnvelopeSize(catalog: WalletAccountCatalog, catalogData: Data) throws -> Int {
@@ -1561,19 +1550,6 @@ final class SafariApprovalVault: Sendable {
 
     private static func digest(_ data: Data) -> Data {
         Data(SHA256.hash(data: data))
-    }
-
-    private static func authenticationCode(for data: Data, key: SecretBytes) throws -> Data {
-        try key.withUnsafeBytes { keyBytes in
-            var result = Data(count: Int(CC_SHA256_DIGEST_LENGTH))
-            data.withUnsafeBytes { bytes in
-                result.withUnsafeMutableBytes { output in
-                    CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA256), keyBytes.baseAddress, keyBytes.count,
-                        bytes.baseAddress, bytes.count, output.baseAddress!)
-                }
-            }
-            return result
-        }
     }
 }
 

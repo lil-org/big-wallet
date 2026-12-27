@@ -1037,7 +1037,7 @@ final class ExtensionRequestStoreFiles: Sendable {
         var preparedHash: String?
         if let record {
             guard entry.requestFingerprint == record.requestFingerprint, entry.enqueueAttempt == record.enqueueAttempt,
-                  entry.responseOwnerDigest == (try record.responseOwner.journalDigest(configurationKey: record.configurationKey))
+                  entry.responseOwnerDigest == record.responseOwnerDigest
             else { return .deferred(withoutEvidence: false) }
             if case .completed(_, let stored, _) = record.state {
                 guard let verified = entry.completedReceipt(stored) else { return .deferred(withoutEvidence: false) }

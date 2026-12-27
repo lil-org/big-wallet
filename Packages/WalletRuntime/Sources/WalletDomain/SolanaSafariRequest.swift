@@ -14,7 +14,7 @@ extension SafariRequest {
             case signAndSendTransaction
 
             func approvalParameters(_ values: [String: Any]) -> [String: Any] {
-                guard let fields = WireProtocol.approvalFields(provider: "solana", method: rawValue) else { return values }
+                let fields = WireProtocol.approvalFields(provider: "solana", method: rawValue)
                 var selected = values.filter { fields.contains($0.key) }
                 if let options = selected["options"] as? [String: Any] {
                     selected["options"] = options.filter { WireProtocol.solanaSendOptionKeys.contains($0.key) }

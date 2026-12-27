@@ -49,7 +49,8 @@ let package = Package(
             linkerSettings: [.linkedFramework("Security")]
         ),
         .target(name: "WalletRuntimeTestSupport", dependencies: ["WalletDomain"], path: "Tests/Support",
-                resources: [.copy("Fixtures/NetworkCatalog.json"), .copy("Fixtures/wire_protocol_contract.json"), .copy("Fixtures/native_response_contract.json")], swiftSettings: concurrency),
+                resources: [.copy("Fixtures/NetworkCatalog.json"), .copy("Fixtures/wire_protocol_contract.json"),
+                            .copy("Fixtures/native_response_contract.json"), .copy("Fixtures/ethereum_approval.json")], swiftSettings: concurrency),
         .testTarget(name: "WalletDomainTests", dependencies: ["WalletDomain", "WalletRuntimeTestSupport"], swiftSettings: concurrency),
         .testTarget(name: "WalletAuthorityTests", dependencies: ["WalletAuthority", "WalletFlows", "WalletRuntimeTestSupport"], swiftSettings: concurrency),
         .testTarget(name: "WalletFlowsTests", dependencies: ["WalletFlows", "WalletAuthority", "WalletRuntimeTestSupport"], swiftSettings: concurrency),

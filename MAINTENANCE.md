@@ -15,6 +15,25 @@ Quit Safari before changing registrations. A toolbar `!` with `PlugInKit Code=16
 
 Unreleased development builds can leave incompatible files in `~/Library/Group Containers/8DXC3N7E7P.group.org.lil.wallet/Library/Application Support/BigWalletExtensionBridge/profiles-v10`. After confirming that the failure is an obsolete development format, quit Safari and the wallet processes, then rename only the affected `.state` file to a dated backup with a different extension. The next access creates fresh site permissions and request state; sites in that profile must reconnect. Preserve the backup, other profiles, the revocation ledger, wallet Keychain records, and custom networks. Do not add a production migration for this development state or use this procedure for unexplained storage failures.
 
+## Safari transport and storage changes
+
+Change the [wire definition](Safari%20Shared/Protocol/wire-protocol.json),
+browser and native consumers, generated codecs, shared contract fixtures
+and crash scenarios together. Follow the [provider rebuild steps](Safari%20Shared/Protocol/README.md).
+Keep both fixture copies in sync and use the [VM runner](Scripts/vm/README.md)
+for the repository, test, approval, Safari and upgrade stages.
+
+Compare passive and interactive polling with
+`WalletAuthorityTests/ResponseDeliveryPollerTests/testMobilePollStorageBudget`.
+Keep the durability check for completed responses. Cover a lost acknowledgement,
+a rolled-back profile, expired claims and a worker restart after dispatch.
+The original document may collect the result. Recovery must never authorize
+another signature or submission.
+
+Keep the local contract catalog and the approval decoder tests in sync.
+Check raw display for unrecognized calls and ensure decoding stays offline.
+Finish with `Scripts/test_vm.sh run all` and check the full suite report.
+
 ## re-probe fee-market hints
 
 Every catalog network carries a `feeMarketHint` with the date it was last checked (`checkedAt`). Hints never expire in the app, so they are only as good as the last probe.

@@ -45,42 +45,39 @@ final class RevocationLedgerCapacityTests: XCTestCase {
             let published = try storedLedger()
             XCTAssertEqual(published.epoch, replacementEpoch)
             XCTAssertEqual(published.sequence, 1)
-            XCTAssertEqual(published.walletRemovals, [.init(walletID: "new-wallet", sequence: 1)])
-            XCTAssertEqual(published.accountRemovals, [.init(account: account, sequence: 1)])
+            XCTAssertEqual(published.walletRemovals, [.init(walletID: published.walletIdentity("new-wallet"), sequence: 1)])
+            XCTAssertEqual(published.accountRemovals, [.init(account: WalletAuthorityRevocationLedger.accountIdentity(account, epoch: published.epoch), sequence: 1)])
         })
         XCTAssertEqual(events.value, ["beforeCommit", "publish", "commit"])
     }
 
-    func testByteCapacityRolloverKeepsTheCompleteCurrentBatch() throws {
+    func testLongWalletIdentifiersFitWithoutUnnecessaryRollover() throws {
         _ = try seed(walletCount: 25_000, longIDs: true)
         let removals = (25_000..<33_000).map {
             WalletAuthorityRemoval.wallet(id: walletID($0, long: true))
         }
         try mutate(removals)
         let published = try storedLedger()
-        XCTAssertEqual(published.epoch, replacementEpoch)
-        XCTAssertEqual(published.sequence, 1)
-        XCTAssertEqual(published.walletRemovals.count, removals.count)
-        XCTAssertEqual(Set(published.walletRemovals.map(\.walletID)), Set((25_000..<33_000).map { walletID($0, long: true) }))
+        XCTAssertEqual(published.epoch, originalEpoch)
+        XCTAssertEqual(published.sequence, 2)
+        XCTAssertEqual(published.walletRemovals.count, 33_000)
+        XCTAssertEqual(Set(published.walletRemovals.filter { $0.sequence == 2 }.map(\.walletID)),
+                       Set((25_000..<33_000).map { published.walletIdentity(walletID($0, long: true)) }))
         XCTAssertLessThanOrEqual(try Data(contentsOf: ledgerURL).count, WalletAuthorityRevocationLedger.maximumEncodedBytes)
     }
 
     func testCustomNetworkRepairAtByteCapacityPreservesRevocationHistory() throws {
         let limit = WalletAuthorityRevocationLedger.maximumEncodedBytes
-        let count = 34_000
-        // Keep ASCII IDs in the same binary plist length class so padding adds exactly one byte per character.
-        func encodedLedger(padding: Int) throws -> Data {
-            let (extra, remainder) = padding.quotientAndRemainder(dividingBy: count)
-            var ledger = WalletAuthorityRevocationLedger(epoch: originalEpoch)
-            try ledger.record((0..<count).map { index in
-                let prefix = String(index)
-                let length = 160 + extra + (index < remainder ? 1 : 0)
-                return .wallet(id: prefix + String(repeating: "x", count: length - prefix.count))
-            })
-            return try ledger.encoded()
+        let data = try seed(walletCount: 1)
+        var raw = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        var padding = limit - data.count
+        var original = Data()
+        for _ in 0..<4 {
+            raw["padding"] = Data(count: padding)
+            original = try PropertyListSerialization.data(fromPropertyList: raw, format: .binary, options: 0)
+            if original.count == limit { break }
+            padding += limit - original.count
         }
-        let available = limit - (try encodedLedger(padding: 0)).count
-        let original = try encodedLedger(padding: available)
         XCTAssertEqual(original.count, limit)
         try original.write(to: ledgerURL)
 
@@ -122,10 +119,10 @@ final class RevocationLedgerCapacityTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: ledgerURL), original)
     }
 
-    func testByteOversizedBatchHasNoCommitSideEffects() throws {
+    func testInvalidWalletIdentifierHasNoCommitSideEffects() throws {
         let original = try seed(walletCount: 1)
         let callbacks = LockedTestValue(0)
-        let oversized = (0..<33_000).map { WalletAuthorityRemoval.wallet(id: walletID($0, long: true)) }
+        let oversized = [WalletAuthorityRemoval.wallet(id: String(repeating: "a", count: 257))]
         XCTAssertThrowsError(try makeStore().perform(preparing: {
             PreparedWalletSourceMutation(payload: (), authorityRemovals: oversized)
         }, beforeCommit: {
@@ -199,7 +196,7 @@ final class RevocationLedgerCapacityTests: XCTestCase {
         }, beforeCommit: {}, commit: { _ in throw Failure.injected }))
         let published = try storedLedger()
         XCTAssertEqual(published.epoch, replacementEpoch)
-        XCTAssertEqual(published.walletRemovals, [.init(walletID: "new-wallet", sequence: 1)])
+        XCTAssertEqual(published.walletRemovals, [.init(walletID: published.walletIdentity("new-wallet"), sequence: 1)])
     }
 
     func testRolloverRequiresADifferentEpoch() throws {
@@ -230,7 +227,7 @@ final class RevocationLedgerCapacityTests: XCTestCase {
                     PreparedWalletSourceMutation(payload: index, authorityRemovals: [.wallet(id: "new-\(index)")])
                 }, beforeCommit: {}, commit: { writer in
                     guard let published = try WalletAuthorityRevocationLedger.decode(Data(contentsOf: ledgerURL)),
-                          published.walletRemovals.contains(where: { $0.walletID == "new-\(writer)" }) else {
+                          published.walletRemovals.contains(where: { $0.walletID == published.walletIdentity("new-\(writer)") }) else {
                         errors.withValue { $0.append("Missing published batch for \(writer)") }
                         return
                     }

@@ -199,6 +199,12 @@ final class PublicFlowBoundaryTests: XCTestCase {
             XCTAssertTrue(recorded.isEmpty)
         }
         let version = try XCTUnwrap(RequestAuthorityVersion(rawValue: raw["authority"]))
+        for (failure, code) in [(TransactionParsingError.invalidParameters, -32_602), (.unsupportedTransactionType, 4200)] {
+            let dispatcher = makeDispatcher(policy: .native, calls: Calls(), bridge: UnavailableBridge(enqueueResult: .invalidTransaction(failure)))
+            let reply = try await dispatcher.dispatch(admission)
+            XCTAssertEqual((reply.json["error"] as? [String: Any])?["code"] as? Int, code)
+            XCTAssertNil(reply.json["requestToken"])
+        }
         let state = RequestAuthoritySnapshot(version: version, ethereumAccount: nil, ethereumChainId: "0x1", solanaAccount: nil)
         let refusals: [(ExtensionBridge.EnqueueResult, String)] = [
             (.expired, "expired"), (.unauthorized(state), "unauthorized"),
@@ -349,7 +355,7 @@ private struct UnavailableBridge: NativeMessageBridge {
         await onEnqueue(ingress, profileIdentifier, privateBrowsing)
         return enqueueResult
     }
-    func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityReadResult { .unavailable }
+    func configurationSnapshot(configurationKey: String, profileIdentifier: UUID?, includeNonceEpoch: Bool) async -> ExtensionBridge.AuthorityReadResult { .unavailable }
     func revoke(configurationKey: String, provider: InpageProvider, attempt: String, expected: RequestAuthorityVersion,
                 profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityMutationResult { .unavailable }
     func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult { .unavailable }

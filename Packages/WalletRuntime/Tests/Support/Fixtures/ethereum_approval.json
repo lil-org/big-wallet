@@ -1,0 +1,80 @@
+[
+  {
+    "name": "signTransaction",
+    "source": {
+      "to": "0x0000000000000000000000000000000000000002",
+      "data": "0xABcd", "input": "abcd", "nonce": "0x99", "extra": {"private": "unused"},
+      "type": "0x2", "maxPriorityFeePerGas": "0x1", "maxFeePerGas": "0x5", "gas": "0x5208",
+      "chainId": "0x1", "value": "0x3",
+      "accessList": [
+        {"address": "0x0000000000000000000000000000000000000004", "storageKeys": [
+          "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "0x0000000000000000000000000000000000000000000000000000000000000001"
+        ], "private": "unused"},
+        {"address": "0x0000000000000000000000000000000000000003", "storageKeys": []}
+      ]
+    },
+    "expected": {
+      "to": "0x0000000000000000000000000000000000000002", "data": "0xabcd",
+      "type": "0x2", "maxPriorityFeePerGas": "0x1", "maxFeePerGas": "0x5", "gas": "0x5208",
+      "chainId": "0x1", "value": "0x3",
+      "accessList": [
+        {"address": "0x0000000000000000000000000000000000000004", "storageKeys": [
+          "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "0x0000000000000000000000000000000000000000000000000000000000000001"
+        ]},
+        {"address": "0x0000000000000000000000000000000000000003", "storageKeys": []}
+      ]
+    }
+  },
+  {
+    "name": "signTransaction",
+    "source": {"to": null, "input": "0x60016A", "nonce": "0x1", "gasPrice": "0x2"},
+    "expected": {"to": null, "data": "0x60016a", "gasPrice": "0x2"}
+  },
+  {
+    "name": "addEthereumChain",
+    "source": {
+      "chainId": "0xfaf0", "chainName": "Local",
+      "nativeCurrency": {"name": "Test", "symbol": "TEST", "decimals": 6, "private": "unused"},
+      "rpcUrls": ["http://localhost:8545", "https:///missing-host", "https://node.local:8545/a?key=1", "https://unused.example"],
+      "blockExplorerUrls": ["https://unused.example"], "iconUrls": ["https://unused.example/icon"]
+    },
+    "expected": {
+      "chainId": "0xfaf0", "chainName": "Local",
+      "nativeCurrency": {"name": "Test", "symbol": "TEST", "decimals": 6},
+      "rpcUrls": ["https://node.local:8545/a?key=1"]
+    }
+  },
+  {
+    "name": "addEthereumChain",
+    "source": {
+      "chainId": "0xfaf0", "chainName": "Local", "nativeCurrency": {"name": "Test", "symbol": "TEST", "decimals": 18},
+      "rpcUrls": ["https://node.example:8545 ", "https://backup.example"]
+    },
+    "expected": {
+      "chainId": "0xfaf0", "chainName": "Local", "nativeCurrency": {"name": "Test", "symbol": "TEST", "decimals": 18},
+      "rpcUrls": ["https://backup.example"]
+    }
+  },
+  {
+    "name": "addEthereumChain",
+    "source": {
+      "chainId": "0xfaf0", "chainName": "Local", "nativeCurrency": {"name": "Test", "symbol": "TEST", "decimals": 18},
+      "rpcUrls": ["ws://localhost:8545", "https://node.example:85\t45/rpc", "http://[::1]:8545", "http://unused.example"]
+    },
+    "expected": {
+      "chainId": "0xfaf0", "chainName": "Local", "nativeCurrency": {"name": "Test", "symbol": "TEST", "decimals": 18},
+      "rpcUrls": ["http://[::1]:8545"]
+    }
+  },
+  {"name": "signTransaction", "source": {"data": "0x01", "input": "0x02"}, "error": -32602},
+  {"name": "signTransaction", "source": {"input": null, "data": "0x6001"}, "error": -32602},
+  {"name": "signTransaction", "source": {"input": "0x600"}, "error": -32602},
+  {"name": "signTransaction", "source": {"accessList": [{"address": "0x1", "storageKeys": [{}]}]}, "error": -32602},
+  {"name": "signTransaction", "source": {"authorizationList": []}, "error": 4200},
+  {"name": "signTransaction", "source": {"blobVersionedHashes": ["0x01"]}, "error": 4200},
+  {"name": "signTransaction", "source": {"gasLimit": "0x5208"}, "error": 4200},
+  {"name": "addEthereumChain", "source": {"rpcUrls": ["https://rpc.example", null]}, "error": -32602},
+  {"name": "addEthereumChain", "source": {"nativeCurrency": {"name": "ETH", "symbol": "ETH", "decimals": true}}, "error": -32602}
+]

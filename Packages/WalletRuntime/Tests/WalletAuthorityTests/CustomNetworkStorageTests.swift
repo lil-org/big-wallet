@@ -34,6 +34,56 @@ final class CustomNetworkStorageTests: XCTestCase {
         competing.release()
     }
 
+    func testCancelledRepairReconcilesWhileGrantHoldsTheNetworkLease() async throws {
+        let (defaults, suite) = makeDefaults()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let lock = AuthorityFileLock(fileURL: root.appendingPathComponent(".custom-ethereum-networks.lock"))
+        let checks = LockedTestValue(0)
+        let store = ExtensionRequestFileStore(containerURL: root, dependencies: .init(
+            messages: .testingEnglish,
+            customNetworkArchiveWasCleared: {
+                checks.increment()
+                return try SharedDefaults.customNetworkArchiveWasCleared(in: defaults, crossProcessLock: lock)
+            },
+            customNetworksDidReset: { XCTFail("A cancelled repair must preserve the selected chain") }
+        ))
+        let archive = try archiveWithMalformedNetwork(includingValidNetwork: true)
+        defaults.set(archive, forKey: SharedDefaults.customEthereumNetworksKey)
+        let repair = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, crossProcessLock: lock, validateAccess: {}))
+        let task = Task {
+            try store.performCustomNetworkRecovery { beforeReset in
+                try SharedDefaults.recoverCustomNetworks(repair, in: defaults, crossProcessLock: lock, beforeReset: {
+                    try beforeReset()
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }, validateAccess: {})
+            }
+        }
+        do {
+            try await task.value
+            XCTFail("Expected cancellation after recording the pending reset")
+        } catch is CancellationError {}
+
+        guard case .corrupt(let snapshot) = SharedDefaults.loadCustomNetworkSnapshotResult(from: defaults, crossProcessLock: lock)
+        else { return XCTFail("Expected a recoverable custom network") }
+        let network = try XCTUnwrap(snapshot.entriesByChainId[64_240]?.resolvedNetwork.network)
+        let lease = try XCTUnwrap(SharedDefaults.acquireCustomNetwork(network, from: defaults, lock: lock))
+        defer { lease.release() }
+        for _ in 0..<2 {
+            guard case .snapshot = store.configurationSnapshot(configurationKey: "https://wallet.example", profileIdentifier: nil,
+                                                               includeNonceEpoch: false)
+            else { return XCTFail("The grant must be able to reconcile the pending reset while holding its route") }
+        }
+        XCTAssertEqual(checks.value, 1)
+        XCTAssertTrue(lease.isValid)
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), archive)
+        try assertRecoveryBackup(in: defaults, recovery: repair, archive: archive)
+    }
+
     func testNativeCurrencyDecimalsSurvivePersistenceAndResolution() throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -130,7 +180,7 @@ final class CustomNetworkStorageTests: XCTestCase {
             try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original,
                 overrides: [overrideKey: "https://old.example"])
             XCTAssertTrue(try storedNetworks(in: defaults).isEmpty)
-            XCTAssertEqual(defaults.string(forKey: overrideKey), "https://old.example")
+            XCTAssertNil(defaults.object(forKey: overrideKey))
             XCTAssertEqual(defaults.string(forKey: "otherPreference"), "unchanged")
             let network = customNetwork(chainId: 64_240, rpcURLs: ["https://new.example"])
             XCTAssertEqual(SharedDefaults.insertNetwork(network, to: defaults), .inserted)
@@ -352,7 +402,7 @@ final class CustomNetworkStorageTests: XCTestCase {
         }
     }
 
-    func testRepeatedRecoveryKeepsEveryOriginalBackup() throws {
+    func testRepeatedRecoveryRetiresSupersededBackupOnlyAfterReset() throws {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let first = Data([0x7b])
@@ -362,10 +412,226 @@ final class CustomNetworkStorageTests: XCTestCase {
         let second = Data([0x5b])
         defaults.set(second, forKey: SharedDefaults.customEthereumNetworksKey)
         let next = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
-        try SharedDefaults.recoverCustomNetworks(next, in: defaults, validateAccess: {})
         XCTAssertNotEqual(initial.backupKey, next.backupKey)
-        try assertRecoveryBackup(in: defaults, recovery: initial, archive: first)
+        for _ in 0..<3 {
+            let retry = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+            XCTAssertEqual(retry.backupKey, next.backupKey)
+            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(retry, in: defaults,
+                beforeReset: { throw CustomNetworkRecoveryError.unavailable }, validateAccess: {}))
+            try assertRecoveryBackup(in: defaults, recovery: initial, archive: first)
+            try assertRecoveryBackup(in: defaults, recovery: retry, archive: second)
+        }
+        try SharedDefaults.recoverCustomNetworks(next, in: defaults, validateAccess: {})
+        XCTAssertNil(defaults.object(forKey: initial.backupKey))
         try assertRecoveryBackup(in: defaults, recovery: next, archive: second)
+        defaults.set(second, forKey: SharedDefaults.customEthereumNetworksKey)
+        let repeatRepair = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        XCTAssertEqual(repeatRepair.backupKey, next.backupKey)
+    }
+
+    func testInterruptedCleanupProtectsLastBackupDuringAnotherRepair() throws {
+        for hasOlderBackup in [false, true] {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let key = SharedDefaults.customEthereumNetworksKey
+            if hasOlderBackup {
+                defaults.set(Data([0x7b]), forKey: key)
+                let older = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+                try SharedDefaults.recoverCustomNetworks(older, in: defaults, validateAccess: {})
+            }
+            let original = Data([0x5b])
+            defaults.set(original, forKey: key)
+            let pending = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+            var beforeCleanup: [String: Any]?
+            try SharedDefaults.recoverCustomNetworks(pending, in: defaults, synchronizeDefaults: { storage in
+                guard storage.synchronize() else { return false }
+                if beforeCleanup == nil, defaults.data(forKey: key) == Data("[]".utf8) {
+                    beforeCleanup = defaults.persistentDomain(forName: suiteName)
+                }
+                return true
+            }, validateAccess: {})
+
+            let reopened = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+            reopened.setPersistentDomain(try XCTUnwrap(beforeCleanup), forName: suiteName)
+            XCTAssertEqual(reopened.string(forKey: CustomNetworkRecovery.pendingBackup), pending.backupKey)
+            XCTAssertNotEqual(reopened.string(forKey: CustomNetworkRecovery.retainedBackup), pending.backupKey)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
+            let owner = AuthorityFileLock(fileURL: file)
+            let competing = AuthorityFileLock(fileURL: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            do {
+                XCTAssertTrue(try owner.tryAcquire())
+                defer { owner.release() }
+                XCTAssertTrue(try SharedDefaults.customNetworkArchiveWasCleared(in: reopened, crossProcessLock: competing))
+                XCTAssertEqual(reopened.string(forKey: CustomNetworkRecovery.pendingBackup), pending.backupKey)
+                XCTAssertNotEqual(reopened.string(forKey: CustomNetworkRecovery.retainedBackup), pending.backupKey)
+            }
+            let replacement = Data([0x21])
+            reopened.set(replacement, forKey: key)
+            let next = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: reopened, validateAccess: {}))
+            XCTAssertNotEqual(next.backupKey, pending.backupKey)
+            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(next, in: reopened,
+                beforeReset: { throw CustomNetworkRecoveryError.unavailable }, validateAccess: {}))
+            try assertRecoveryBackup(in: reopened, recovery: pending, archive: original)
+            try assertRecoveryBackup(in: reopened, recovery: next, archive: replacement)
+            let retry = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: reopened, validateAccess: {}))
+            XCTAssertEqual(retry.backupKey, next.backupKey)
+            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(retry, in: reopened,
+                synchronizeDefaults: SynchronizationController(results: [true, true, false, true]).synchronize,
+                validateAccess: {}))
+            XCTAssertEqual(reopened.data(forKey: key), replacement)
+            XCTAssertEqual(reopened.string(forKey: CustomNetworkRecovery.pendingBackup), pending.backupKey)
+            try assertRecoveryBackup(in: reopened, recovery: pending, archive: original)
+            try SharedDefaults.recoverCustomNetworks(retry, in: reopened, validateAccess: {})
+            XCTAssertNil(reopened.object(forKey: pending.backupKey))
+            XCTAssertEqual(reopened.string(forKey: CustomNetworkRecovery.retainedBackup), retry.backupKey)
+            try assertRecoveryBackup(in: reopened, recovery: retry, archive: replacement)
+        }
+    }
+
+    func testResetReadbackRequiresTheExpectedPendingBackupBeforeCleanup() throws {
+        enum Fault: CaseIterable { case staleMarker, missingMarker, replacedBackup }
+        for fault in Fault.allCases {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let key = SharedDefaults.customEthereumNetworksKey
+            let marker = CustomNetworkRecovery.pendingBackup
+            let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 42)
+            let endpoint = "https://node.example"
+            let first = Data([0x7b])
+            defaults.set(first, forKey: key)
+            defaults.set(endpoint, forKey: overrideKey)
+            let previous = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+            try SharedDefaults.recoverCustomNetworks(previous, in: defaults,
+                synchronizeDefaults: SynchronizationController(results: [true, true, true, false]).synchronize,
+                validateAccess: {})
+            XCTAssertEqual(defaults.string(forKey: marker), previous.backupKey)
+
+            let replacement = Data([0x5b])
+            defaults.set(replacement, forKey: key)
+            defaults.set(endpoint, forKey: overrideKey)
+            let next = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+            XCTAssertNotEqual(previous.backupKey, next.backupKey)
+            var injected = false
+            XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(next, in: defaults,
+                synchronizeDefaults: { storage in
+                    if !injected, storage.object(forKey: key) as? Data == Data("[]".utf8) {
+                        injected = true
+                        switch fault {
+                        case .staleMarker: storage.set(previous.backupKey, forKey: marker)
+                        case .missingMarker: storage.removeObject(forKey: marker)
+                        case .replacedBackup: storage.set(previous.archive, forKey: next.backupKey)
+                        }
+                    }
+                    return storage.synchronize()
+                }, validateAccess: {})) {
+                guard case CustomNetworkRecoveryError.unavailable = $0 else { return XCTFail("Unexpected error: \($0)") }
+            }
+            XCTAssertTrue(injected)
+            let reopened = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+            XCTAssertEqual(reopened.data(forKey: key), replacement)
+            XCTAssertEqual(reopened.string(forKey: marker), previous.backupKey)
+            XCTAssertEqual(reopened.string(forKey: overrideKey), endpoint)
+            try assertRecoveryBackup(in: reopened, recovery: previous, archive: first, overrides: [overrideKey: endpoint])
+            if fault != .replacedBackup {
+                try assertRecoveryBackup(in: reopened, recovery: next, archive: replacement, overrides: [overrideKey: endpoint])
+            }
+
+            try SharedDefaults.recoverCustomNetworks(next, in: reopened, validateAccess: {})
+            XCTAssertTrue(try storedNetworks(in: reopened).isEmpty)
+            XCTAssertNil(reopened.object(forKey: marker))
+            XCTAssertNil(reopened.object(forKey: overrideKey))
+            XCTAssertNil(reopened.object(forKey: previous.backupKey))
+            XCTAssertEqual(reopened.string(forKey: CustomNetworkRecovery.retainedBackup), next.backupKey)
+            try assertRecoveryBackup(in: reopened, recovery: next, archive: replacement, overrides: [overrideKey: endpoint])
+        }
+    }
+
+    func testInterruptedCleanupPreservesChangedOverridesAndReusesVerifiedBackup() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 42)
+        let original = Data([0x7b])
+        defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        defaults.set("http://old.example", forKey: overrideKey)
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        var count = 0
+        try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, synchronizeDefaults: { storage in
+            count += 1
+            return count != 4 && storage.synchronize()
+        }, validateAccess: {})
+        XCTAssertEqual(count, 4)
+        XCTAssertTrue(try storedNetworks(in: defaults).isEmpty)
+        XCTAssertEqual(defaults.string(forKey: CustomNetworkRecovery.pendingBackup), recovery.backupKey)
+        defaults.set("https://new.example", forKey: overrideKey)
+        let reopened = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+        for _ in 0..<2 { XCTAssertTrue(try loadedSnapshot(from: reopened).entriesByChainId.isEmpty) }
+        XCTAssertEqual(reopened.string(forKey: overrideKey), "https://new.example")
+        XCTAssertNil(reopened.object(forKey: CustomNetworkRecovery.pendingBackup))
+        XCTAssertEqual(reopened.string(forKey: CustomNetworkRecovery.retainedBackup), recovery.backupKey)
+        try assertRecoveryBackup(in: reopened, recovery: recovery, archive: original,
+            overrides: [overrideKey: "http://old.example"])
+    }
+
+    func testCleanupAfterAnotherFailedSyncAndSuccessfulInsertionKeepsTheNewRoute() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 42)
+        let previous = "https://previous.example"
+        let original = Data([0x7b])
+        defaults.set(previous, forKey: overrideKey)
+        defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        try SharedDefaults.recoverCustomNetworks(recovery, in: defaults,
+            synchronizeDefaults: SynchronizationController(results: [true, true, true, false]).synchronize,
+            validateAccess: {})
+        XCTAssertEqual(SharedDefaults.insertNetwork(customNetwork(chainId: 42, rpcURLs: ["https://new.example"]),
+            to: defaults, crossProcessLock: nil,
+            synchronizeDefaults: SynchronizationController(results: [true, false, true]).synchronize), .inserted)
+        XCTAssertEqual(defaults.string(forKey: CustomNetworkRecovery.pendingBackup), recovery.backupKey)
+        defaults.set(previous, forKey: overrideKey)
+        let reopened = try XCTUnwrap(UserDefaultsPreferenceStorage(suiteName: suiteName))
+        let route = try loadedSnapshot(from: reopened).entriesByChainId[42]
+        XCTAssertEqual(route?.rpcURL.absoluteString, previous)
+        XCTAssertNil(reopened.object(forKey: CustomNetworkRecovery.pendingBackup))
+        XCTAssertEqual(reopened.string(forKey: overrideKey), previous)
+        try assertRecoveryBackup(in: reopened, recovery: recovery, archive: original, overrides: [overrideKey: previous])
+    }
+
+    func testCleanupReadbackFailureLeavesWorkForTheNextNetworkRead() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let overrideKey = SharedDefaults.customEthereumNetworkNodeKey(chainId: 42)
+        defaults.set("https://old.example", forKey: overrideKey)
+        defaults.set(Data([0x7b]), forKey: SharedDefaults.customEthereumNetworksKey)
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        var count = 0
+        try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, synchronizeDefaults: { storage in
+            count += 1
+            if count == 4 { storage.set("https://old.example", forKey: overrideKey) }
+            return storage.synchronize()
+        }, validateAccess: {})
+        XCTAssertTrue(try storedNetworks(in: defaults).isEmpty)
+        XCTAssertEqual(defaults.string(forKey: CustomNetworkRecovery.pendingBackup), recovery.backupKey)
+        XCTAssertTrue(try loadedSnapshot(from: defaults).entriesByChainId.isEmpty)
+        XCTAssertNil(defaults.object(forKey: overrideKey))
+        XCTAssertNil(defaults.object(forKey: CustomNetworkRecovery.pendingBackup))
+    }
+
+    func testBackupReadbackFailurePreventsNetworkReset() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let original = Data([0x7b])
+        defaults.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
+        let recovery = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: defaults, validateAccess: {}))
+        var count = 0
+        XCTAssertThrowsError(try SharedDefaults.recoverCustomNetworks(recovery, in: defaults,
+            synchronizeDefaults: { storage in
+                count += 1
+                if count == 2 { storage.set(Data([1]), forKey: recovery.backupKey) }
+                return storage.synchronize()
+            }, beforeReset: { XCTFail("Reset started without a verified backup") }, validateAccess: {}))
+        XCTAssertEqual(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey), original)
     }
 
     func testRecoveryCancelledDuringCredentialValidationDoesNotResetArchive() async throws {
@@ -490,13 +756,13 @@ final class CustomNetworkStorageTests: XCTestCase {
         try SharedDefaults.recoverCustomNetworks(recovery, in: defaults, validateAccess: {})
 
         try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original, overrides: originalOverrides)
-        XCTAssertEqual(defaults.string(forKey: overrideKey), "https://old.example")
+        XCTAssertNil(defaults.object(forKey: overrideKey))
         XCTAssertEqual(SharedDefaults.insertNetwork(
             customNetwork(chainId: 64_240, rpcURLs: ["https://new.example"]), to: defaults), .inserted)
 
         XCTAssertEqual(try loadedSnapshot(from: defaults).entriesByChainId[64_240]?.rpcURL.absoluteString, "https://new.example")
         XCTAssertNil(defaults.object(forKey: overrideKey))
-        XCTAssertEqual(defaults.string(forKey: orphanKey), "https://orphan.example")
+        XCTAssertNil(defaults.object(forKey: orphanKey))
         XCTAssertEqual(defaults.data(forKey: invalidChainKey), Data([1, 2, 3]))
         XCTAssertEqual(defaults.string(forKey: "otherPreference"), "unchanged")
         try assertRecoveryBackup(in: defaults, recovery: recovery, archive: original, overrides: originalOverrides)

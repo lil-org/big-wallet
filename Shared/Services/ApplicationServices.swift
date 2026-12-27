@@ -9,8 +9,11 @@ final class ApplicationServices {
     static let shared = ApplicationServices()
 
     private let runtime: AuthorityRuntime
-    let authorization: any AlchemyAuthorizationProviding
-    let prices: PriceService
+#if BW_SAFARI_VM_TESTING
+    let prices = PriceService(fetchPrices: { ["ETH": 2_000] })
+#else
+    lazy var prices = PriceService(urlSession: WalletHTTPSession.make())
+#endif
 #if os(macOS)
     let ethereum: EthereumTransactionPreparation
     let runtimeIdentityDirectoryURL: URL?
@@ -29,8 +32,6 @@ final class ApplicationServices {
         let fixtures = SafariVMFixtures.shared
         let services = SafariVMApplicationServices.make(configuration: configuration)
         runtime = services.runtime
-        authorization = services.authorization
-        prices = services.prices
 #if os(macOS)
         ethereum = services.ethereum
         runtimeIdentityDirectoryURL = fixtures.isLocal
@@ -38,14 +39,11 @@ final class ApplicationServices {
             : AmbientRuntimeIdentity.defaultDirectoryURL
 #endif
 #else
-        let authorization = AlchemyJWTProvider.live(bundle: .main, containerURL: configuration.storage.containerURL)
-        self.authorization = authorization
-        prices = PriceService(urlSession: WalletHTTPSession.make())
 #if os(macOS)
+        let authorization = AlchemyJWTProvider.live(bundle: .main, containerURL: configuration.storage.containerURL)
         runtimeIdentityDirectoryURL = AmbientRuntimeIdentity.defaultDirectoryURL
         let rpc = EthereumRPC(authorizationProvider: authorization)
-        let inspector = TransactionInspector()
-        ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: inspector.interpret)
+        ethereum = EthereumTransactionPreparation(rpc: rpc)
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,
             messages: .init(failedToSend: Strings.failedToSend, blockhashNotFound: Strings.solanaBlockhashNotFound))
         runtime = AuthorityRuntime.live(configuration: configuration,
@@ -55,11 +53,6 @@ final class ApplicationServices {
         runtime = AuthorityRuntime.live(configuration: configuration)
 #endif
 #endif
-    }
-
-    func prewarm() {
-        guard let authorization = authorization as? AlchemyJWTProvider else { return }
-        AlchemyJWTProvider.prewarmForApplicationLifecycle(provider: { authorization })
     }
 
     func invalidateNetworkCache() { runtime.invalidateNetworkCache() }

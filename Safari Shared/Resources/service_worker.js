@@ -15,6 +15,7 @@ const NATIVE_APPROVAL_TRANSPORT_TIMEOUT = 15 * 1000;
 const NATIVE_OPERATION_TIMEOUT = 180 * 1000;
 const MANUAL_SWITCH_RECOVERY_ALARM = "manualSwitchRecovery";
 const RECOVERY_INTERVAL_MINUTES = 1;
+const LOCAL_FILES_NOTIFICATION = "local-files";
 const REQUEST_MAINTENANCE_INTERVAL = 30 * 1000;
 const requestMaintenanceTimes = new Map;
 const toolbarClicks = new Map;
@@ -161,15 +162,29 @@ async function handleDappRequest(request, nativeContext) {
             return pageFailure(message.id, message.provider, message.name, "onlyIfTrusted must be a boolean", -32602);
         }
     }
-    const response = await sendNativeAdmission({
+    const admission = {
         ...message, ...identity, authority: request.authority,
         admissionDeadline: request.admissionDeadline, enqueueAttempt: request.enqueueAttempt,
         approvalWindow: request.approvalWindow,
         replayOnly: request.replayOnly === true,
         workflowVersion: WORKFLOW_VERSION,
-    }, nativeContext);
+    };
+    const direct = message.provider === "ethereum" && message.name === "ecRecover";
+    const response = direct
+        ? await WIRE.withTimeout(sendNativeMessage(admission, nativeContext), TRANSPORT_TIMEOUT)
+        : await sendNativeAdmission(admission, nativeContext);
     const rejection = WIRE.decodeNativeAdmissionRejection(response, message.id);
     if (rejection) { return rejection; }
+    if (direct) {
+        const delivery = decodedNativeDelivery(response, message.id);
+        const terminal = delivery?.terminal;
+        if (terminal?.provider !== "ethereum" || terminal.name !== "ecRecover" ||
+            terminal.approvalCommitted || terminal.authorizationFailure ||
+            (terminal.kind === "result" && (!delivery.state || typeof terminal.result !== "string"))) {
+            return pageFailure(message.id, message.provider, message.name);
+        }
+        return pageResponse(delivery);
+    }
     if (WIRE.isNativeEnqueueAcknowledgement(response, message.id)) {
         if (response.approvalRequired) { notifyPendingRequestAvailable(); cuePopup(); }
         return response;
@@ -204,7 +219,8 @@ async function handleGetResponse(request, nativeContext) {
             requestMaintenanceTimes.delete(requestMaintenanceTimes.keys().next().value);
         }
     }
-    const completed = await consumeStoredResponse(request, nativeContext, maintain ? "interactive" : "none");
+    const mode = request.subject === "expireResponse" ? "expire" : maintain ? "interactive" : "none";
+    const completed = await consumeStoredResponse(request, nativeContext, mode);
     return completed?.rejection || (completed?.delivery ? pageResponse(completed.delivery) : completed?.status);
 }
 
@@ -257,7 +273,10 @@ async function markBroadcastSeen(request, nativeContext) {
 }
 
 async function consumeStoredResponse(request, nativeContext, maintenance) {
-    const polled = await pollStoredResponse(request, nativeContext, maintenance);
+    let polled = await pollStoredResponse(request, nativeContext, maintenance);
+    if (maintenance === "expire" && polled?.rejection?.reason === "busy") {
+        polled = await pollStoredResponse(request, nativeContext, "none");
+    }
     if (!polled?.delivery?.state) { return polled; }
     const terminal = polled.delivery.terminal;
     if (isBroadcastReceipt(terminal)) {
@@ -299,10 +318,17 @@ async function applyCompletedResponse(request, nativeContext) {
 
 async function releaseResponse(request, nativeContext) {
     if (nativeContext?.source !== "site" || nativeContext.privateBrowsing) { return; }
-    await WIRE.withTimeout(sendNativeMessage({
+    const release = {
         ...nativeRequestIdentity({...request, configurationKey: nativeContext.site.configurationKey}),
         subject: "releaseResponse",
-    }, nativeContext), TRANSPORT_TIMEOUT);
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const response = await WIRE.withTimeout(sendNativeMessage(release, nativeContext), TRANSPORT_TIMEOUT);
+            const status = WIRE.decodeMessage("NativeAcknowledgementReply", response);
+            if (status?.id === request.id && (status.acknowledged || status.missing)) { return; }
+        } catch {}
+    }
 }
 
 async function disconnect(request, nativeContext) {
@@ -707,7 +733,8 @@ async function collectConfigurationNotifications(nativeContext, includeRetries, 
         if (batch.some(item => seen.has(item.token))) { break; }
         for (const item of batch) {
             seen.add(item.token);
-            if (WIRE.configurationIdentityForURL(item.configurationKey)?.configurationKey === item.configurationKey) {
+            if (item.configurationKey === LOCAL_FILES_NOTIFICATION ||
+                WIRE.configurationIdentityForURL(item.configurationKey)?.configurationKey === item.configurationKey) {
                 changes.set(item.configurationKey, item);
             }
         }
@@ -756,20 +783,22 @@ async function notifyOrigins({completedOrigins = [], changes = [], staleOrigin})
         if (tab?.incognito !== false || !Number.isSafeInteger(tab.id)) { continue; }
         const configurationKey = WIRE.configurationIdentityForURL(tab.url)?.configurationKey;
         const responsesReady = origins.has(configurationKey);
-        const refresh = affected.has(configurationKey) || configurationKey === staleOrigin;
+        const changeKey = configurationKey?.startsWith("file:") && affected.has(LOCAL_FILES_NOTIFICATION)
+            ? LOCAL_FILES_NOTIFICATION : configurationKey;
+        const refresh = affected.has(changeKey) || configurationKey === staleOrigin;
         if (!configurationKey || (!responsesReady && !refresh)) { continue; }
         const message = {
             subject: refresh ? "configurationInvalidated" : "responsesReady",
             configurationKey, workflowVersion: WORKFLOW_VERSION,
             ...(refresh && responsesReady ? {responsesReady: true} : {}),
         };
-        const tracked = affected.has(configurationKey);
-        if (tracked) { unconfirmed.set(configurationKey, (unconfirmed.get(configurationKey) ?? 0) + 1); }
+        const tracked = affected.has(changeKey);
+        if (tracked) { unconfirmed.set(changeKey, (unconfirmed.get(changeKey) ?? 0) + 1); }
         try {
             const reply = Promise.resolve(browser.tabs.sendMessage(tab.id, message));
             if (tracked) {
                 pending.push(reply.then(refreshed => {
-                    if (refreshed === true) { unconfirmed.set(configurationKey, unconfirmed.get(configurationKey) - 1); }
+                    if (refreshed === true) { unconfirmed.set(changeKey, unconfirmed.get(changeKey) - 1); }
                 }));
             } else {
                 reply.catch(() => {});
@@ -813,7 +842,9 @@ function queueUpdateRecoveryStorage(operation) {
 function persistUpdateRecovery(details) {
     if (details?.reason !== "update") { return; }
     return queueUpdateRecoveryStorage(async () => {
-        try { await browser.storage.local.set({[UPDATE_RECOVERY_STORAGE_KEY]: true}); } catch {}
+        if (hasConfiguredPopup()) {
+            try { await browser.storage.local.set({[UPDATE_RECOVERY_STORAGE_KEY]: true}); } catch {}
+        }
         const stored = await browser.storage.local.get(null);
         const obsolete = Object.entries(stored).filter(([key, value]) => shippedHostConnections(key, value)).map(([key]) => key);
         if (obsolete.length) { await browser.storage.local.remove(obsolete); }
@@ -845,6 +876,7 @@ async function handleMessage(request, context) {
     case "rpc": return handleRPC(request, nativeContext);
     case "message-to-wallet": return handleDappRequest(request, nativeContext);
     case WIRE.MANUAL_SWITCH_INTENT_SUBJECT: return handleManualSwitchIntent(request, nativeContext);
+    case "expireResponse":
     case "getResponse": return handleGetResponse(request, nativeContext);
     case "releaseResponse": return releaseResponse(request, nativeContext);
     case "getLatestConfiguration": {

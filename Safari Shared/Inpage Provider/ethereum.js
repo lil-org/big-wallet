@@ -18,6 +18,7 @@ import ProviderRpcError, {
 import OperationRuntime from "./operation_runtime";
 import {
     nativeJSONClone,
+    neutralizeSnapshot,
     outboundDataSnapshot,
     outboundJSONSerialize,
     trustedOutboundRecord,
@@ -192,7 +193,8 @@ function normalizeRequestPayload(payload, versionedBatchRequest) {
     try {
         const params = payload.params;
         if (typeof params !== "undefined") {
-            normalized.params = outboundDataSnapshot(params);
+            const approval = method === "eth_sendTransaction" || method === "wallet_addEthereumChain";
+            normalized.params = outboundDataSnapshot(params, approval ? BigWalletBridgeWire.maximumApprovalDepth + 1 : undefined);
         }
     } catch {
         throw invalidParameters();
@@ -227,9 +229,16 @@ function registerOperation(provider, state, payload, {originalId, baseline, wrap
     }
     if (payload.method === "eth_requestAccounts") {
         delete payload.params;
+    } else if (payload.method === "eth_sendTransaction" || payload.method === "wallet_addEthereumChain") {
+        const name = payload.method === "eth_sendTransaction" ? "signTransaction" : "addEthereumChain";
+        const source = isArrayNormally(payload.params) ? requireParameter(payload.params, 0) : null;
+        const result = BigWalletBridgeWire.ethereumApprovalParameters(name, source);
+        if (result.error) { throw normalizeEthereumProviderError(result.error); }
+        payload.params = [neutralizeSnapshot(result.object)];
     } else if (payload.method === "wallet_switchEthereumChain" && isArrayNormally(payload.params)) {
-        const chain = payload.params[0];
+        const chain = requireParameter(payload.params, 0);
         if (chain && typeof chain === "object" && !isArrayNormally(chain)) {
+            if (!hasOwnProperty(chain, "chainId")) { throw invalidParameters(); }
             payload.params = [{__proto__: null, chainId: chain.chainId}];
         }
     }
@@ -601,7 +610,7 @@ function dispatchOperation(provider, record) {
         case "wallet_switchEthereumChain":
         case "wallet_addEthereumChain": {
             const request = requireParameter(params, 0);
-            if (!request || typeof request !== "object" ||
+            if (!request || typeof request !== "object" || isArrayNormally(request) ||
                 typeof request.chainId !== "string" ||
                 !applyFunction(stringStartsWithNormally, request.chainId, ["0x"])) {
                 throw invalidParameters();

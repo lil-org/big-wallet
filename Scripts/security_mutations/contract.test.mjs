@@ -39,7 +39,7 @@ test("stale authentication mutation rebinds the incoming handle without changing
     const changed = applyMutation(source, mutant);
     assert.ok(changed.source.includes("attempt originalAttempt: AuthenticationAttempt"));
     assert.ok(changed.source.includes("let attempt = authentication ?? originalAttempt"));
-    assert.ok(changed.source.includes("guard attempt.isCurrent, authentication === attempt,"));
+    assert.ok(changed.source.includes("guard attempt.isCurrent, authentication === attempt else {"));
     assert.equal(changed.patch.edits.length, 1);
 });
 

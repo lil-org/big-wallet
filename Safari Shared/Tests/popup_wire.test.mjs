@@ -17,7 +17,7 @@ const fixtures = Object.fromEntries(Object.entries(wireFixtures).map(([name, val
 
 for (const [name, value] of Object.entries(wireFixtures)) {
     test(`popup contract decodes the shared ${name} fixture`, () => {
-        const decoded = value.requests ? wire.decodeQueue(value)
+        const decoded = value.completedResponses ? wire.decodeQueue(value)
             : wire.decodeCommandResult(value, value.approval?.id);
         assert.deepEqual(decoded, value);
     });
@@ -132,6 +132,21 @@ test("popup edit feedback is command scoped and only accompanies successful comm
     assert.deepEqual(wire.decodeCommandResult({status: "ok", approval}, approval.id), {status: "ok", approval});
 });
 
+test("a queue only reveals a request when the popup needs a new review", () => {
+    const empty = {pendingCount: 0, currentReviewPending: false, completedResponses: []};
+    const retained = {...empty, pendingCount: 2, currentReviewPending: true};
+    assert.deepEqual(wire.decodeQueue(empty), empty);
+    assert.deepEqual(wire.decodeQueue(retained), retained);
+    for (const invalid of [
+        {...empty, currentRequest: fixtures.queue.currentRequest},
+        {...empty, currentReviewPending: true},
+        {...empty, pendingCount: 1},
+        {...retained, currentRequest: fixtures.queue.currentRequest},
+    ]) {
+        assert.equal(wire.decodeQueue(invalid), null);
+    }
+});
+
 test("popup queue and command replies retain their exact identity contracts", () => {
     const queue = structuredClone(fixtures.queue);
     queue.completedResponses[0].extra = true;
@@ -161,7 +176,6 @@ test("popup selection references distinguish equal addresses and reject conflict
     source.review.accounts.push({
         ...source.review.accounts[0],
         address: `0x${"AB".repeat(20)}`,
-        isSelected: false,
     });
     assert.equal(wire.decodeApprovalState(source, source.id), null);
 
@@ -192,7 +206,7 @@ test("popup selection pages validate bounds and include off-page selections", ()
         })); },
         review => { review.selectedAccounts.push({...review.selectedAccounts[0], accountIndex: 1}); },
         review => { review.accounts = Array.from({length: 33}, (_, index) => ({
-            ...fixtures.selectAccount.review.accounts[0], accountIndex: index + 1, isSelected: false,
+            ...fixtures.selectAccount.review.accounts[0], accountIndex: index + 1,
         })); },
     ]) {
         const invalid = structuredClone(source);

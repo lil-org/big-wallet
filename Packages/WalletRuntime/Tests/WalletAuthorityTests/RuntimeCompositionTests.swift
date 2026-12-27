@@ -628,13 +628,22 @@ final class RuntimeCompositionTests: XCTestCase {
 
             let repair = try XCTUnwrap(SharedDefaults.prepareCustomNetworkRecovery(from: storage, validateAccess: {}))
             XCTAssertThrowsError(try fixture.composition.store.performCustomNetworkRecovery { beforeReset in
-                try SharedDefaults.recoverCustomNetworks(repair, in: storage, beforeReset: beforeReset, validateAccess: {})
+                var count = 0
+                try SharedDefaults.recoverCustomNetworks(repair, in: storage, synchronizeDefaults: { preferences in
+                    count += 1
+                    return count < 4 && preferences.synchronize()
+                }, beforeReset: beforeReset, validateAccess: {})
                 throw CancellationError()
             }) { XCTAssertTrue($0 is CancellationError) }
             if missingArchive { storage.removeObject(forKey: SharedDefaults.customEthereumNetworksKey) }
 
             var dependencies = fixture.composition.dependencies
-            dependencies.networkRecovery.archiveWasCleared = { try SharedDefaults.customNetworkArchiveWasCleared(in: storage) }
+            let checks = LockedTestValue(0)
+            dependencies.networkRecovery.archiveWasCleared = {
+                try SharedDefaults.customNetworkArchiveWasCleared(in: storage, synchronizeDefaults: { preferences in
+                    checks.increment() == 1 && preferences.synchronize()
+                })
+            }
             let invalidations = LockedTestValue(0)
             dependencies.invalidateCache = { cache.invalidate(); invalidations.increment() }
             let reopened = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: dependencies)
@@ -644,7 +653,10 @@ final class RuntimeCompositionTests: XCTestCase {
                 ) else { return XCTFail("Expected profile access to finish the interrupted reset") }
             }
             XCTAssertEqual(invalidations.value, 1)
+            XCTAssertEqual(checks.value, 2)
+            XCTAssertEqual(storage.string(forKey: CustomNetworkRecovery.pendingBackup), repair.backupKey)
             XCTAssertTrue(cache.routingSnapshot()?.entriesByChainId.isEmpty == true)
+            XCTAssertNil(storage.object(forKey: CustomNetworkRecovery.pendingBackup))
             await expectEventually { peer.routingSnapshot()?.entriesByChainId.isEmpty == true }
         }
     }
@@ -662,7 +674,11 @@ final class RuntimeCompositionTests: XCTestCase {
             return try SharedDefaults.prepareCustomNetworkRecovery(from: storage, validateAccess: validate)
         }, recover: { recovery, validate, beforeReset in
             calls.withLock { $0.append("recover") }
-            try SharedDefaults.recoverCustomNetworks(recovery, in: storage, beforeReset: beforeReset, validateAccess: validate)
+            var count = 0
+            try SharedDefaults.recoverCustomNetworks(recovery, in: storage, synchronizeDefaults: { preferences in
+                count += 1
+                return count < 4 && preferences.synchronize()
+            }, beforeReset: beforeReset, validateAccess: validate)
         }, archiveWasCleared: { try SharedDefaults.customNetworkArchiveWasCleared(in: storage) })
         compositionDependencies.invalidateCache = { calls.withLock { $0.append("invalidate") } }
         let composition = AuthorityComposition(configuration: fixture.composition.configuration, dependencies: compositionDependencies)
@@ -694,6 +710,14 @@ final class RuntimeCompositionTests: XCTestCase {
         XCTAssertEqual((recovered["nodeOverrides"] as? [String: Any])?.count, 0)
         XCTAssertEqual(storage.data(forKey: SharedDefaults.customEthereumNetworksKey), Data("[]".utf8))
         XCTAssertEqual(calls.withLock { $0 }, ["prepare", "recover", "invalidate"])
+        XCTAssertEqual(storage.string(forKey: CustomNetworkRecovery.pendingBackup), recovery.backupKey)
+        guard case .snapshot = await composition.requests.configurationSnapshot(
+            configurationKey: "https://wallet.example", profileIdentifier: nil
+        ) else { return XCTFail("The verified reset must be committed despite pending cleanup") }
+        XCTAssertEqual(calls.withLock { $0 }, ["prepare", "recover", "invalidate"])
+        guard case .loaded = SharedDefaults.loadCustomNetworkSnapshotResult(from: storage)
+        else { return XCTFail("Expected an empty network archive") }
+        XCTAssertNil(storage.object(forKey: CustomNetworkRecovery.pendingBackup))
 
         storage.set(original, forKey: SharedDefaults.customEthereumNetworksKey)
         access.invalidate()

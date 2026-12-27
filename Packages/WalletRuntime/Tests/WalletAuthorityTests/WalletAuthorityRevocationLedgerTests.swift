@@ -8,6 +8,10 @@ import WalletRuntimeTestSupport
 final class WalletAuthorityRevocationLedgerTests: XCTestCase {
     private let epoch = UUID(uuidString: "123e4567-e89b-12d3-a456-426614174000")!
 
+    private func identity(_ account: WalletAccountDescriptor) -> WalletAuthorityRevocationLedger.AccountIdentity {
+        WalletAuthorityRevocationLedger.accountIdentity(account, epoch: epoch)
+    }
+
     func testEmptyBatchesDoNotAdvanceTheCursorAndEachNonemptyBatchAdvancesOnce() throws {
         var ledger = WalletAuthorityRevocationLedger(epoch: epoch)
         XCTAssertTrue(ledger.isValid)
@@ -22,7 +26,7 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         ]))
         XCTAssertEqual(ledger.cursor, .init(epoch: epoch, sequence: 1))
         XCTAssertEqual(ledger.walletRemovals.count, 1)
-        XCTAssertEqual(ledger.accountRemovals, [.init(account: account, sequence: 1)])
+        XCTAssertEqual(ledger.accountRemovals, [.init(account: identity(account), sequence: 1)])
         XCTAssertTrue(ledger.removals(after: 1).isEmpty)
     }
 
@@ -36,11 +40,11 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
 
         XCTAssertEqual(ledger.sequence, 2)
         XCTAssertEqual(ledger.accountRemovals.count, 2)
-        XCTAssertEqual(Set(ledger.accountRemovals.filter { $0.sequence == 2 }.map(\.account)), [first])
+        XCTAssertEqual(Set(ledger.accountRemovals.filter { $0.sequence == 2 }.map(\.account)), [identity(first)])
         let unseen = ledger.removals(after: applied.sequence)
-        XCTAssertTrue(unseen.contains { $0.matches(first) })
-        XCTAssertFalse(unseen.contains { $0.matches(retained) })
-        XCTAssertTrue(ledger.removals(after: 0).contains { $0.matches(retained) })
+        XCTAssertTrue(unseen.matches(first))
+        XCTAssertFalse(unseen.matches(retained))
+        XCTAssertTrue(ledger.removals(after: 0).matches(retained))
         XCTAssertTrue(ledger.removals(after: ledger.sequence).isEmpty)
         XCTAssertTrue(ledger.isValid)
     }
@@ -57,10 +61,10 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         try ledger.record([.accounts([removed])])
         let pending = ledger.removals(after: 0)
 
-        XCTAssertTrue(pending.contains { $0.matches(removed) })
+        XCTAssertTrue(pending.matches(removed))
         for account in unrelated {
             XCTAssertTrue(account.isValid)
-            XCTAssertFalse(pending.contains { $0.matches(account) }, "Unexpected revocation: \(account)")
+            XCTAssertFalse(pending.matches(account), "Unexpected revocation: \(account)")
         }
     }
 
@@ -72,18 +76,18 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         try ledger.record([.accounts([removed, unrelated])])
         try ledger.record([.wallet(id: removed.walletID), .accounts([sibling])])
 
-        XCTAssertEqual(ledger.walletRemovals, [.init(walletID: removed.walletID, sequence: 2)])
-        XCTAssertEqual(ledger.accountRemovals, [.init(account: unrelated, sequence: 1)])
-        XCTAssertTrue(ledger.removals(after: 1).contains { $0.matches(removed) })
-        XCTAssertTrue(ledger.removals(after: 1).contains { $0.matches(sibling) })
-        XCTAssertFalse(ledger.removals(after: 1).contains { $0.matches(unrelated) })
+        XCTAssertEqual(ledger.walletRemovals, [.init(walletID: ledger.walletIdentity(removed.walletID), sequence: 2)])
+        XCTAssertEqual(ledger.accountRemovals, [.init(account: identity(unrelated), sequence: 1)])
+        XCTAssertTrue(ledger.removals(after: 1).matches(removed))
+        XCTAssertTrue(ledger.removals(after: 1).matches(sibling))
+        XCTAssertFalse(ledger.removals(after: 1).matches(unrelated))
 
         try ledger.record([.accounts([removed])])
-        XCTAssertEqual(ledger.accountRemovals.first { $0.account == removed }?.sequence, 3)
+        XCTAssertEqual(ledger.accountRemovals.first { $0.account == identity(removed) }?.sequence, 3)
         let afterWalletRemoval = ledger.removals(after: 2)
-        XCTAssertTrue(afterWalletRemoval.contains { $0.matches(removed) })
-        XCTAssertFalse(afterWalletRemoval.contains { $0.matches(sibling) })
-        XCTAssertFalse(afterWalletRemoval.contains { $0.matches(unrelated) })
+        XCTAssertTrue(afterWalletRemoval.matches(removed))
+        XCTAssertFalse(afterWalletRemoval.matches(sibling))
+        XCTAssertFalse(afterWalletRemoval.matches(unrelated))
         XCTAssertTrue(ledger.isValid)
     }
 
@@ -151,7 +155,7 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
             ("invalid account identity", { raw in
                 var entries = try XCTUnwrap(raw["accountRemovals"] as? [[String: Any]])
                 var account = try XCTUnwrap(entries[0]["account"] as? [String: Any])
-                account["normalizedAddress"] = "invalid"
+                account["digest"] = Data([1])
                 entries[0]["account"] = account
                 raw["accountRemovals"] = entries
             }),
@@ -232,13 +236,12 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         assertCapacityExceeded { _ = try WalletAuthorityRevocationLedger.decode(data) }
     }
 
-    func testDecodingRejectsRepeatedOversizedStringsWithinFileAndEntryLimits() throws {
-        for (field, entry) in oversizedRemovalEntries() {
+    func testDecodingRejectsRepeatedOversizedDigestsWithinFileAndEntryLimits() throws {
+        for (field, entry) in oversizedRemovalEntries(digestBytes: 33) {
             let data = try corrupted(WalletAuthorityRevocationLedger(epoch: epoch)) {
                 $0["sequence"] = 1
                 $0[field] = Array(repeating: entry, count: 1_024)
             }
-            XCTAssertLessThan(data.count, 256 * 1_024, "Repeated values must share binary-plist references")
             XCTAssertLessThan(data.count, WalletAuthorityRevocationLedger.maximumEncodedBytes)
             XCTAssertLessThan(1_024, WalletAuthorityRevocationLedger.maximumEntries)
             assertInvalidRemovalDecoding(data)
@@ -256,7 +259,7 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         }
     }
 
-    func testEncodedByteLimitIsIndependentOfEntryLimit() throws {
+    func testEpochScopedKeysKeepLongIdentifiersOutOfStorage() throws {
         var ledger = WalletAuthorityRevocationLedger(epoch: epoch)
         let removals = (0..<32_768).map { index in
             WalletAuthorityRemoval.wallet(id: String(repeating: "x", count: 240) + String(index))
@@ -264,7 +267,15 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         try ledger.record(removals)
         XCTAssertLessThan(ledger.walletRemovals.count, WalletAuthorityRevocationLedger.maximumEntries)
         XCTAssertTrue(ledger.isValid)
-        assertCapacityExceeded { _ = try ledger.encoded() }
+        let account = descriptor(walletID: "opaque-wallet-id")
+        try ledger.record([.accounts([account])])
+        let data = try ledger.encoded()
+        XCTAssertLessThan(data.count, WalletAuthorityRevocationLedger.maximumEncodedBytes)
+        for value in [account.walletID, account.normalizedAddress, account.derivationPath, String(repeating: "x", count: 240)] {
+            XCTAssertNil(data.range(of: Data(value.utf8)))
+        }
+        XCTAssertNotEqual(identity(account), WalletAuthorityRevocationLedger.accountIdentity(account, epoch: UUID()))
+        XCTAssertTrue(try XCTUnwrap(WalletAuthorityRevocationLedger.decode(data)).removals(after: 0).matches(account))
     }
 
     func testWholeWalletSubsumptionFitsAtEntryCapacity() throws {
@@ -274,7 +285,7 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         var ledger = WalletAuthorityRevocationLedger(epoch: epoch)
         try ledger.record([.accounts(accounts)])
         try ledger.record([.wallet(id: "wallet")])
-        XCTAssertEqual(ledger.walletRemovals, [.init(walletID: "wallet", sequence: 2)])
+        XCTAssertEqual(ledger.walletRemovals, [.init(walletID: ledger.walletIdentity("wallet"), sequence: 2)])
         XCTAssertTrue(ledger.accountRemovals.isEmpty)
         XCTAssertEqual(ledger.epoch, epoch)
     }
@@ -306,8 +317,8 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
                     )
                 }, beforeCommit: {}, commit: { writer in
                     guard let published = try WalletAuthorityRevocationLedger.decode(Data(contentsOf: ledgerURL)),
-                          let walletRemoval = published.walletRemovals.first(where: { $0.walletID == walletID }),
-                          let accountRemoval = published.accountRemovals.first(where: { $0.account == account }),
+                          let walletRemoval = published.walletRemovals.first(where: { $0.walletID == published.walletIdentity(walletID) }),
+                          let accountRemoval = published.accountRemovals.first(where: { $0.account == WalletAuthorityRevocationLedger.accountIdentity(account, epoch: published.epoch) }),
                           walletRemoval.sequence == accountRemoval.sequence else {
                         results.fail("Writer \(writer) reached source commit before its full batch was published")
                         return
@@ -324,8 +335,8 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         XCTAssertEqual(outcome.committed.sorted(), Array(0..<8))
         let ledger = try XCTUnwrap(WalletAuthorityRevocationLedger.decode(Data(contentsOf: ledgerURL)))
         XCTAssertEqual(ledger.sequence, 8)
-        XCTAssertEqual(Set(ledger.walletRemovals.map(\.walletID)), Set((0..<8).map { "whole-wallet-\($0)" }))
-        XCTAssertEqual(Set(ledger.accountRemovals.map { $0.account.walletID }), Set((0..<8).map { "account-wallet-\($0)" }))
+        XCTAssertEqual(Set(ledger.walletRemovals.map(\.walletID)), Set((0..<8).map { ledger.walletIdentity("whole-wallet-\($0)") }))
+        XCTAssertEqual(Set(ledger.accountRemovals.map { $0.account.walletID }), Set((0..<8).map { ledger.walletIdentity("account-wallet-\($0)") }))
         XCTAssertEqual(Set(ledger.walletRemovals.map(\.sequence)), Set(1...8))
         XCTAssertEqual(Set(ledger.accountRemovals.map(\.sequence)), Set(1...8))
     }
@@ -355,17 +366,13 @@ final class WalletAuthorityRevocationLedgerTests: XCTestCase {
         }
     }
 
-    private func oversizedRemovalEntries() -> [(String, [String: Any])] {
-        let oversized = String(repeating: "x", count: 64 * 1_024)
+    private func oversizedRemovalEntries(digestBytes: Int = 64 * 1_024) -> [(String, [String: Any])] {
+        let oversized = Data(repeating: 1, count: digestBytes)
         var entries: [(String, [String: Any])] = [
             ("walletRemovals", ["walletID": oversized, "sequence": 1]),
         ]
-        for field in ["walletID", "normalizedAddress", "derivationPath"] {
-            var account: [String: Any] = [
-                "walletID": "wallet", "coin": WalletCoin.ethereum.rawValue,
-                "normalizedAddress": "0x0000000000000000000000000000000000000001",
-                "derivationPath": "m/44'/60'/0'/0/0",
-            ]
+        for field in ["walletID", "digest"] {
+            var account = ["walletID": Data(count: 32), "digest": Data(count: 32)]
             account[field] = oversized
             entries.append(("accountRemovals", ["account": account, "sequence": 1]))
         }

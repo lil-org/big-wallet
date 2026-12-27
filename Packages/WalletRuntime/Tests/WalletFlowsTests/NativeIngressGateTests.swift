@@ -74,6 +74,26 @@ final class NativeIngressGateTests: XCTestCase {
         }
     }
 
+    func testDirectAddressRecoveryRequiresSiteBudgetAndApprovalWindow() throws {
+        var limits = NativeIngressGate.Limits()
+        limits.ordinaryScopeSlots = 1
+        let gate = NativeIngressGate(limits: limits)
+        var raw = dapp(object: ["message": "0x01", "signature": "0x02"])
+        raw["name"] = "ecRecover"
+        let admission = try gate.admit(raw, profileIdentifier: nil)
+        guard case .addressRecovery = admission.request else { return XCTFail("Expected a direct read") }
+        XCTAssertEqual(gate.statistics.ordinary, 1)
+        assertRejected(gate, raw, reason: .busy)
+        admission.finish()
+        var invalid = raw
+        invalid.removeValue(forKey: "approvalWindow")
+        XCTAssertThrowsError(try gate.admit(invalid, profileIdentifier: nil))
+        invalid = raw
+        invalid["body"] = ["address": "", "object": ["unused": String(repeating: "\u{01}", count: 50_000)]]
+        assertRejected(gate, invalid, reason: .requestTooLarge)
+        assertDrained(gate)
+    }
+
     func testSiteAdmissionRequiresABoundedApprovalWindowWithinTheOriginalDeadline() throws {
         let gate = NativeIngressGate()
         var raw = dapp(object: ["text": "hello"])
@@ -342,6 +362,7 @@ final class NativeIngressGateTests: XCTestCase {
         defer { ordinary.finish() }
 
         assertRejected(gate, poll(maintenance: "interactive"), reason: .busy)
+        assertRejected(gate, poll(maintenance: "expire"), reason: .busy)
         assertRejected(gate, command("maintainProfile", source: "worker"), reason: .busy)
         assertRejected(gate, command("getApprovalState", fields: ["requestToken": Self.requestToken], source: "popup"), reason: .busy)
         assertRejected(gate, command("approveRequest", fields: [

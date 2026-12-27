@@ -78,7 +78,7 @@ test("markup script order boots and localizes both named and unnamed controls", 
     const harness = createPopupHarness({
         tab: {id: 3, url: "https://wallet.example/path", incognito: false},
         native: () => ({
-            requests: [], completedResponses: [],
+            pendingCount: 0, currentReviewPending: false, completedResponses: [],
             strings: {gasPrice: "Localized gas price", ok: "Localized OK"},
             layoutDirection: "rtl",
         }),
@@ -144,7 +144,7 @@ test("closing the popup suppresses late transport results and failures", async (
         const response = harness.browser.runtime.sendNativeMessage("org.lil.wallet", {subject: "getPendingRequests"});
         response.then(() => { settled = true; }, () => { settled = true; });
         harness.close();
-        gate[outcome](outcome === "resolve" ? {requests: [], completedResponses: []} : new Error("Closed"));
+        gate[outcome](outcome === "resolve" ? {pendingCount: 0, currentReviewPending: false, completedResponses: []} : new Error("Closed"));
         await flushPopup();
         assert.equal(settled, false);
     }
