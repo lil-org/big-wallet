@@ -45,6 +45,10 @@ class RunnerError(Exception):
     pass
 
 
+class RunArtifactError(RunnerError):
+    pass
+
+
 def checked(command, **kwargs):
     result = subprocess.run([str(value) for value in command], capture_output=True, **kwargs)
     if result.returncode:
@@ -732,14 +736,101 @@ def stage_planned_result(exchange, job):
     return result
 
 
-def verify_run_result(exchange, job):
+def verify_run_result(exchange, job, *, partial=False):
     manifest_path = verified_manifest_path(exchange, job)
     node = manifest_node()
+    command = [node['executable'], manifest_path.with_name('verify_discovery.mjs'), manifest_path, exchange / 'artifacts']
+    if partial:
+        command.append('--partial')
     try:
-        return json.loads(checked([node['executable'], manifest_path.with_name('verify_discovery.mjs'), manifest_path, exchange / 'artifacts'],
-                                  input=json.dumps(job).encode(), env=node_planning_environment(), timeout=120))
+        result = subprocess.run(command, input=json.dumps(job).encode(), env=node_planning_environment(), timeout=120, capture_output=True)
     except subprocess.TimeoutExpired as error:
         raise RunnerError('Independent XCTest discovery verification timed out') from error
+    if result.returncode:
+        failure = RunArtifactError if result.returncode == 2 else RunnerError
+        raise failure(result.stderr.decode(errors='replace').strip()[-2000:])
+    return json.loads(result.stdout)
+
+
+def verify_run_archive(exchange, job, report):
+    if report.get('status') == 'passed':
+        verified = verify_run_result(exchange, job)
+    else:
+        if report.get('incompleteArtifacts') is True:
+            return
+        stages = report.get('stages', [])
+        if not isinstance(stages, list) or not all(isinstance(stage, dict) for stage in stages):
+            raise RunArtifactError('Invalid stage inventory in guest report')
+        if ('diagnosticInventorySHA256' not in report and
+                not any(stage.get('startedAt') or stage['status'] in ('passed', 'failed') for stage in stages)):
+            return
+        verified = verify_run_result(exchange, job, partial=True)
+    run_archive_identity(exchange / 'artifacts', verified.get('artifacts') if isinstance(verified, dict) else None)
+
+
+def run_archive_identity(artifacts, inventory):
+    if (not isinstance(inventory, dict) or not isinstance(inventory.get('files'), dict) or
+            not inventory['files'] or not isinstance(inventory.get('directories'), dict)):
+        raise RunArtifactError('The run result has no verified artifact inventory')
+    files, directories = inventory['files'], inventory['directories']
+    for name in [*files, *directories]:
+        if (not isinstance(name, str) or not Path(name).parts or '\0' in name or Path(name).is_absolute() or
+                Path(name).as_posix() != name or '..' in Path(name).parts):
+            raise RunArtifactError('The verified artifact inventory contains an invalid path')
+    if any(type(size) is not int or size < 0 for size in files.values()):
+        raise RunArtifactError('The verified artifact inventory contains an invalid file size')
+    if any(not isinstance(value, str) or not re.fullmatch(r'[a-f0-9]{64}', value) for value in directories.values()):
+        raise RunArtifactError('The verified artifact inventory contains an invalid directory digest')
+    digest = hashlib.sha256()
+    digest.update(json.dumps(inventory, sort_keys=True, separators=(',', ':')).encode())
+
+    def artifact_info(path, *, directory=False):
+        if not path.is_absolute() or path.resolve() != path:
+            raise RunArtifactError(f'Run artifact path is not canonical: {path}')
+        info = path.lstat()
+        if info.st_uid != os.getuid() or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
+            raise RunArtifactError(f'Unsafe run artifact: {path}')
+        return info
+
+    def fingerprint(path, info):
+        # APFS file identity and change time detect replacement or in-place edits without rereading large bundles.
+        digest.update(json.dumps([str(path.relative_to(artifacts)), info.st_dev, info.st_ino, info.st_size,
+                                  info.st_mtime_ns, info.st_ctime_ns]).encode())
+
+    def members(directory):
+        with os.scandir(directory) as entries:
+            for entry in sorted(entries, key=lambda item: item.name):
+                info = entry.stat(follow_symlinks=False)
+                if info.st_uid != os.getuid() or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                    raise RunArtifactError(f'Unsafe run artifact: {entry.path}')
+                if stat.S_ISDIR(info.st_mode):
+                    yield from members(entry.path)
+                else:
+                    yield Path(entry.path), info
+
+    try:
+        for name, expected in sorted(files.items()):
+            path = artifacts / name
+            info = artifact_info(path)
+            if info.st_size != expected:
+                raise RunArtifactError(f'Run artifact size changed: {name} (expected {expected} bytes, found {info.st_size})')
+            if not info.st_size and path.suffix != '.log':
+                raise RunArtifactError(f'Empty run artifact: {name}')
+            fingerprint(path, info)
+        for name, expected in sorted(directories.items()):
+            directory = artifacts / name
+            artifact_info(directory, directory=True)
+            entries = []
+            for path, info in members(directory):
+                fingerprint(path, info)
+                entries.append(f'{path.relative_to(directory)}\0{info.st_size}\0'.encode())
+            if hashlib.sha256(b''.join(sorted(entries))).hexdigest() != expected:
+                raise RunArtifactError(f'The run archive is missing required artifacts or has changed sizes inside {name}')
+    except FileNotFoundError as error:
+        raise RunArtifactError(f'The run archive is missing required artifacts: {error.filename}') from error
+    except (OSError, RuntimeError, ValueError) as error:
+        raise RunArtifactError(f'Could not verify the run archive: {error}') from error
+    return digest.hexdigest()
 
 
 def job_selection(job):
@@ -1112,7 +1203,7 @@ def publish_stop(exchange, run_id, *, requested=False):
         os.close(descriptor)
 
 
-def finalize_interrupted_result(exchange, run_id, reason, guest_failure=None, host_error=None):
+def finalize_interrupted_result(exchange, run_id, reason, guest_failure=None, host_error=None, *, verify_export=False):
     result_path = exchange / 'artifacts/result.json'
     guest_report = result_path.exists()
     planned_path = result_path.with_name('planned-result.json')
@@ -1144,17 +1235,26 @@ def finalize_interrupted_result(exchange, run_id, reason, guest_failure=None, ho
             raise RunnerError('The planned inventory does not match the interrupted job and source snapshot')
         result['plannedResult'] = planned_path.name
     job_path = exchange / 'job.json'
-    if job_path.exists():
-        job = read_json(job_path)
+    job = read_json(job_path) if job_path.exists() else None
+    if job is not None:
         if job.get('runId') != run_id:
             raise RunnerError('The interrupted job belongs to a different run')
         if isinstance(job.get('payload'), dict):
             result['selection'] = job_selection(job)
+    if (verify_export and guest_report and
+            (result.get('kind') == 'run' or job and job.get('kind') == 'run')):
+        try:
+            if not job or job.get('kind') != 'run':
+                raise RunArtifactError('The interrupted run has no matching job for archive verification')
+            verify_run_archive(exchange, job, result)
+        except (RunnerError, OSError, ValueError, TypeError, KeyError) as error:
+            result['incompleteArtifacts'] = True
+            host_error = f'{host_error}\n{error}' if host_error else str(error)
     finished_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     status = ('cancelled' if reason == 'cancelled' else
               'failed' if reason in ('timed_out', 'guest_launch_failed', 'guest_exited_without_result', 'guest_exchange_failed',
                                     'vm_clone_failed', 'vm_launch_failed', 'host_preparation_failed',
-                                    'host_monitor_failed') else 'blocked')
+                                    'host_monitor_failed', 'guest_artifacts_incomplete') else 'blocked')
     result.update({'version': 1, 'runId': run_id, 'status': status, 'reason': reason,
                    'finishedAt': finished_at, 'hostTermination': {'reason': reason, 'finishedAt': finished_at}})
     for stage in result.get('stages', []):
@@ -1195,7 +1295,7 @@ def finalize_interrupted_result(exchange, run_id, reason, guest_failure=None, ho
     return result
 
 
-def finalize_owned_interruption(state, exchange, run_id, reason, guest_failure=None, host_error=None):
+def finalize_owned_interruption(state, exchange, run_id, reason, guest_failure=None, host_error=None, *, verify_export=False):
     path = state / 'active.json'
     active = read_json(path)
     if (active.get('runId') != run_id or active.get('exchange') != str(exchange) or
@@ -1204,7 +1304,7 @@ def finalize_owned_interruption(state, exchange, run_id, reason, guest_failure=N
     active.pop('acceptedResultSHA256', None)
     active['pendingTermination'] = {'reason': reason, 'guestFailure': guest_failure, 'hostError': host_error}
     atomic_json(path, active)
-    return finalize_interrupted_result(exchange, run_id, reason, guest_failure, host_error)
+    return finalize_interrupted_result(exchange, run_id, reason, guest_failure, host_error, verify_export=verify_export)
 
 
 def monitor_vm(args, state, vm, exchange, run_id, binaries, environment, timeout, provision_password=None,
@@ -1219,20 +1319,29 @@ def monitor_vm(args, state, vm, exchange, run_id, binaries, environment, timeout
     result_path = exchange / 'artifacts/result.json'
     if read_json(result_path) != result:
         raise RunnerError('The completed report changed before the host could accept it')
+    exported = setup_hook is not None and setup_hook.exchange_complete is True
     if (expected_macos is not None and result.get('status') == 'passed' and
             not macos_attested(result.get('preflight', {}), expected_macos)):
-        result = finalize_owned_interruption(state, exchange, run_id, 'guest_macos_does_not_match_verified_baseline')
+        result = finalize_owned_interruption(state, exchange, run_id, 'guest_macos_does_not_match_verified_baseline',
+                                             verify_export=exported)
         active = read_json(path)
-    if result.get('status') == 'passed' and (args.command == 'run' or (exchange / 'job.json').exists()):
+    elif (not active.get('pendingTermination') and (result.get('status') == 'passed' or exported) and
+          (args.command == 'run' or (exchange / 'job.json').exists())):
         try:
             job = read_json(exchange / 'job.json')
             if job['kind'] == 'run':
-                verify_run_result(exchange, job)
+                verify_run_archive(exchange, job, result)
         except (RunnerError, OSError, ValueError, TypeError, KeyError) as error:
-            result = finalize_owned_interruption(state, exchange, run_id, 'guest_discovery_does_not_match_test_plan', host_error=str(error))
-            active = read_json(path)
+            exported = False
+            if result.get('status') == 'passed':
+                failure_reason = 'guest_artifacts_incomplete' if isinstance(error, RunArtifactError) else 'guest_discovery_does_not_match_test_plan'
+                result = finalize_owned_interruption(state, exchange, run_id, failure_reason, host_error=str(error))
+                active = read_json(path)
+            else:
+                result.update({'incompleteArtifacts': True, 'artifactError': str(error)})
+                atomic_json(result_path, result)
     active['acceptedResultSHA256'] = hash_regular_file(result_path)
-    if active.get('phase') == 'preparing' or setup_hook is not None and setup_hook.exchange_complete is True:
+    if active.get('phase') == 'preparing' or (exported and result.get('incompleteArtifacts') is not True):
         active['artifactsExported'] = True
     atomic_json(path, active)
     if not keep_operation:
@@ -1299,7 +1408,8 @@ def monitor_owned_vm(args, state, vm, exchange, run_id, binaries, environment, t
     def finish(reason, host_error=None):
         nonlocal finalizing
         finalizing = True
-        return finalize_owned_interruption(state, exchange, run_id, reason, guest_failure, host_error)
+        verify_export = setup_hook is not None and setup_hook.exchange_complete is True
+        return finalize_owned_interruption(state, exchange, run_id, reason, guest_failure, host_error, verify_export=verify_export)
     try:
         if interruption_reason() == 'cancelled':
             return finish('cancelled')
@@ -2795,6 +2905,7 @@ def host_services():
         reconcile_interrupted_operation=reconcile_interrupted_operation,
         register_operation=register_operation,
         require_candidate_runtime_pins=require_candidate_runtime_pins,
+        run_archive_identity=run_archive_identity,
         run_tests=run_tests,
         setup=setup,
         setup_viewer_binary=setup_viewer_binary,

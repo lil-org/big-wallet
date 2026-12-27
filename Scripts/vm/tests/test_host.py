@@ -666,7 +666,7 @@ class LifecycleTests(unittest.TestCase):
                     self.assertEqual(read_json(exchange / 'artifacts/guest-result-after-stop.json')['status'], 'passed')
 
     def test_completed_result_from_exited_vm_can_still_pass_without_interruption(self):
-        exchange = self.root / 'completed-exit'
+        exchange = self.root.resolve() / 'completed-exit'
         (exchange / 'artifacts').mkdir(parents=True)
         job = {'version': 1, 'runId': 'run-fixture', 'vmId': 'fixture-vm', 'kind': 'run', 'profile': 'all',
                'payload': {'stages': ['worker'], 'onlyTesting': []},
@@ -676,10 +676,13 @@ class LifecycleTests(unittest.TestCase):
         completed = {key: job[key] for key in ('version', 'runId', 'vmId', 'kind', 'profile', 'source')}
         completed.update({'status': 'passed', 'finishedAt': 'fixture', 'stages': [{'id': 'worker.fixture', 'status': 'passed'}]})
         host.atomic_json(exchange / 'artifacts/result.json', completed)
+        (exchange / 'artifacts/worker.fixture.log').touch()
+        verified = {'stages': [{'id': 'worker.fixture', 'status': 'pending'}],
+                    'artifacts': {'files': {'worker.fixture.log': 0}, 'directories': {}}}
         class Child:
             def poll(self): return 0
         with patch.object(host.subprocess, 'Popen', return_value=Child()), \
-                patch.object(host, 'verify_run_result', return_value={'stages': [{'id': 'worker.fixture', 'status': 'pending'}]}) as verify:
+                patch.object(host, 'verify_run_result', return_value=verified) as verify:
             result = host.monitor_vm(SimpleNamespace(command='run'), self.root,
                                      self.root / 'unused.vbvm', exchange, 'run-fixture', self.root, {}, 100)
         verify.assert_called_once_with(exchange, job)

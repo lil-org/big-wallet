@@ -6,6 +6,7 @@ import {isAbsolute, join, resolve} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {captureSourceIdentity} from "../approval_lifecycle/source_identity.mjs";
+import {atomicJSON} from "../vm/guest_bootstrap.mjs";
 import {auditConsumerReport, auditUpgradeResult} from "./audit.mjs";
 import {ARCHIVE_DIRECTORY, BASELINE, FIXTURE_ID, PHASES} from "./contract.mjs";
 
@@ -58,7 +59,45 @@ async function privateDirectory(path, create = false) {
     }
 }
 
-const writeJSON = (path, value) => writeFile(path, JSON.stringify(value, null, 2) + "\n", {mode: 0o600});
+export async function recordUpgradeCommand(directory, report, {argv, label, result}, writeLog = writeFile) {
+    const commands = report.provenance.commands;
+    const destination = join(directory, "upgrade-report.json");
+    const log = `${String(commands.length + 1).padStart(2, "0")}-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.log`;
+    const output = (result.stdout ?? "") + (result.stderr ?? "");
+    const entry = {argv, processID: result.pid, exitCode: result.status, log, logBytes: Buffer.byteLength(output), logPending: true};
+    commands.push(entry);
+    await atomicJSON(destination, report);
+    try { await writeLog(join(directory, log), output, {mode: 0o600}); }
+    catch (error) { entry.logError = error.message; }
+    delete entry.logPending;
+    if (result.error || result.signal || result.status !== 0) {
+        process.stderr.write(output.slice(-30000));
+        throw new Error(`${label} failed: ${result.error?.message ?? result.signal ?? result.status}`);
+    }
+    if (entry.logError !== undefined) { throw new Error(`Upgrade command log ${log}: ${entry.logError}`); }
+    await atomicJSON(destination, report);
+    return result;
+}
+
+export async function publishUpgradeArtifact(directory, report, name, writeArtifact, publish = atomicJSON) {
+    const destination = join(directory, "upgrade-report.json");
+    const pending = {...report, status: "failed", incompleteArtifacts: true,
+        artifactError: report.artifactError ?? `Publication of ${name} and upgrade-report.json did not finish`};
+    let failure;
+    try {
+        await publish(destination, pending);
+        const path = join(directory, name);
+        await writeArtifact(path);
+        if (name === "provenance.json") { report.provenanceSHA256 = (await fileIdentity(path, 16 * 1024 * 1024)).sha256; }
+    } catch (error) {
+        failure = error;
+        report.status = "failed";
+        report.incompleteArtifacts = true;
+        report.artifactError ??= `Unable to publish ${name}: ${error.message}`;
+    }
+    await publish(destination, report);
+    if (failure) { throw failure; }
+}
 
 export async function runUpgrade(options) {
     const verified = spawnSync("/bin/sh", ["-c", '. "$1"; test_vm_require_guest_session', "wallet-upgrade", join(repository, "Scripts/vm/guest_session.sh")],
@@ -73,19 +112,11 @@ export async function runUpgrade(options) {
     const report = {version: 1, runId, fixtureID: FIXTURE_ID, baseline: BASELINE, configuration: options.configuration,
         status: "running", provenance: {commands: []}, phases: []};
     const destination = join(options.failureDirectory, "upgrade-report.json");
-    let commandIndex = 0;
-    let archiveManifest;
+    let archiveManifest, primaryError;
     const run = async (command, args, label, timeout = 1800000) => {
         process.stdout.write(`${label}\n`);
         const result = spawnSync(command, args, {cwd: repository, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout});
-        const log = `${String(++commandIndex).padStart(2, "0")}-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.log`;
-        await writeFile(join(options.failureDirectory, log), (result.stdout ?? "") + (result.stderr ?? ""), {mode: 0o600});
-        report.provenance.commands.push({argv: [command, ...args], processID: result.pid, exitCode: result.status, log});
-        if (result.error || result.signal || result.status !== 0) {
-            process.stderr.write(((result.stdout ?? "") + (result.stderr ?? "")).slice(-30000));
-            throw new Error(`${label} failed: ${result.error?.message ?? result.signal ?? result.status}`);
-        }
-        return result;
+        return recordUpgradeCommand(options.failureDirectory, report, {argv: [command, ...args], label, result});
     };
     try {
         const archiveDirectory = join(repository, ARCHIVE_DIRECTORY);
@@ -94,9 +125,11 @@ export async function runUpgrade(options) {
         const manifestFile = await fileIdentity(join(archiveDirectory, "manifest.json"), 1024 * 1024);
         const manifest = JSON.parse(manifestFile.data);
         archiveManifest = manifest;
-        await writeFile(join(options.failureDirectory, "archive-manifest.json"), manifestFile.data, {mode: 0o600});
+        report.provenance.manifestSHA256 = manifestFile.sha256;
+        await publishUpgradeArtifact(options.failureDirectory, report, "archive-manifest.json",
+            path => writeFile(path, manifestFile.data, {mode: 0o600}));
         const archive = await fileIdentity(join(archiveDirectory, "source.tar.gz"), 8 * 1024 * 1024);
-        Object.assign(report.provenance, {archiveSHA256: archive.sha256, manifestSHA256: manifestFile.sha256,
+        Object.assign(report.provenance, {archiveSHA256: archive.sha256,
             archivedFileCount: manifest.files.length, archivedSwiftCount: manifest.swiftSources.length,
             archivedCUnitCount: manifest.cSources.length, commitTreeProofVerified: true});
         const sdk = (await run("xcrun", ["--sdk", "macosx", "--show-sdk-path"], "Locate macOS SDK", 30000)).stdout.trim();
@@ -171,7 +204,7 @@ export async function runUpgrade(options) {
             if (result.processID !== completed.pid) { throw new Error(`${phase.mode}: consumer process identity mismatch`); }
             const audit = auditConsumerReport(result, phase, fixtureHashes);
             report.phases.push(result);
-            await writeJSON(destination, report);
+            await atomicJSON(destination, report);
             if (!audit.ok) { throw new Error(audit.issues.join("; ")); }
         }
         report.fixtureAfter = {keychainSHA256: (await fileIdentity(join(fixtureDirectory, "keychain.plist"))).sha256,
@@ -184,14 +217,19 @@ export async function runUpgrade(options) {
             {runId, sourceSHA256: report.sourceIdentity.source.sha256});
         if (!report.audit.ok) { throw new Error(report.audit.issues.join("; ")); }
     } catch (error) {
+        primaryError = error;
         report.status = "failed";
         report.error = error.message;
-        throw error;
-    } finally {
-        await writeJSON(join(options.failureDirectory, "provenance.json"), {version: 1, baseline: BASELINE, archiveManifest: archiveManifest ?? null,
-            sourceIdentity: report.sourceIdentity ?? null, fixture: report.fixture ?? null, ...report.provenance});
-        await writeJSON(destination, report);
     }
+    try {
+        await publishUpgradeArtifact(options.failureDirectory, report, "provenance.json", path => atomicJSON(path, {
+            version: 1, baseline: BASELINE, archiveManifest: archiveManifest ?? null,
+            sourceIdentity: report.sourceIdentity ?? null, fixture: report.fixture ?? null, ...report.provenance,
+        }));
+    } catch (error) {
+        throw primaryError ?? error;
+    }
+    if (primaryError) { throw primaryError; }
     process.stdout.write(`Upgrade and recovery verification passed (${options.configuration})\n`);
     return report;
 }

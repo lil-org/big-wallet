@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import {spawnSync} from "node:child_process";
+import childProcess, {spawnSync} from "node:child_process";
+import fs from "node:fs";
 import {mkdtemp, readFile, realpath, rm, writeFile} from "node:fs/promises";
+import {syncBuiltinESMExports} from "node:module";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
+import {Writable} from "node:stream";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import test from "node:test";
@@ -38,11 +41,81 @@ test("process cancellation kills its detached Node-only canary before returning"
     const outcome = await runCommand(process.execPath, ["-e", "process.stdout.write(String(process.pid)); setInterval(()=>{},1000)"],
         {cwd: root, logPath, timeoutSeconds: 10, stopRequested: async () => performance.now() - started > 100});
     assert.equal(outcome.cancelled, true);
+    assert.equal(outcome.logError, undefined);
     const pid = Number(await readFile(logPath, "utf8"));
     assert.ok(Number.isInteger(pid) && pid > 0);
     assert.throws(() => process.kill(pid, 0), error => error.code === "ESRCH");
     assert.ok(performance.now() - started < 9000);
 });
+
+test("a stop requested during log directory creation prevents command launch", async t => {
+    const root = await directory(t);
+    const logs = join(root, "commands");
+    const logPath = join(logs, "cancelled.log");
+    const launch = t.mock.method(childProcess, "spawn", () => assert.fail("Unexpected command launch"));
+    syncBuiltinESMExports();
+    try {
+        const outcome = await runCommand("fixture", [], {
+            cwd: root, logPath, timeoutSeconds: 5, stopRequested: () => fs.existsSync(logs),
+        });
+        assert.equal(launch.mock.callCount(), 0);
+        assert.equal(outcome.cancelled, true);
+        assert.equal(outcome.code, null);
+        assert.equal(outcome.logError, undefined);
+        assert.equal(await readFile(logPath, "utf8"), "");
+    } finally { launch.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("log creation failures preserve pre-launch cancellation and spawn errors", async t => {
+    const root = await directory(t);
+    const logPath = join(root, "occupied.log");
+    await writeFile(logPath, "preserve");
+    const blocked = await runCommand(join(root, "missing-tool"), [], {
+        cwd: root, logPath: join(logPath, "command.log"), timeoutSeconds: 5,
+    });
+    assert.match(blocked.logError, /EEXIST|ENOTDIR/);
+    assert.equal(blocked.error, blocked.logError);
+    assert.equal(blocked.code, null);
+    for (const cancelled of [true, false]) {
+        const outcome = await runCommand(join(root, "missing-tool"), [], {
+            cwd: root, logPath, timeoutSeconds: 5, stopRequested: async () => cancelled,
+        });
+        assert.equal(outcome.cancelled, cancelled);
+        assert.equal(outcome.timedOut, false);
+        assert.match(outcome.logError, /EEXIST/);
+        if (cancelled) { assert.equal(outcome.error, null); }
+        else { assert.match(outcome.error, /ENOENT/); }
+        assert.equal(await readFile(logPath, "utf8"), "preserve");
+    }
+});
+
+for (const phase of ["write", "close"]) {
+    test(`mutation log ${phase} errors are reported before returning`, {timeout: 15000}, async t => {
+        const root = await directory(t);
+        let closed = false;
+        const replacement = t.mock.method(fs, "createWriteStream", () => new Writable({
+            write(_chunk, _encoding, done) { done(phase === "write" ? new Error("ENOSPC") : null); },
+            destroy(error, done) {
+                setImmediate(() => {
+                    closed = true;
+                    done(error ?? new Error("EIO during close"));
+                });
+            },
+        }));
+        syncBuiltinESMExports();
+        try {
+            const result = await runCommand(process.execPath, ["-e", "process.stdout.write('fixture')"], {
+                cwd: root, logPath: join(root, "fixture.log"), timeoutSeconds: 5,
+            });
+            assert.equal(closed, true);
+            assert.match(result.logError, phase === "write" ? /ENOSPC/ : /EIO during close/);
+            assert.equal(result.error, result.logError);
+            assert.equal(result.cancelled, false);
+            assert.equal(result.timedOut, false);
+            if (phase === "close") { assert.equal(result.code, 0); }
+        } finally { replacement.mock.restore(); syncBuiltinESMExports(); }
+    });
+}
 
 test("output drain failure terminates descendants after their parent exits", {timeout: 15000}, async t => {
     const root = await directory(t);
@@ -90,10 +163,12 @@ test("timeout and a nonzero Node exit remain distinct orchestration outcomes", a
         {cwd: root, logPath: join(root, "timeout.log"), timeoutSeconds: 0.1});
     assert.equal(timeout.timedOut, true);
     assert.equal(timeout.cancelled, false);
+    assert.equal(timeout.logError, undefined);
     const failure = await runCommand(process.execPath, ["-e", "process.exit(65)"],
         {cwd: root, logPath: join(root, "exit.log"), timeoutSeconds: 5});
     assert.equal(failure.code, 65);
     assert.equal(failure.timedOut, false);
+    assert.equal(failure.logError, undefined);
 });
 
 test("mutation command environments exclude credentials and caller compiler overrides", () => {

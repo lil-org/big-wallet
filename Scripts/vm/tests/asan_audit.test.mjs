@@ -181,6 +181,7 @@ test("ASan execution requires both native and full-log audits for app and runtim
             {outcome: {outputDrainTimedOut: true}}, {runtimeWarnings: [{issueType: "Address Sanitizer", message: "Use of deallocated memory"}]}]) {
             const failed = await runStage({target, ...options});
             assert.equal(failed[0].status, "failed");
+            assert.equal(failed[0].incompleteArtifacts, options.log === null || options.log === "" ? true : undefined);
             assert.equal(failed[0].audit.ok, false);
             assert.equal(auditResults(failed).status, "failed");
         }
@@ -203,9 +204,15 @@ test("ASan execution preserves failed, crashed, timed-out, cancelled, and unaudi
         [{output: "not JSON"}, "failed"], [{cancelled: true}, "cancelled"]]) {
         await runStage({probe, log: "AddressSanitizer:DEADLYSIGNAL\n"}, stage => {
             assert.equal(stage.status, status);
+            assert.equal(stage.incompleteArtifacts, status === "cancelled" ? undefined : true);
             assert.equal(stage.audit.ok, false);
             assert.equal(stage.audit.asanLog.ok, false);
             assert.ok(stage.audit.asanLog.diagnostics.includes("AddressSanitizer fatal diagnostic"));
         });
     }
+    await runStage({outcome: {code: 65}, probe: {code: 1}}, stage => {
+        assert.equal(stage.status, "failed");
+        assert.equal(stage.exitCode, 65);
+        assert.equal(stage.incompleteArtifacts, undefined);
+    });
 });

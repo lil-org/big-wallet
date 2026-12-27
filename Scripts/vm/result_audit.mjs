@@ -85,26 +85,32 @@ export async function auditASanLog(path, {stopRequested = async () => false} = {
     } finally { await file.close(); }
 }
 
-export async function resultBundleInventory(bundle) {
-    if (!(await lstat(bundle)).isDirectory()) { throw new Error("XCTest result bundle must be a directory"); }
+export async function directoryInventory(root, {xcresult = false, exclude} = {}) {
+    if (!(await lstat(root)).isDirectory()) { throw new Error(`Expected an artifact directory: ${root}`); }
     const files = new Map();
-    const directories = [bundle];
+    const directories = [root];
     while (directories.length) {
         const directory = directories.pop();
         for (const name of await readdir(directory)) {
             const path = join(directory, name);
+            const key = relative(root, path);
+            if (exclude?.has(key)) { continue; }
             const info = await lstat(path);
             if (info.isDirectory()) { directories.push(path); }
-            else if (info.isFile()) { files.set(relative(bundle, path), info.size); }
-            else { throw new Error("Unexpected file type in XCTest result bundle"); }
+            else if (info.isFile()) { files.set(key, info.size); }
+            else { throw new Error(`Unexpected file type in artifact directory: ${path}`); }
         }
     }
-    if (!files.get("Info.plist") || !files.get("database.sqlite3") ||
-        !Array.from(files).some(([path, size]) => path.startsWith("Data/data.") && size > 0)) {
+    if (xcresult && (!files.get("Info.plist") || !files.get("database.sqlite3") ||
+        !Array.from(files).some(([path, size]) => path.startsWith("Data/data.") && size > 0))) {
         throw new Error("Incomplete XCTest result bundle");
     }
     const entries = Array.from(files, ([path, size]) => Buffer.from(`${path}\0${size}\0`));
     return createHash("sha256").update(Buffer.concat(entries.sort(Buffer.compare))).digest("hex");
+}
+
+export function resultBundleInventory(bundle) {
+    return directoryInventory(bundle, {xcresult: true});
 }
 
 export function auditNativeResult(summary, tree, policy) {

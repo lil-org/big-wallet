@@ -10,9 +10,9 @@ import {join, dirname, basename, resolve} from "node:path";
 import {userInfo} from "node:os";
 import {pathToFileURL} from "node:url";
 import {isDeepStrictEqual} from "node:util";
-import {SafariFixtureServer, atomicJSON} from "./fixture_server.mjs";
+import {SafariFixtureServer, atomicJSON, recordDiagnostic} from "./fixture_server.mjs";
 import {runSafariPreparation} from "./prepare.mjs";
-import {safariTestDeadlineSeconds} from "./scenarios.mjs";
+import {SAFARI_ARTIFACT_ERROR_EXIT_CODE, safariTestDeadlineSeconds} from "./scenarios.mjs";
 
 export function parseArguments(args) {
     const options = {onlyTesting: [], iterations: 1};
@@ -705,7 +705,7 @@ export async function removeSafariMacInstallation({descriptor, installation}) {
     }
 }
 
-export async function refreshSafariExtensionRegistration({products, sourceProducts, descriptor, artifacts, stageId}, command = execute) {
+export async function refreshSafariExtensionRegistration({products, sourceProducts, descriptor, artifacts, stageId, diagnosticFailures}, command = execute) {
     if (descriptor?.platform !== "macos" || descriptor.signingMode !== "local") {
         throw new Error("Safari registration refresh requires the local macOS fixture");
     }
@@ -722,14 +722,16 @@ export async function refreshSafariExtensionRegistration({products, sourceProduc
         await command("/usr/bin/pluginkit", ["-a", products.extension], {capture: true, captureStderr: true, maximumBytes: 64 * 1024, timeoutSeconds: 15});
         registeredAt = new Date().toISOString();
     } catch (error) { failure = error; }
-    try { await collectSafariRegistration({artifacts, stageId, phase: "refreshed"}, command); }
-    catch (error) { failure ??= error; }
+    try {
+        await recordDiagnostic(diagnosticFailures, "registration-diagnostics",
+            () => collectSafariRegistration({artifacts, stageId, phase: "refreshed"}, command));
+    } catch (error) { failure ??= error; }
     if (failure) { throw failure; }
     return {registeredAt, extension: products.extension, deregisteredExtension: deregistration.extension,
         ...(deregistration.alreadyAbsent ? {deregistrationAlreadyAbsent: true} : {})};
 }
 
-export async function rebuildSafariMacProducts({products, sourceProducts, descriptor, installation, buildArgs, artifacts, stageId,
+export async function rebuildSafariMacProducts({products, sourceProducts, descriptor, installation, buildArgs, artifacts, stageId, diagnosticFailures,
     deadline = Date.now() + 150000, beforeReplace = async () => {}}, command = execute) {
     if (!Number.isFinite(deadline) || deadline <= Date.now() || deadline > Date.now() + 150000) {
         throw new Error("Invalid Safari rebuild deadline");
@@ -760,7 +762,7 @@ export async function rebuildSafariMacProducts({products, sourceProducts, descri
     await beforeReplace();
     if (Date.now() >= deadline) { throw new Error("Safari rebuild exceeded its overall deadline"); }
     await installSafariMacProducts({products: sourceProducts, descriptor, installation, replace: true}, boundedCommand);
-    const registration = await refreshSafariExtensionRegistration({products, sourceProducts, descriptor, artifacts, stageId}, boundedCommand);
+    const registration = await refreshSafariExtensionRegistration({products, sourceProducts, descriptor, artifacts, stageId, diagnosticFailures}, boundedCommand);
     return {...registration, rebuiltAt: new Date().toISOString(), workaround: "macOS-27-183044008"};
 }
 
@@ -851,8 +853,17 @@ export async function deregisterSafariExtension({products, secrets = [], interru
     return result;
 }
 
+async function publishSafariReport(path, report, primaryError) {
+    try { await atomicJSON(path, report); }
+    catch (error) {
+        const failure = primaryError ?? error;
+        failure.failedArtifact ??= basename(path);
+        throw failure;
+    }
+}
+
 export async function finalizeSafariRun({server, descriptorPath, artifacts, stageId, platform, startedAt,
-    primaryError, diagnosticProducts, sourceProducts, descriptor, installation, interrupted = false}, command = execute) {
+    primaryError, diagnosticProducts, sourceProducts, descriptor, installation, diagnosticFailures = server.diagnosticFailures ?? [], interrupted = false}, command = execute) {
     const report = {status: "passed", failures: []};
     const secrets = [server.token, server.pageToken, process.env.ALCHEMY_JWT_REQUEST_PROOF_KEY];
     if (primaryError) { report.primaryFailure = redactSafariDiagnostics(primaryError.message, secrets); }
@@ -875,6 +886,9 @@ export async function finalizeSafariRun({server, descriptorPath, artifacts, stag
     const cleanupFailed = report.failures.length > failuresBeforeCleanup;
     const cleanupFailure = cleanupFailed ? report.failures.at(-1).error : undefined;
     if (cleanupFailed) { await attempt("partial-persistence", () => server.persist()); }
+    for (const {operation, error} of diagnosticFailures) {
+        report.failures.push({operation, error: redactSafariDiagnostics(error, secrets)});
+    }
     if (primaryError || report.failures.length) {
         if (platform === "macos") {
             report.codeSigning = diagnosticProducts
@@ -923,10 +937,12 @@ export async function finalizeSafariRun({server, descriptorPath, artifacts, stag
         if (reason) { server.cleanup.reason = reason; }
         await attempt("cleanup-persistence", () => server.persist({nativeRecords: server.nativeReader?.failure ? server.nativeReader.records : undefined}));
     }
-    if (report.failures.length) { report.status = "failed"; }
-    await attempt("finalization-report", () => atomicJSON(join(artifacts, `${stageId}.safari-finalization.json`), report));
+    if (report.failures.length) {
+        report.status = "failed";
+        primaryError ??= new Error(`Safari finalization failed: ${report.failures.map(failure => `${failure.operation}: ${failure.error}`).join("; ")}`);
+    }
+    await publishSafariReport(join(artifacts, `${stageId}.safari-finalization.json`), report, primaryError);
     if (primaryError) { throw primaryError; }
-    if (report.failures.length) { throw new Error(`Safari finalization failed: ${report.failures.map(failure => `${failure.operation}: ${failure.error}`).join("; ")}`); }
 }
 
 async function installedIOSProducts(udid, descriptor, command = execute) {
@@ -985,6 +1001,7 @@ export async function main(args = process.argv.slice(2)) {
         ...(preparationNonce ? {preparationNonce} : {}),
         ...(options.preparedSafari ? {preparedActivation: true, preparation: options.preparedSafari} : {})});
     const startedAt = Date.now();
+    const {diagnosticFailures} = server;
     let primaryError;
     let diagnosticProducts;
     let sourceProducts;
@@ -1028,7 +1045,8 @@ export async function main(args = process.argv.slice(2)) {
             server.extension = paths.extensionInfo;
             paths.allowedExecutables = await executablePaths([paths.app, paths.extension, paths.helper], "macos", runCommand);
             await runCommand("/usr/bin/pluginkit", ["-a", paths.extension]);
-            paths.registration = await collectSafariRegistration({artifacts, stageId, phase: "registered"}, runCommand);
+            paths.registration = await recordDiagnostic(diagnosticFailures, "registration-diagnostics",
+                () => collectSafariRegistration({artifacts, stageId, phase: "registered"}, runCommand));
         } else {
             const udid = /,id=([0-9A-Fa-f-]+)$/.exec(options.destination)?.[1];
             if (!udid) { throw new Error("Missing selected iOS Simulator"); }
@@ -1042,7 +1060,7 @@ export async function main(args = process.argv.slice(2)) {
                 paths.extensionInfo = current.extensionInfo;
                 server.extension = current.extensionInfo;
                 paths.allowedExecutables = [...new Set([...paths.allowedExecutables, ...current.allowedExecutables])];
-                await atomicJSON(join(artifacts, `${stageId}.safari-products.json`), paths);
+                await server.writeArtifact("products", paths);
                 return current.allowedExecutables;
             };
             const safari = (await runCommand("xcrun", ["simctl", "get_app_container", udid, "com.apple.mobilesafari", "app"], {capture: true})).trim();
@@ -1056,21 +1074,22 @@ export async function main(args = process.argv.slice(2)) {
                 const deadline = Math.min(maximumDeadline, Date.now() + 150000);
                 await server.stopOwnedProcesses(deadline);
                 return rebuildSafariMacProducts({products: diagnosticProducts, sourceProducts,
-                    descriptor, installation, buildArgs, artifacts, stageId, deadline,
+                    descriptor, installation, buildArgs, artifacts, stageId, deadline, diagnosticFailures,
                     beforeReplace: () => server.stopOwnedProcesses(deadline)}, runCommand);
             };
         }
         paths.runtime = server.runtime;
-        await atomicJSON(join(artifacts, `${stageId}.safari-products.json`), paths);
+        await server.writeArtifact("products", paths);
         if (diagnosticProducts) {
-            await collectSafariCodeSigning({products: diagnosticProducts, artifacts, stageId, phase: "before-tests", secrets: [server.token, server.pageToken]}, runCommand);
+            await recordDiagnostic(diagnosticFailures, "code-signing-diagnostics", () => collectSafariCodeSigning({
+                products: diagnosticProducts, artifacts, stageId, phase: "before-tests", secrets: [server.token, server.pageToken],
+            }, runCommand));
         }
         if (options.phase === "prepare") {
             preparationObservation = await runSafariPreparation({server, descriptor, nonce: preparationNonce, paths,
                 command: runCommand, refresh: server.refreshExtensionRegistration, requireRunning,
                 signatures: value => safariProductSignatures(value, runCommand),
-                progress: value => atomicJSON(join(artifacts, `${stageId}.safari-preparation-progress.json`),
-                    {version: 1, preparationRunID: runID, ...value})});
+                progress: value => server.writeArtifact("preparation-progress", {version: 1, preparationRunID: runID, ...value})});
         } else {
             await runCommand("xcodebuild", commands.test.args,
                 {env: {...process.env, TEST_RUNNER_BW_SAFARI_VM_CONFIGURATION: descriptorPath}, timeoutSeconds: commands.test.timeoutSeconds});
@@ -1082,12 +1101,13 @@ export async function main(args = process.argv.slice(2)) {
         try {
             try {
                 await finalizeSafariRun({server, descriptorPath, artifacts, stageId, platform: options.platform, startedAt,
-                    primaryError, diagnosticProducts, sourceProducts: options.platform === "macos" ? sourceProducts : undefined, descriptor, installation, interrupted}, cleanupCommand);
+                    primaryError, diagnosticProducts, sourceProducts: options.platform === "macos" ? sourceProducts : undefined,
+                    descriptor, installation, interrupted}, cleanupCommand);
             } catch (error) {
                 if (options.phase === "prepare") {
-                    await atomicJSON(options.preparationResult, {version: 1, status: "failed", preparationRunID: runID,
+                    await publishSafariReport(options.preparationResult, {version: 1, status: "failed", preparationRunID: runID,
                         reason: redactSafariDiagnostics(String(error.message), [server.token, server.pageToken]),
-                        cleanup: server.cleanup});
+                        cleanup: server.cleanup}, error);
                 }
                 throw error;
             }
@@ -1108,11 +1128,15 @@ export async function main(args = process.argv.slice(2)) {
         const bytes = JSON.stringify(receipt);
         await writeFile(join(installation.directory, ".safari-prepared.json"), bytes, {mode: 0o600, flag: "wx"});
         const receiptSHA256 = createHash("sha256").update(bytes).digest("hex");
-        await atomicJSON(options.preparationResult, {version: 1, status: "passed", preparationRunID: runID,
+        await publishSafariReport(options.preparationResult, {version: 1, status: "passed", preparationRunID: runID,
             platform: "macos", configuration: "Debug", signingMode: "local", installationDirectory: installation.directory, receiptSHA256, receipt});
     }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-    main().catch(error => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });
+    main().catch(error => {
+        process.exitCode = error.failedArtifact ? SAFARI_ARTIFACT_ERROR_EXIT_CODE : 1;
+        if (error.failedArtifact) { process.stderr.write(`Could not save Safari artifact ${error.failedArtifact}\n`); }
+        process.stderr.write(`${error.stack || error}\n`);
+    });
 }

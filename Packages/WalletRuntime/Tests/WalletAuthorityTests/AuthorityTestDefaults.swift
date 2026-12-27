@@ -38,9 +38,6 @@ func requestProcessorForTesting(
     ethereumNetworkResolver: @escaping @Sendable (Int) async -> ApprovalNetworkResolution = {
         AuthorityTestNetworks.resolver.approvalResolution(chainId: $0)
     },
-    selectionNetworkResolver: @escaping @Sendable (String?) -> EthereumNetwork? = {
-        AuthorityTestNetworks.withChainIdHex($0)
-    },
     customDefinitionResult: @escaping @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult = { _ in .unavailable },
     solanaEndpoints: any SolanaEndpointResolving = AuthorityTestSolanaEndpoints(),
     solana: SolanaSigner? = nil,
@@ -53,7 +50,6 @@ func requestProcessorForTesting(
 ) -> DappRequestProcessor {
     DappRequestProcessor(
         ethereumNetworkResolver: ethereumNetworkResolver,
-        selectionNetworkResolver: selectionNetworkResolver,
         customDefinitionResult: customDefinitionResult,
         solanaEndpoints: solanaEndpoints,
         solanaSummaryLabels: .english,
@@ -81,7 +77,6 @@ func prepareRequestSynchronouslyForTesting(
     }
     return processor.resolvePreparation(binding, catalog: catalog, ethereumSigningContent: content,
         ethereumTransactionParsingResult: transactionParsingResult,
-        selectionNetwork: processor.initialSelectionNetwork(for: binding.request),
         ethereumNetworkResolver: ethereumNetworkResolver)
 }
 

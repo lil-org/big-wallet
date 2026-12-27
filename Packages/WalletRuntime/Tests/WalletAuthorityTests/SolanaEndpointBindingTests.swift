@@ -16,6 +16,9 @@ final class SolanaEndpointBindingTests: XCTestCase {
             try XCTUnwrap(snapshot.requestBinding), catalog: catalog
         ) else { return XCTFail("Expected a broadcast review") }
         resolver.replace([.devnet: replacement])
+        guard case .approveMessage(let action) = intent.action else { return XCTFail("Expected signing options") }
+        XCTAssertEqual(action.solanaClusterOptions?.clusters, [.devnet])
+        XCTAssertEqual(action.solanaClusterOptions?.suggestedCluster, .devnet)
         let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptMessage(cluster: .devnet, approvedAt: fixture.now))
         let approval = try consent.resolve(context: .init(accounts: catalog.orderedAccounts)).get()
         guard case .signing(_, .solanaLegacyBroadcast(_, _, .devnet, let endpoint)) = approval.kind else {
@@ -44,16 +47,20 @@ final class SolanaEndpointBindingTests: XCTestCase {
 
     func testUnavailableSelectedEndpointCannotProduceSigningAuthority() async throws {
         let (fixture, snapshot, catalog, _) = try requestFixture()
-        let resolver = MutableEndpoints([.devnet: .init(url: URL(string: "https://devnet.example")!, allowsAlchemyAuthorization: false)])
+        let resolver = MutableEndpoints([.mainnetBeta: .init(url: URL(string: "https://mainnet.example")!, allowsAlchemyAuthorization: false)])
         guard case .approval(let intent) = await requestProcessorForTesting(solanaEndpoints: resolver).prepare(
             try XCTUnwrap(snapshot.requestBinding), catalog: catalog
         ) else { return XCTFail("Expected a review with one available cluster") }
-        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptMessage(cluster: .testnet, approvedAt: fixture.now))
+        guard case .approveMessage(let action) = intent.action else { return XCTFail("Expected signing options") }
+        let options = try XCTUnwrap(action.solanaClusterOptions)
+        XCTAssertEqual(options.clusters, [.mainnetBeta])
+        XCTAssertNil(options.suggestedCluster)
+        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptMessage(cluster: .devnet, approvedAt: fixture.now))
         guard case .failure(.invalidDecision) = consent.resolve(context: .init(accounts: catalog.orderedAccounts)) else {
             return XCTFail("An unavailable cluster must not create a signing payload")
         }
         let nativeReview = NativeApprovalReview(intent: intent)
-        XCTAssertNil(nativeReview.makeMessageAuthenticationChallenge(solanaCluster: .testnet))
+        XCTAssertNil(nativeReview.makeMessageAuthenticationChallenge(solanaCluster: .devnet))
 
         resolver.replace([:])
         guard case .unavailable = await requestProcessorForTesting(solanaEndpoints: resolver).prepare(

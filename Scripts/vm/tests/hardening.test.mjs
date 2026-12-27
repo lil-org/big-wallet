@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import {mkdtemp, mkdir, realpath, rm} from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {mkdtemp, mkdir, realpath, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {BOOTSTRAP_TOOL_NAMES, commandForStage, createManifest, validateJob} from "../test_manifest.mjs";
 import {auditResults} from "../result_audit.mjs";
+import {requiredRunArtifacts} from "../test_discovery.mjs";
 import {executeStages, HARDENING_TERMINATION_GRACE_MILLISECONDS, pendingStageResults} from "../guest.mjs";
 import {atomicJSON, hashFile} from "../guest_bootstrap.mjs";
 
@@ -115,7 +117,126 @@ test("a zero process exit cannot pass hardening stages without evidence", async 
                 return {code: 0, signal: null, output: "", timedOut: false, cancelled: false};
             }, runId: job().runId, exchange: "/Volumes/BigWalletBuild/Exchange", writeJSON: atomicJSON, hashFile});
         assert.ok(results.every(result => result.status === "failed"));
+        assert.ok(results.every(result => result.incompleteArtifacts === true));
     } finally { await rm(root, {recursive: true, force: true}); }
+});
+
+test("hardening audits distinguish truncated and unfinished reports from completed failures", async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "wallet-hardening-reports-")));
+    t.after(() => rm(root, {recursive: true, force: true}));
+    const manifest = createManifest(job({stages: ["parser-fuzz", "mutation"]}))
+        .filter(stage => stage.parserFuzzAudit?.phase === "parsers" || stage.mutationAudit)
+        .map(stage => ({...stage, dependencies: [], requirements: [], scratchDirectory: false}));
+    for (const [code, body, incomplete] of [
+        [0, "{", true], [1, "{", true],
+        [1, JSON.stringify({version: 1, status: "running"}), true],
+        [1, JSON.stringify({version: 1, status: "passed"}), true],
+        [1, JSON.stringify({version: 1, status: "failed", finishedAt: new Date().toISOString()}), false],
+        [0, "{}", false],
+    ]) {
+        const results = await executeStages(manifest, {workspace: root, artifacts: root, runId: job().runId,
+            preflight: {checks: {}, destinations: {macos: "platform=macOS"}},
+            execute: async (_, args) => {
+                const directory = args[args.indexOf("--failure-dir") + 1];
+                await mkdir(directory, {recursive: true});
+                await writeFile(join(directory, args.includes("--report") ? "parser-fuzz-report.json" : "mutation-report.json"), body);
+                return {code, signal: null, timedOut: false, cancelled: false};
+            }});
+        assert.equal(results.length, 2);
+        for (const result of results) {
+            assert.equal(result.status, "failed");
+            assert.deepEqual(result.reason, result.audit.issues);
+            assert.equal(result.incompleteArtifacts, incomplete ? true : undefined);
+            if (body === "{") { assert.match(result.artifactError, /-report\.json/); }
+            else if (incomplete) { assert.match(result.reason[0], /without a finished report/); }
+        }
+    }
+});
+
+test("nonzero exits retain explicit evidence failures without requiring unproduced reports", async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "wallet-hardening-failed-")));
+    t.after(() => rm(root, {recursive: true, force: true}));
+    const manifest = createManifest(job({stages: ["parser-fuzz", "mutation"]}))
+        .filter(stage => stage.parserFuzzAudit?.phase === "parsers" || stage.mutationAudit)
+        .map(stage => ({...stage, dependencies: [], requirements: [], scratchDirectory: false}));
+    for (const incomplete of [true, false]) {
+        const audit = async () => ({ok: false, issues: [incomplete ? "Missing referenced file" : "Command failed"],
+            ...(incomplete ? {incompleteArtifacts: true} : {})});
+        const results = await executeStages(manifest, {workspace: root, artifacts: root, preflight: {checks: {}, destinations: {macos: "platform=macOS"}},
+            execute: async () => ({code: 1, signal: null, timedOut: false, cancelled: false}),
+            auditParserFuzz: audit, auditMutation: audit});
+        assert.equal(results.length, 2);
+        for (const result of results) {
+            assert.equal(result.status, "failed");
+            assert.equal(result.exitCode, 1);
+            assert.equal(result.incompleteArtifacts, incomplete ? true : undefined);
+            assert.deepEqual(result.reason, result.audit.issues);
+        }
+    }
+});
+
+for (const interruption of ["cancelled", "timedOut"]) {
+    test(`a ${interruption} hardening stage checks published reports without changing its outcome`, async t => {
+        const root = await realpath(await mkdtemp(join(tmpdir(), "wallet-hardening-interrupted-")));
+        t.after(() => rm(root, {recursive: true, force: true}));
+        const manifest = createManifest(job({stages: ["parser-fuzz", "mutation"]}))
+            .filter(stage => stage.parserFuzzAudit?.phase === "parsers" || stage.mutationAudit)
+            .map(stage => ({...stage, dependencies: [], requirements: [], scratchDirectory: false}));
+        for (const state of ["absent", "complete", "malformed", "missing", "short"]) {
+            const artifacts = join(root, state);
+            const results = await executeStages(manifest, {workspace: root, artifacts, runId: job().runId,
+                preflight: {checks: {}, destinations: {macos: "platform=macOS"}},
+                execute: async (_, args) => {
+                    const directory = args[args.indexOf("--failure-dir") + 1];
+                    await mkdir(directory, {recursive: true});
+                    if (state !== "absent") {
+                        const file = {path: "partial.log", bytes: 3, sha256: createHash("sha256").update("log").digest("hex")};
+                        const parser = args.includes("--report");
+                        const report = {version: 1, status: "running", ...(parser ? {evidence: [file]} : {commands: [{log: file}]})};
+                        const path = join(directory, parser ? "parser-fuzz-report.json" : "mutation-report.json");
+                        await writeFile(path, state === "malformed" ? "{" : JSON.stringify(report));
+                        if (state !== "missing") { await writeFile(join(directory, file.path), state === "short" ? "lo" : "log"); }
+                    }
+                    return {code: null, signal: "SIGTERM", [interruption]: true, outputDrainTimedOut: true};
+                }});
+            assert.equal(results.length, 2);
+            for (const [index, result] of results.entries()) {
+                assert.equal(result.status, interruption === "cancelled" ? "cancelled" : "failed");
+                assert.equal(result.reason, interruption === "cancelled" ? undefined : `Timed out after ${manifest[index].timeoutSeconds}s`);
+                assert.equal(result.audit, undefined);
+                assert.equal(result.incompleteArtifacts, ["absent", "complete"].includes(state) ? undefined : true);
+                if (state === "short" || state === "missing") { assert.match(result.artifactError, /partial\.log/); }
+            }
+        }
+    });
+}
+
+test("passing parser and mutation stages bind every evidence file to the archived inventory", async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "wallet-hardening-inventory-")));
+    t.after(() => rm(root, {recursive: true, force: true}));
+    const manifest = createManifest(job({stages: ["parser-fuzz", "mutation"]}))
+        .filter(stage => stage.parserFuzzAudit?.phase === "parsers" || stage.mutationAudit)
+        .map(stage => ({...stage, dependencies: [], requirements: [], scratchDirectory: false}));
+    const stages = await executeStages(manifest, {workspace: root, artifacts: root, preflight: {checks: {}, destinations: {macos: "platform=macOS"}},
+        execute: async (_, args) => {
+            const directory = args[args.indexOf("--failure-dir") + 1];
+            await mkdir(join(directory, "originals"), {recursive: true});
+            if (args.includes("--report")) {
+                await writeFile(join(directory, "parser-fuzz-report.json"), "{}");
+                await writeFile(join(directory, "cases.jsonl.gz"), "ledger");
+            } else {
+                await writeFile(join(directory, "mutation-report.json"), "{}");
+                await writeFile(join(directory, "originals/fixture.swift"), "fixture");
+            }
+            return {code: 0, signal: null, timedOut: false, cancelled: false};
+        }, auditParserFuzz: async () => ({ok: true}), auditMutation: async () => ({ok: true}),
+        runId: job().runId, exchange: "/Volumes/BigWalletBuild/Exchange", writeJSON: atomicJSON, hashFile});
+    assert.deepEqual(stages.map(stage => stage.status), ["passed", "passed"]);
+    const digest = entries => createHash("sha256").update(entries.join("\0")).digest("hex");
+    assert.deepEqual(requiredRunArtifacts(manifest, {stages}).directories, {
+        "failures/fuzz.native.parsers": digest(["cases.jsonl.gz", "6", "parser-fuzz-report.json", "2", ""]),
+        "failures/mutation.security": digest(["mutation-report.json", "2", "originals/fixture.swift", "7", ""]),
+    });
 });
 
 test("passing evidence cannot override incomplete output drainage or process failure", async () => {

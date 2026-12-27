@@ -56,6 +56,25 @@ test("the Safari connection fixture blocks inline scripts", async context => {
     assert.ok((await page.text()).includes('<script src="/page.js"></script>'));
 });
 
+test("Safari records every failed artifact write, including a replacement of existing metadata", async context => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "safari-artifact-writes-")));
+    context.after(() => rm(root, {recursive: true, force: true}));
+    const stageId = "safari.ios.debug";
+    const descriptor = {version: 1, runID: "run-test", root, platform: "ios", signingMode: "local", configuration: "Debug"};
+    const server = new SafariFixtureServer({stageId, descriptor, artifacts: root});
+    await server.writeArtifact("products", {revision: 1});
+    assert.deepEqual(server.diagnosticFailures, []);
+    const kinds = ["products", "preparation-progress", "activation", "ledger", "native", "evidence"];
+    for (const kind of kinds) {
+        const suffix = kind === "ledger" ? "" : `-${kind}`;
+        const path = join(root, `${stageId}.safari${suffix}.json`);
+        await rm(path, {force: true});
+        await mkdir(path);
+        await assert.rejects(server.writeArtifact(kind, []));
+    }
+    assert.deepEqual(server.diagnosticFailures.map(item => item.operation), kinds);
+});
+
 test("scenario synchronization receipts remain authenticated and are preserved in configuration and final evidence", async context => {
     for (const platform of ["ios", "macos"]) {
         const {server, root, control, report} = await harness(context, "authority-revocation", {platform});
@@ -69,17 +88,22 @@ test("scenario synchronization receipts remain authenticated and are preserved i
             method: "POST", headers: {Authorization: `Bearer ${server.token}`}, body: JSON.stringify(finish),
         })).status, 403);
         assert.equal(server.scenarios.length, 0);
-        await appendFile(join(root, "native-events.ndjson"), JSON.stringify({...siteIngress(server),
+        await appendFile(join(root, "native-events.ndjson"), JSON.stringify({...siteIngress(server, {documentID: "native-✓"}),
             runID: server.descriptor.runID, scenario: "authority-revocation", iteration: 1}) + "\n");
         assert.equal((await report({phase: "provider-ready"})).status, 200);
         assert.equal((await control("finish", finish)).status, 200);
         await server.close();
         const ledger = JSON.parse(await readFile(join(server.artifacts, `${server.stageId}.safari.json`), "utf8"));
-        const evidence = JSON.parse(await readFile(join(server.artifacts, `${server.stageId}.safari-evidence.json`), "utf8"));
+        const evidence = await readFile(join(server.artifacts, `${server.stageId}.safari-evidence.json`));
+        const native = await readFile(join(server.artifacts, `${server.stageId}.safari-native.json`));
+        for (const [name, bytes] of Object.entries({evidence, native})) {
+            assert.deepEqual(ledger.evidenceFiles[name], {bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex")});
+        }
         assert.equal(ledger.synchronizationPolicy, before.policy);
         assert.equal(ledger.scenarios[0].status, "passed");
         assert.deepEqual(ledger.scenarios[0].synchronization, {before, after});
-        assert.deepEqual(evidence[0].synchronization, {before, after});
+        assert.deepEqual(JSON.parse(evidence)[0].synchronization, {before, after});
+        assert.equal(JSON.parse(native)[0].documentID, "native-✓");
     }
 });
 
@@ -166,8 +190,11 @@ test("interactive activation is opt-in and records ordered observed states witho
         request.scenario.iteration === 1 && Date.parse(request.observedAt) >= Date.parse(request.requestedAt)));
     assert.equal(server.scenarios.length, 0);
     assert.equal(server.providerReady, false);
+    await assert.rejects(server.persist({nativeRecords: "[]"}), /Safari evidence must contain arrays/);
     await server.persist();
     const evidence = JSON.parse(await readFile(join(root, "artifacts/safari.macos.debug.safari.json"), "utf8"));
+    const empty = {bytes: 2, sha256: createHash("sha256").update("[]").digest("hex")};
+    assert.deepEqual(evidence.evidenceFiles, {evidence: empty, native: empty});
     assert.equal(evidence.activationMode, "interactive");
     assert.deepEqual(evidence.activationRequests, ledger.requests);
 });

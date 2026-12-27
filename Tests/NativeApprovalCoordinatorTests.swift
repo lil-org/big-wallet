@@ -1747,7 +1747,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         var selections = [Solana.Cluster?]()
         var rejections = 0
         let controller = ApproveViewController.with(subject: .approveTransaction, meta: "Cluster review",
-            account: account, walletId: "cluster", solanaClusterOptions: .init(suggestedCluster: .devnet), review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting())) { _, decision in
+            account: account, walletId: "cluster", solanaClusterOptions: .init(suggestedCluster: .devnet, availableClusters: [.devnet]),
+            review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting())) { _, decision in
                 switch decision {
                 case .approved(let cluster): selections.append(cluster)
                 case .rejected: rejections += 1

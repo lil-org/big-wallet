@@ -157,7 +157,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         XCTAssertFalse(selection.content === management.content)
         XCTAssertFalse(selection.tableView === management.tableView)
         XCTAssertEqual(selection.content.frame.size, management.content.frame.size)
-        XCTAssertEqual(selection.content.accountsListBottomConstraint.constant, 62)
+        XCTAssertGreaterThanOrEqual(selection.content.accountsListBottomConstraint.constant, 62)
         XCTAssertEqual(management.content.accountsListBottomConstraint.constant, 0)
         XCTAssertTrue(selection.tableView(selection.tableView, rowViewForRow: 1) is AccountCellView)
         XCTAssertTrue(management.tableView(management.tableView, rowViewForRow: 1) is AccountCellView)
@@ -454,6 +454,129 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         XCTAssertEqual(completedNetwork, changedNetwork)
     }
 
+    func testMissingEthereumNetworkRequiresExplicitSelectionBeforeApproval() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let ethereum = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
+        let chosen = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 10))
+        for mode in [NativeAccountSelectionMode.selectAccount, .switchAccount] {
+            var decisions = [EthereumNetwork?]()
+            let session = NativeAccountSelectionSession(
+                action: .init(coinType: mode == .selectAccount ? .ethereum : nil, selectedAccounts: [ethereum],
+                              initiallyConnectedProviders: mode == .switchAccount ? [.ethereum] : [], network: nil),
+                mode: mode, review: try nativeReviewForTesting()
+            ) { accounts, network in
+                XCTAssertEqual(accounts, [ethereum])
+                decisions.append(network)
+            }
+            let controller = NativeAccountSelectionViewController(accountSelection: session,
+                access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
+            let window = accountSelectionWindow(controller: controller)
+            defer { window.close() }
+            XCTAssertNil(session.network)
+            XCTAssertFalse(session.canSubmitSelection())
+            XCTAssertTrue(controller.networkButton.isHidden)
+            XCTAssertTrue(controller.primaryButton.isEnabled)
+            XCTAssertEqual(controller.primaryButton.title, Strings.selectNetwork)
+            session.complete(accounts: [ethereum])
+            XCTAssertFalse(session.hasCompleted)
+
+            XCTAssertTrue(window.makeFirstResponder(nil))
+            try sendKeyToWindow("\r", keyCode: 36, window: window)
+            await expectEventually { window.attachedSheet != nil }
+            XCTAssertFalse(session.hasCompleted)
+            XCTAssertTrue(decisions.isEmpty)
+            controller.completeNetworkSelection(nil)
+            await expectEventually { window.attachedSheet == nil }
+            XCTAssertNil(session.network)
+            XCTAssertEqual(controller.primaryButton.title, Strings.selectNetwork)
+
+            controller.primaryButton.performClick(nil)
+            XCTAssertNotNil(window.attachedSheet)
+            controller.completeNetworkSelection(chosen)
+            await expectEventually { window.attachedSheet == nil }
+            XCTAssertTrue(decisions.isEmpty)
+            XCTAssertTrue(session.canSubmitSelection())
+            XCTAssertEqual(controller.primaryButton.title, mode == .selectAccount ? Strings.connect : Strings.ok)
+            XCTAssertFalse(controller.networkButton.isHidden)
+            XCTAssertEqual(controller.networkButton.toolTip, ApprovalTextSanitizer.networkLabel(chosen))
+            controller.primaryButton.performClick(nil)
+            XCTAssertEqual(decisions, [chosen])
+        }
+    }
+
+    func testMissingEthereumNetworkAllowsSolanaOnlySwitchAndDisconnect() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let ethereum = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
+        let solana = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[2])
+        for disconnect in [false, true] {
+            var decisions = [[SpecificWalletAccount]?]()
+            let session = NativeAccountSelectionSession(
+                action: .init(coinType: nil, selectedAccounts: [ethereum, solana],
+                              initiallyConnectedProviders: [.ethereum, .solana], network: nil),
+                mode: .switchAccount, review: try nativeReviewForTesting()
+            ) { accounts, network in
+                XCTAssertNil(network)
+                decisions.append(accounts)
+            }
+            let controller = NativeAccountSelectionViewController(accountSelection: session,
+                access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
+            let window = accountSelectionWindow(controller: controller)
+            defer { window.close() }
+            XCTAssertEqual(controller.primaryButton.title, Strings.selectNetwork)
+            if disconnect {
+                XCTAssertEqual(controller.secondaryButton.title, Strings.disconnect)
+                controller.secondaryButton.performClick(nil)
+                XCTAssertEqual(decisions, [[]])
+            } else {
+                try clickAccountRow(1, in: controller.tableView, window: window)
+                XCTAssertEqual(controller.primaryButton.title, Strings.ok)
+                controller.primaryButton.performClick(nil)
+                XCTAssertEqual(decisions, [[solana]])
+            }
+        }
+    }
+
+    func testAccountPickerFitsLocalizedNetworkActionsAtWindowWidth() throws {
+        let content = AccountsListView.load()
+        let stack = try XCTUnwrap(content.bottomButtonsStackView)
+        let scroll = try XCTUnwrap(content.tableView.enclosingScrollView)
+        let primary = try XCTUnwrap(content.primaryButton)
+        let secondary = try XCTUnwrap(content.secondaryButton)
+        XCTAssertEqual(content.bounds.width, 250)
+        let originalSize = content.bounds.size
+        content.networkButton.isHidden = true
+        primary.title = "Selecteer netwerk"
+        secondary.title = "Verbinding verbreken"
+        content.updateSelectionButtonLayout()
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(stack.orientation, .vertical)
+        XCTAssertEqual(content.bounds.size, originalSize)
+        XCTAssertGreaterThan(content.accountsListBottomConstraint.constant, 62)
+        XCTAssertFalse(scroll.frame.intersects(stack.frame))
+        XCTAssertTrue(content.bounds.contains(stack.frame))
+        XCTAssertFalse(primary.frame.intersects(secondary.frame))
+        for button in [primary, secondary] {
+            XCTAssertGreaterThanOrEqual(button.alignmentRect(forFrame: button.frame).width + 1, button.intrinsicContentSize.width)
+        }
+        let stackedHeight = scroll.frame.height
+
+        primary.title = "OK"
+        secondary.title = "Cancel"
+        content.networkButton.isHidden = false
+        content.updateSelectionButtonLayout()
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(stack.orientation, .horizontal)
+        XCTAssertEqual(content.bounds.size, originalSize)
+        XCTAssertEqual(content.accountsListBottomConstraint.constant, 62)
+        XCTAssertGreaterThan(scroll.frame.height, stackedHeight)
+        XCTAssertFalse(scroll.frame.intersects(stack.frame))
+        XCTAssertEqual(content.networkButton.frame.width, 32)
+    }
+
     func testAccountSelectionUsesCompactNetworkButtonWithAccessibleIdentity() async throws {
         let template = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 58_008))
         let network = EthereumNetwork(
@@ -497,7 +620,8 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             )
         )
         XCTAssertEqual(controller.networkButton.frame.width, 32)
-        XCTAssertEqual(controller.content.accountsListBottomConstraint.constant, 62)
+        let scroll = try XCTUnwrap(controller.tableView.enclosingScrollView)
+        XCTAssertFalse(scroll.frame.intersects(controller.content.bottomButtonsStackView.frame))
     }
 
     func testAccountSelectionSubmissionImmediatelyFencesControls() async throws {

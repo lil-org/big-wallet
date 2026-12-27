@@ -69,8 +69,7 @@ class SafariPreparationTests(unittest.TestCase):
             self.stack.enter_context(patch.object(host, name, return_value=value))
         self.stack.enter_context(patch.object(host, 'clone_vm', side_effect=shutil.copytree))
         self.stack.enter_context(patch.object(host, 'snapshot_source', side_effect=self.snapshot))
-        self.stack.enter_context(patch.object(host, 'verify_run_result',
-            side_effect=lambda exchange, job: {'stages': host.read_json(exchange / 'artifacts/resolved-plan.json')}))
+        self.stack.enter_context(patch.object(host, 'verify_run_result', side_effect=self.verify))
         self.real_monitor = host.monitor_vm
         self.stack.enter_context(patch.object(host, 'monitor_vm', side_effect=self.monitor))
         self.stack.enter_context(patch.object(host, 'stage_provisioning', side_effect=AssertionError('No installer staging')))
@@ -92,6 +91,11 @@ class SafariPreparationTests(unittest.TestCase):
         host.atomic_json(exchange / 'snapshot-manifest.json', {'version': 1, 'files': paths})
         return {'sha256': host.hash_regular_file(exchange / 'snapshot-manifest.json'), 'commit': 'b' * 40,
                 'fileCount': len(paths), 'bytes': sum((exchange / 'source' / item['path']).stat().st_size for item in paths)}
+
+    def verify(self, exchange, job):
+        artifacts = exchange / 'artifacts'
+        files = {name: (artifacts / name).stat().st_size for name in ('planned-result.json', 'resolved-plan.json')}
+        return {'stages': host.read_json(artifacts / 'resolved-plan.json'), 'artifacts': {'files': files, 'directories': {}}}
 
     def monitor(self, args, state, vm, exchange, run_id, binaries, environment, timeout, **options):
         self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)

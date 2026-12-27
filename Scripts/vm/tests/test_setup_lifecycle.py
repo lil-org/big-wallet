@@ -41,12 +41,11 @@ class SetupFixture:
                 'sourceVM': str(self.original), 'consoleUser': 'wallet-test', 'environment': self.environment,
                 'bootstrapTools': self.tools, 'bootstrapSourceDigest': 'outdated'})
         for name, value in [('check_capacity', None), ('bootstrap_tool_hashes', self.tools),
-                            ('ensure_disk_idle', None), ('environment_attested', True), ('verify_setup_sources', None),
-                            ('verify_run_result', {'stages': [{'id': 'test.fixture', 'status': 'pending'}]})]:
+                            ('ensure_disk_idle', None), ('environment_attested', True), ('verify_setup_sources', None)]:
             self.stack.enter_context(patch.object(host, name, return_value=value))
         for name, action in [('build_tools', self.build_tools), ('clone_vm', self.clone),
                              ('stage_provisioning', self.stage), ('snapshot_source', self.snapshot),
-                             ('stage_planned_result', self.plan), ('run_setup_doctor', self.doctor)]:
+                             ('stage_planned_result', self.plan), ('verify_run_result', self.verify), ('run_setup_doctor', self.doctor)]:
             self.stack.enter_context(patch.object(host, name, side_effect=action))
         self.stack.enter_context(patch.object(host, 'guest_access_module', side_effect=AssertionError('No disk access or SSH in lifecycle fixtures')))
         self.stack.enter_context(patch.object(host, 'prepared_guest_hook', return_value=None))
@@ -107,6 +106,11 @@ class SetupFixture:
         host.atomic_json(exchange / 'artifacts/planned-result.json', plan)
         self.stop('validation-plan')
         return plan
+
+    def verify(self, exchange, job):
+        plan = exchange / 'artifacts/planned-result.json'
+        return {'stages': host.read_json(plan)['stages'],
+                'artifacts': {'files': {plan.name: plan.stat().st_size}, 'directories': {}}}
 
     def launch(self, command, **kwargs):
         exchange = Path(command[command.index('--status') + 1]).parent

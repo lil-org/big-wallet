@@ -10,11 +10,13 @@ import {dirname, isAbsolute, join, resolve, sep} from "node:path";
 import {StringDecoder} from "node:string_decoder";
 import {pathToFileURL} from "node:url";
 import {createManifest, validateJob, commandForStage, stagePlan} from "./test_manifest.mjs";
-import {auditASanLog, resultBundleInventory, auditApprovalResult, auditNativeResult, auditResults, auditSafariPreparation, auditSafariResult} from "./result_audit.mjs";
-import {auditUpgradeResult} from "../wallet_upgrade/audit.mjs";
-import {auditParserFuzzEvidence} from "../native_parser_fuzz/audit.mjs";
-import {auditMutationEvidence} from "../security_mutations/audit.mjs";
-import {auditDiscoveryStages, captureTestDiscovery, stagesAfterDiscovery, verifyDiscoveryProducts} from "./test_discovery.mjs";
+import {auditASanLog, directoryInventory, resultBundleInventory, auditApprovalResult, auditNativeResult, auditResults, auditSafariPreparation, auditSafariResult} from "./result_audit.mjs";
+import {auditUpgradeEvidence, verifyUpgradeArtifacts} from "../wallet_upgrade/audit.mjs";
+import {SAFARI_ARTIFACT_ERROR_EXIT_CODE} from "../safari/scenarios.mjs";
+import {auditParserFuzzEvidence, verifyParserFuzzArtifacts} from "../native_parser_fuzz/audit.mjs";
+import {auditMutationEvidence, readEvidenceFile as readMutationFile, verifyMutationArtifacts} from "../security_mutations/audit.mjs";
+import {RunArtifactError, auditDiscoveryStages, captureRunArtifacts, captureTestDiscovery, passedRunStages,
+    readArchivedJSON, readArtifact, stageEvidenceReport, stagesAfterDiscovery, verifyDiscoveryProducts} from "./test_discovery.mjs";
 
 const EXCHANGE_PATH = "/Volumes/BigWalletBuild/Exchange";
 const MAX_JSON_BYTES = 16 * 1024 * 1024;
@@ -62,10 +64,12 @@ export async function runProcess(command, args, {cwd, env = cleanEnvironment(), 
     let timedOut = false;
     let cancelled = false;
     let launchError;
+    let logError;
     let interval;
     let deadline;
     let polling = false;
     const log = logPath ? createWriteStream(logPath, {flags: "wx", mode: 0o600}) : null;
+    const logClosed = log && new Promise(resolve => log.once("close", resolve));
     const child = spawn(command, args, {cwd, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"]});
     const lifecycle = observeProcess(child, {
         policy: terminationGraceMilliseconds === 5000 ? "vm-command" : "vm-finalizer",
@@ -94,7 +98,10 @@ export async function runProcess(command, args, {cwd, env = cleanEnvironment(), 
     };
     const finishStdout = capture(child.stdout, text => { stdout += text.slice(0, MAX_JSON_BYTES - stdout.length); });
     const finishStderr = capture(child.stderr, text => { stderr += text.slice(0, MAX_JSON_BYTES - stderr.length); });
-    log?.on("error", error => { launchError = `Stage log failed: ${error.message}`; lifecycle.stop("failure"); });
+    log?.on("error", error => {
+        logError ??= `Stage log failed: ${error.message}`;
+        lifecycle.stop("failure");
+    });
     deadline = setTimeout(() => lifecycle.stop("timeout"), timeoutSeconds * 1000);
     interval = setInterval(async () => {
         if (polling) { return; }
@@ -109,8 +116,13 @@ export async function runProcess(command, args, {cwd, env = cleanEnvironment(), 
         finishStdout();
         finishStderr();
         await lifecycle.waitForEscalation();
-        if (log) { await new Promise(resolveLog => log.end(resolveLog)); }
-        return {...outcome, output, stdout, stderr, timedOut, cancelled, outputDrainTimedOut, ...(launchError ? {error: launchError} : {})};
+        if (log) {
+            if (!log.destroyed) { log.end(); }
+            await logClosed;
+        }
+        const error = launchError ?? (cancelled || timedOut ? undefined : logError);
+        return {...outcome, output, stdout, stderr, timedOut, cancelled, outputDrainTimedOut,
+            ...(error ? {error} : {}), ...(logError ? {logError} : {})};
     } finally {
         clearTimeout(deadline);
         clearInterval(interval);
@@ -532,7 +544,43 @@ async function preserveGeneratedArtifact(workspace, artifacts, stageId, path, pr
     return {source: path, artifact, sha256: hash};
 }
 
-export async function executeStages(manifest, {workspace, artifacts, preflight: checked, proofKey, execute = runProcess,
+async function checkPartialStageArtifacts(stage, result, artifacts) {
+    const evidence = stageEvidenceReport(stage);
+    if (!evidence) { return; }
+    const path = join(artifacts, evidence.path);
+    try {
+        await readArtifact(path, lstat);
+    } catch (error) {
+        if (["ENOENT", "ENOTDIR"].includes(error.cause?.code)) { return; }
+        throw error;
+    }
+    result[evidence.field] = evidence.path;
+    if (stage.parserFuzzAudit) { await readArtifact(path, verifyParserFuzzArtifacts); }
+    else if (stage.mutationAudit) { await readArtifact(path, verifyMutationArtifacts); }
+    else if (stage.upgradeAudit) {
+        await readArtifact(path, async file => verifyUpgradeArtifacts(dirname(file), await readSafariEvidence(file)));
+    } else { await readArchivedJSON(path); }
+}
+
+async function checkFailedAuditArtifacts(result, artifacts, commandPassed, inspectResultBundle) {
+    const report = result.approvalEvidence ?? result.upgradeEvidence ?? result.parserFuzzEvidence ??
+        result.mutationEvidence ?? result.safariEvidence ?? result.preparationResult;
+    if (typeof report === "string") {
+        try {
+            const read = result.mutationEvidence ? async path => JSON.parse(await readMutationFile(path)) : readSafariEvidence;
+            await readArtifact(join(artifacts, report), read);
+        } catch (error) {
+            if (commandPassed || !["ENOENT", "ENOTDIR"].includes(error.cause?.code)) { throw error; }
+        }
+    }
+    if (commandPassed && result.resultBundle) {
+        await readArtifact(join(artifacts, result.resultBundle), inspectResultBundle);
+        await readArchivedJSON(join(artifacts, `${result.id}.summary.json`));
+        await readArchivedJSON(join(artifacts, `${result.id}.tests.json`));
+    }
+}
+
+export async function executeStages(manifest, {workspace, artifacts, preflight: checked, proofKey, execute: executeCommand = runProcess,
     stopRequested = async () => false, publish = async () => {}, runId, exchange, unlockSigning, writeJSON, hashFile, measureResources = resourceSnapshot,
     auditParserFuzz = auditParserFuzzEvidence, auditMutation = auditMutationEvidence, inspectResultBundle = resultBundleInventory,
     discover = captureTestDiscovery, verifyProducts = verifyDiscoveryProducts}) {
@@ -566,6 +614,16 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
         result.startedAt = timestamp();
         result.status = "running";
         await publish(results, queue);
+        let commandPassed = false;
+        let interrupted = false;
+        const execute = async (command, args, options) => {
+            const outcome = await executeCommand(command, args, options);
+            if (outcome.logError) {
+                result.incompleteArtifacts = true;
+                result.artifactError = outcome.logError;
+            }
+            return outcome;
+        };
         try {
             if (stage.requirements.includes("signing") && (!unlockSigning || !await unlockSigning())) { throw new Error("Guest signing keychain could not be unlocked"); }
             if (stage.nativeAudit || stage.nativeDiscovery || stage.preparationResult) {
@@ -625,13 +683,22 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
             });
             result.exitCode = outcome.code;
             result.signal = outcome.signal;
+            if ((stage.nativeAudit?.kind === "safari" || stage.preparationResult) && outcome.code === SAFARI_ARTIFACT_ERROR_EXIT_CODE) {
+                result.incompleteArtifacts = true;
+                result.artifactError ??= "Safari could not publish its finalization or preparation report";
+            }
             if (outcome.outputDrainTimedOut) { result.outputDrainTimedOut = true; }
             result.status = outcome.cancelled ? "cancelled" : outcome.timedOut || outcome.error || outcome.code !== 0 ? "failed" : "passed";
+            commandPassed = result.status === "passed";
+            interrupted = outcome.cancelled || outcome.timedOut;
+            if (stage.nativeAudit && !interrupted) {
+                result.resultBundle = `${stage.id}.xcresult`;
+            }
             if (boundDiscovery) {
                 await verifyProducts(boundDiscovery);
                 result.productsVerified = true;
             }
-            if ((stage.parserFuzzAudit || stage.mutationAudit) && outcome.outputDrainTimedOut) {
+            if (!interrupted && (stage.parserFuzzAudit || stage.mutationAudit) && outcome.outputDrainTimedOut) {
                 result.status = "failed";
                 result.reason = "Hardening stage output did not finish draining";
             }
@@ -640,28 +707,26 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
             }
             if (outcome.timedOut) { result.reason = `Timed out after ${stage.timeoutSeconds}s`; }
             if (outcome.error) { result.reason = outcome.error; }
-            if (stage.approvalAudit && !outcome.cancelled && !outcome.timedOut) {
-                result.approvalEvidence = join("failures", stage.id, "systematic-coverage.json");
-                result.audit = auditApprovalResult(await readSafariEvidence(join(artifacts, result.approvalEvidence)), stage.approvalAudit);
-                if (!result.audit.ok) { result.status = "failed"; result.reason = result.audit.issues; }
+            const evidence = stageEvidenceReport(stage);
+            if (evidence && !interrupted && (!stage.approvalReplay || commandPassed)) {
+                result[evidence.field] = evidence.path;
+                const path = join(artifacts, evidence.path);
+                if (stage.approvalAudit) {
+                    result.audit = auditApprovalResult(await readSafariEvidence(path), stage.approvalAudit);
+                } else if (stage.upgradeAudit) {
+                    result.audit = await auditUpgradeEvidence(dirname(path), await readSafariEvidence(path), stage.upgradeAudit,
+                        {runId, sourceSHA256: stage.upgradeAudit.sourceSHA256});
+                } else if (stage.parserFuzzAudit) {
+                    result.audit = await auditParserFuzz(path, {...stage.parserFuzzAudit, runId});
+                } else if (stage.mutationAudit) {
+                    result.audit = await auditMutation(path, {...stage.mutationAudit, runId});
+                }
+                if (!stage.approvalReplay && !result.audit.ok) { result.status = "failed"; result.reason = result.audit.issues; }
+                if (result.status === "passed") {
+                    result.evidenceInventorySHA256 = await readArtifact(dirname(path), directoryInventory);
+                }
             }
-            if (stage.upgradeAudit && !outcome.cancelled && !outcome.timedOut) {
-                result.upgradeEvidence = join("failures", stage.id, "upgrade-report.json");
-                result.audit = auditUpgradeResult(await readSafariEvidence(join(artifacts, result.upgradeEvidence)), stage.upgradeAudit,
-                    {runId, sourceSHA256: stage.upgradeAudit.sourceSHA256});
-                if (!result.audit.ok) { result.status = "failed"; result.reason = result.audit.issues; }
-            }
-            if (stage.parserFuzzAudit && !outcome.cancelled && !outcome.timedOut) {
-                result.parserFuzzEvidence = join("failures", stage.id, "parser-fuzz-report.json");
-                result.audit = await auditParserFuzz(join(artifacts, result.parserFuzzEvidence), {...stage.parserFuzzAudit, runId});
-                if (!result.audit.ok) { result.status = "failed"; result.reason = result.audit.issues; }
-            }
-            if (stage.mutationAudit && !outcome.cancelled && !outcome.timedOut) {
-                result.mutationEvidence = join("failures", stage.id, "mutation-report.json");
-                result.audit = await auditMutation(join(artifacts, result.mutationEvidence), {...stage.mutationAudit, runId});
-                if (!result.audit.ok) { result.status = "failed"; result.reason = result.audit.issues; }
-            }
-            if (stage.preparationResult && !outcome.cancelled && !outcome.timedOut) {
+            if (stage.preparationResult && !interrupted) {
                 if (await stopRequested()) { throw Object.assign(new Error("Safari preparation auditing was cancelled"), {cancelled: true}); }
                 result.preparationResult = `${stage.id}.safari-preparation.json`;
                 const receiptPath = join(artifacts, result.preparationResult);
@@ -669,15 +734,15 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
                 result.preparationSHA256 = await hashFile(receiptPath);
                 if (!result.audit.ok) { result.status = "failed"; result.reason = result.audit.issues; }
             }
-            if (stage.nativeAudit && !outcome.cancelled && !outcome.timedOut) {
-                const bundle = join(artifacts, `${stage.id}.xcresult`);
-                result.resultBundle = `${stage.id}.xcresult`;
+            if (result.resultBundle) {
+                const bundle = join(artifacts, result.resultBundle);
                 let asanLog;
                 if (stage.nativeAudit.kind === "asan") {
                     try {
                         asanLog = await auditASanLog(join(artifacts, result.log), {stopRequested});
                     } catch (error) {
                         if (error.cancelled) { throw error; }
+                        if (commandPassed) { result.incompleteArtifacts = true; }
                         asanLog = {ok: false, issues: [`AddressSanitizer stage log could not be audited: ${String(error.message).slice(0, 2048)}`]};
                     }
                     if (outcome.outputDrainTimedOut) {
@@ -713,6 +778,7 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
                         result.audit.safariLog = await auditSafariLog(join(artifacts, result.log), {stopRequested});
                     } catch (error) {
                         if (error.cancelled) { throw error; }
+                        if (commandPassed) { result.incompleteArtifacts = true; }
                         result.audit.safariLog = {ok: false, issues: [`Safari stage log could not be audited: ${String(error.message).slice(0, 2048)}`]};
                     }
                     result.safariEvidence = `${stage.id}.safari.json`;
@@ -727,7 +793,7 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
                     result.audit.ok = result.audit.ok && result.audit.safari.ok && result.audit.safariLog.ok;
                 }
                 if (!result.audit.ok) { result.status = "failed"; result.reason = result.audit.issues; }
-                if (result.status === "passed") { result.resultBundleInventorySHA256 = await inspectResultBundle(bundle); }
+                if (result.status === "passed") { result.resultBundleInventorySHA256 = await readArtifact(bundle, inspectResultBundle); }
             }
             for (const [path, hash] of Object.entries(before)) {
                 const generated = await preserveGeneratedArtifact(workspace, artifacts, stage.id, path, hash);
@@ -737,7 +803,23 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
                     (result.generatedArtifacts ??= []).push(generated);
                 }
             }
-        } catch (error) { result.status = error.cancelled ? "cancelled" : "failed"; result.reason = error.message; }
+        } catch (error) {
+            result.status = error.cancelled ? "cancelled" : "failed";
+            result.reason = error.message;
+            if (error instanceof RunArtifactError) { result.incompleteArtifacts = true; }
+        }
+        if (result.audit?.incompleteArtifacts === true) { result.incompleteArtifacts = true; }
+        const partial = interrupted || (stage.approvalReplay && result.status === "failed" && !commandPassed);
+        if (partial || (result.status === "failed" && !result.incompleteArtifacts)) {
+            try {
+                if (partial) { await checkPartialStageArtifacts(stage, result, artifacts); }
+                else { await checkFailedAuditArtifacts(result, artifacts, commandPassed, inspectResultBundle); }
+            } catch (error) {
+                if (!(error instanceof RunArtifactError)) { throw error; }
+                result.incompleteArtifacts = true;
+                result.artifactError = [result.artifactError, error.message].filter(Boolean).join("\n");
+            }
+        }
         result.finishedAt = timestamp();
         result.resources.finished = measureResources();
         await publish(results, queue);
@@ -746,7 +828,7 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
 }
 
 export async function runJob({job: input, identity, provision, workspace, exchange, artifacts, source, buildVolume,
-    bootstrapEvidence, stopRequested, writeJSON, readSnapshotFile, hashFile, inspectPreflight = preflight}) {
+    bootstrapEvidence, stopRequested, writeJSON, readSnapshotFile, hashFile, inspectPreflight = preflight, runStages = executeStages}) {
     const job = validateJob(input);
     const manifest = job.kind === "run" ? createManifest(job) : [];
     let resolvedManifest = manifest;
@@ -768,7 +850,7 @@ export async function runJob({job: input, identity, provision, workspace, exchan
             report.status = missing.length ? "failed" : "passed";
             report.summary = {issues: missing.map(key => `Unavailable prerequisite: ${key}`)};
         } else {
-            report.stages = await executeStages(manifest, {
+            report.stages = await runStages(manifest, {
                 workspace, artifacts, preflight: checked.report, proofKey: checked.proofKey, unlockSigning: checked.unlockSigning, stopRequested, runId: job.runId, exchange,
                 writeJSON, hashFile, publish: async (stages, queue) => {
                     resolvedManifest = queue;
@@ -786,21 +868,47 @@ export async function runJob({job: input, identity, provision, workspace, exchan
     } catch (error) {
         report.status = await stopRequested() ? "cancelled" : "failed";
         report.error = error.message;
+        if (error instanceof RunArtifactError) { report.incompleteArtifacts = true; }
         for (const stage of report.stages) {
             if (!["pending", "running"].includes(stage.status)) { continue; }
             stage.status = report.status === "cancelled" ? "cancelled" : "blocked";
             stage.reason = error.message;
             stage.finishedAt = timestamp();
         }
-        if (manifest.length) { report.summary = auditResults(report.stages); }
+        if (manifest.length) {
+            report.summary = auditResults(report.stages);
+            if (report.summary.status === "passed") {
+                report.summary.status = report.status;
+                report.summary.issues.push(error.message);
+            }
+        }
     } finally {
-        report.finishedAt = timestamp();
-        report.resources.finished = resourceSnapshot();
+        if (report.discoveryAudit?.incompleteArtifacts || report.stages.some(stage => stage.incompleteArtifacts)) {
+            report.incompleteArtifacts = true;
+        }
+        if (report.stages.some(stage => stage.startedAt || stage.status === "passed" || stage.status === "failed")) {
+            try {
+                const passed = passedRunStages(resolvedManifest, report.stages);
+                Object.assign(report, await captureRunArtifacts(passed, report, artifacts));
+            } catch (error) {
+                if (!(error instanceof RunArtifactError)) { throw error; }
+                report.incompleteArtifacts = true;
+                report.error ??= error.message;
+                report.summary.issues.push(error.message);
+                if (report.status === "passed") {
+                    report.status = await stopRequested() ? "cancelled" : "failed";
+                    report.summary.status = report.status;
+                }
+            }
+        }
+        if (report.incompleteArtifacts && report.status === "failed") { report.reason = "guest_artifacts_incomplete"; }
         report.coverage = coverageReport(job, report.stages, report.preflight, resolvedManifest);
         if (job.kind === "run" && (report.status !== "passed" || report.discoveryAudit?.ok !== true)) {
             report.coverage.fullSuiteVerified = false;
             report.coverage.status = "partial";
         }
+        report.finishedAt = timestamp();
+        report.resources.finished = resourceSnapshot();
         await writeJSON(reportPath, report);
     }
     return report;

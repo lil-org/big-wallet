@@ -131,7 +131,7 @@ class MacOSUpgradeTests(unittest.TestCase):
                         for key, runtime in zip(('ios', 'visionos'), self.environment['runtimes'])}}}}
         if full:
             native = 'safari.macos.debug'
-            stages = [{'id': 'scripts.fixture_check'}, {'id': native, 'nativeAudit': {'kind': 'safari'}}]
+            stages = [{'id': 'scripts.fixture_check'}, {'id': native, 'nativeAudit': {'kind': 'safari', 'platform': 'macos'}}]
             host.atomic_json(directory / 'planned-result.json', {'origin': 'host-plan', 'vmId': vm_id,
                 'runId': report['runId'], 'stages': [{**stage, 'status': 'pending'} for stage in stages]})
             host.atomic_json(directory / 'resolved-plan.json', [{**stage, 'status': 'pending'} for stage in stages])
@@ -140,10 +140,23 @@ class MacOSUpgradeTests(unittest.TestCase):
                 (directory / stage['log']).touch()
             simulator_log = f'{native}.simulator-1-list.log'
             (directory / simulator_log).touch()
+            registration_log = f'{native}.safari-registration-registered.log'
+            (directory / registration_log).touch()
             report['stages'][1].update({'resultBundle': f'{native}.xcresult', 'safariEvidence': f'{native}.safari.json',
+                'audit': {'ok': True, 'safariLog': {'ok': True, 'bytesScanned': (directory / f'{native}.log').stat().st_size}},
                 'simulatorPreparation': {'artifact': f'{native}.simulators.json', 'status': 'passed', 'steps': [{'log': simulator_log}]}})
-            for suffix in ('summary', 'tests', 'safari', 'simulators'):
-                host.atomic_json(directory / f'{native}.{suffix}.json', {})
+            suffixes = ('summary', 'tests', 'simulators', 'safari-evidence', 'safari-native', 'safari',
+                        'safari-finalization', 'safari-products', 'safari-run', 'safari-code-signing-before-tests')
+            for suffix in suffixes:
+                data = [] if suffix in ('safari-evidence', 'safari-native') else {}
+                if suffix == 'safari':
+                    data['evidenceFiles'] = {}
+                    for kind in ('evidence', 'native'):
+                        contents = (directory / f'{native}.safari-{kind}.json').read_bytes()
+                        data['evidenceFiles'][kind] = {'bytes': len(contents), 'sha256': hashlib.sha256(contents).hexdigest()}
+                if suffix == 'safari-products':
+                    data['registration'] = {'status': 'collected', 'artifact': registration_log, 'bytes': 0}
+                host.atomic_json(directory / f'{native}.{suffix}.json', data)
             bundle = directory / f'{native}.xcresult'
             (bundle / 'Data').mkdir(parents=True, exist_ok=True)
             members = {'Info.plist': b'info', 'database.sqlite3': b'db', 'Data/data.object': b'fixture result object'}
@@ -151,13 +164,15 @@ class MacOSUpgradeTests(unittest.TestCase):
                 (bundle / name).write_bytes(contents)
             inventory = b''.join(f'{name}\0{len(members[name])}\0'.encode() for name in sorted(members))
             report['stages'][1]['resultBundleInventorySHA256'] = hashlib.sha256(inventory).hexdigest()
+            names = ['resolved-plan.json', 'scripts.fixture_check.log', f'{native}.log', simulator_log, registration_log,
+                     *(f'{native}.{suffix}.json' for suffix in suffixes)]
+            report['artifactFileSizes'] = {name: (directory / name).stat().st_size for name in names}
         path = directory / 'result.json'
         host.atomic_json(path, report)
         host.atomic_json(directory.parent / 'job.json', {'runId': report['runId'], 'vmId': vm_id})
         if full:
-            artifacts = {'files': ['planned-result.json', 'resolved-plan.json', 'scripts.fixture_check.log',
-                f'{native}.log', simulator_log, *(f'{native}.{suffix}.json' for suffix in ('summary', 'tests', 'safari', 'simulators'))],
-                'bundles': {f'{native}.xcresult': report['stages'][1]['resultBundleInventorySHA256']}, 'directories': []}
+            artifacts = {'files': {'planned-result.json': (directory / 'planned-result.json').stat().st_size, **report['artifactFileSizes']},
+                'directories': {f'{native}.xcresult': report['stages'][1]['resultBundleInventorySHA256']}}
             self.accepted_runs[directory.parent] = (copy.deepcopy(report), {'stages': stages, 'artifacts': artifacts})
         return path, report
 
@@ -996,7 +1011,9 @@ class MacOSUpgradeTests(unittest.TestCase):
     def test_incomplete_full_suite_collection_never_attests_missing_evidence(self):
         for filename in ('scripts.fixture_check.log', 'safari.macos.debug.xcresult/Data/data.object', 'safari.macos.debug.xcresult/Info.plist',
                          'safari.macos.debug.summary.json', 'safari.macos.debug.simulator-1-list.log',
-                         'safari.macos.debug.safari.json'):
+                         'safari.macos.debug.safari.json', 'safari.macos.debug.safari-native.json',
+                         'safari.macos.debug.safari-registration-registered.log',
+                         'safari.macos.debug.safari-code-signing-before-tests.json'):
             with self.subTest(filename=filename):
                 path, _ = self.report()
                 (path.parent / filename).unlink()
@@ -1032,7 +1049,7 @@ class MacOSUpgradeTests(unittest.TestCase):
         upgrade.checked_result(host, self.result, step, full=True)
         self.assertEqual(self.verifications.call_count, 1)
 
-        step['artifacts']['files'].remove('scripts.fixture_check.log')
+        del step['artifacts']['files']['scripts.fixture_check.log']
         with self.assertRaisesRegex(host.RunnerError, 'archive changed'):
             upgrade.checked_result(host, self.result, step, full=True)
         self.assertEqual(self.verifications.call_count, 1)
@@ -1049,17 +1066,16 @@ class MacOSUpgradeTests(unittest.TestCase):
                 path, _ = self.report()
                 artifacts = path.parent
                 inventory = copy.deepcopy(self.accepted_runs[artifacts.parent][1]['artifacts'])
-                inventory['files'].extend(names)
                 for name in names:
-                    (artifacts / name).write_text('{}')
+                    inventory['files'][name] = (artifacts / name).write_bytes(b'{}')
                 if missing:
                     (artifacts / missing).unlink()
                     with self.assertRaisesRegex(host.RunnerError, 'missing required artifacts'):
-                        upgrade.suite_archive_identity(host, artifacts, inventory)
+                        host.run_archive_identity(artifacts, inventory)
                 else:
-                    original = upgrade.suite_archive_identity(host, artifacts, inventory)
+                    original = host.run_archive_identity(artifacts, inventory)
                     (artifacts / names[0]).write_text('[]')
-                    self.assertNotEqual(upgrade.suite_archive_identity(host, artifacts, inventory), original)
+                    self.assertNotEqual(host.run_archive_identity(artifacts, inventory), original)
 
     def test_verified_inventory_rejects_paths_outside_the_archive(self):
         path, _ = self.report()
@@ -1067,9 +1083,18 @@ class MacOSUpgradeTests(unittest.TestCase):
         for name in ('../result.json', str(path), './result.json'):
             with self.subTest(name=name):
                 inventory = copy.deepcopy(original)
-                inventory['files'].append(name)
+                inventory['files'][name] = 1
                 with self.assertRaisesRegex(host.RunnerError, 'invalid path'):
-                    upgrade.suite_archive_identity(host, path.parent, inventory)
+                    host.run_archive_identity(path.parent, inventory)
+
+    def test_verified_inventory_rejects_invalid_file_sizes(self):
+        path, _ = self.report()
+        inventory = self.accepted_runs[path.parent.parent][1]['artifacts']
+        for size in (False, -1, 0.0, '0', None):
+            with self.subTest(size=size):
+                inventory['files']['scripts.fixture_check.log'] = size
+                with self.assertRaisesRegex(host.RunArtifactError, 'invalid file size'):
+                    host.run_archive_identity(path.parent, inventory)
 
     def test_missing_stage_log_on_resume_keeps_original_baseline(self):
         withdrawn = self.interrupt_before_swap()

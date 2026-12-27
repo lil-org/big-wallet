@@ -448,6 +448,7 @@ export function createManifest(job) {
             dependencies: ["provider.install", "protocol.check"], requirements: ["node", "xcode"],
             timeoutSeconds: arguments_.includes("--soak") || argumentValue(arguments_, "--systematic") === "extended" ? 21600 : 7200,
             approvalAudit: approvalAudit(arguments_),
+            ...(arguments_.includes("--replay") ? {approvalReplay: true} : {}),
             env: {APPROVAL_CONFIGURATION: configuration}, failureDirectory: true, scratchDirectory: true,
         });
         if (job.profile === "extended" && (options.approvalArgs ?? []).every(argument => argument === "--no-minimize")) {
@@ -567,7 +568,7 @@ export function commandForStage(stage, {destinations, artifacts, scratch}) {
 
 export function stagePlan(stages) {
     return stages.map(stage => ({id: stage.id, group: stage.group, status: "pending",
-        ...Object.fromEntries(["nativeAudit", "nativeDiscovery", "discoveryStage", "approvalAudit", "upgradeAudit", "parserFuzzAudit", "mutationAudit"]
+        ...Object.fromEntries(["nativeAudit", "nativeDiscovery", "discoveryStage", "approvalAudit", "approvalReplay", "upgradeAudit", "parserFuzzAudit", "mutationAudit"]
             .filter(key => stage[key] !== undefined).map(key => [key, stage[key]])),
         ...(stage.preparationResult ? {preparationResult: true} : {})}));
 }

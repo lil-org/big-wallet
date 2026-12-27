@@ -166,7 +166,7 @@ final class AuthorityMessageIsolationTests: XCTestCase {
             configurationKey: origin, profileIdentifier: nil
         ) else { return XCTFail("Expected initial authority") }
         let raw: [String: Any] = [
-            "id": 1, "name": "requestAccounts", "provider": "ethereum", "body": ["address": ""],
+            "id": 1, "name": "connect", "provider": "solana", "body": ["publicKey": "", "object": [String: Any]()],
             "host": "wallet.example", "configurationKey": origin,
             "enqueueAttempt": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
             "admissionDeadline": Int(Date().addingTimeInterval(150).timeIntervalSince1970 * 1_000),

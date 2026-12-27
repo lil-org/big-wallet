@@ -79,14 +79,17 @@ export async function awaitReview(session, provider, {tab = 0, name} = {}) {
         if (request) {
             if (session.mode === "native" && request.presentation === "review") { return request; }
             if (session.mode === "popup") {
-                await session.browser.openPopup(request.handle.profileIdentifier);
+                const {profileIdentifier} = request.handle;
+                await session.browser.openPopup(profileIdentifier);
                 await session.pump();
-                const state = session.browser.popupState(request.handle.profileIdentifier);
-                const popup = session.browser.profile(request.handle.profileIdentifier).popup;
-                const current = popup && vm.runInContext("popupQueue?.currentRequest?.request ?? null", popup.harness.context);
+                const state = session.browser.popupState(profileIdentifier);
+                const popup = session.browser.profile(profileIdentifier).popup;
+                const current = session.browser.popupRequest(profileIdentifier);
                 if (current?.id === request.handle.id && current.requestToken === request.handle.token &&
-                    state?.actions.includes("approve") && session.browser.popupPrimaryAction(request.handle.profileIdentifier) === "approve" &&
-                    (state.review?.requiresClusterSelection || !popup.harness.get("button-approve").disabled)) { return request; }
+                    state?.actions.includes("approve") && session.browser.popupPrimaryAction(profileIdentifier) === "approve" &&
+                    (!popup.harness.get("button-approve").disabled || state.review?.requiresClusterSelection ||
+                        session.popupAccountChoice(profileIdentifier, state.review) ||
+                        session.popupNetworkChoice(profileIdentifier, state.review))) { return request; }
                 await session.decide({}, "retry", request);
             }
         }

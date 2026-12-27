@@ -4946,6 +4946,43 @@ test("Wallet Standard committed connect returns current authorization", async ()
     }
 });
 
+test("Solana signing captures transaction and message getters once per request", async () => {
+    for (const [method, transactionKey, messageKey] of [
+        ["signTransaction", "transaction", "message"],
+        ["signAllTransactions", "transactions", "messages"],
+        ["signAllTransactions", "transactions", "message"],
+    ]) {
+        const harness = solanaHarness();
+        const {transaction} = legacyTransaction(1);
+        const batch = method === "signAllTransactions";
+        let transactionReads = 0;
+        let messageReads = 0;
+        const params = {
+            get [transactionKey]() {
+                transactionReads++;
+                return batch ? [transaction] : transaction;
+            },
+            get [messageKey]() {
+                messageReads++;
+                return batch ? ["2"] : "2";
+            },
+        };
+        const signing = harness.standardProvider.request({method, params});
+        assert.equal(transactionReads, 1);
+        assert.equal(messageReads, 1);
+        applySolanaConfiguration(harness, {publicKey: firstSolanaKey});
+        const [request] = harness.requests;
+        assert.deepEqual(normalized(request.body.object.params), batch ? {messages: ["2"]} : {message: "2"});
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, name: method, kind: "result", result: batch ? [validSignature] : validSignature,
+        });
+        const signed = await signing;
+        assert.equal(batch ? signed[0] : signed, transaction);
+        assert.equal(transactionReads, 1);
+        assert.equal(messageReads, 1);
+    }
+});
+
 test("Solana preserves SDK transaction identity, cosignatures, and serializable signed bytes", async () => {
     const wallet = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(1));
     const cosigner = solanaSDK.Keypair.fromSeed(new Uint8Array(32).fill(2));
@@ -5118,17 +5155,53 @@ test("Solana checks the supplied message for raw transactions", async () => {
     const base58 = moduleHarness(base58Source).exports;
     const harness = connectedSolanaHarness(wallet.publicKey.toBase58(), {Uint8Array});
     const encoded = base58.encode(wire);
-    for (const input of [wire, encoded]) {
-        const pending = harness.provider.request({method: "signAndSendTransaction", params: {transaction: input, message}});
-        const request = harness.requests.at(-1);
-        assert.deepEqual(normalized(request.body.object.params), {transaction: encoded});
-        harness.applyDecodedEnvelope(harness.provider, {id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature});
-        assert.equal((await pending).signature, validSignature);
-        await assert.rejects(harness.provider.request({
-            method: "signAndSendTransaction", params: {transaction: input, message: "2"},
-        }), {code: 4200, message: "Big Wallet received mismatched Solana transaction params"});
+    const backing = new Uint8Array(wire.length + 4).fill(255);
+    backing.set(wire, 2);
+    const view = new Uint16Array(backing.buffer, 2, wire.length / 2);
+    for (const [method, expected] of [
+        ["signTransaction", {message: base58.encode(message)}],
+        ["signAndSendTransaction", {transaction: encoded}],
+    ]) {
+        for (const input of [view, wire, encoded]) {
+            const before = harness.requests.length;
+            const pending = harness.provider.request({method, params: {transaction: input, message}});
+            const request = harness.requests[before];
+            assert.deepEqual(normalized(request.body.object.params), expected);
+            harness.applyDecodedEnvelope(harness.provider, {id: request.id, kind: "result", name: method, result: validSignature});
+            assert.equal((await pending).signature, validSignature);
+            const rejected = assert.rejects(harness.provider.request({
+                method, params: {transaction: input, message: "2"},
+            }), {code: 4200, message: "Big Wallet received mismatched Solana transaction params"});
+            assert.equal(harness.requests.length, before + 1);
+            await rejected;
+        }
     }
-    assert.equal(harness.requests.length, 2);
+});
+
+test("Solana snapshots multibyte transaction views by byte range", async () => {
+    const base58 = moduleHarness(base58Source).exports;
+    const bytes = new Uint8Array([1, 0, 2, 3]);
+    for (const method of ["signTransaction", "signAllTransactions", "signAndSendTransaction"]) {
+        const harness = connectedSolanaHarness();
+        const backing = new Uint8Array(4096).fill(255);
+        backing.set(bytes, 12);
+        const view = new Uint16Array(backing.buffer, 12, 2);
+        const batch = method === "signAllTransactions";
+        const params = value => batch ? {messages: [value]} :
+            method === "signTransaction" ? {message: value} : {transaction: value};
+        const pending = harness.standardProvider.request({method, params: params(view)});
+        backing.fill(0);
+        const [request] = harness.requests;
+        assert.deepEqual(normalized(request.body.object.params), params(base58.encode(bytes)));
+        harness.applyDecodedEnvelope(harness.provider, {
+            id: request.id, name: method, kind: "result", result: batch ? [validSignature] : validSignature,
+        });
+        await pending;
+    }
+    const harness = connectedSolanaHarness();
+    await assert.rejects(harness.provider.signMessage(new Uint16Array([1])), {code: 4200});
+    await assert.rejects(harness.provider.signAndSendTransaction(new Uint16Array(617)), {code: 4200});
+    assert.equal(harness.requests.length, 0);
 });
 
 test("Solana broadcasts DataView transaction ranges without reading shadowed properties", async () => {

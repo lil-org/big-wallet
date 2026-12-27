@@ -1308,16 +1308,21 @@ test("Solana signing expectations normalize original public bytes without trusti
     const bytes = Uint8Array.from([1, 2, 3]);
     const message = base58.encode(bytes);
     const transaction = Uint8Array.from([1, ...new Uint8Array(64), ...bytes]);
+    const backing = Uint8Array.of(255, 255, 1, 0, 2, 3, 255, 255);
+    const view = new Uint16Array(backing.buffer, 2, 2);
+    const encodedView = base58.encode(Uint8Array.of(1, 0, 2, 3));
     const cases = [
         [{method: "signMessage", params: {message: "010203", display: "hex", context: {unused: true}}}, {message: "0x010203", display: "hex", messageEncoding: "hex"}],
         [{method: "signMessage", params: {message: "hello", display: "UTF8"}}, {message: "hello", display: "UTF8", messageEncoding: "utf8"}],
         ...[bytes, bytes.buffer].map(message => [{method: "signMessage", params: {message}}, {message: "0x010203", messageEncoding: "hex"}]),
         ...[message, bytes, bytes.buffer].map(value => [{method: "signTransaction", params: {message: value}}, {message}]),
+        [{method: "signTransaction", params: {message: view}}, {message: encodedView}],
         [{method: "signAllTransactions", params: {message: [message, bytes]}}, {messages: [message, message]}],
-        [{method: "signAllTransactions", params: {messages: [bytes.buffer, message]}}, {messages: [message, message]}],
+        [{method: "signAllTransactions", params: {messages: [bytes.buffer, message, view]}}, {messages: [message, message, encodedView]}],
         ...[message, bytes, bytes.buffer].map(transaction => [{method: "signAndSendTransaction", params: {transaction, options: {skipPreflight: false, unrelated: true}}},
             {transaction: message, options: {skipPreflight: false}}]),
         [{method: "signAndSendTransaction", params: {transaction, message}}, {transaction: base58.encode(transaction)}],
+        [{method: "signAndSendTransaction", params: {transaction: view}}, {transaction: encodedView}],
         [{method: "signAndSendTransaction", params: {message: bytes}}, {message}],
     ];
     for (const afterReadiness of [false, true]) {

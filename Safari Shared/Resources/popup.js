@@ -933,14 +933,12 @@ class PopupRequestController {
         }
 
         const networks = review.canSelectNetwork ? review.networks ?? [] : [];
-        const selected = networks.find(network => network.chainId === this.presentation.chainId);
-        if (!this.presentation.hasDisplayedNetwork && networks.length > 0) {
-            const suggestion = networks.find(network => network.isSelected) ?? networks[0];
-            this.presentation.chainId = suggestion.chainId;
-            this.presentation.selectedNetwork = suggestion;
-            this.presentation.selectedNetworkPage = review.networkPage;
-            this.presentation.hasDisplayedNetwork = true;
-        } else if (selected) {
+        const selected = this.presentation.hasDisplayedNetwork
+            ? networks.find(network => network.chainId === this.presentation.chainId)
+            : networks.find(network => network.isSelected);
+        if (networks.length > 0) { this.presentation.hasDisplayedNetwork = true; }
+        if (selected) {
+            this.presentation.chainId = selected.chainId;
             this.presentation.selectedNetwork = selected;
             this.presentation.selectedNetworkPage = review.networkPage;
         } else if (reviewChanged || networksChanged || !review.canSelectNetwork ||

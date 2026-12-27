@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 from contextlib import contextmanager
 import io
@@ -252,15 +253,20 @@ class RunSnapshotBindingTests(unittest.TestCase):
         report = {key: job[key] for key in ('kind', 'runId', 'vmId', 'profile', 'source')}
         report.update({'status': 'passed', 'finishedAt': 'fixture',
                        'stages': [{**stage, 'status': 'passed', 'log': stage['id'] + '.log'} for stage in stages]})
-        host.atomic_json(artifacts / 'result.json', report)
         (artifacts / 'resolved-plan.json').write_text(json.dumps(stages))
+        for record in report['stages']:
+            (artifacts / record['log']).touch()
+        report['artifactFileSizes'] = {'resolved-plan.json': (artifacts / 'resolved-plan.json').stat().st_size,
+                                       **{record['log']: 0 for record in report['stages']}}
+        host.atomic_json(artifacts / 'result.json', report)
 
         live = self.tools / 'verify_discovery.mjs'
         live.write_text('throw new Error("Ran the edited checkout verifier");')
         verified = host.verify_run_result(exchange, job)
         self.assertEqual(verified['stages'], stages)
-        self.assertEqual(verified['artifacts'], {'files': sorted(['planned-result.json', 'resolved-plan.json',
-            *(stage['id'] + '.log' for stage in stages)]), 'bundles': {}, 'directories': []})
+        expected_files = {'planned-result.json': (artifacts / 'planned-result.json').stat().st_size, **report['artifactFileSizes']}
+        self.assertEqual(verified['artifacts'], {'files': expected_files, 'directories': {}})
+        host.run_archive_identity(artifacts, verified['artifacts'])
         live.unlink()
         self.assertEqual(host.verify_run_result(exchange, job), verified)
 
@@ -635,6 +641,315 @@ class PlannedInventoryTests(unittest.TestCase):
         self.assert_retained_clone()
         self.assertTrue(all(Path(call.args[0][0]).name == 'node' for call in commands.call_args_list))
 
+    def verified_plan(self, exchange, job):
+        plan = exchange / 'artifacts/planned-result.json'
+        return {'stages': [], 'artifacts': {'files': {plan.name: plan.stat().st_size}, 'directories': {}}}
+
+    def run_export(self, selection, filename=None, replacement=None, *, approval_args=(), interruption=None,
+                   guest_status='passed', macos_available=True, fail_first=False):
+        hook = SimpleNamespace(exchange_complete=False, stopped=False, cancel=lambda: None)
+        hook.request_stop = lambda: setattr(hook, 'stopped', True)
+
+        def directory_digest(directory, excluded=()):
+            entries = sorted(f'{path.relative_to(directory)}\0{path.stat().st_size}\0'.encode()
+                             for path in directory.rglob('*') if path.is_file() and
+                             not any(path.is_relative_to(root) for root in excluded))
+            return hashlib.sha256(b''.join(entries)).hexdigest()
+
+        def export():
+            exchange = self.exchange
+            if interruption == 'cancelled' and not hook.stopped:
+                host.publish_stop(exchange, self.job['runId'], requested=True)
+                return
+            self.assertEqual(hook.stopped, interruption is not None)
+            job = host.read_json(exchange / 'job.json')
+            stages = host.stage_planned_result(exchange, job)['stages']
+            artifacts = exchange / 'artifacts'
+            (artifacts / 'resolved-plan.json').write_text(json.dumps(stages))
+            files = ['resolved-plan.json']
+            directories = []
+            records = [{**stage, 'status': 'passed'} for stage in stages]
+            records[0 if fail_first else -1]['status'] = guest_status
+            if fail_first:
+                for record in records[1:]:
+                    record['status'] = 'blocked'
+            for record in records:
+                if record['status'] == 'blocked':
+                    continue
+                record['log'] = record['id'] + '.log'
+                log = artifacts / record['log']
+                log.write_text('Test completed\n' if filename else '')
+                if record['status'] != 'passed':
+                    if 'parserFuzzAudit' in record:
+                        directory = artifacts / 'failures' / record['id']
+                        directory.mkdir(parents=True)
+                        host.atomic_json(directory / 'failure-0123456789abcdef.json', {'case': 'fixture'})
+                    continue
+                files.append(record['log'])
+                if record.get('nativeAudit', {}).get('kind') == 'safari':
+                    stage = record['id']
+                    bundle = artifacts / f'{stage}.xcresult'
+                    directories.append(bundle)
+                    (bundle / 'Data').mkdir(parents=True)
+                    for member in ('Info.plist', 'database.sqlite3', 'Data/data.fixture'):
+                        (bundle / member).write_bytes(b'fixture')
+                    record.update({'resultBundle': bundle.name, 'resultBundleInventorySHA256': directory_digest(bundle),
+                                   'safariEvidence': f'{stage}.safari.json',
+                                   'audit': {'ok': True, 'safari': {'ok': True}, 'safariLog': {'ok': True, 'bytesScanned': log.stat().st_size}},
+                                   'simulatorPreparation': {'status': 'passed', 'steps': [], 'artifact': f'{stage}.simulators.json'}})
+                    suffixes = ['summary', 'tests', 'simulators', 'safari-evidence', 'safari-native', 'safari',
+                                'safari-finalization', 'safari-products', 'safari-run']
+                    if record['nativeAudit']['platform'] == 'macos':
+                        registration = f'{stage}.safari-registration-registered.log'
+                        (artifacts / registration).write_text('Registered\n' if filename else '')
+                        files.append(registration)
+                        suffixes.append('safari-code-signing-before-tests')
+                    for suffix in suffixes:
+                        name = f'{stage}.{suffix}.json'
+                        data = {'status': 'passed'}
+                        if suffix == 'safari':
+                            data['evidenceFiles'] = {}
+                            for kind in ('evidence', 'native'):
+                                contents = (artifacts / f'{stage}.safari-{kind}.json').read_bytes()
+                                data['evidenceFiles'][kind] = {'bytes': len(contents), 'sha256': hashlib.sha256(contents).hexdigest()}
+                        if suffix == 'safari-products' and record['nativeAudit']['platform'] == 'macos':
+                            data['registration'] = {'status': 'collected', 'artifact': registration,
+                                                    'bytes': (artifacts / registration).stat().st_size}
+                        host.atomic_json(artifacts / name, [data] if suffix in ('safari-evidence', 'safari-native') else data)
+                        files.append(name)
+                    continue
+                if 'parserFuzzAudit' in record:
+                    field, report = 'parserFuzzEvidence', 'parser-fuzz-report.json'
+                elif 'mutationAudit' in record:
+                    field, report = 'mutationEvidence', 'mutation-report.json'
+                elif record.get('approvalReplay'):
+                    field, report = 'approvalEvidence', 'reproduction.json'
+                else:
+                    continue
+                directory = artifacts / 'failures' / record['id']
+                directory.mkdir(parents=True)
+                directories.append(directory)
+                record[field] = str((directory / report).relative_to(artifacts))
+                (directory / report).write_text('{}')
+                files.append(record[field])
+                if record['id'] == 'fuzz.native.parsers':
+                    (directory / 'cases.jsonl.gz').write_bytes(b'ledger')
+                if record['id'] == 'mutation.security':
+                    (directory / 'originals').mkdir()
+                    (directory / 'originals/fixture.swift').write_text('fixture')
+                record['evidenceInventorySHA256'] = directory_digest(directory)
+            macos = job['payload']['expectedMacOS']
+            result = {**job, 'status': guest_status, 'finishedAt': 'fixture', 'stages': records,
+                      'artifactFileSizes': {name: (artifacts / name).stat().st_size for name in files},
+                      'preflight': {'macos': {'expected': macos, 'actual': macos, 'available': macos_available}}}
+            if guest_status != 'passed':
+                result['reason'] = 'guest stage ' + guest_status
+                excluded = [artifacts / name for name in (*files, 'result.json', 'planned-result.json', 'provisioning.log',
+                                                         'guest-result-after-stop.json', 'guest-result-interrupted.json')]
+                result['diagnosticInventorySHA256'] = directory_digest(artifacts, [*excluded, *directories])
+            host.atomic_json(artifacts / 'result.json', result)
+            if filename is not None:
+                host.verify_run_archive(exchange, job, result)
+                if replacement is None:
+                    (artifacts / filename).unlink()
+                else:
+                    self.assertLess(len(replacement), (artifacts / filename).stat().st_size)
+                    (artifacts / filename).write_bytes(replacement)
+            hook.exchange_complete = True
+
+        hook.poll = export
+        with self.running_monitor_fixture() as (args, _, _, remove), \
+                patch.object(host, 'prepared_guest_hook', return_value=hook):
+            args.stage = [selection]
+            args.only_testing = ['Safari UI Tests macOS'] if selection == 'safari' else []
+            args.approval_arg = list(approval_args)
+            if interruption == 'timed_out':
+                args.timeout = 1
+            code = host.run_tests(args, self.root, self.environment)
+        self.assertTrue(hook.exchange_complete)
+        self.assertFalse((self.root / 'active.json').exists())
+        return code, host.read_json(self.exchange / 'artifacts/result.json'), remove
+
+    def assert_incomplete_export(self, selection, filename, diagnostic=None, *, replacement=None, approval_args=()):
+        code, result, remove = self.run_export(selection, filename, replacement, approval_args=approval_args)
+        self.assertEqual(code, 1)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['reason'], 'guest_artifacts_incomplete')
+        self.assertIn(diagnostic or filename, result['hostTermination']['error'])
+        self.assertFalse(result['coverage']['fullSuiteVerified'])
+        self.assertEqual(host.read_json(self.exchange / 'artifacts/guest-result-after-stop.json')['status'], 'passed')
+        remove.assert_not_called()
+        self.assert_retained_clone()
+
+    def test_log_that_was_empty_in_guest_passes_and_releases_clone(self):
+        code, result, remove = self.run_export('worker')
+        self.assertEqual(code, 0)
+        self.assertEqual(result['status'], 'passed')
+        self.assertEqual(result['artifactFileSizes']['worker.check.log'], 0)
+        remove.assert_called_once_with(self.root / 'runs/plan-fixture.vbvm')
+        self.assertFalse((self.exchange / 'retained-vm.json').exists())
+
+    def test_completed_transport_with_missing_stage_log_fails_and_retains_clone(self):
+        self.assert_incomplete_export('worker', 'worker.check.log')
+
+    def test_failed_run_with_complete_passed_stages_releases_clone(self):
+        code, result, remove = self.run_export('worker', guest_status='failed')
+        self.assertEqual(code, 1)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['reason'], 'guest stage failed')
+        self.assertNotIn('incompleteArtifacts', result)
+        self.assertNotIn('hostTermination', result)
+        remove.assert_called_once_with(self.root / 'runs/plan-fixture.vbvm')
+
+    def test_failed_run_with_complete_nested_diagnostics_releases_clone(self):
+        code, result, remove = self.run_export('parser-fuzz', guest_status='failed')
+        self.assertEqual(code, 1)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['reason'], 'guest stage failed')
+        self.assertNotIn('incompleteArtifacts', result)
+        remove.assert_called_once_with(self.root / 'runs/plan-fixture.vbvm')
+        self.assertFalse((self.exchange / 'retained-vm.json').exists())
+
+    def assert_incomplete_failed_export(self, selection, filename, *, replacement=None, fail_first=False,
+                                        diagnostic='Exported diagnostics'):
+        code, result, remove = self.run_export(selection, filename, replacement, guest_status='failed', fail_first=fail_first)
+        self.assertEqual(code, 1)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['reason'], 'guest stage failed')
+        self.assertNotIn('hostTermination', result)
+        self.assertIs(result['incompleteArtifacts'], True)
+        self.assertIn(diagnostic, result['artifactError'])
+        remove.assert_not_called()
+        self.assert_retained_clone()
+        return result
+
+    def test_failed_run_with_missing_passed_stage_evidence_keeps_failure_and_clone(self):
+        self.assert_incomplete_failed_export('parser-fuzz', 'failures/fuzz.native.parsers/cases.jsonl.gz',
+                                             diagnostic='failures/fuzz.native.parsers')
+
+    def test_missing_nested_failure_report_keeps_failure_and_clone(self):
+        self.assert_incomplete_failed_export('parser-fuzz', 'failures/fuzz.native.decrypt/failure-0123456789abcdef.json')
+
+    def test_shortened_failed_stage_log_keeps_failure_and_clone(self):
+        self.assert_incomplete_failed_export('worker', 'worker.startup.log', replacement=b'Test')
+
+    def test_missing_failed_stage_log_with_no_passed_stages_keeps_failure_and_clone(self):
+        result = self.assert_incomplete_failed_export('worker', 'worker.install.log', fail_first=True)
+        self.assertFalse(any(stage['status'] == 'passed' for stage in result['stages']))
+
+    def test_macos_mismatch_with_missing_log_keeps_block_and_clone(self):
+        code, result, remove = self.run_export('worker', 'worker.check.log', macos_available=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(result['status'], 'blocked')
+        self.assertEqual(result['reason'], 'guest_macos_does_not_match_verified_baseline')
+        self.assertIs(result['incompleteArtifacts'], True)
+        self.assertIn('worker.check.log', result['hostTermination']['error'])
+        remove.assert_not_called()
+        self.assert_retained_clone()
+
+    def assert_interrupted_export(self, reason, missing=None, *, guest_status='passed', diagnostic=None):
+        code, result, remove = self.run_export('worker', missing, interruption=reason, guest_status=guest_status)
+        self.assertEqual(code, 1)
+        self.assertEqual(result['status'], 'cancelled' if reason == 'cancelled' else 'failed')
+        self.assertEqual(result['reason'], reason)
+        self.assertEqual(result['hostTermination']['reason'], reason)
+        self.assertFalse(result['coverage']['fullSuiteVerified'])
+        original = host.read_json(self.exchange / 'artifacts/guest-result-after-stop.json')
+        self.assertEqual(original['status'], guest_status)
+        self.assertNotIn('incompleteArtifacts', original)
+        if missing:
+            self.assertIs(result['incompleteArtifacts'], True)
+            self.assertIn(diagnostic or missing, result['hostTermination']['error'])
+            remove.assert_not_called()
+            self.assert_retained_clone()
+        else:
+            self.assertNotIn('incompleteArtifacts', result)
+            remove.assert_called_once_with(self.root / 'runs/plan-fixture.vbvm')
+            self.assertFalse((self.exchange / 'retained-vm.json').exists())
+
+    def test_cancelled_late_pass_with_missing_log_retains_clone(self):
+        self.assert_interrupted_export('cancelled', 'worker.check.log')
+
+    def test_timed_out_late_pass_with_missing_plan_retains_clone(self):
+        self.assert_interrupted_export('timed_out', 'resolved-plan.json')
+
+    def test_cancelled_late_pass_with_complete_export_releases_clone(self):
+        self.assert_interrupted_export('cancelled')
+
+    def test_timed_out_late_pass_with_complete_export_releases_clone(self):
+        self.assert_interrupted_export('timed_out')
+
+    def test_cancelled_mixed_run_with_missing_log_keeps_cancellation_and_clone(self):
+        self.assert_interrupted_export('cancelled', 'worker.check.log', guest_status='cancelled')
+
+    def test_cancelled_run_with_missing_failed_stage_log_keeps_cancellation_and_clone(self):
+        self.assert_interrupted_export('cancelled', 'worker.startup.log', guest_status='failed',
+                                       diagnostic='Exported diagnostics')
+
+    def test_timed_out_mixed_run_with_complete_export_releases_clone(self):
+        self.assert_interrupted_export('timed_out', guest_status='failed')
+
+    def test_guest_inventory_failure_retains_clone_after_successful_transport(self):
+        report = {**self.job, 'status': 'failed', 'finishedAt': 'fixture', 'incompleteArtifacts': True,
+                  'reason': 'guest_artifacts_incomplete', 'error': 'Missing run artifact: worker.check.log',
+                  'stages': [{'id': 'worker.check', 'status': 'passed', 'log': 'worker.check.log'}]}
+        hook = SimpleNamespace(exchange_complete=True, poll=lambda: None, cancel=lambda: None)
+        with self.running_monitor_fixture(report=report) as (args, _, _, remove), \
+                patch.object(host, 'prepared_guest_hook', return_value=hook):
+            args.stage = ['worker']
+            args.only_testing = []
+            self.assertEqual(host.run_tests(args, self.root, self.environment), 1)
+        self.assertEqual(host.read_json(self.exchange / 'artifacts/result.json'), report)
+        remove.assert_not_called()
+        self.assert_retained_clone()
+
+    def test_emptied_stage_log_fails_and_retains_clone(self):
+        self.assert_incomplete_export('worker', 'worker.check.log', replacement=b'')
+
+    def test_truncated_nonempty_safari_ledger_fails_and_retains_clone(self):
+        self.assert_incomplete_export('safari', 'safari.macos.debug.safari.json', replacement=b'{"status":')
+
+    def test_missing_safari_scenario_evidence_fails_and_retains_clone(self):
+        self.assert_incomplete_export('safari', 'safari.macos.debug.safari-evidence.json')
+
+    def test_shortened_safari_native_events_fail_and_retain_clone(self):
+        self.assert_incomplete_export('safari', 'safari.macos.debug.safari-native.json', replacement=b'[]')
+
+    def test_missing_safari_finalization_report_fails_and_retains_clone(self):
+        self.assert_incomplete_export('safari', 'safari.macos.debug.safari-finalization.json')
+
+    def test_empty_guest_safari_registration_log_passes_and_releases_clone(self):
+        code, result, remove = self.run_export('safari')
+        self.assertEqual(code, 0)
+        self.assertEqual(result['status'], 'passed')
+        self.assertEqual(result['artifactFileSizes']['safari.macos.debug.safari-registration-registered.log'], 0)
+        remove.assert_called_once_with(self.root / 'runs/plan-fixture.vbvm')
+        self.assertFalse((self.exchange / 'retained-vm.json').exists())
+
+    def test_missing_safari_registration_log_fails_and_retains_clone(self):
+        self.assert_incomplete_export('safari', 'safari.macos.debug.safari-registration-registered.log')
+
+    def test_emptied_safari_registration_log_fails_and_retains_clone(self):
+        self.assert_incomplete_export('safari', 'safari.macos.debug.safari-registration-registered.log', replacement=b'')
+
+    def test_shortened_safari_code_signing_report_fails_and_retains_clone(self):
+        self.assert_incomplete_export('safari', 'safari.macos.debug.safari-code-signing-before-tests.json', replacement=b'{}')
+
+    def test_missing_approval_replay_result_fails_and_retains_clone(self):
+        replay = self.root / 'replay.json'
+        replay.write_text('{}')
+        self.assert_incomplete_export('approval', 'failures/approval.debug/reproduction.json',
+                                      approval_args=['--replay', str(replay)])
+
+    def test_missing_resolved_plan_fails_as_an_incomplete_export_and_retains_clone(self):
+        self.assert_incomplete_export('worker', 'resolved-plan.json')
+
+    def test_missing_parser_ledger_fails_and_retains_clone(self):
+        self.assert_incomplete_export('parser-fuzz', 'failures/fuzz.native.parsers/cases.jsonl.gz', 'failures/fuzz.native.parsers')
+
+    def test_missing_nested_mutation_evidence_fails_and_retains_clone(self):
+        self.assert_incomplete_export('mutation', 'failures/mutation.security/originals/fixture.swift', 'failures/mutation.security')
+
     def test_completed_run_keeps_ownership_until_clone_cleanup_and_recovers_a_cleanup_failure(self):
         clone_path = self.root / 'runs' / (self.job['runId'] + '.vbvm')
         original_monitor, original_popen = host.monitor_vm, host.subprocess.Popen
@@ -660,7 +975,7 @@ class PlannedInventoryTests(unittest.TestCase):
             raise OSError('fixture: clone cleanup failed')
         with self.cloning_fixture(clone) as (args, *_), \
                 patch.object(host, 'monitor_vm', wraps=original_monitor), \
-                patch.object(host, 'verify_run_result', return_value={'stages': []}), \
+                patch.object(host, 'verify_run_result', side_effect=self.verified_plan), \
                 patch.object(host.subprocess, 'Popen', side_effect=launch), \
                 patch.object(host, 'prepared_guest_hook', return_value=SimpleNamespace(
                     exchange_complete=True, cancel=lambda: None)), \
@@ -820,7 +1135,7 @@ class PlannedInventoryTests(unittest.TestCase):
                 initial = {'runId': self.job['runId'], 'status': 'passed', 'finishedAt': 'guest-result',
                            'preflight': {'macos': {'expected': macos, 'actual': macos, 'available': True}}} if phase == 'acceptance' else None
                 with self.running_monitor_fixture(report=initial, late_success=phase != 'acceptance') as (args, child, _, remove), \
-                        patch.object(host, 'verify_run_result', return_value={'stages': []}), \
+                        patch.object(host, 'verify_run_result', side_effect=self.verified_plan), \
                         patch.object(host, 'read_json', side_effect=transient), \
                         patch.object(host, 'atomic_json', side_effect=failing_write):
                     with self.assertRaisesRegex(OSError, 'durable report write failed'):

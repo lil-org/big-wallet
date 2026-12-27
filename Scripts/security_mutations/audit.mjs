@@ -3,13 +3,15 @@ import {execFile} from "node:child_process";
 import {lstat, open, realpath} from "node:fs/promises";
 import {dirname, isAbsolute, join, resolve} from "node:path";
 import {isDeepStrictEqual} from "node:util";
+import {resultBundleInventory} from "../vm/result_audit.mjs";
 import {applyMutation, groupedWitnesses, isDigest, LIMITS, loadManifest, safeRelativePath, selectedMutants, sha256, VERSION} from "./contract.mjs";
 import {javascriptCommand, nativeCommand} from "./commands.mjs";
 import {bindTestPlan, bundleExecutable, derivedDataLocation} from "./products.mjs";
 
 const validCount = value => Number.isSafeInteger(value) && value >= 0;
+const maximumInventoryEntries = 4096;
 const successful = outcome => outcome && outcome.code === 0 && outcome.signal === null &&
-    outcome.timedOut === false && outcome.cancelled === false && !outcome.error && !outcome.outputDrainTimedOut;
+    outcome.timedOut === false && outcome.cancelled === false && !outcome.error && !outcome.logError && !outcome.outputDrainTimedOut;
 
 function outcomeFailure(outcome) {
     if (!outcome || typeof outcome.timedOut !== "boolean" || typeof outcome.cancelled !== "boolean" ||
@@ -19,7 +21,7 @@ function outcomeFailure(outcome) {
     if (outcome.cancelled) { return "cancelled"; }
     if (outcome.timedOut) { return "timed-out"; }
     if (outcome.signal) { return "crashed"; }
-    if (outcome.error || outcome.outputDrainTimedOut) { return "infrastructure-failure"; }
+    if (outcome.error || outcome.logError || outcome.outputDrainTimedOut) { return "infrastructure-failure"; }
     return null;
 }
 
@@ -167,13 +169,106 @@ export async function decodeRetainedPlist(bytes) {
     });
 }
 
+class IncompleteArtifactError extends Error {}
+
+function commandLog(command) {
+    if (command?.outcome?.logError) {
+        throw new IncompleteArtifactError(`${command.log?.path ?? "Command log"}: ${command.outcome.logError}`);
+    }
+    return command?.log;
+}
+
+async function readMutationReport(path) {
+    if (resolve(path) !== path || await realpath(path) !== path) { throw new Error("Mutation report must be an absolute regular artifact"); }
+    const report = JSON.parse(await readEvidenceFile(path));
+    if (!report || typeof report !== "object" || Array.isArray(report)) { throw new Error("Invalid mutation report"); }
+    return report;
+}
+
+async function artifactPath(root, name) {
+    if (!safeRelativePath(name)) { throw new Error("Invalid mutation artifact reference"); }
+    const path = join(root, name);
+    if (await realpath(path) !== path) { throw new Error(`Mutation evidence traverses a symlink: ${name}`); }
+    return path;
+}
+
+async function verifyResultBundle(root, test) {
+    try {
+        const bundle = await artifactPath(root, test.resultBundle);
+        if (!isDigest(test.resultBundleInventorySHA256) || await resultBundleInventory(bundle) !== test.resultBundleInventorySHA256) {
+            throw new Error("Missing or changed XCTest bundle inventory");
+        }
+        if (!outcomeFailure(test.outcome) && (!test.summary || !test.tree)) {
+            throw new Error("Missing extracted XCTest summary or test tree");
+        }
+        if (!outcomeFailure(test.outcome) && !test.binariesAfter) {
+            throw new Error("Missing post-test executable inventory");
+        }
+    } catch (error) {
+        throw new IncompleteArtifactError(`Mutation result bundle ${test.resultBundle}: ${error.message}`, {cause: error});
+    }
+}
+
+async function checkDeclaredArtifacts(root, report) {
+    let remaining = maximumInventoryEntries;
+    const entries = values => {
+        if (values === undefined) { return []; }
+        if (!Array.isArray(values) || values.length > remaining) { throw new Error("Invalid or oversized mutation evidence inventory"); }
+        remaining -= values.length;
+        return values;
+    };
+    const check = async artifact => {
+        if (artifact === undefined) { return; }
+        if (!validCount(artifact?.bytes) || artifact.bytes > LIMITS.maximumArtifactBytes) { throw new Error("Invalid mutation artifact size"); }
+        const path = await artifactPath(root, artifact.path);
+        const info = await lstat(path);
+        if (!info.isFile() || info.size < artifact.bytes) { throw new IncompleteArtifactError(`Mutation artifact incomplete: ${artifact.path}`); }
+    };
+    const execution = async ({family, build, test} = {}) => {
+        await check(commandLog(build));
+        await check(build?.testPlan?.source);
+        await check(build?.testPlan?.decoded);
+        for (const product of entries(build?.productInfo)) {
+            await check(product.source);
+            await check(product.decoded);
+        }
+        await check(build?.binaries);
+        await check(commandLog(test));
+        await check(test?.binariesAfter);
+        await check(test?.results);
+        await check(test?.summary);
+        await check(test?.tree);
+        if (test && family !== "javascript" && (test.summary || test.tree || test.resultBundleInventorySHA256 !== undefined || !outcomeFailure(test.outcome))) {
+            await verifyResultBundle(root, test);
+        }
+    };
+    await check(report.sourceManifest);
+    await check(report.manifest);
+    await check(report.finalRestoration);
+    for (const command of entries(report.commands)) { await check(commandLog(command)); }
+    for (const original of entries(report.originals)) { await check(original.artifact); }
+    for (const baseline of entries(report.baselineBefore)) { await execution(baseline); }
+    for (const baseline of entries(report.baselineAfter)) { await execution(baseline); }
+    for (const mutant of entries(report.mutants)) {
+        await check(mutant.patch);
+        await check(mutant.restoration);
+        await execution(mutant.execution);
+    }
+}
+
+export async function verifyMutationArtifacts(reportPath) {
+    const report = await readMutationReport(reportPath);
+    try { await checkDeclaredArtifacts(dirname(reportPath), report); }
+    catch (error) { throw new Error(`Mutation evidence: ${error.message}`, {cause: error}); }
+}
+
 async function stableArtifact(root, artifact, json = false) {
-    if (!safeRelativePath(artifact?.path) || !isDigest(artifact.sha256) || !validCount(artifact.bytes) || artifact.bytes > LIMITS.maximumArtifactBytes) {
+    if (!isDigest(artifact?.sha256) || !validCount(artifact.bytes) || artifact.bytes > LIMITS.maximumArtifactBytes) {
         throw new Error("Invalid mutation artifact reference");
     }
-    const path = join(root, artifact.path);
-    if (await realpath(path) !== path) { throw new Error(`Mutation evidence traverses a symlink: ${artifact.path}`); }
+    const path = await artifactPath(root, artifact.path);
     const bytes = await readEvidenceFile(path);
+    if (bytes.length < artifact.bytes) { throw new IncompleteArtifactError(`Mutation artifact truncated: ${artifact.path}`); }
     if (bytes.length !== artifact.bytes || sha256(bytes) !== artifact.sha256) { throw new Error(`Mutation artifact changed: ${artifact.path}`); }
     return json === true ? JSON.parse(bytes) : json === "buffer" ? bytes : bytes.toString("utf8");
 }
@@ -187,6 +282,15 @@ function inventory(manifest) {
 export async function auditMutationEvidence(reportPath, policy) {
     const issues = [];
     const mutationCounts = {};
+    let report;
+    let incompleteArtifacts = false;
+    const evidenceError = error => {
+        if (error instanceof IncompleteArtifactError || (error.code === "ENOENT" || error.code === "ENOTDIR") &&
+            error.path !== reportPath && error.path?.startsWith(`${dirname(reportPath)}/`)) {
+            incompleteArtifacts = true;
+        }
+        return error.message;
+    };
     let selected = [];
     const counted = new Set();
     const countMutation = (id, status) => {
@@ -197,9 +301,21 @@ export async function auditMutationEvidence(reportPath, policy) {
     try {
         const loaded = await loadManifest();
         selected = selectedMutants(loaded.manifest, policy.tier);
-        if (resolve(reportPath) !== reportPath || await realpath(reportPath) !== reportPath) { throw new Error("Mutation report must be an absolute regular artifact"); }
-        const report = JSON.parse(await readEvidenceFile(reportPath));
+        report = await readMutationReport(reportPath);
+        if (report.status === "running" || (report.version === VERSION && !Number.isFinite(Date.parse(report.finishedAt)))) {
+            throw new IncompleteArtifactError("Mutation runner exited without a finished report");
+        }
         const root = dirname(reportPath);
+        if (!Array.isArray(report.commands) || !report.commands.length) {
+            issues.push("Missing mutation command inventory");
+        } else if (report.commands.length > maximumInventoryEntries) {
+            throw new Error("Oversized mutation command inventory");
+        } else {
+            for (const [index, command] of report.commands.entries()) {
+                try { await stableArtifact(root, commandLog(command), "buffer"); }
+                catch (error) { issues.push(`Mutation command ${index + 1} log: ${evidenceError(error)}`); }
+            }
+        }
         if (report.version !== VERSION || report.tier !== policy.tier || report.runId !== policy.runId || report.signing !== policy.signing ||
             report.configuration !== "Debug" || report.source?.sha256 !== policy.sourceSHA256 ||
             report.manifestSHA256 !== loaded.sha256 || !isDeepStrictEqual(report.selectedIDs, selected.map(mutant => mutant.id))) {
@@ -225,7 +341,7 @@ export async function auditMutationEvidence(reportPath, policy) {
                 const expected = sourceManifest.files.find(file => file.path === source.source && file.type === "file");
                 if (!expected || source.artifact?.sha256 !== expected.sha256 || originals.has(source.source)) { throw new Error("Invalid original source evidence"); }
                 originals.set(source.source, await stableArtifact(root, source.artifact));
-            } catch (error) { issues.push(`Original source ${source?.source ?? "unknown"}: ${error.message}`); }
+            } catch (error) { issues.push(`Original source ${source?.source ?? "unknown"}: ${evidenceError(error)}`); }
         }
         const productLocations = new Map();
         const passingBefore = new Set();
@@ -237,7 +353,7 @@ export async function auditMutationEvidence(reportPath, policy) {
                 if (!isDeepStrictEqual(execution.test?.argv, [command.command, ...command.args]) || execution.test.cwd !== report.workspace) {
                     throw new Error("JavaScript mutation command does not match its curated witnesses");
                 }
-                parsed.diagnosticText = await stableArtifact(root, execution.test.log);
+                parsed.diagnosticText = await stableArtifact(root, commandLog(execution.test));
                 parsed.nodeResults = await stableArtifact(root, execution.test.results);
             } else {
                 const options = {...report.destinations, signing: report.signing, runId: report.runId};
@@ -245,7 +361,7 @@ export async function auditMutationEvidence(reportPath, policy) {
                 if (!isDeepStrictEqual(execution.build?.argv, [build.command, ...build.args]) || execution.build.cwd !== join(report.workspace, build.cwd)) {
                     throw new Error("Mutation build command differs from its declared scope, signing or default DerivedData policy");
                 }
-                const buildLog = await stableArtifact(root, execution.build.log);
+                const buildLog = await stableArtifact(root, commandLog(execution.build));
                 if (!successful(execution.build.outcome)) { return parsed; }
                 const pinnedLocation = phase === "before" ? null : productLocations.get(execution.family);
                 if (phase !== "before" && !pinnedLocation) { throw new Error("No independently proven pristine product-location pin"); }
@@ -296,12 +412,11 @@ export async function auditMutationEvidence(reportPath, policy) {
                 if (!isDeepStrictEqual(execution.test.argv, [command.command, ...command.args]) || execution.test.cwd !== join(report.workspace, command.cwd)) {
                     throw new Error("Mutation test command differs from its declared witnesses or build configuration");
                 }
-                parsed.diagnosticText = await stableArtifact(root, execution.test.log);
+                parsed.diagnosticText = await stableArtifact(root, commandLog(execution.test));
                 if (outcomeFailure(execution.test.outcome)) { return parsed; }
+                await verifyResultBundle(root, execution.test);
                 parsed.summary = await stableArtifact(root, execution.test.summary, true);
                 parsed.tree = await stableArtifact(root, execution.test.tree, true);
-                const bundle = join(root, execution.test.resultBundle);
-                if (!(await lstat(bundle)).isDirectory() || await realpath(bundle) !== bundle) { throw new Error("Invalid XCTest result bundle"); }
             }
             return parsed;
         };
@@ -315,7 +430,7 @@ export async function auditMutationEvidence(reportPath, policy) {
                     const audit = classifyExecution(await readExecution(records[0], group.witnesses, name === "baselineBefore" ? "before" : "after"));
                     if (audit.status !== "passed") { issues.push(`${name}/${group.family}: ${audit.status}`); }
                     else if (name === "baselineBefore") { passingBefore.add(group.family); }
-                } catch (error) { issues.push(`${name}/${group.family}: ${error.message}`); }
+                } catch (error) { issues.push(`${name}/${group.family}: ${evidenceError(error)}`); }
             }
         }
         if (!Array.isArray(report.mutants) || report.mutants.length !== selected.length) { issues.push("Mutation report omitted selected mutants"); }
@@ -339,7 +454,7 @@ export async function auditMutationEvidence(reportPath, policy) {
                 }
                 audit = classifyExecution(await readExecution(record.execution, [mutant.witness]), {witness: mutant.witness});
             }
-            catch (error) { audit = {status: "invalid-evidence", issues: [error.message]}; }
+            catch (error) { audit = {status: "invalid-evidence", issues: [evidenceError(error)]}; }
             countMutation(mutant.id, audit.status);
             if (record && record.status !== audit.status) { issues.push(`${mutant.id}: recorded classification disagrees with evidence`); }
             if (audit.status !== "killed") { issues.push(`${mutant.id}: ${audit.status}`); }
@@ -348,7 +463,11 @@ export async function auditMutationEvidence(reportPath, policy) {
         if (!isDeepStrictEqual(inventory(await stableArtifact(root, report.finalRestoration, true)), expectedInventory)) { issues.push("Final source restoration differs from baseline"); }
         if (report.status !== "passed") { issues.push(`Mutation runner finished with status ${report.status}`); }
         if (mutationCounts.killed !== selected.length) { issues.push("Every selected mutant must have a semantic assertion kill"); }
-    } catch (error) { issues.push(error.message); }
+    } catch (error) { issues.push(evidenceError(error)); }
     finally { for (const mutant of selected) { countMutation(mutant.id, "invalid-evidence"); } }
-    return {ok: issues.length === 0, issues, mutationCounts};
+    if (report && issues.length && !incompleteArtifacts) {
+        try { await checkDeclaredArtifacts(dirname(reportPath), report); }
+        catch (error) { incompleteArtifacts = true; issues.push(error.message); }
+    }
+    return {ok: issues.length === 0, issues, mutationCounts, ...(incompleteArtifacts ? {incompleteArtifacts} : {})};
 }

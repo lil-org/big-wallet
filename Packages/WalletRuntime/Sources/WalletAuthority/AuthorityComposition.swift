@@ -118,7 +118,7 @@ struct AuthorityComposition {
 
     func makeRequestProcessor(solanaEndpoints: any SolanaEndpointResolving) -> DappRequestProcessor {
         DappRequestProcessor(ethereumNetworkResolver: resolveApprovalNetwork,
-            selectionNetworkResolver: networks.network, customDefinitionResult: dependencies.definitionResult,
+            customDefinitionResult: dependencies.definitionResult,
             solanaEndpoints: solanaEndpoints, solanaSummaryLabels: .init(
                 rawTransactionWarning: configuration.messages[.rawSolanaTransactionWarning],
                 data: configuration.messages[.data]))

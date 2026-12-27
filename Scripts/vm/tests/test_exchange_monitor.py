@@ -71,19 +71,22 @@ class ExchangeMonitorTests(unittest.TestCase):
         host.atomic_json(self.result_path, value)
         return value
 
-    def run_monitor(self, timeout=100, *, previous_stops=()):
+    def run_monitor(self, timeout=100, *, previous_stops=(), incomplete_artifacts=False):
         def check_capacity(directory, minimum):
             self.assertEqual(directory, self.root)
             self.assertEqual(minimum, 10_000_000_000)
             return self.capacity()
 
-        def verify_discovery(exchange, job):
+        def verify_discovery(exchange, job, *, partial=False):
             self.assertTrue(self.hook.exchange_complete)
             self.assertEqual(exchange, self.exchange)
             self.assertEqual(job, self.job)
+            self.assertEqual(partial, host.read_json(self.result_path)['status'] != 'passed')
             if self.invalid_discovery:
                 raise host.RunnerError('Fixture discovery does not match its selected configuration')
-            return {'stages': host.read_json(exchange / 'artifacts/planned-result.json')['stages']}
+            plan = exchange / 'artifacts/planned-result.json'
+            return {'stages': host.read_json(plan)['stages'],
+                    'artifacts': {'files': {plan.name: plan.stat().st_size}, 'directories': {}}}
 
         with ExitStack() as stack:
             launch = stack.enter_context(patch.object(host.subprocess, 'Popen', return_value=self.vm))
@@ -97,7 +100,7 @@ class ExchangeMonitorTests(unittest.TestCase):
                 setup_hook=self.hook, keep_operation=True, previous_stops=previous_stops)
         active = host.read_json(self.root / 'active.json')
         self.assertEqual(active['acceptedResultSHA256'], host.hash_regular_file(self.result_path))
-        if self.hook.exchange_complete:
+        if self.hook.exchange_complete and not self.invalid_discovery and not incomplete_artifacts:
             self.assertIs(active['artifactsExported'], True)
         else:
             self.assertNotIn('artifactsExported', active)
@@ -174,6 +177,32 @@ class ExchangeMonitorTests(unittest.TestCase):
         self.assertNotIn('hostTermination', result)
         self.assertNotIn('guestFailure', result)
         self.assertNotIn('request-stop', self.events)
+
+    def assert_interrupted_inventory_failure(self, reason):
+        def finish(count):
+            if count == 1:
+                if reason == 'cancelled':
+                    host.publish_stop(self.exchange, self.run_id, requested=True)
+                else:
+                    self.clock = 100
+            elif self.hook.stopped:
+                report = self.report('failed')
+                host.atomic_json(self.result_path, {**report, 'reason': 'guest_artifacts_incomplete', 'incompleteArtifacts': True})
+                self.hook.exchange_complete = True
+
+        self.on_poll = finish
+        result = self.run_monitor(incomplete_artifacts=True)
+        self.assertTrue(self.hook.exchange_complete)
+        self.assertIs(result['incompleteArtifacts'], True)
+        self.assertEqual(result['status'], 'cancelled' if reason == 'cancelled' else 'failed')
+        self.assertEqual(result['reason'], reason)
+        self.assertEqual(result['hostTermination']['reason'], reason)
+
+    def test_cancelled_export_with_guest_inventory_failure_keeps_cancellation(self):
+        self.assert_interrupted_inventory_failure('cancelled')
+
+    def test_timed_out_export_with_guest_inventory_failure_keeps_timeout(self):
+        self.assert_interrupted_inventory_failure('timed_out')
 
     def test_export_failure_never_accepts_an_unexported_terminal_report(self):
         self.report()

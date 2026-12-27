@@ -1,14 +1,14 @@
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {constants} from "node:fs";
-import {open, readdir, realpath, writeFile} from "node:fs/promises";
+import {lstat, open, readdir, realpath, writeFile} from "node:fs/promises";
 import {homedir} from "node:os";
 import {basename, dirname, isAbsolute, join, resolve} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 import {bindTestPlan} from "../security_mutations/products.mjs";
 import {buildWorkspaceIdentity, captureDerivedDataRoots, captureProductInventory, discoveryProductsDirectory, recordedProductInventory} from "./test_products.mjs";
 import {BUILD_VOLUME, EXCHANGE_PATH} from "./guest_bootstrap.mjs";
-import {auditASanLog, auditNativeResult, resultBundleInventory} from "./result_audit.mjs";
+import {auditASanLog, auditNativeResult, directoryInventory, resultBundleInventory} from "./result_audit.mjs";
 import {commandForStage} from "./test_manifest.mjs";
 import {APP_TEST_CLASS_PLATFORMS, APP_TEST_TARGETS, RUNTIME_TEST_TARGETS, isCompileOnlyTarget, matchesTestSelector} from "./test_policy.mjs";
 
@@ -16,6 +16,28 @@ const maximumBytes = 16 * 1024 * 1024;
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
 export {buildWorkspaceIdentity, discoveryProductsDirectory} from "./test_products.mjs";
+
+export class RunArtifactError extends Error {}
+
+export async function readArtifact(path, read = readDiscoveryFile) {
+    try { return await read(path); }
+    catch (error) {
+        if (error.cancelled) { throw error; }
+        throw new RunArtifactError(`${path}: ${error.message}`, {cause: error});
+    }
+}
+
+export function readArchivedJSON(path) {
+    return readArtifact(path, async file => JSON.parse(await readDiscoveryFile(file)));
+}
+
+export async function readTestEnumeration(path, policy) {
+    const {value, sha256} = await readArtifact(path, async file => {
+        const raw = await readDiscoveryFile(file);
+        return {value: JSON.parse(raw), sha256: digest(raw)};
+    });
+    return {identifiers: parseTestEnumeration(value, policy), sha256};
+}
 
 export function parseTestEnumeration(value, {targets, testPlan, platform, runtime}) {
     if (!value || typeof value !== "object" || !Array.isArray(value.errors) || value.errors.length ||
@@ -161,11 +183,11 @@ export async function verifyArchivedTestRuns(stages, report, artifacts) {
         }
         if (stage.nativeDiscovery) { continue; }
         const bundle = `${stage.id}.xcresult`;
-        if (record.resultBundle !== bundle || await resultBundleInventory(join(artifacts, bundle)) !== record.resultBundleInventorySHA256) {
-            throw new Error(`Unexpected archived XCTest bundle inventory: ${stage.id}`);
+        if (record.resultBundle !== bundle || await readArtifact(join(artifacts, bundle), resultBundleInventory) !== record.resultBundleInventorySHA256) {
+            throw new RunArtifactError(`Unexpected archived XCTest bundle inventory: ${stage.id}`);
         }
-        const summary = JSON.parse(await readDiscoveryFile(join(artifacts, `${stage.id}.summary.json`)));
-        const tree = JSON.parse(await readDiscoveryFile(join(artifacts, `${stage.id}.tests.json`)));
+        const summary = await readArchivedJSON(join(artifacts, `${stage.id}.summary.json`));
+        const tree = await readArchivedJSON(join(artifacts, `${stage.id}.tests.json`));
         const audit = auditNativeResult(summary, tree, stage.nativeAudit);
         if (!audit.ok || Object.entries(audit).some(([key, value]) => !isDeepStrictEqual(value, record.audit?.[key]))) {
             throw new Error(`Archived XCTest results do not match the execution policy and audit: ${stage.id}`);
@@ -173,9 +195,12 @@ export async function verifyArchivedTestRuns(stages, report, artifacts) {
         if (stage.nativeAudit.kind === "asan") {
             const log = `${stage.id}.log`;
             if (record.log !== log || record.outputDrainTimedOut || record.audit.asanLog?.ok !== true) {
-                throw new Error(`Missing or incomplete AddressSanitizer log audit: ${stage.id}`);
+                throw new RunArtifactError(`Missing or incomplete AddressSanitizer log audit: ${stage.id}`);
             }
-            const scanned = await auditASanLog(join(artifacts, log));
+            const scanned = await readArtifact(join(artifacts, log), auditASanLog);
+            if (scanned.bytesScanned !== record.audit.asanLog.bytesScanned) {
+                throw new RunArtifactError(`Archived AddressSanitizer log size differs from its audit: ${stage.id}`);
+            }
             if (!scanned.ok || !isDeepStrictEqual(scanned, record.audit.asanLog)) {
                 throw new Error(`Archived AddressSanitizer log does not match its passing audit: ${stage.id}`);
             }
@@ -195,64 +220,237 @@ function requiredDiscoveryArtifacts(stage, evidence) {
     ];
     const build = stage.dependencies?.find(id => id.startsWith("build-") && evidence?.build?.artifact === `${id}.log`);
     if (!build || references.some(([actual, expected]) => actual !== expected)) {
-        throw new Error(`Missing or malformed XCTest discovery evidence for ${stage.id}`);
+        throw new RunArtifactError(`Missing or malformed XCTest discovery evidence for ${stage.id}`);
     }
     return [...references.map(([, expected]) => expected), `${build}.log`];
 }
 
-export function requiredRunArtifacts(stages, report) {
+function addSafariArtifacts(files, stage, guestFiles) {
+    const prefix = `${stage.id}.safari-`;
+    for (const name of ["evidence", "native", "finalization", "products", "run"]) {
+        files.add(`${prefix}${name}.json`);
+    }
+    if (!stage.preparationResult && stage.nativeAudit.platform !== "macos") { return; }
+    files.add(`${prefix}registration-registered.log`);
+    files.add(`${prefix}code-signing-before-tests.json`);
+    if (stage.preparationResult) {
+        files.add(`${prefix}registration-refreshed.log`);
+        files.add(`${prefix}preparation-progress.json`);
+        return;
+    }
+    const refresh = `${prefix}registration-refreshed.log`;
+    const activation = `${prefix}activation.json`;
+    if (stage.nativeAudit.signing === "local" && guestFiles.has(refresh)) { files.add(refresh); }
+    if (stage.nativeAudit.activationMode === "interactive" && guestFiles.has(activation)) { files.add(activation); }
+}
+
+export function passedRunStages(stages, records) {
+    if (stages.length !== records.length || stages.some((stage, index) => stage.id !== records[index]?.id)) {
+        throw new RunArtifactError("Cannot inventory stages that differ from the resolved plan");
+    }
+    return stages.filter((_, index) => records[index].status === "passed");
+}
+
+const evidenceReports = [
+    ["approvalAudit", "approvalEvidence", "systematic-coverage.json"],
+    ["approvalReplay", "approvalEvidence", "reproduction.json"],
+    ["upgradeAudit", "upgradeEvidence", "upgrade-report.json"],
+    ["parserFuzzAudit", "parserFuzzEvidence", "parser-fuzz-report.json"],
+    ["mutationAudit", "mutationEvidence", "mutation-report.json"],
+];
+
+export function stageEvidenceReport(stage) {
+    const entry = evidenceReports.find(([policy]) => stage[policy]);
+    if (!entry) { return null; }
+    const [, field, filename] = entry;
+    return {field, path: `failures/${stage.id}/${filename}`};
+}
+
+export function requiredRunArtifacts(stages, report, guestFiles = new Set(Object.keys(report.artifactFileSizes ?? {}))) {
     const records = new Map(report.stages.map(record => [record.id, record]));
-    const files = new Set(["planned-result.json", "resolved-plan.json"]);
-    const bundles = {};
-    const directories = new Set();
+    const files = new Set(["resolved-plan.json"]);
+    const directories = {};
     for (const stage of stages) {
         const record = records.get(stage.id);
         const requireReference = (actual, expected) => {
-            if (actual !== expected) { throw new Error(`Unexpected artifact reference for ${stage.id}: ${expected}`); }
+            if (actual !== expected) { throw new RunArtifactError(`Unexpected artifact reference for ${stage.id}: ${expected}`); }
             files.add(expected);
         };
         requireReference(record.log, `${stage.id}.log`);
         if (stage.nativeDiscovery) {
             for (const path of requiredDiscoveryArtifacts(stage, record.discovery)) { files.add(path); }
         }
-        for (const [policy, field, filename] of [
-            ["approvalAudit", "approvalEvidence", "systematic-coverage.json"],
-            ["upgradeAudit", "upgradeEvidence", "upgrade-report.json"],
-            ["parserFuzzAudit", "parserFuzzEvidence", "parser-fuzz-report.json"],
-            ["mutationAudit", "mutationEvidence", "mutation-report.json"],
-        ]) {
-            if (!stage[policy]) { continue; }
-            const directory = `failures/${stage.id}`;
-            requireReference(record[field], `${directory}/${filename}`);
-            directories.add(directory);
+        const evidence = stageEvidenceReport(stage);
+        if (evidence) {
+            requireReference(record[evidence.field], evidence.path);
+            if (!/^[a-f0-9]{64}$/.test(record.evidenceInventorySHA256 ?? "")) {
+                throw new RunArtifactError(`Missing evidence directory inventory for ${stage.id}`);
+            }
+            directories[dirname(evidence.path)] = record.evidenceInventorySHA256;
         }
         if (stage.nativeAudit) {
             const bundle = `${stage.id}.xcresult`;
             if (record.resultBundle !== bundle || !/^[a-f0-9]{64}$/.test(record.resultBundleInventorySHA256 ?? "")) {
-                throw new Error(`Missing audited result bundle for ${stage.id}`);
+                throw new RunArtifactError(`Missing audited result bundle for ${stage.id}`);
             }
-            bundles[bundle] = record.resultBundleInventorySHA256;
+            directories[bundle] = record.resultBundleInventorySHA256;
             files.add(`${stage.id}.summary.json`);
             files.add(`${stage.id}.tests.json`);
             if (stage.nativeAudit.kind === "safari") { requireReference(record.safariEvidence, `${stage.id}.safari.json`); }
         }
-        if (stage.preparationResult) { requireReference(record.preparationResult, `${stage.id}.safari-preparation.json`); }
+        if (stage.preparationResult) {
+            requireReference(record.preparationResult, `${stage.id}.safari-preparation.json`);
+            files.add(`${stage.id}.safari.json`);
+        }
+        if (stage.nativeAudit?.kind === "safari" || stage.preparationResult) {
+            addSafariArtifacts(files, stage, guestFiles);
+        }
         if (stage.nativeAudit || stage.nativeDiscovery || stage.preparationResult) {
             const simulator = record.simulatorPreparation;
             requireReference(simulator?.artifact, `${stage.id}.simulators.json`);
             if (simulator.status !== "passed" || !Array.isArray(simulator.steps)) {
-                throw new Error(`Missing simulator preparation for ${stage.id}`);
+                throw new RunArtifactError(`Missing simulator preparation for ${stage.id}`);
             }
             for (const step of simulator.steps) {
                 const suffix = step.log?.startsWith(`${stage.id}.`) ? step.log.slice(stage.id.length + 1) : "";
                 if (!/^simulator-[1-9][0-9]*-[a-z]+\.log$/.test(suffix)) {
-                    throw new Error(`Invalid simulator log reference for ${stage.id}`);
+                    throw new RunArtifactError(`Invalid simulator log reference for ${stage.id}`);
                 }
                 files.add(step.log);
             }
         }
     }
-    return {files: [...files].sort(), bundles, directories: [...directories].sort()};
+    return {files: [...files].sort(), directories};
+}
+
+async function runArtifactFileSize(artifacts, name) {
+    const info = await readArtifact(join(artifacts, name), lstat);
+    if (!info.isFile() || (!info.size && !name.endsWith(".log"))) {
+        throw new RunArtifactError(`Missing or empty run artifact: ${name}`);
+    }
+    return info.size;
+}
+
+async function verifySafariEvidenceFiles(id, artifacts, available) {
+    const ledger = `${id}.safari.json`;
+    if (available.has(ledger)) {
+        const report = await readArchivedJSON(join(artifacts, ledger));
+        for (const kind of ["evidence", "native"]) {
+            const name = `${id}.safari-${kind}.json`;
+            const expected = report?.evidenceFiles?.[kind];
+            const actual = await readArtifact(join(artifacts, name), hashRegularFile);
+            if (!expected || actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) {
+                throw new RunArtifactError(`Safari evidence differs from the browser ledger: ${name}`);
+            }
+        }
+    }
+    for (const kind of ["run", "activation", "preparation", "preparation-progress", "partial",
+        "code-signing-before-tests", "code-signing-failure"]) {
+        const name = `${id}.safari-${kind}.json`;
+        if (available.has(name)) { await readArchivedJSON(join(artifacts, name)); }
+    }
+}
+
+const safariArtifactOperations = new Set([
+    "descriptor", "partial-evidence", "partial-persistence", "cleanup-persistence",
+    "diagnostics", "registration-diagnostics", "code-signing-diagnostics",
+    "products", "preparation-progress", "activation", "ledger", "evidence", "native",
+]);
+
+async function verifySafariDiagnostics(records, artifacts, available) {
+    for (const record of records) {
+        if (!record.preparationResult && record.nativeAudit?.kind !== "safari") { continue; }
+        available ??= new Set(await readArtifact(artifacts, readdir));
+        await verifySafariEvidenceFiles(record.id, artifacts, available);
+        const prefix = `${record.id}.safari-`;
+        const check = async (reference, suffix) => {
+            const name = prefix + suffix;
+            if (reference?.artifact !== name || !Number.isSafeInteger(reference.bytes) || reference.bytes < 0) {
+                throw new RunArtifactError(`Invalid Safari diagnostic reference for ${name}`);
+            }
+            const size = await runArtifactFileSize(artifacts, name);
+            if (size !== reference.bytes) {
+                throw new RunArtifactError(`Safari diagnostic size changed: ${name} (expected ${reference.bytes} bytes, found ${size})`);
+            }
+        };
+        for (const kind of ["products", "finalization"]) {
+            const name = `${prefix}${kind}.json`;
+            if (!available.has(name)) { continue; }
+            const metadata = await readArchivedJSON(join(artifacts, name));
+            if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+                throw new RunArtifactError(`Invalid Safari diagnostic report: ${name}`);
+            }
+            if (kind === "products") {
+                if (record.preparationResult || record.nativeAudit.platform === "macos") {
+                    await check(metadata.registration, "registration-registered.log");
+                }
+                continue;
+            }
+            if (metadata.failures !== undefined && !Array.isArray(metadata.failures)) {
+                throw new RunArtifactError(`Invalid Safari finalization failures: ${name}`);
+            }
+            const failure = metadata.failures?.find(entry => safariArtifactOperations.has(entry?.operation));
+            if (failure) {
+                throw new RunArtifactError(`Safari artifact collection failed for ${record.id}: ${failure.operation}`);
+            }
+            if (metadata.diagnostics !== undefined) { await check(metadata.diagnostics, "diagnostics.log"); }
+            if (metadata.registration !== undefined) { await check(metadata.registration, "registration-failure.log"); }
+            const signing = metadata.codeSigning;
+            if (signing !== undefined && !(signing?.status === "unavailable" && signing.artifact === undefined && signing.bytes === undefined)) {
+                await check(signing, "code-signing-failure.json");
+            }
+        }
+    }
+}
+
+function diagnosticInventory(artifacts, files, directories) {
+    // The host adds its own records, and result.json contains this inventory.
+    const exclude = new Set(["result.json", "planned-result.json", "provisioning.log",
+        "guest-result-after-stop.json", "guest-result-interrupted.json", ...files, ...Object.keys(directories)]);
+    return readArtifact(artifacts, root => directoryInventory(root, {exclude}));
+}
+
+export async function captureRunArtifacts(stages, report, artifacts) {
+    const guestFiles = new Set(await readArtifact(artifacts, readdir));
+    const {files, directories} = requiredRunArtifacts(stages, report, guestFiles);
+    await verifySafariDiagnostics(report.stages, artifacts, guestFiles);
+    for (const stage of stages) {
+        if (stage.approvalReplay) { await readArchivedJSON(join(artifacts, "failures", stage.id, "reproduction.json")); }
+    }
+    const artifactFileSizes = {};
+    for (const name of files) {
+        artifactFileSizes[name] = await runArtifactFileSize(artifacts, name);
+    }
+    if (report.status === "passed") { return {artifactFileSizes}; }
+    return {artifactFileSizes, diagnosticInventorySHA256: await diagnosticInventory(artifacts, files, directories)};
+}
+
+export async function verifiedRunArtifacts(stages, report, artifacts) {
+    const {files, directories} = requiredRunArtifacts(stages, report);
+    await verifySafariDiagnostics(report.stages, artifacts);
+    const sizes = report.artifactFileSizes;
+    if (!sizes || typeof sizes !== "object" || Array.isArray(sizes) || !isDeepStrictEqual(Object.keys(sizes).sort(), files)) {
+        throw new RunArtifactError("Guest file sizes do not cover the required run artifacts");
+    }
+    for (const name of files) {
+        if (!Number.isSafeInteger(sizes[name]) || sizes[name] < 0 || (!sizes[name] && !name.endsWith(".log"))) {
+            throw new RunArtifactError(`Invalid guest artifact size: ${name}`);
+        }
+    }
+    if (report.status !== "passed" && report.diagnosticInventorySHA256 !== await diagnosticInventory(artifacts, files, directories)) {
+        throw new RunArtifactError("Exported diagnostics differ from the guest file names or sizes");
+    }
+    for (const record of report.stages) {
+        if (record.status !== "passed") { continue; }
+        const kind = record.nativeAudit?.kind;
+        if (kind !== "safari" && kind !== "asan") { continue; }
+        const audit = record.audit?.[`${kind}Log`];
+        if (audit?.ok !== true || audit.bytesScanned !== sizes[record.log]) {
+            throw new RunArtifactError(`Guest log size differs from its audit: ${record.log}`);
+        }
+    }
+    const planned = await readArtifact(join(artifacts, "planned-result.json"), lstat);
+    return {files: {"planned-result.json": planned.size, ...sizes}, directories};
 }
 
 export function stagesAfterDiscovery(stage, identifiers, evidence, existingIDs) {
@@ -271,20 +469,20 @@ export async function readRecordedDiscovery(stage, record, artifacts) {
     if (typeof evidence.plan.path !== "string" || !isAbsolute(evidence.plan.path) || resolve(evidence.plan.path) !== evidence.plan.path ||
         !evidence.plan.path.includes("/DerivedData/") || !evidence.plan.path.endsWith(".xctestrun") ||
         !Array.isArray(evidence.products) || !evidence.products.length) { throw new Error("Missing or malformed XCTest discovery evidence"); }
-    const raw = await readDiscoveryFile(join(artifacts, evidence.artifact));
-    const buildLog = await readDiscoveryFile(join(artifacts, evidence.build.artifact));
-    const planBytes = await readDiscoveryFile(join(artifacts, evidence.plan.artifact));
-    const rootsBytes = await readDiscoveryFile(join(artifacts, evidence.roots.artifact));
-    const metadataBytes = await readDiscoveryFile(join(artifacts, evidence.metadata.artifact));
+    const raw = await readArtifact(join(artifacts, evidence.artifact));
+    const buildLog = await readArtifact(join(artifacts, evidence.build.artifact));
+    const planBytes = await readArtifact(join(artifacts, evidence.plan.artifact));
+    const rootsBytes = await readArtifact(join(artifacts, evidence.roots.artifact));
+    const metadataBytes = await readArtifact(join(artifacts, evidence.metadata.artifact));
     if (digest(raw) !== evidence.sha256 || digest(buildLog) !== evidence.build.sha256 ||
         digest(planBytes) !== evidence.plan.sha256 || digest(rootsBytes) !== evidence.roots.sha256 ||
-        digest(metadataBytes) !== evidence.metadata.sha256) { throw new Error("XCTest discovery artifact identity changed"); }
+        digest(metadataBytes) !== evidence.metadata.sha256) { throw new RunArtifactError("XCTest discovery artifact identity changed"); }
     if (discoveryProductsDirectory(JSON.parse(rootsBytes), evidence.build) !== dirname(evidence.plan.path)) {
         throw new Error("Archived XCTest plan does not match its build workspace directory");
     }
     const decoded = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(artifacts, evidence.plan.artifact)],
         {encoding: "utf8", maxBuffer: maximumBytes, timeout: 30_000}));
-    const recordedPlan = JSON.parse(await readDiscoveryFile(join(artifacts, evidence.plan.decodedArtifact)));
+    const recordedPlan = await readArchivedJSON(join(artifacts, evidence.plan.decodedArtifact));
     if (!isDeepStrictEqual(decoded, recordedPlan)) { throw new Error("Decoded XCTest plan does not match the built plan"); }
     const testPlan = validateDiscoveryPlan(decoded, stage.nativeDiscovery);
     const identifiers = parseTestEnumeration(JSON.parse(raw), {...stage.nativeDiscovery, testPlan});
@@ -306,14 +504,15 @@ export async function readRecordedDiscovery(stage, record, artifacts) {
         expected.delete(binary.path);
     }
     if (expected.size) { throw new Error(`Missing bound XCTest product: ${expected.keys().next().value}`); }
-    await readDiscoveryFile(join(artifacts, evidence.log));
+    await readArtifact(join(artifacts, evidence.log));
     return {identifiers, evidence};
 }
 
-export async function auditDiscoveryStages(manifest, records, {job, artifacts, load = readRecordedDiscovery}) {
+export async function auditDiscoveryStages(manifest, records, {job, artifacts, load = readRecordedDiscovery, requireFullSelection = true}) {
     const queue = [...manifest];
     const byID = new Map(records.map(record => [record.id, record]));
     const issues = [];
+    let incompleteArtifacts = false;
     const matched = new Set();
     if (byID.size !== records.length) { issues.push("Repeated stage results"); }
     for (let index = 0; index < queue.length; index++) {
@@ -329,7 +528,10 @@ export async function auditDiscoveryStages(manifest, records, {job, artifacts, l
             const {identifiers, evidence} = await load(stage, record, artifacts);
             for (const selector of resolveTestSelection(identifiers, stage.nativeDiscovery).matchedSelectors) { matched.add(selector); }
             queue.splice(index + 1, 0, ...stagesAfterDiscovery(stage, identifiers, evidence, new Set(queue.map(value => value.id))));
-        } catch (error) { issues.push(`${stage.id}: ${error.message}`); }
+        } catch (error) {
+            if (error instanceof RunArtifactError) { incompleteArtifacts = true; }
+            issues.push(`${stage.id}: ${error.message}`);
+        }
     }
     if (!isDeepStrictEqual(queue.map(stage => stage.id), records.map(stage => stage.id))) { issues.push("Result stages do not match resolved discovery obligations"); }
     const {stages, onlyTesting} = job.payload;
@@ -349,33 +551,33 @@ export async function auditDiscoveryStages(manifest, records, {job, artifacts, l
         }
         if (builds.length && builds.every(stage => byID.get(stage.id)?.status === "passed")) { matched.add(selector); }
     }
-    const verifiesSelection = runsFullTests || stages.includes("asan") || stages.includes("tsan");
+    const verifiesSelection = requireFullSelection && (runsFullTests || stages.includes("asan") || stages.includes("tsan"));
     const unmatched = verifiesSelection ? onlyTesting.filter(selector =>
         !selector.startsWith("Safari UI Tests ") && selector !== "SafariLifecycleTests" && !selector.startsWith("SafariLifecycleTests/") && !matched.has(selector)) : [];
     for (const selector of unmatched) { issues.push(`XCTest selector did not match selected test coverage: ${selector}`); }
     for (const kind of ["asan", "tsan"]) {
-        if (stages.includes(kind) && !queue.some(stage => stage.nativeAudit?.kind === kind)) {
+        if (requireFullSelection && stages.includes(kind) && !queue.some(stage => stage.nativeAudit?.kind === kind)) {
             issues.push(`Explicit ${kind} selection did not match any focused tests`);
         }
     }
-    return {ok: issues.length === 0, issues, matchedSelectors: [...matched].sort(), unmatchedSelectors: unmatched, stages: queue};
+    return {ok: issues.length === 0, issues, incompleteArtifacts, matchedSelectors: [...matched].sort(), unmatchedSelectors: unmatched, stages: queue};
 }
 
-async function productHash(path) {
+async function hashRegularFile(path) {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const before = await file.stat();
-        if (!before.isFile() || before.size <= 0 || before.size > 1024 * 1024 * 1024) { throw new Error("Invalid XCTest product size"); }
+        if (!before.isFile() || before.size <= 0 || before.size > 1024 * 1024 * 1024) { throw new Error("Expected a nonempty, bounded regular file"); }
         const hash = createHash("sha256");
         const buffer = Buffer.alloc(64 * 1024);
         let size = 0;
         while (size < before.size) {
             const {bytesRead} = await file.read(buffer, 0, Math.min(buffer.length, before.size - size), size);
-            if (!bytesRead) { throw new Error("Truncated XCTest product"); }
+            if (!bytesRead) { throw new Error("File truncated while hashing"); }
             hash.update(buffer.subarray(0, bytesRead)); size += bytesRead;
         }
         const after = await file.stat();
-        if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) { throw new Error("XCTest product changed while hashing"); }
+        if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) { throw new Error("File changed while hashing"); }
         return {bytes: size, sha256: hash.digest("hex")};
     } finally { await file.close(); }
 }
@@ -393,7 +595,7 @@ async function hashBoundProduct({role, path}) {
     if (resolved !== path && !(role === "framework" && resolved.startsWith(dirname(path) + "/Versions/"))) {
         throw new Error("Bound XCTest product was redirected outside its bundle");
     }
-    return productHash(resolved);
+    return hashRegularFile(resolved);
 }
 
 export async function readDiscoveryFile(path) {
@@ -446,7 +648,7 @@ export async function captureTestDiscovery({stage, buildCommand, buildLog, artif
         throw new Error("XCTest build source may not traverse symlinks");
     }
     const prefix = `${stage.id}.discovery`;
-    const rawBuildLog = await readDiscoveryFile(join(artifacts, buildLog));
+    const rawBuildLog = await readArtifact(join(artifacts, buildLog));
     const directory = join(homedir(), "Library/Developer/Xcode/DerivedData");
     const canonicalDirectory = await realpath(directory);
     const build = {artifact: buildLog, sha256: digest(rawBuildLog), directory, canonicalDirectory, command: buildCommand, cwd: workspace};
@@ -486,9 +688,8 @@ export async function captureTestDiscovery({stage, buildCommand, buildLog, artif
     for (const binary of inventory.products) { binaries.push({...binary, ...await hashBoundProduct(binary)}); }
     const args = enumerationArguments(plan.path, destination, join(artifacts, `${prefix}.json`));
     await run("xcodebuild", args, {timeoutSeconds: 300, logPath: join(artifacts, `${stage.id}.log`)});
-    const raw = await readDiscoveryFile(join(artifacts, `${prefix}.json`));
-    const identifiers = parseTestEnumeration(JSON.parse(raw), {...policy, testPlan});
-    const evidence = {artifact: `${prefix}.json`, sha256: digest(raw), log: `${stage.id}.log`, command: ["xcodebuild", ...args], build,
+    const {identifiers, sha256} = await readTestEnumeration(join(artifacts, `${prefix}.json`), {...policy, testPlan});
+    const evidence = {artifact: `${prefix}.json`, sha256, log: `${stage.id}.log`, command: ["xcodebuild", ...args], build,
         roots: {artifact: `${prefix}.roots.json`, sha256: digest(rootsBytes)},
         metadata: {artifact: `${prefix}.products.json`, sha256: digest(metadataBytes)},
         plan: {path: plan.path, artifact: `${prefix}.xctestrun`, decodedArtifact: `${prefix}.plan.json`, sha256: digest(plan.raw)},

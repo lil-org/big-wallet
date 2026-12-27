@@ -77,7 +77,7 @@ final class ConsumerServices {
                 return .failed
             }))
         let processor = DappRequestProcessor(ethereumNetworkResolver: networks.approvalResolution,
-            selectionNetworkResolver: networks.network, customDefinitionResult: { _ in .unavailable },
+            customDefinitionResult: { _ in .unavailable },
             solanaEndpoints: OfflineSolanaEndpoints(), solanaSummaryLabels: .english)
         self.processor = processor
         let wallets = wallets

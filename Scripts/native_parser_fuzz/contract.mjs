@@ -71,6 +71,13 @@ export function validateCase(candidate) {
     return candidate;
 }
 
+export function parseReplayArtifact(bytes) {
+    if (bytes.length > LIMITS.artifactBytes) { throw new Error("Replay artifact exceeds its byte limit"); }
+    const artifact = JSON.parse(new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(bytes));
+    if (artifact?.version !== 1) { throw new Error("Unsupported replay artifact"); }
+    return validateCase(artifact.case);
+}
+
 export function nativeRequest(candidate, id) {
     validateCase(candidate);
     const {name, expected, oracle, ...request} = candidate;

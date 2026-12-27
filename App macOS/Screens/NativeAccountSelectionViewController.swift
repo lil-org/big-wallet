@@ -96,9 +96,6 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         networkButton.imagePosition = .imageOnly
         networkButton.setAccessibilityLabel(Strings.network)
         networkButton.setAccessibilityHelp(Strings.selectNetwork)
-        primaryButton.title = Strings.connect
-        secondaryButton.title = Strings.cancel
-        primaryButton.setAccessibilityIdentifier("safari.approval.approve")
         secondaryButton.setAccessibilityIdentifier("safari.approval.reject")
 #if BW_SAFARI_VM_TESTING
         tableView.setAccessibilityIdentifier("safari.approval.accounts")
@@ -122,6 +119,12 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         reloadHeader()
         updateLoadStatus()
         startLoadingIfNeeded()
+    }
+
+    override func viewWillLayout() {
+        super.viewWillLayout()
+        guard !isRetired else { return }
+        content.updateSelectionButtonLayout()
     }
 
     override func viewWillDisappear() {
@@ -148,22 +151,22 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 
     private func updateBottomButtons() {
         guard !isRetired else { return }
-        content.accountsListBottomConstraint.constant = 62
         content.bottomButtonsStackView.isHidden = false
-        primaryButton.title = Strings.connect
-        secondaryButton.title = Strings.cancel
-        if walletsManager.isStoreReady && !accountSelection.initiallyConnectedProviders.isEmpty {
-            primaryButton.title = Strings.ok
-            secondaryButton.title = Strings.disconnect
-            secondaryButton.keyEquivalent = ""
-        }
-        updateNetworkButtonVisibility()
-        updatePrimaryButton()
-    }
-
-    private func updatePrimaryButton() {
-        primaryButton.isEnabled = hasReadySelection && accountSelection.canSubmitSelection()
+        let connected = walletsManager.isStoreReady && !accountSelection.initiallyConnectedProviders.isEmpty
+        let needsNetwork = accountSelection.needsNetworkSelection
+        secondaryButton.title = connected ? Strings.disconnect : Strings.cancel
+        if connected { secondaryButton.keyEquivalent = "" }
+        primaryButton.title = needsNetwork ? Strings.selectNetwork : (connected ? Strings.ok : Strings.connect)
+        primaryButton.setAccessibilityIdentifier(needsNetwork ? "safari.approval.selectNetwork" : "safari.approval.approve")
+        primaryButton.isEnabled = hasReadySelection && !accountSelection.selectedAccounts.isEmpty
+        networkButton.isHidden = needsNetwork || !canSelectEthereumNetwork
         networkButton.isEnabled = hasReadySelection
+        if let network = accountSelection.network {
+            updateNetworkButton(network)
+        } else {
+            networkButton.toolTip = Strings.selectNetwork
+        }
+        content.updateSelectionButtonLayout()
     }
 
     private func disableAccountSelectionControls() {
@@ -250,12 +253,13 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
     }
 
     private func showNetworksList() {
+        guard let window = viewIfLoaded?.window, window.attachedSheet == nil else { return }
         let networksList = NetworksListView(selectedNetwork: accountSelection.network) { [weak self] selectedNetwork in
             self?.completeNetworkSelection(selectedNetwork)
         }
 
         let popupWindow = makeHostingWindow(content: networksList, title: Strings.selectNetwork)
-        view.window?.beginSheet(popupWindow)
+        window.beginSheet(popupWindow)
     }
 
     func completeNetworkSelection(_ selectedNetwork: EthereumNetwork?) {
@@ -275,15 +279,19 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
     }
 
     @IBAction func didClickPrimaryButton(_ sender: Any) {
-        guard hasReadySelection, walletAccess.beginAction() else { return }
+        guard hasReadySelection, viewIfLoaded?.window?.attachedSheet == nil, walletAccess.beginAction() else { return }
+        if accountSelection.needsNetworkSelection {
+            showNetworksList()
+            return
+        }
+        guard accountSelection.canSubmitSelection() else { return }
         callCompletion(specificWalletAccounts: accountSelection.selectedAccounts.map { $0 })
     }
 
     private func selectNetwork(_ network: EthereumNetwork) {
         guard validateSelectionActions() else { return }
         accountSelection.network = network
-        updateNetworkButton(network)
-        updatePrimaryButton()
+        updateBottomButtons()
     }
 
     private func updateNetworkButton(_ network: EthereumNetwork) {
@@ -296,13 +304,6 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         let identity = ApprovalTextSanitizer.networkLabel(network)
         networkButton.toolTip = identity
         networkButton.setAccessibilityValue(identity)
-    }
-
-    private func updateNetworkButtonVisibility() {
-        guard !isRetired else { return }
-        let isVisible = canSelectEthereumNetwork
-        networkButton.isHidden = !isVisible
-        if isVisible, let network = accountSelection.network { updateNetworkButton(network) }
     }
 
     @objc private func manageWallets() {
@@ -410,8 +411,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
             accountSelection.selectedAccounts.insert(specificWalletAccount)
         }
 
-        updatePrimaryButton()
-        updateNetworkButtonVisibility()
+        updateBottomButtons()
     }
 
     private func toggleAccount(at row: Int) {

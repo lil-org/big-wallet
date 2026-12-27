@@ -335,7 +335,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         guard customNetworkRecoveryID == nil, walletCreation == nil, windowEdits?.isEmpty == true,
               validateManagementActions(), walletAccess.beginAction(), let window = viewIfLoaded?.window,
               window.contentViewController === self, Window.isVisibleContentWindow(window), window.attachedSheet == nil,
-              let session = try? walletAccess.requireCurrentAccess() else { return }
+              let session = walletAccess.controller.session else { return }
         let id = UUID()
         customNetworkRecoveryID = id
         menuTask?.cancel()
@@ -355,6 +355,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
             defer { self?.finishCustomNetworkRecovery(id: id) }
             guard self?.canContinueCustomNetworkRecovery(id: id, session: session, window: window) == true else { return }
             do {
+                guard try self?.walletAccess.requireCurrentAccess() === session else { return }
                 let recovery = try await prepare(session)
                 guard let self, let window,
                       canContinueCustomNetworkRecovery(id: id, session: session, window: window),

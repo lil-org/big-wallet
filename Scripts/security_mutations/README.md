@@ -55,7 +55,16 @@ other credential environment variables are not inherited.
 source and witness bytes, restoration inventories, commands, executable hashes,
 logs, XCTest bundles and parsed evidence, and Node reporter output. The evidence
 auditor recomputes classifications and checks exact command scope, signing,
-selected tests, and artifact hashes. It exposes `mutationCounts`, deliberately
+selected tests, and artifact hashes. After extracting native results the runner
+records a digest of each completed XCTest bundle's file names and byte counts.
+If a product check fails after XCTest finishes, the runner preserves that error
+and still collects the result reports and bundle inventory. A command log
+write failure marks the evidence incomplete even if a partial log remains.
+Both the full audit and the checks during shutdown require the bundle's core
+files and a matching inventory. An interrupted test can leave a partial bundle
+when no results were extracted.
+
+The auditor exposes `mutationCounts`, deliberately
 separate from ordinary XCTest totals. Every selected mutant remains in those
 counts when baselines or executions are incomplete; missing proof is invalid
 evidence and cannot be credited as a kill.

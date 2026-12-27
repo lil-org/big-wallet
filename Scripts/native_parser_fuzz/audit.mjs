@@ -1,11 +1,12 @@
-import {dirname, join, resolve} from "node:path";
+import {lstat} from "node:fs/promises";
+import {basename, dirname, join, resolve} from "node:path";
 import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 import {isDeepStrictEqual} from "node:util";
 import {createGunzip} from "node:zlib";
 import {Readable} from "node:stream";
 import {validateParserFuzzTarget} from "../validate_parser_fuzz_target.mjs";
-import {CANARIES, LIMITS, PHASES, PROFILES, caseDigest, digest, finiteCount, sha256, validateCase} from "./contract.mjs";
+import {CANARIES, LIMITS, PHASES, PROFILES, caseDigest, digest, finiteCount, parseReplayArtifact, sha256} from "./contract.mjs";
 import {planSummary, plannedCases} from "./cases.mjs";
 import {asanDiagnostics} from "./process.mjs";
 import {compareResult, oracleFingerprint, solanaOracle} from "./oracles.mjs";
@@ -13,9 +14,7 @@ import {validateParserSourceInventory} from "./source.mjs";
 import {readStableFile} from "./evidence.mjs";
 import {addressInstrumentationEnabled, canaryCompileArguments, COMPILER_RESPONSE_LIMITS, expandCompilerArguments} from "./compiler.mjs";
 
-async function boundedRegularFile(path, limit) {
-    return await readStableFile(path, limit);
-}
+const maximumEvidenceEntries = 128;
 
 function checkBuild(report, evidence, issues) {
     const build = report.build;
@@ -182,13 +181,52 @@ async function checkCases(report, directory, evidence, replay, issues) {
     }
 }
 
+async function verifyDeclaredArtifacts(directory, report) {
+    if (!report || typeof report !== "object" || Array.isArray(report)) { throw new Error("Invalid parser fuzz report"); }
+    if (report.logError || report.error?.kind === "evidence") {
+        const failure = report.logError ?? report.error;
+        const detail = [failure.path, failure.code, failure.message].filter(value => typeof value === "string").join(": ").slice(0, 1_024);
+        throw new Error(`Parser log write failed: ${detail}`);
+    }
+    const {failures = [], evidence = []} = report;
+    if (!Array.isArray(failures) || failures.length > maximumEvidenceEntries ||
+        !Array.isArray(evidence) || evidence.length > maximumEvidenceEntries + LIMITS.shrinkAttempts) {
+        throw new Error("Invalid or oversized evidence inventory");
+    }
+    for (const failure of failures) {
+        if (failure?.artifact === undefined) { continue; }
+        const name = typeof failure.artifact === "string" ? basename(failure.artifact) : "";
+        if (!/^failure-[a-f0-9]{16}\.json$/.test(name)) { throw new Error("Invalid parser failure replay reference"); }
+        try { parseReplayArtifact(await readStableFile(join(directory, name), LIMITS.artifactBytes)); }
+        catch (error) { throw new Error(`Unusable parser replay ${name}: ${error.message}`, {cause: error}); }
+    }
+    for (const entry of evidence) {
+        if (typeof entry?.path !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(entry.path) || !finiteCount(entry.bytes)) {
+            throw new Error("Invalid parser evidence reference");
+        }
+        const info = await lstat(join(directory, entry.path));
+        if (!info.isFile() || info.size < entry.bytes) { throw new Error(`Missing or truncated parser evidence: ${entry.path}`); }
+    }
+}
+
+export async function verifyParserFuzzArtifacts(reportPath) {
+    const report = JSON.parse(await readStableFile(reportPath, LIMITS.reportBytes));
+    try { await verifyDeclaredArtifacts(dirname(reportPath), report); }
+    catch (error) { throw new Error(`Parser fuzz evidence: ${error.message}`, {cause: error}); }
+}
+
 export async function auditParserFuzzEvidence(reportPath, policy) {
     const issues = [];
     let report;
+    let incompleteArtifacts = false;
     try {
         if (!policy || !PHASES.includes(policy.phase) || !Object.hasOwn(PROFILES, policy.profile) || !digest(policy.sourceSHA256) ||
             typeof policy.runId !== "string" || !policy.runId.length) { throw new Error("Invalid parser fuzz audit policy"); }
-        report = JSON.parse(await boundedRegularFile(reportPath, LIMITS.reportBytes));
+        report = JSON.parse(await readStableFile(reportPath, LIMITS.reportBytes));
+        if (report.status === "running" || (report.version === 1 && !Number.isFinite(Date.parse(report.finishedAt)))) {
+            incompleteArtifacts = true;
+            issues.push("Parser fuzz runner exited without a finished report");
+        }
         if (report.status !== "passed" && report.error && typeof report.error === "object") {
             const detail = [report.error.kind, report.error.code, report.error.message].filter(value => typeof value === "string").join(": ").slice(0, 1_024);
             if (detail) { issues.push(`Runner failure: ${detail}`); }
@@ -201,12 +239,21 @@ export async function auditParserFuzzEvidence(reportPath, policy) {
             issues.push("Report identity, status, engine, limits, or completion is invalid");
         }
         const directory = dirname(reportPath), evidence = new Map();
-        if (!Array.isArray(report.evidence) || report.evidence.length > 128) { throw new Error("Missing or oversized evidence inventory"); }
+        const readArtifact = async (name, limit) => {
+            try { return await readStableFile(join(directory, name), limit); }
+            catch (error) {
+                if (error.code === "ENOENT" || error.code === "ENOTDIR") { incompleteArtifacts = true; }
+                throw error;
+            }
+        };
+        try { await verifyDeclaredArtifacts(directory, report); }
+        catch (error) { incompleteArtifacts = true; throw error; }
+        if (!Array.isArray(report.evidence) || report.evidence.length > maximumEvidenceEntries) { throw new Error("Missing or oversized evidence inventory"); }
         for (const entry of report.evidence) {
-            if (!entry || typeof entry.path !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(entry.path) ||
-                evidence.has(entry.path) || !digest(entry.sha256) || !finiteCount(entry.bytes)) { throw new Error("Invalid or duplicate evidence entry"); }
+            if (evidence.has(entry.path) || !digest(entry.sha256)) { throw new Error("Invalid or duplicate evidence entry"); }
             const limit = entry.path.endsWith(".jsonl.gz") ? LIMITS.compressedLedgerBytes : 64 * 1_024 * 1_024;
-            const bytes = await boundedRegularFile(join(directory, entry.path), limit);
+            const bytes = await readArtifact(entry.path, limit);
+            if (bytes.length < entry.bytes) { incompleteArtifacts = true; throw new Error(`Evidence truncated: ${entry.path}`); }
             if (bytes.length !== entry.bytes || sha256(bytes) !== entry.sha256) { throw new Error(`Evidence changed: ${entry.path}`); }
             evidence.set(entry.path, bytes);
         }
@@ -218,14 +265,13 @@ export async function auditParserFuzzEvidence(reportPath, policy) {
             if (!bytes || !digest(policy.replaySHA256) || report.replaySHA256 !== policy.replaySHA256 || sha256(bytes) !== policy.replaySHA256) {
                 throw new Error("Replay artifact does not match the staged input identity");
             }
-            const artifact = JSON.parse(bytes);
-            if (artifact.version !== 1) { throw new Error("Unsupported replay input"); }
-            replay = validateCase(artifact.case);
+            replay = parseReplayArtifact(bytes);
         }
         if (report.phase === "canaries") { checkCanaries(report, evidence, issues); }
         else if (report.phase !== "build") { await checkCases(report, directory, evidence, replay, issues); }
     } catch (error) { issues.push(`Parser fuzz evidence: ${error.message}`); }
-    return {ok: issues.length === 0, issues, ...(report?.caseCounts ? {caseCounts: report.caseCounts} : {})};
+    return {ok: issues.length === 0, issues, ...(incompleteArtifacts ? {incompleteArtifacts} : {}),
+        ...(report?.caseCounts ? {caseCounts: report.caseCounts} : {})};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

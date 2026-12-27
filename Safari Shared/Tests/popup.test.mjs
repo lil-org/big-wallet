@@ -1900,6 +1900,63 @@ test("a replacement review requires a choice even when the first review had no a
     assert.deepEqual(approval.payload.selectedAccounts, [second.accountIndex]);
 });
 
+test("Ethereum approval requires a network choice when the initial review has no suggestion", async () => {
+    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40)};
+    const main = {chainId: "0x1", name: "Ethereum", isSelected: false};
+    const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
+    const stateFor = (request, networkPage = 0) => selectionState(request, {
+        accounts: [account], canSelectNetwork: true, networks: networkPage === 0 ? [main] : [custom],
+        networkPage, networkPageCount: 2,
+    });
+    const harness = await reviewedPopup(stateFor);
+    const select = harness.get("network-select");
+    const approve = harness.get("button-approve");
+    assert.equal(select.value, "");
+    assert.equal(select.children[0].textContent, "Select Network");
+    assert.equal(approve.disabled, true);
+    await approve.emit("click");
+    assert.equal(approvalMessages(harness).length, 0);
+
+    harness.setState(harness.controller.request, stateFor(harness.controller.request, 1));
+    await harness.get("networks-next").click();
+    await harness.controller.readState({refresh: true});
+    assert.equal(select.value, "");
+    assert.equal(approve.disabled, true);
+    select.value = custom.chainId;
+    await select.emit("change");
+    assert.equal(approve.disabled, false);
+    await approve.click();
+    assert.deepEqual(approvalMessages(harness)[0].payload, {
+        chainId: custom.chainId, selectedAccounts: [account.accountIndex],
+    });
+});
+
+test("Solana-only approval and disconnect remain available without a suggested Ethereum network", async () => {
+    const ethereum = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+        address: "0x" + "1".repeat(40)};
+    const solana = selectionState().review.accounts[0];
+    for (const disconnect of [false, true]) {
+        const harness = await reviewedPopup(request => selectionState(request, {
+            accounts: [ethereum, solana], canSelectNetwork: true, allowsEmptySelection: true,
+            networks: [{chainId: "0x1", name: "Ethereum", isSelected: false}],
+        }));
+        const approve = harness.get("button-approve");
+        assert.equal(approve.disabled, true);
+        await harness.get("accounts-list").children[0].click();
+        if (disconnect) {
+            assert.equal(approve.textContent, "Disconnect");
+        } else {
+            await harness.get("accounts-list").children[1].click();
+        }
+        assert.equal(approve.disabled, false);
+        await approve.click();
+        assert.deepEqual(approvalMessages(harness)[0].payload, {
+            selectedAccounts: disconnect ? [] : [solana.accountIndex],
+        });
+    }
+});
+
 test("a review refresh needs a fresh network choice when the selected chain disappears", async () => {
     const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};

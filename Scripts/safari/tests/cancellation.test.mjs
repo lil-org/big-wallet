@@ -52,8 +52,14 @@ async function mainFixture({sourcePath, lifecycleSourcePath, phase, priorFailure
         if (name === "./fixture_server.mjs") {
             exports = {
                 SafariFixtureServer: class {
-                    constructor() { this.allowedExecutables = new Set(); }
+                    allowedExecutables = new Set();
+                    diagnosticFailures = [];
                     async start() { if (phase === "startup") { await pause("startup"); } }
+                    async writeArtifact(kind) {
+                        if (kind !== "products") { return; }
+                        pretestReady = true;
+                        if (!cleaning && phase === "pretest-write") { await pause("pretest-write"); }
+                    }
                     async close() {
                         cleaning = true;
                         await pause("cleanup");
@@ -62,11 +68,8 @@ async function mainFixture({sourcePath, lifecycleSourcePath, phase, priorFailure
                     }
                     async persist() {}
                 },
+                recordDiagnostic: (_failures, _operation, collect) => collect(),
                 atomicJSON: async (path, value) => {
-                    if (path.endsWith(".safari-products.json")) {
-                        pretestReady = true;
-                        if (!cleaning && phase === "pretest-write") { await pause("pretest-write"); }
-                    }
                     if (path.endsWith(".safari-finalization.json")) {
                         await pause("report");
                         finalReport = JSON.parse(JSON.stringify(value));

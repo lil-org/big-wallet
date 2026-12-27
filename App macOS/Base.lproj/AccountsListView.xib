@@ -286,9 +286,11 @@ DQ
             </constraints>
             <connections>
                 <outlet property="accountsListBottomConstraint" destination="cFH-vX-gKa" id="vbK-Ea-dro" />
+                <outlet property="accountsListRegionHeightConstraint" destination="wta-1a-4RU" id="JYy-A6-xrz" />
                 <outlet property="accountsListTopConstraint" destination="fXb-zL-LLv" id="MZq-Xu-8F3" />
                 <outlet property="addButton" destination="ngQ-Bn-Kwd" id="FlT-oq-C5e" />
                 <outlet property="bottomButtonsStackView" destination="CWc-Db-L0d" id="RH4-Z6-Fs8" />
+                <outlet property="bottomButtonsWidthConstraint" destination="22A-wv-4e9" id="pR9-d4-d6F" />
                 <outlet property="networkButton" destination="9Zg-Xa-E1f" id="QUX-UV-sLo" />
                 <outlet property="primaryButton" destination="sfH-TT-fxb" id="OJf-Ua-1SW" />
                 <outlet property="secondaryButton" destination="x8R-fO-ffb" id="F9u-nW-BbM" />

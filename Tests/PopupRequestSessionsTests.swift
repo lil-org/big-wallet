@@ -3062,6 +3062,69 @@ extension PopupRequestSessionsTests {
         XCTAssertEqual(events, ["complete"])
     }
 
+    func testAccountSelectionAcknowledgesAdmissionBeforePopupRetriesSavedNetwork() async throws {
+        var definition = popupTestNetwork()
+        definition.chainId = "0x1"
+        let route = try XCTUnwrap(CustomNetworkSnapshot(records: [definition]).entriesByChainId[1]?.resolvedNetwork)
+        let catalog = WalletReviewCatalog(account: popupTestAccount())
+        for provider in [InpageProvider.ethereum, .unknown] {
+            let store = try makeStore()
+            let snapshot = try await enqueue(popupSnapshot(id: 822, provider: provider), in: store)
+            let resolution = Mutex<ApprovalNetworkResolution>(.unavailable)
+            let processor = requestProcessorForTesting(ethereumNetworkResolver: { chainID in
+                XCTAssertEqual(chainID, route.network.chainId)
+                return resolution.withLock { $0 }
+            })
+            let admission = DappRequestAdmission(store: store, requestProcessor: processor, reviewCatalog: {
+                XCTFail("Account selection must wait for review before loading the catalog")
+                return catalog
+            })
+            let disposition = await admission.materialize(handle: snapshot.handle)
+            XCTAssertEqual(disposition, .approvalRequired)
+
+            let controller = makePopupSessionsForTesting(
+                store: store, walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }),
+                loadsTransactionContext: false,
+                loadNetworkCatalog: { .init(networks: [route.network], customNetworkIDs: [route.network.chainId]) },
+                executionEnvironment: popupExecutionEnvironment(requestProcessor: processor)
+            )
+            let failed = await controller.dispatchJSON(request: try popupCommand(
+                subject: "getApprovalState", id: snapshot.handle.id, requestToken: snapshot.handle.requestToken
+            ), profileIdentifier: nil)
+            XCTAssertEqual(failed["state"] as? String, "error")
+            XCTAssertEqual(failed["actions"] as? [String], ["retry", "reject"])
+            XCTAssertNil(failed["review"])
+            let pending = try await store.snapshot(handle: snapshot.handle)
+            XCTAssertEqual(pending.phase, .queued)
+
+            resolution.withLock { $0 = .resolved(route) }
+            let retried = try await retryApproval(controller: controller, snapshot: snapshot)
+            let review = try XCTUnwrap(retried["review"] as? [String: Any])
+            let networks = try XCTUnwrap(review["networks"] as? [[String: Any]])
+            XCTAssertEqual(networks.first?["chainId"] as? String, definition.chainId)
+            XCTAssertEqual(networks.first?["isSelected"] as? Bool, true)
+        }
+    }
+
+    func testExistingEthereumGrantAnswersAdmissionWithoutReview() async throws {
+        let store = try makeStore()
+        let account = popupTestAccountDescriptor()
+        try await store.establishGrant(account, configurationKey: "https://wallet.example", profileIdentifier: nil)
+        let snapshot = try await enqueue(popupSnapshot(id: 823, provider: .ethereum), in: store)
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in
+            XCTFail("An existing grant must not resolve the saved network")
+            return .unavailable
+        })
+        let admission = DappRequestAdmission(store: store, requestProcessor: processor, reviewCatalog: {
+            XCTFail("An existing grant must not load the wallet catalog")
+            return nil
+        })
+        let disposition = await admission.materialize(handle: snapshot.handle)
+        XCTAssertEqual(disposition, .responseReady)
+        let response = await store.response(handle: snapshot.handle)
+        XCTAssertEqual(response?["result"] as? [String], [account.normalizedAddress])
+    }
+
     func testCatalogPreparationFailuresPreserveAdmissionAndPopupRecovery() async throws {
         let cases: [(name: String, catalogAvailable: Bool, walletIndependent: Bool,
                      next: UnboundDappRequestPreparation, disposition: DappAdmissionDisposition)] = [
@@ -3072,7 +3135,7 @@ extension PopupRequestSessionsTests {
         ]
         for testCase in cases {
             let store = try makeStore()
-            let snapshot = try await enqueue(popupSnapshot(id: 820, provider: .ethereum), in: store)
+            let snapshot = try await enqueue(popupSnapshot(id: 820, provider: .ethereum, method: "signPersonalMessage"), in: store)
             let catalog = testCase.catalogAvailable ? WalletReviewCatalog(account: popupTestAccount()) : nil
             var catalogReads = 0
             var preparations = 0
@@ -3207,7 +3270,7 @@ extension PopupRequestSessionsTests {
 
     func testWalletDependentAdmissionDefersWithoutCatalogProvider() async throws {
         let store = try makeStore()
-        let snapshot = try await enqueue(popupSnapshot(id: 31, provider: .ethereum), in: store)
+        let snapshot = try await enqueue(popupSnapshot(id: 31, provider: .ethereum, method: "signPersonalMessage"), in: store)
         var preparations = 0
         let admission = DappRequestAdmission(
             store: store,
@@ -3282,7 +3345,7 @@ extension PopupRequestSessionsTests {
 
     func testWalletDependentImmediateResponseUsesInjectedCatalog() async throws {
         let store = try makeStore()
-        let snapshot = try await enqueue(popupSnapshot(id: 27, provider: .ethereum), in: store)
+        let snapshot = try await enqueue(popupSnapshot(id: 27, provider: .ethereum, method: "signPersonalMessage"), in: store)
         let catalog = WalletReviewCatalog(account: popupTestAccount())
         var catalogReads = 0
         var preparations = 0
@@ -3308,7 +3371,7 @@ extension PopupRequestSessionsTests {
     func testCompletionOwnershipLossToReceiptRequiresApprovalDelivery()
         async throws {
         let store = try makeStore()
-        let snapshot = try await enqueue(popupSnapshot(id: 32, provider: .ethereum), in: store)
+        let snapshot = try await enqueue(popupSnapshot(id: 32, provider: .ethereum, method: "signPersonalMessage"), in: store)
         await store.forceNextCompletionOwnershipLoss(receipt: .init(
             nativeDeliveryNonce: snapshot.nativeDeliveryNonce,
             owner: popupNativeDeliveryOwner(runtime: UUID())
@@ -4379,9 +4442,7 @@ extension PopupRequestSessionsTests {
         var catalog = WalletReviewCatalog(account: account)
         var failNextCatalogRead = false
         let network = popupTransactionNetwork()
-        let processor = PreparationRecordingDappRequestProcessor(requestProcessorForTesting(
-            selectionNetworkResolver: { $0 == network.chainIdHexString ? network : nil }
-        ))
+        let processor = PreparationRecordingDappRequestProcessor()
         let controller = makePopupSessionsForTesting(
             store: store,
             walletEnvironment: popupWalletEnvironment(reviewCatalog: {

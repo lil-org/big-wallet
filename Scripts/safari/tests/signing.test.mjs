@@ -1094,6 +1094,55 @@ test("Failure diagnostics finish before extension deregistration and preserve th
     assert.equal((await fixture.sidecar()).cleanup.status, "passed");
 });
 
+test("a failed finalization report is signalled even when preserving the primary error", async context => {
+    for (const primaryError of [undefined, new Error("Original XCTest failure")]) {
+        const fixture = await finalizationFixture(context);
+        const name = "safari.test.safari-finalization.json";
+        await mkdir(join(fixture.artifacts, name));
+        await assert.rejects(finalizeSafariRun({...fixture.options, primaryError}, async () => ""), error => {
+            if (primaryError) { assert.equal(error, primaryError); }
+            assert.equal(error.failedArtifact, name);
+            return true;
+        });
+    }
+});
+
+test("failed diagnostic writes are recorded without replacing the original XCTest failure", async context => {
+    const fixture = await finalizationFixture(context);
+    const primaryError = new Error("Original XCTest failure");
+    for (const name of ["diagnostics.log", "registration-failure.log", "code-signing-failure.json"]) {
+        await writeFile(join(fixture.artifacts, `safari.test.safari-${name}`), "occupied");
+    }
+    await assert.rejects(finalizeSafariRun({...fixture.options, primaryError}, async () => ""), error => error === primaryError);
+    const report = await fixture.report();
+    assert.equal(report.primaryFailure, primaryError.message);
+    assert.equal(report.status, "failed");
+    assert.deepEqual(report.failures.map(failure => failure.operation),
+        ["code-signing-diagnostics", "registration-diagnostics", "diagnostics"]);
+    assert.ok(report.failures.every(failure => failure.error.includes("EEXIST")));
+    for (const key of ["codeSigning", "registration", "diagnostics"]) { assert.equal(report[key], undefined); }
+});
+
+test("a registration refresh write failure reaches finalization even when registration itself failed", async context => {
+    const fixture = await finalizationFixture(context);
+    const registration = await registrationFixture(context);
+    const diagnosticFailures = [];
+    const primaryError = new Error("Registration failed");
+    await mkdir(join(fixture.artifacts, "safari.test.safari-registration-refreshed.log"));
+    await assert.rejects(refreshSafariExtensionRegistration({...registration, artifacts: fixture.artifacts, diagnosticFailures},
+        async (_, args) => {
+            if (args[0] === "-a") { throw primaryError; }
+            return "";
+        }), error => error === primaryError);
+    await assert.rejects(finalizeSafariRun({...fixture.options, primaryError, diagnosticFailures}, async () => ""),
+        error => error === primaryError);
+    const report = await fixture.report();
+    assert.equal(report.primaryFailure, primaryError.message);
+    assert.deepEqual(report.failures.map(failure => failure.operation), ["registration-diagnostics"]);
+    assert.match(report.failures[0].error, /registration-refreshed\.log/);
+    assert.equal(report.registration.status, "collected");
+});
+
 test("Unavailable or mismatched fixture products never cause a deregistration command or a passing cleanup", async context => {
     for (const products of [undefined, {...diagnosticProducts, extension: "/other/Big Wallet.app/Contents/PlugIns/Safari macOS.appex"},
         {app: "/fixture/../other/Big Wallet.app", extension: "/other/Big Wallet.app/Contents/PlugIns/Safari macOS.appex",

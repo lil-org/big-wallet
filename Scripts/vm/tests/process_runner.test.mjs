@@ -38,6 +38,7 @@ test("capture decodes split UTF-8 separately for each stream and preserves raw l
     try {
         const result = await runProcess("utf8-fixture", [], {logPath: join(root, "command.log")});
         assert.equal(result.code, 0);
+        assert.equal(result.logError, undefined);
         assert.deepEqual(JSON.parse(result.stdout), {name: "Café 🦊"});
         assert.equal(result.stderr, "Ошибка\n�");
         assert.equal(result.output, '{"name":"Café Ошибка\n🦊"}\n�');
@@ -149,9 +150,24 @@ test("log write failures preserve bounded process-group cleanup without reportin
             assert.equal(result.cancelled, false);
             assert.equal(result.signal, "SIGTERM");
             assert.match(result.error, /Stage log failed: ENOSPC/);
+            assert.equal(result.logError, result.error);
             assert.match(await readFile(signalsPath, "utf8"), /TERM/);
             await waitForExit(JSON.parse(await readFile(pidPath, "utf8")).descendant);
         });
+    } finally { replacement.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("a late log close error survives a successful command exit", async context => {
+    const replacement = context.mock.method(fs, "createWriteStream", () => new Writable({
+        write(_chunk, _encoding, callback) { callback(); },
+        destroy(_error, callback) { setImmediate(() => callback(new Error("EIO during close"))); },
+    }));
+    syncBuiltinESMExports();
+    try {
+        const result = await runProcess(process.execPath, ["-e", ""], {logPath: "fixture.log"});
+        assert.equal(result.code, 0);
+        assert.match(result.logError, /EIO during close/);
+        assert.equal(result.error, result.logError);
     } finally { replacement.mock.restore(); syncBuiltinESMExports(); }
 });
 

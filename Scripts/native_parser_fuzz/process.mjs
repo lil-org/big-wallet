@@ -10,10 +10,20 @@ export function asanDiagnostics(text) {
     return /\b(?:ERROR|SUMMARY):\s*Address\s*Sanitizer\b|\bAddress\s*Sanitizer:\s*(?:DEADLYSIGNAL|CHECK failed|ERROR|WARNING|heap-|stack-|global-|double-free|alloc-dealloc|attempting free|allocation-size-too-big|negative-size-param)|\b(?:ASan|Address\s*Sanitizer)(?: runtime)?[^\r\n]{0,160}(?:does not come first|cannot proceed|is not loaded|failed to|unable to|loaded too late)|\b(?:dyld|Library not loaded)[^\r\n]{0,4096}libclang_rt\.asan/i.test(text);
 }
 
-export async function runCommand(command, args, {cwd, env, logPath, timeoutMilliseconds = 120_000, signal} = {}) {
-    await writeFile(logPath, "", {flag: "wx"});
+async function createLog(path, onLogError) {
+    const failed = error => {
+        const failure = new WorkerFailure("evidence", error.message, error.code);
+        onLogError?.(failure);
+        throw failure;
+    };
+    await writeFile(path, "", {flag: "wx"}).catch(failed);
+    return data => appendFile(path, data).catch(failed);
+}
+
+export async function runCommand(command, args, {cwd, env, logPath, onLogError, timeoutMilliseconds = 120_000, signal, spawnProcess = spawn} = {}) {
+    const appendLog = await createLog(logPath, onLogError);
     return await new Promise((resolve, reject) => {
-        const child = spawn(command, args, {cwd, env: {...process.env, ...env}, stdio: ["ignore", "pipe", "pipe"], detached: true});
+        const child = spawnProcess(command, args, {cwd, env: {...process.env, ...env}, stdio: ["ignore", "pipe", "pipe"], detached: true});
         let text = "", failure, bytes = 0, writes = Promise.resolve(), settled = false;
         const kill = () => { if (child.pid) { try { process.kill(-child.pid, "SIGKILL"); } catch {} } };
         const fail = error => { failure ??= error; kill(); };
@@ -21,7 +31,7 @@ export async function runCommand(command, args, {cwd, env, logPath, timeoutMilli
             bytes += data.length;
             if (bytes > LIMITS.logBytes) { fail(new WorkerFailure("logLimit", "Command log exceeded its bound")); return; }
             text += data.toString();
-            writes = writes.then(() => appendFile(logPath, data)).catch(error => fail(error));
+            writes = writes.then(() => appendLog(data)).catch(fail);
         };
         child.stdout.on("data", receive); child.stderr.on("data", receive);
         child.on("error", error => fail(error));
@@ -39,9 +49,9 @@ export async function runCommand(command, args, {cwd, env, logPath, timeoutMilli
     });
 }
 
-export async function startWorker(executable, {logPath, args = [], timeoutMilliseconds = LIMITS.parserMilliseconds,
+export async function startWorker(executable, {logPath, onLogError, args = [], timeoutMilliseconds = LIMITS.parserMilliseconds,
     rssBytes = LIMITS.rssBytes, signal, spawnProcess = spawn} = {}) {
-    await writeFile(logPath, "", {flag: "wx"});
+    const appendLog = await createLog(logPath, onLogError);
     const child = spawnProcess(executable, args, {stdio: ["pipe", "pipe", "pipe"],
         env: {...process.env, ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1", OS_ACTIVITY_MODE: "disable"}});
     child.stdout.setEncoding("utf8");
@@ -62,7 +72,7 @@ export async function startWorker(executable, {logPath, args = [], timeoutMillis
         logBytes += data.length;
         if (logBytes > LIMITS.logBytes) { fail(new WorkerFailure("logLimit", "Worker log exceeded its bound")); return; }
         stderr += data.toString();
-        writes = writes.then(() => appendFile(logPath, data)).catch(error => fail(new WorkerFailure("evidence", error.message)));
+        writes = writes.then(() => appendLog(data)).catch(fail);
     });
     child.stdout.on("data", data => {
         output += data;

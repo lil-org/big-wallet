@@ -68,6 +68,10 @@ const dataViewByteOffsetNormally = getOwnPropertyDescriptorNormally(DataView.pro
 const dataViewByteLengthNormally = getOwnPropertyDescriptorNormally(DataView.prototype, "byteLength").get;
 const isArrayBufferViewNormally = ArrayBuffer.isView;
 const getPrototypeOfNormally = Object.getPrototypeOf;
+const typedArrayPrototype = getPrototypeOfNormally(Uint8Array.prototype);
+const typedArrayBufferNormally = getOwnPropertyDescriptorNormally(typedArrayPrototype, "buffer").get;
+const typedArrayByteOffsetNormally = getOwnPropertyDescriptorNormally(typedArrayPrototype, "byteOffset").get;
+const typedArrayByteLengthNormally = getOwnPropertyDescriptorNormally(typedArrayPrototype, "byteLength").get;
 const ProxyConstructor = Proxy;
 const objectPrototype = Object.prototype;
 const functionToString = Function.prototype.toString;
@@ -99,7 +103,7 @@ function isArrayBuffer(value) {
     }
 }
 
-function byteView(value) {
+function byteView(value, allowMultibyte = false) {
     try {
         if (isArrayBuffer(value)) {
             return new Uint8Array(value);
@@ -112,14 +116,11 @@ function byteView(value) {
                 applyFunction(dataViewByteLengthNormally, value, [])
             );
         } catch {}
-        if (value.BYTES_PER_ELEMENT !== 1 ||
-            typeof value.length !== "number") {
-            return null;
-        }
+        if (!allowMultibyte && value.BYTES_PER_ELEMENT !== 1) { return null; }
         return new Uint8Array(
-            value.buffer,
-            value.byteOffset,
-            value.byteLength
+            applyFunction(typedArrayBufferNormally, value, []),
+            applyFunction(typedArrayByteOffsetNormally, value, []),
+            applyFunction(typedArrayByteLengthNormally, value, [])
         );
     } catch {
         return null;
@@ -130,8 +131,16 @@ function isByteArray(value) {
     return byteView(value) !== null;
 }
 
-function bytesSnapshot(value, message, minimumLength = 0, maximumLength = Infinity) {
-    const source = byteView(value);
+function isTransactionObject(value) {
+    return value && typeof value === "object" && !isArrayBufferViewNormally(value) && !isArrayBuffer(value);
+}
+
+function transactionBytesSnapshot(value, message = invalidSolanaTransactionRequest) {
+    return bytesSnapshot(value, message, 1, maximumWireBytes, true);
+}
+
+function bytesSnapshot(value, message, minimumLength = 0, maximumLength = Infinity, allowMultibyte = false) {
+    const source = byteView(value, allowMultibyte);
     if (!source || source.length < minimumLength || source.length > maximumLength) {
         throw new ProviderRpcError(4200, message);
     }
@@ -321,7 +330,7 @@ function wirePayloadBytes(value, message) {
         }
         throw new ProviderRpcError(4200, message);
     }
-    return bytesSnapshot(value, message, 1, maximumWireBytes);
+    return transactionBytesSnapshot(value, message);
 }
 
 function normalizedTransactionMessage(value, message = invalidSolanaTransactionRequest) {
@@ -365,6 +374,15 @@ function transactionMessageLayout(bytes) {
     return {signaturesStart: count.offset, signatureCount: count.value, messageStart};
 }
 
+function checkedTransactionMessage(bytes, suppliedMessage) {
+    const {messageStart} = transactionMessageLayout(bytes);
+    const expected = Base58.encode(bytes.subarray(messageStart));
+    if (normalizedTransactionMessage(suppliedMessage) !== expected) {
+        throw new ProviderRpcError(4200, mismatchedSolanaTransactionParams);
+    }
+    return expected;
+}
+
 function normalizedHexMessage(value) {
     if (typeof value !== "string") {
         if (isArrayNormally(value)) {
@@ -401,7 +419,7 @@ function serializedMessage(adapter) {
     } catch {
         throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
     }
-    return bytesSnapshot(value, invalidSolanaTransactionRequest, 1, maximumWireBytes);
+    return transactionBytesSnapshot(value);
 }
 
 function serializedTransactionBytes(transaction) {
@@ -418,7 +436,7 @@ function serializedTransactionBytes(transaction) {
     } catch {
         throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
     }
-    return bytesSnapshot(serialized, invalidSolanaTransactionRequest, 1, maximumWireBytes);
+    return transactionBytesSnapshot(serialized);
 }
 
 function transactionAdapter(transaction, message = invalidSolanaTransactionRequest) {
@@ -703,13 +721,12 @@ function normalizeRequest(method, params) {
             break;
         }
         case "signTransaction": {
-            const raw = params || {};
-            if (raw.transaction && typeof raw.transaction === "object" &&
-                !isByteArray(raw.transaction)) {
-                const adapter = transactionAdapter(raw.transaction);
-                const supplied = typeof raw.message === "undefined"
+            const {transaction, message} = params || {};
+            if (isTransactionObject(transaction)) {
+                const adapter = transactionAdapter(transaction);
+                const supplied = message === undefined
                     ? adapter.message
-                    : normalizedTransactionMessage(raw.message);
+                    : normalizedTransactionMessage(message);
                 if (supplied !== adapter.message) {
                     throw new ProviderRpcError(
                         4200,
@@ -718,9 +735,11 @@ function normalizeRequest(method, params) {
                 }
                 normalizedParams = messagePayload(adapter.message);
                 metadata.adapters = [adapter];
-            } else if (typeof raw.message !== "undefined") {
-                const message = normalizedTransactionMessage(raw.message);
-                normalizedParams = messagePayload(message);
+            } else if (message !== undefined) {
+                const normalized = transaction === undefined
+                    ? normalizedTransactionMessage(message)
+                    : checkedTransactionMessage(wirePayloadBytes(transaction, invalidSolanaTransactionRequest), message);
+                normalizedParams = messagePayload(normalized);
             } else {
                 throw new ProviderRpcError(4200, invalidSolanaTransactionRequest);
             }
@@ -728,22 +747,23 @@ function normalizeRequest(method, params) {
         }
         case "signAllTransactions": {
             const raw = params || {};
-            const hasMessages = typeof raw.messages !== "undefined";
-            const hasMessage = raw.message != null;
-            if (hasMessages && hasMessage) {
+            const {messages: plural, message: singular} = raw;
+            if (plural !== undefined && singular != null) {
                 throw new ProviderRpcError(4200, ambiguousSolanaTransactionParams);
             }
-            if (isArrayNormally(raw.transactions)) {
+            const values = plural === undefined ? singular : plural;
+            const transactions = raw.transactions;
+            if (isArrayNormally(transactions)) {
                 const adapters = normalizedTransactionBatch(
-                    raw.transactions,
+                    transactions,
                     invalidSolanaTransactionBatchRequest
                 );
                 const messages = [];
                 for (let index = 0; index < adapters.length; index += 1) {
                     messages.push(adapters[index].message);
                 }
-                if (hasMessages || hasMessage) {
-                    const supplied = normalizedMessages(hasMessages ? raw.messages : raw.message, invalidSolanaTransactionBatchRequest);
+                if (plural !== undefined || singular != null) {
+                    const supplied = normalizedMessages(values, invalidSolanaTransactionBatchRequest);
                     if (supplied.length !== messages.length) {
                         throw new ProviderRpcError(4200, mismatchedSolanaTransactionParams);
                     }
@@ -756,7 +776,6 @@ function normalizeRequest(method, params) {
                 normalizedParams = messagesPayload(messages);
                 metadata.adapters = adapters;
             } else {
-                const values = hasMessages ? raw.messages : raw.message;
                 const messages = normalizedMessages(
                     values,
                     invalidSolanaTransactionBatchRequest
@@ -774,15 +793,12 @@ function normalizeRequest(method, params) {
             if (transaction === undefined) {
                 normalized.message = normalizedTransactionMessage(suppliedMessage);
             } else {
-                const bytes = transaction && typeof transaction === "object" && !isByteArray(transaction)
+                const bytes = isTransactionObject(transaction)
                     ? serializedTransactionBytes(transaction)
                     : wirePayloadBytes(transaction, invalidSolanaTransactionRequest);
                 normalized.transaction = typeof transaction === "string" ? transaction : requireBase58String(Base58.encode(bytes));
                 if (suppliedMessage !== undefined) {
-                    const expected = Base58.encode(bytes.subarray(transactionMessageLayout(bytes).messageStart));
-                    if (normalizedTransactionMessage(suppliedMessage) !== expected) {
-                        throw new ProviderRpcError(4200, mismatchedSolanaTransactionParams);
-                    }
+                    checkedTransactionMessage(bytes, suppliedMessage);
                 }
             }
             const suppliedOptions = raw.options;
@@ -1571,12 +1587,7 @@ class BigWalletSolana {
     }
 
     preparedStandardTransaction(transaction) {
-        const transactionBytes = bytesSnapshot(
-            transaction,
-            invalidSolanaTransactionRequest,
-            1,
-            maximumWireBytes
-        );
+        const transactionBytes = transactionBytesSnapshot(transaction);
         const {signatureCount, signaturesStart, messageStart} = transactionMessageLayout(transactionBytes);
         const address = getProviderState(this).publicKeyString;
         if (!address) {
@@ -1678,12 +1689,7 @@ class BigWalletSolana {
             this.assertSupportedStandardChain(input?.chain, true);
             prepared[index] = {
                 options: this.standardSignAndSendOptions(input),
-                transaction: bytesSnapshot(
-                    input?.transaction,
-                    invalidSolanaTransactionRequest,
-                    1,
-                    maximumWireBytes
-                ),
+                transaction: transactionBytesSnapshot(input?.transaction),
             };
         }
         if (prepared.length > 0 && authorization.revision === null) {

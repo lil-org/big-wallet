@@ -307,7 +307,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         addWalletItem?.isEnabled = walletsManager.isStoreReady && view.isUserInteractionEnabled
         updateWalletActions()
         for section in sections.indices {
-            (tableView.headerView(forSection: section) as? AccountsHeaderView)?.editSectionButton.isEnabled = walletsManager.canExportWallets
+            (tableView.headerView(forSection: section) as? AccountsHeaderView)?.setEditButtonEnabled(walletsManager.canExportWallets)
         }
     }
 
@@ -481,7 +481,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         guard customNetworkRecoveryID == nil, !isMutatingWallet, backup?.initial != true, nameSaveTask == nil,
               presentedViewController == nil || presentedViewController === preferences,
               beginWalletAction(), canPresent(in: nil),
-              let scene = viewIfLoaded?.window?.windowScene, let session = try? requireCurrentAccess() else { return }
+              let scene = viewIfLoaded?.window?.windowScene, let session = access.session else { return }
         let id = UUID()
         customNetworkRecoveryID = id
         cancelAuthenticationAndSecretPresentation()
@@ -502,6 +502,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
             guard self?.canContinueCustomNetworkRecovery(id: id, session: session, scene: scene) == true,
                   self?.presentedViewController == nil else { return }
             do {
+                guard try self?.requireCurrentAccess() === session else { return }
                 let recovery = try await prepare(session)
                 guard let self, canContinueCustomNetworkRecovery(id: id, session: session, scene: scene),
                       presentedViewController == nil else { return }
@@ -801,7 +802,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     func confirmRename(_ wallet: WalletSnapshot, account: WalletAccount? = nil, from initialName: String?, to name: String,
                        rename: @escaping @MainActor (WalletAccessSession) async throws -> Void) {
         guard nameSaveTask == nil, beginWalletAction(), name != (initialName ?? ""),
-              let scene = viewIfLoaded?.window?.windowScene, let session = try? requireCurrentAccess() else { return }
+              let scene = viewIfLoaded?.window?.windowScene, let session = access.session else { return }
         nameSaveFailureLabel.isHidden = true
         view.setNeedsLayout()
         nameSaveTask = Task { [weak self, weak scene] in
@@ -815,6 +816,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
                 return
             }
             do {
+                guard try self?.requireCurrentAccess() === session else { return }
                 try await rename(session)
             } catch {
                 guard !(error is CancellationError) else { return }
@@ -1197,7 +1199,7 @@ extension AccountsListViewController: UITableViewDataSource {
         
         let headerView = tableView.dequeueReusableHeaderFooterOfType(AccountsHeaderView.self)
         headerView.set(title: title, showsButton: showsButton, sectionIndex: section, delegate: self)
-        headerView.editSectionButton.isEnabled = walletsManager.canExportWallets
+        headerView.setEditButtonEnabled(walletsManager.canExportWallets)
         return headerView
     }
     
@@ -1206,9 +1208,9 @@ extension AccountsListViewController: UITableViewDataSource {
 extension AccountsListViewController: AccountsHeaderViewDelegate {
     
     func didTapEditButton(_ sender: AccountsHeaderView, sectionIndex: Int) {
-        guard beginWalletAction() else { return }
-        let wallet = walletForIndexPath(IndexPath(row: 0, section: sectionIndex))
-        showActionsForWallet(wallet: wallet, headerView: sender)
+        guard walletsManager.canExportWallets, beginWalletAction(), sections.indices.contains(sectionIndex),
+              case .mnemonicWallet(_, let walletIndex) = sections[sectionIndex] else { return }
+        showActionsForWallet(wallet: wallets[walletIndex], headerView: sender)
     }
     
 }

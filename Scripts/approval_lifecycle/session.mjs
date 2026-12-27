@@ -850,6 +850,21 @@ export class LifecycleSession {
         if (selected !== this.gateIdentity(reached)) { throw new LifecycleFailure("replay-schedule", "Native checkpoint belongs to another replay request", {selected, reached: this.gateIdentity(reached)}); }
         this.coverage.add(`gate:${action.checkpoint}`);
     }
+    popupAccountChoice(profileIdentifier, review) {
+        if (review?.kind !== "accountSelection" || !review.accounts.length ||
+            this.browser.popupPresentation(profileIdentifier).accounts !== null) { return null; }
+        return this.browser.profile(profileIdentifier).popup.harness.get("accounts-list").children[0];
+    }
+    popupNetworkChoice(profileIdentifier, review) {
+        if (review?.kind !== "accountSelection" || !review.canSelectNetwork || !review.networks?.length) { return null; }
+        const {accounts, chainId} = this.browser.popupPresentation(profileIdentifier);
+        if (chainId || !accounts?.some(account => account.coin === "ethereum")) { return null; }
+        const select = this.browser.profile(profileIdentifier).popup.harness.get("network-select");
+        if (select.disabled) { return null; }
+        const choices = review.networks.filter(network => select.children.some(option =>
+            !option.disabled && !option.hidden && option.value === network.chainId));
+        return (choices.find(network => network.chainId === "0x1") ?? choices[0])?.chainId ?? null;
+    }
     async decide(action = {}, decision = "approve", request = null) {
         request ??= await this.chooseRequest(action);
         if (!request) { return false; }
@@ -862,21 +877,10 @@ export class LifecycleSession {
                 this.coverage.add("action:retry");
                 return true;
             }
-            let state = this.browser.popupState(profileIdentifier);
+            const state = this.browser.popupState(profileIdentifier);
             const displayed = this.browser.popupRequest(profileIdentifier);
             if (!this.browser.popupReviewing(profileIdentifier) || displayed?.id !== request.handle.id ||
                 displayed.requestToken !== request.handle.token) { return false; }
-            if (decision === "approve" && state?.review?.requiresClusterSelection) {
-                const popup = this.browser.profile(profileIdentifier).popup;
-                const index = state.review.clusters.findIndex(cluster => cluster.value === "devnet");
-                if (index >= 0) { await popup.harness.get("clusters").children[index].click(); state = this.browser.popupState(profileIdentifier); }
-            }
-            if (decision === "approve" && state?.review?.kind === "accountSelection" && state.review.accounts.length &&
-                this.browser.popupPresentation(profileIdentifier).accounts === null) {
-                const popup = this.browser.profile(profileIdentifier).popup;
-                await popup.harness.get("accounts-list").children[0].click();
-                state = this.browser.popupState(profileIdentifier);
-            }
             const primaryAction = this.browser.popupPrimaryAction(profileIdentifier);
             const retrySubject = {retryApproval: "retryApproval", retryTransaction: "retryTransaction",
                 refresh: "getApprovalState", observe: "getApprovalState"}[primaryAction];
@@ -884,6 +888,27 @@ export class LifecycleSession {
             if (decision === "reject" && !state?.actions.includes("reject")) { return false; }
             if (decision === "retry" && !retrySubject) { return false; }
             const popup = this.browser.profile(profileIdentifier).popup;
+            if (decision === "approve") {
+                const stillReviewing = () => popup.alive && this.browser.popupReviewing(profileIdentifier) &&
+                    this.browser.popupState(profileIdentifier) === state;
+                if (state.review.requiresClusterSelection) {
+                    const index = state.review.clusters.findIndex(cluster => cluster.value === "devnet");
+                    if (index >= 0) { await popup.harness.get("clusters").children[index].click(); }
+                    if (!stillReviewing()) { return false; }
+                }
+                const account = this.popupAccountChoice(profileIdentifier, state.review);
+                if (account) {
+                    await account.click();
+                    if (!stillReviewing()) { return false; }
+                }
+                const chainId = this.popupNetworkChoice(profileIdentifier, state.review);
+                if (chainId) {
+                    const select = popup.harness.get("network-select");
+                    select.value = chainId;
+                    await select.emit("change");
+                    if (!stillReviewing() || this.browser.popupPresentation(profileIdentifier).chainId !== chainId) { return false; }
+                }
+            }
             const buttonID = decision === "reject" ? "button-reject" : "button-approve";
             if (popup.harness.get(buttonID).disabled) { return false; }
             const before = popup.harness.nativeMessages.length;

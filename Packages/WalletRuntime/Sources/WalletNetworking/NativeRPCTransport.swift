@@ -208,11 +208,7 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             state.task = task
             state.continuation = continuation
             do {
-                if let failure = state.failure { throw failure }
-                switch mode {
-                case .native: try checkCurrent(state)
-                case .safari(let execution, _): try execution.markDispatched()
-                }
+                try checkCurrent(state)
                 return (true, nil)
             } catch {
                 return (true, finishFailure(&state, error: error))
@@ -241,9 +237,18 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
             if !installed { timer.cancel() }
         }
         let failure = state.withLock { state -> Completion? in
-            guard !state.finished, state.failure == nil else { return nil }
-            guard !hasExpired(state) else { return stop(&state, with: HTTPResponsePolicyError.deadlineExceeded) }
-            if Task.isCancelled { return stop(&state, with: CancellationError()) }
+            guard !state.finished else { return nil }
+            do {
+                switch mode {
+                case .native:
+                    try checkCurrent(state)
+                    try Task.checkCancellation()
+                case .safari(let execution, _):
+                    try execution.markDispatched()
+                }
+            } catch {
+                return finishFailure(&state, error: error)
+            }
             task.resume()
             state.dispatched = true
             return nil
@@ -299,6 +304,7 @@ final class HTTPResponseTransfer: NSObject, URLSessionDataDelegate, Sendable {
         case .native:
             return finishFailure(&state, error: failure)
         case .safari(_, let lease):
+            guard state.dispatched else { return finishFailure(&state, error: failure) }
             state.failure = state.failure ?? failure
             state.data = Data()
             lease.release()

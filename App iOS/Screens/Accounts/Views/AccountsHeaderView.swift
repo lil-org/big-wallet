@@ -36,6 +36,11 @@ class AccountsHeaderView: UITableViewHeaderFooterView {
         self.sectionIndex = sectionIndex
     }
     
+    func setEditButtonEnabled(_ enabled: Bool) {
+        editSectionButton.isEnabled = enabled
+        invisibleButton.isEnabled = enabled
+    }
+
     @IBAction func editSectionButtonTapped(_ sender: Any) {
         cellDelegate?.didTapEditButton(self, sectionIndex: sectionIndex)
     }
@@ -63,7 +68,8 @@ class AccountsHeaderView: UITableViewHeaderFooterView {
         invisibleButtonConfiguration.title = ""
         invisibleButton.configuration = invisibleButtonConfiguration
         invisibleButton.translatesAutoresizingMaskIntoConstraints = false
-        invisibleButton.addTarget(nil, action: #selector(editSectionButtonTapped(_:)), for: .touchUpInside)
+        invisibleButton.addTarget(self, action: #selector(editSectionButtonTapped(_:)), for: .touchUpInside)
+        editSectionButton.addTarget(self, action: #selector(editSectionButtonTapped(_:)), for: .touchUpInside)
 
         addSubview(titleLabel)
         addSubview(editSectionButton)

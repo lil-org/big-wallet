@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import test from "node:test";
 import {BrowserLifecycle, idleRecovery} from "../../Scripts/approval_lifecycle/browser.mjs";
+import {awaitReview} from "../../Scripts/approval_lifecycle/mandatory.mjs";
 import {LifecycleSession} from "../../Scripts/approval_lifecycle/session.mjs";
 import {LifecycleFailure} from "../../Scripts/approval_lifecycle/scheduler.mjs";
 import {FakeRPC, handleKey} from "../../Scripts/approval_lifecycle/oracle.mjs";
@@ -1908,7 +1909,7 @@ async function popupSession({approve = () => new Promise(() => {}), transformSta
         if (message.subject === "approveRequest") { return approve(message, state); }
         throw new Error(`Unexpected popup command ${message.subject}`);
     }});
-    session.browser.openTab({url: "https://one.example/page"});
+    session.tabs = [session.browser.openTab({url: "https://one.example/page"})];
     const popup = await session.browser.openPopup();
     await session.pumpUntil(() => session.browser.popupState() !== null);
     return {session, request, popup};
@@ -1917,6 +1918,7 @@ async function popupSession({approve = () => new Promise(() => {}), transformSta
 test("popup consent comes from the driver's click and the displayed account selection", async () => {
     const {session, request, popup} = await popupSession();
     try {
+        popup.harness.get("network-select").addEventListener("change", () => assert.fail("Already selected"));
         assert.equal(session.oracle.approvals.size, 0);
         assert.equal(await session.decide({}, "approve", request), true);
         session.browser.check();
@@ -1928,7 +1930,73 @@ test("popup consent comes from the driver's click and the displayed account sele
     } finally { session.browser.close(); }
 });
 
-test("popup approval explicitly selects an account after the review is replaced", async () => {
+test("popup disconnect leaves the network unselected", async () => {
+    const {session, request, popup} = await popupSession({transformState: state => ({...state, review: {
+        ...state.review, allowsEmptySelection: true, networks: [{chainId: "0x1", name: "Ethereum", isSelected: false}],
+    }})});
+    try {
+        await popup.harness.get("accounts-list").children[0].click();
+        assert.equal(await session.decide({}, "approve", request), true);
+        assert.equal(popup.harness.get("network-select").value, "");
+        assert.deepEqual(session.savedReviews.map(review => review.payload), [{selectedAccounts: []}]);
+        session.check();
+    } finally { session.browser.close(); }
+});
+
+test("popup reconnect chooses an offered Ethereum network when the previous chain is missing", async () => {
+    const operation = {status: "pending", provider: "ethereum", profileIdentifier: null, url: "https://one.example/page"};
+    const {session, request, popup} = await popupSession({
+        transformState: state => ({...state, review: {...state.review, networks: [
+            {chainId: "0xa", name: "Optimism", isSelected: false},
+            {chainId: "0x1", name: "Ethereum", isSelected: false},
+        ]}}),
+        approve: (_, state) => {
+            operation.status = "fulfilled";
+            return {status: "ok", approval: state};
+        },
+    });
+    try {
+        const changes = [];
+        const select = popup.harness.get("network-select");
+        select.addEventListener("change", () => changes.push(select.value));
+        session.inspect = async () => [request];
+        assert.equal(await awaitReview(session, "ethereum"), request);
+        assert.equal(select.value, "");
+        assert.equal(popup.harness.get("button-approve").disabled, true);
+        await session.complete(operation, {expectedSuccess: true, maximum: 3});
+        assert.deepEqual(changes, ["0x1"]);
+        assert.deepEqual(session.savedReviews.map(review => review.payload), [{selectedAccounts: [7], chainId: "0x1"}]);
+        assert.equal(session.oracle.approvals.size, 1);
+        session.check();
+    } finally { session.browser.close(); }
+});
+
+test("a popup review replaced during network selection needs a new approval", async () => {
+    let state;
+    const {session, request, popup} = await popupSession({transformState: initial => {
+        state = {...initial, review: {...initial.review, accountPageCount: 2, allowsEmptySelection: true,
+            networks: [{chainId: "0x1", name: "Ethereum", isSelected: false}]}};
+        return state;
+    }});
+    try {
+        popup.harness.get("network-select").addEventListener("change", async () => {
+            state.review.reviewToken = "00000000-0000-0000-0000-000000000102";
+            const page = popup.harness.get("accounts-next").click();
+            await session.pumpUntil(() => session.browser.popupPresentation().accounts === null);
+            await page;
+        });
+        assert.equal(await session.decide({}, "approve", request), false);
+        assert.equal(session.oracle.approvals.size, 0);
+        assert.equal(session.savedReviews.length, 0);
+        assert.equal(popup.harness.get("button-approve").disabled, false);
+        assert.equal(await session.decide({}, "approve", request), true);
+        assert.equal(session.savedReviews[0].reviewToken, state.review.reviewToken);
+        assert.deepEqual(session.savedReviews[0].payload, {selectedAccounts: [7], chainId: "0x1"});
+        session.check();
+    } finally { session.browser.close(); }
+});
+
+test("popup approval explicitly selects an account and a remaining network after the review is replaced", async () => {
     let state;
     const {session, request, popup} = await popupSession({transformState: initial => {
         state = {...initial, review: {...initial.review, accountPageCount: 2}};
@@ -1936,6 +2004,8 @@ test("popup approval explicitly selects an account after the review is replaced"
     }});
     try {
         state.review.reviewToken = "00000000-0000-0000-0000-000000000102";
+        state.review.networks = [{chainId: "0xa", name: "Optimism", isSelected: false}];
+        state.review.networkCatalogRevision = "00000000-0000-0000-0000-000000000202";
         const account = {...state.review.accounts[0], accountIndex: 8, address: "0x" + "2".repeat(40)};
         state.review.accounts = [account];
         state.review.selectedAccounts = [{accountIndex: account.accountIndex, coin: account.coin, address: account.address}];
@@ -1945,12 +2015,14 @@ test("popup approval explicitly selects an account after the review is replaced"
         assert.equal(popup.harness.get("button-approve").disabled, true);
         assert.equal(session.oracle.approvals.size, 0);
 
+        session.inspect = async () => [request];
+        assert.equal(await awaitReview(session, "ethereum"), request);
         assert.equal(await session.decide({}, "approve", request), true);
         const approval = [...session.oracle.approvals.values()][0];
         assert.deepEqual(approval.grantAccounts, {ethereum: account.address});
         const submitted = popup.harness.nativeMessages.find(message => message.subject === "approveRequest");
         assert.equal(submitted.reviewToken, state.review.reviewToken);
-        assert.deepEqual(submitted.payload.selectedAccounts, [account.accountIndex]);
+        assert.deepEqual(submitted.payload, {selectedAccounts: [account.accountIndex], chainId: "0xa"});
         session.browser.check();
     } finally { session.browser.close(); }
 });
@@ -2069,7 +2141,7 @@ test("a popup click refused during privacy lookup cannot leave reusable consent"
 });
 
 test("a popup approval transmission cannot change or reuse the user's clicked intent", async () => {
-    for (const change of ["account", "handle", "review", "duplicate"]) {
+    for (const change of ["account", "chain", "handle", "review", "duplicate"]) {
         const {session, request, popup} = await popupSession();
         try {
             const send = popup.harness.browser.runtime.sendNativeMessage;
@@ -2081,6 +2153,7 @@ test("a popup approval transmission cannot change or reuse the user's clicked in
                 }
                 const altered = structuredClone(message);
                 if (change === "account") { altered.payload.selectedAccounts[0] += 1; }
+                if (change === "chain") { altered.payload.chainId = "0xa"; }
                 if (change === "handle") { altered.requestToken = "00000000-0000-0000-0000-000000000002"; }
                 if (change === "review") { altered.reviewToken = "00000000-0000-0000-0000-000000000102"; }
                 return send(application, altered);

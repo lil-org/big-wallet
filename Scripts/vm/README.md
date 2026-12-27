@@ -1005,10 +1005,90 @@ unexpected skips, missing results, and performance requirements remain enforced.
 Stale generated bundles remain failed checks, with their rebuilt files exported
 under `artifacts/generated/<stage-id>/` and their paths and SHA-256 recorded in the stage's `generatedArtifacts` result.
 
-If artifact collection is incomplete, the runner keeps the stopped VM clone
-and records its path in `retained-vm.json` in the results directory. Later runs
-preserve that clone for diagnostic recovery. Clones with fully collected
-artifacts are removed even when their tests fail.
+The guest inventories the required files of every stage that passed, even when
+another stage failed, was blocked or was cancelled. The host checks these files
+against the resolved plan before releasing the clone. It compares each file's
+size with the byte count recorded in the guest. An empty log is valid only if it
+was empty in the guest. A failure opening, writing or closing a stage log
+triggers retention even if a partial file remains. This includes simulator
+preparation, test discovery, mutation commands and parser workers. The
+parser runner also records logging errors during builds, canaries and
+failure reproduction. Checking completed stages cannot turn a failed or
+cancelled run into a pass.
+
+For a failed or cancelled run, the guest also records a digest of the relative
+paths and byte counts of the remaining files in the artifacts directory. This
+includes logs, replay files and partial result bundles even if no stage passed.
+The host compares that digest after export. Failed stages need only the files
+they produced. If XCTest exited successfully, the guest requires both
+`.summary.json` and `.tests.json` even when the result bundle is intact.
+
+Safari test and preparation stages require the scenario evidence, native events,
+finalization report, product metadata and run descriptor alongside the browser
+ledger. The fixture server records byte counts and SHA-256 hashes for the
+two serialized JSON arrays in the ledger. The guest and host stream both files
+to verify them, including during large soak runs.
+On macOS the host also checks the initial registration log and the
+code-signing report. Preparation requires the refreshed registration log and
+progress report. During Safari tests, the host checks the refreshed registration
+log and interactive activation report whenever the guest produced them.
+The guest and host check the filenames and byte counts of diagnostics listed
+in Safari product and finalization reports, including those from failed or
+cancelled stages. Safari records failed diagnostic writes, including product
+metadata, activation and preparation progress, in its finalization report.
+If the finalization report or preparation receipt cannot be saved, the Safari
+runner exits with code 74 so the guest retains the clone without relying on
+the missing file.
+A failed diagnostic command can still produce a valid partial log. A stage
+that stops early can omit reports it never wrote.
+Successful approval replays require `failures/<stage>/reproduction.json`.
+If an unsuccessful replay wrote that file, the guest still checks that it
+contains valid JSON.
+The host also compares every file name and size in each `.xcresult` bundle and
+each evidence directory with the inventory recorded in the guest.
+
+After cancellation or timeout, the guest checks files referenced by any
+parser, mutation or upgrade reports written during shutdown. These checks
+preserve the original stage outcome. After a normal exit, an unfinished
+parser or mutation report triggers retention. The mutation runner publishes
+a passing result only after source restoration and the evidence audit finish.
+If the mutation watchdog expires, the guest still checks the files declared
+by the campaign, including source restoration records.
+For each completed native mutation test, the runner collects the XCTest
+summary, test tree and bundle inventory even if a post-test product check
+fails. The execution record preserves the verification error. The auditor
+checks the core bundle files and compares the file names and byte counts
+with that inventory.
+Parser failure replays must pass the same version and case validation as
+replay inputs.
+
+If the guest cannot inventory required files, discovery evidence, result bundles
+or evidence directories, it sets `incompleteArtifacts` in the run report.
+This includes a missing report after a successful command or a report that
+cannot be parsed as JSON. The guest checks command logs listed in upgrade
+and mutation reports against their recorded byte counts. The upgrade runner
+records the expected log size before writing and marks the write complete
+only after it succeeds. Pending or failed writes trigger retention even
+when the file size matches. The upgrade report also stays marked incomplete
+while the runner saves the archive manifest or provenance. The guest verifies
+the SHA-256 of both files before accepting a pass. For a partial run, it
+checks each published file with a recorded digest. If publication fails,
+the stage fails and test counts still describe the checks that ran.
+The full mutation audit also checks log hashes.
+If a report names evidence that is missing or shorter
+than declared, the guest flags it even when the command exited with an error.
+A failed assertion with complete evidence does not trigger retention.
+An otherwise passing run with incomplete evidence fails with
+`guest_artifacts_incomplete`. A discovery mismatch detected by the host blocks
+the run with `guest_discovery_does_not_match_test_plan`. For runs that already
+failed, the host records archive errors alongside the original failure.
+In each case the runner keeps the stopped VM clone and records its path in
+`retained-vm.json` in the results directory. This includes guest inventory
+failures even when the transfer succeeds. If a passing guest report arrives
+during cancellation or timeout, the host verifies its archive before releasing
+the clone. The original cancellation or timeout outcome stays in effect even
+if verification fails. Later runs preserve the clone for diagnostic recovery.
+Clones with fully collected artifacts are removed even when their tests fail.
 
 For test jobs, `stop` sends a cancellation request over the pinned connection,
 permits diagnostic collection, and stops only the runner-owned VM process.

@@ -100,7 +100,7 @@ public struct SignMessageAction: Sendable {
         switch payload {
         case .solanaLegacyBroadcast(_, let options),
              .solanaSerializedBroadcast(_, let options):
-            return SolanaClusterOptions(suggestedCluster: options.clusterHint)
+            return SolanaClusterOptions(suggestedCluster: options.clusterHint, availableClusters: Set(solanaEndpoints.keys))
         case .signature:
             return nil
         }
@@ -119,11 +119,11 @@ public struct SignMessageAction: Sendable {
 
 public struct SolanaClusterOptions {
     public let suggestedCluster: Solana.Cluster?
-    public var clusters: [Solana.Cluster] { Solana.Cluster.allCases }
+    public let clusters: [Solana.Cluster]
 
-
-    public init(suggestedCluster: Solana.Cluster?) {
-        self.suggestedCluster = suggestedCluster
+    public init(suggestedCluster: Solana.Cluster?, availableClusters: Set<Solana.Cluster>) {
+        self.clusters = Solana.Cluster.allCases.filter(availableClusters.contains)
+        self.suggestedCluster = suggestedCluster.flatMap { availableClusters.contains($0) ? $0 : nil }
     }
 }
 

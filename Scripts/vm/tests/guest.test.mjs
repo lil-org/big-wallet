@@ -8,6 +8,7 @@ import {auditNativeResult, auditResults, performanceTestName, resultBundleInvent
 import {chooseDestinations, cleanEnvironment, coverageReport as rawCoverageReport, executeStages, pendingStageResults, pinnedEnvironmentEvidence, prepareStageScratch, resourceSnapshot, runJob} from "../guest.mjs";
 import {atomicJSON, hashFile, BUILD_VOLUME, EXCHANGE_PATH, materializeSource, provisioningEvidence, readGuestProvision, bootstrapToolsEvidence, validateGuestEvidence, validateSnapshotManifest, verifyBuildVolume, verifyExchangeDirectory} from "../guest_bootstrap.mjs";
 import {approvalArguments, commandForStage, createManifest as staticManifest, PERFORMANCE_ENV, PERFORMANCE_TESTS, PLATFORMS, SHELL_TESTS, BOOTSTRAP_TOOL_NAMES, validateJob} from "../test_manifest.mjs";
+import {captureRunArtifacts, requiredRunArtifacts} from "../test_discovery.mjs";
 
 import {auditFixtureSelection, resolvedFixtureManifest as createManifest} from "./discovery_support.mjs";
 import {TSAN_FOCUS} from "../test_policy.mjs";
@@ -83,6 +84,210 @@ test("approval arguments cannot silently skip the requested replay", () => {
         assert.ok(manifest.some(stage => stage.group === "approval" && stage.args.includes(approvalArgs[1])));
     }
 });
+
+test("approval replay records the reproduction report without requiring systematic coverage", async () => fixture(async root => {
+    const approvalStage = approvalArgs => staticManifest(job({payload: {stages: ["approval"], configuration: "Debug", approvalArgs}}))
+        .find(stage => stage.group === "approval");
+    const replay = approvalStage(["--replay", `${EXCHANGE_PATH}/inputs/approval-replay.json`]);
+    const stage = {...replay, dependencies: [], requirements: [], scratchDirectory: false};
+    const stages = await executeStages([stage], {
+        workspace: root, artifacts: root, preflight: {checks: {}, destinations: {}},
+        execute: async (_, args, options) => {
+            const directory = args[args.indexOf("--failure-dir") + 1];
+            await mkdir(directory, {recursive: true});
+            await writeFile(join(directory, "reproduction.json"), "{}");
+            await writeFile(options.logPath, "");
+            return {code: 0, signal: null, cancelled: false, timedOut: false};
+        },
+    });
+    const [record] = stages;
+    assert.equal(record.status, "passed", record.reason);
+    assert.equal(record.approvalReplay, true);
+    assert.equal(record.approvalAudit, undefined);
+    assert.equal(record.approvalEvidence, "failures/approval.debug/reproduction.json");
+    await writeFile(join(root, "resolved-plan.json"), JSON.stringify(pendingStageResults([stage])));
+    const inventory = await captureRunArtifacts([stage], {status: "passed", stages}, root);
+    assert.equal(inventory.artifactFileSizes[record.approvalEvidence], 2);
+    assert.equal(inventory.diagnosticInventorySHA256, undefined);
+    assert.deepEqual(requiredRunArtifacts([stage], {stages}).directories, {
+        "failures/approval.debug": digest(["reproduction.json", "2", ""].join("\0")),
+    });
+    await writeFile(join(root, record.approvalEvidence), "{");
+    await assert.rejects(captureRunArtifacts([stage], {status: "passed", stages}, root), /reproduction\.json/);
+    for (const args of [["--random-only"], ["--systematic", "off"]]) {
+        const other = approvalStage(args);
+        const report = {stages: [{id: other.id, log: `${other.id}.log`}]};
+        assert.deepEqual(requiredRunArtifacts([other], report), {files: ["approval.debug.log", "resolved-plan.json"], directories: {}});
+    }
+}));
+
+test("unsuccessful approval replays validate only emitted reproduction reports", async () => fixture(async root => {
+    const replay = staticManifest(job({payload: {stages: ["approval"], configuration: "Debug",
+        approvalArgs: ["--replay", `${EXCHANGE_PATH}/inputs/approval-replay.json`]}})).find(stage => stage.approvalReplay);
+    const stage = {...replay, dependencies: [], requirements: [], scratchDirectory: false};
+    const report = "failures/approval.debug/reproduction.json";
+    for (const [contents, outcome, incomplete] of [
+        [undefined, {code: 1}, false],
+        ["", {code: 1}, true],
+        ["{", {code: 1, error: "Replay failed"}, true],
+        ["{", {code: 1, error: "Replay failed", logError: "Stage log failed: ENOSPC"}, true],
+        ["{", {code: null, cancelled: true}, true],
+        ["{", {code: null, timedOut: true}, true],
+        ["{}".padEnd(4 * 1024 * 1024 + 1), {code: 1}, false],
+    ]) {
+        const [record] = await executeStages([stage], {
+            workspace: root, artifacts: root, preflight: {checks: {}, destinations: {}},
+            execute: async (_, args) => {
+                if (contents !== undefined) {
+                    const directory = args[args.indexOf("--failure-dir") + 1];
+                    await mkdir(directory, {recursive: true});
+                    await writeFile(join(directory, "reproduction.json"), contents);
+                }
+                return {...success(), ...outcome};
+            },
+        });
+        assert.equal(record.status, outcome.cancelled ? "cancelled" : "failed");
+        assert.equal(record.exitCode, outcome.code);
+        assert.equal(record.reason, outcome.timedOut ? `Timed out after ${stage.timeoutSeconds}s` : outcome.error);
+        assert.equal(record.approvalEvidence, contents === undefined ? undefined : report);
+        assert.equal(record.incompleteArtifacts, incomplete ? true : undefined);
+        if (incomplete) { assert.match(record.artifactError, /reproduction\.json/); }
+        if (outcome.logError) { assert.ok(record.artifactError.includes(outcome.logError)); }
+    }
+}));
+
+for (const missing of ["directory", "reproduction.json", "systematic-coverage.json"]) {
+    test(`guest flags a missing approval ${missing} before export`, async () => fixture(async root => {
+        const workspace = join(root, "workspace");
+        const artifacts = join(root, "artifacts");
+        await mkdir(workspace);
+        await mkdir(artifacts);
+        const result = await runJob({
+            job: job({payload: {stages: ["approval"], configuration: "Debug",
+                approvalArgs: missing === "systematic-coverage.json" ? [] : ["--replay", `${EXCHANGE_PATH}/inputs/approval-replay.json`]}}),
+            workspace, artifacts, exchange: root, writeJSON: atomicJSON, hashFile, stopRequested: async () => false,
+            inspectPreflight: async () => ({report: {macos: {available: true}, checks: {bootstrap: true, node: true, xcode: true}, destinations: {}}}),
+            runStages: (manifest, options) => executeStages(manifest, {...options, execute: async (_, args, invocation) => {
+                await writeFile(invocation.logPath, "");
+                if (missing !== "directory" && args.includes("--failure-dir")) {
+                    await mkdir(args[args.indexOf("--failure-dir") + 1], {recursive: true});
+                }
+                return success();
+            }}),
+        });
+        assert.equal(result.status, "failed");
+        assert.equal(result.reason, "guest_artifacts_incomplete");
+        assert.equal(result.incompleteArtifacts, true);
+        assert.equal(result.summary.status, "failed");
+        assert.equal(result.coverage.fullSuiteVerified, false);
+        if (missing === "reproduction.json") {
+            assert.equal(result.artifactFileSizes, undefined);
+            assert.ok(result.stages.every(stage => stage.status === "passed"));
+            assert.match(result.error, /reproduction\.json/);
+            assert.ok(result.summary.issues.includes(result.error));
+        } else {
+            const approval = result.stages.find(stage => stage.group === "approval");
+            assert.equal(approval.status, "failed");
+            assert.equal(approval.incompleteArtifacts, true);
+            assert.equal(result.artifactFileSizes["provider.install.log"], 0);
+            assert.equal(result.artifactFileSizes[approval.log], undefined);
+            assert.match(approval.reason, /failures\/approval\.debug/);
+        }
+    }));
+}
+
+test("the guest inventories diagnostics when the first command fails and all other stages are blocked", async () => fixture(async root => {
+    const result = await runJob({
+        job: job({payload: {stages: ["worker"]}}), workspace: root, artifacts: root, exchange: root,
+        writeJSON: atomicJSON, hashFile, stopRequested: async () => false,
+        inspectPreflight: async () => ({report: {macos: {available: true}, checks: {bootstrap: true, node: true}, destinations: {}}}),
+        runStages: (manifest, options) => executeStages(manifest, {...options, execute: async (_, args, invocation) => {
+            await writeFile(invocation.logPath, "failure");
+            return {...success(), code: 1};
+        }}),
+    });
+    assert.equal(result.status, "failed");
+    assert.equal(result.stages[0].status, "failed");
+    assert.ok(result.stages.slice(1).every(stage => stage.status === "blocked"));
+    assert.equal(result.diagnosticInventorySHA256, digest(["worker.install.log", "7", ""].join("\0")));
+    assert.equal(result.incompleteArtifacts, undefined);
+}));
+
+test("a known log failure requires retention even if the partial log is inventoried", async () => fixture(async root => {
+    const logError = "Stage log failed: ENOSPC";
+    const result = await runJob({
+        job: job({payload: {stages: ["worker"]}}), workspace: root, artifacts: root, exchange: root,
+        writeJSON: atomicJSON, hashFile, stopRequested: async () => false,
+        inspectPreflight: async () => ({report: {macos: {available: true}, checks: {bootstrap: true, node: true}, destinations: {}}}),
+        runStages: (manifest, options) => executeStages(manifest, {...options, execute: async (_, args, invocation) => {
+            await writeFile(invocation.logPath, "partial");
+            return {...success(), code: 1, error: "Command failed", logError};
+        }}),
+    });
+    assert.equal(result.status, "failed");
+    assert.equal(result.reason, "guest_artifacts_incomplete");
+    assert.equal(result.incompleteArtifacts, true);
+    assert.equal(result.stages[0].reason, "Command failed");
+    assert.equal(result.stages[0].artifactError, logError);
+    assert.equal(result.diagnosticInventorySHA256, digest(["worker.install.log", "7", ""].join("\0")));
+}));
+
+for (const status of ["failed", "cancelled"]) {
+    test(`guest inventories a successful replay when a sibling stage is ${status}`, async () => fixture(async root => {
+        for (const missing of [true, false]) {
+            const workspace = join(root, `workspace-${missing}`);
+            const artifacts = join(root, `artifacts-${missing}`);
+            await mkdir(workspace);
+            await mkdir(artifacts);
+            const result = await runJob({
+                job: job({payload: {stages: ["approval"], approvalArgs: ["--replay", `${EXCHANGE_PATH}/inputs/approval-replay.json`]}}),
+                workspace, artifacts, exchange: root, writeJSON: atomicJSON, hashFile, stopRequested: async () => false,
+                inspectPreflight: async () => ({report: {macos: {available: true}, checks: {bootstrap: true, node: true, xcode: true}, destinations: {}}}),
+                runStages: (manifest, options) => executeStages(manifest, {...options, execute: async (_, args, invocation) => {
+                    if (invocation.env.APPROVAL_CONFIGURATION === "Release") {
+                        await writeFile(invocation.logPath, "stopped");
+                        return {...success(), code: 1, cancelled: status === "cancelled"};
+                    }
+                    await writeFile(invocation.logPath, "");
+                    if (args.includes("--failure-dir")) {
+                        const directory = args[args.indexOf("--failure-dir") + 1];
+                        await mkdir(directory, {recursive: true});
+                        if (!missing) { await writeFile(join(directory, "reproduction.json"), "{}"); }
+                    }
+                    return success();
+                }}),
+            });
+            assert.equal(result.status, status);
+            assert.equal(result.summary.status, status);
+            assert.equal(result.coverage.fullSuiteVerified, false);
+            assert.equal(result.stages.find(stage => stage.id === "approval.debug").status, "passed");
+            assert.equal(result.stages.find(stage => stage.id === "approval.release").status, status);
+            if (missing) {
+                assert.equal(result.incompleteArtifacts, true);
+                assert.match(result.error, /approval\.debug\/reproduction\.json/);
+                assert.ok(result.summary.issues.includes(result.error));
+            } else {
+                assert.equal(result.incompleteArtifacts, undefined);
+                assert.equal(result.artifactFileSizes["failures/approval.debug/reproduction.json"], 2);
+                assert.equal(result.artifactFileSizes["approval.release.log"], undefined);
+                assert.equal(result.diagnosticInventorySHA256, digest(["approval.release.log", "7", ""].join("\0")));
+            }
+        }
+    }));
+}
+
+test("guest propagates missing discovery artifacts to the final report", async () => fixture(async root => {
+    const result = await runJob({
+        job: job({payload: {stages: ["test"], configuration: "Debug", onlyTesting: ["Tests macOS"]}}),
+        workspace: root, artifacts: root, exchange: root, writeJSON: atomicJSON, stopRequested: async () => false,
+        inspectPreflight: async () => ({report: {macos: {available: true}, checks: {}}}),
+        runStages: async manifest => pendingStageResults(manifest).map(stage => ({...stage, status: "passed"})),
+    });
+    assert.equal(result.discoveryAudit.incompleteArtifacts, true);
+    assert.equal(result.incompleteArtifacts, true);
+    assert.equal(result.status, "failed");
+    assert.equal(result.reason, "guest_artifacts_incomplete");
+}));
 
 test("job validation admits the host snapshot contract and rejects execution injection", () => {
     assert.deepEqual(validateJob(job({source: {...job().source, fileCount: 4, bytes: 100}})).source.fileCount, 4);
@@ -899,6 +1104,8 @@ for (const code of ["EEXIST", "EACCES"]) {
                 stopRequested: async () => false});
             assert.equal(results[0].status, "failed");
             assert.match(results[0].reason, new RegExp(`Stage log failed: ${code}`));
+            assert.equal(results[0].incompleteArtifacts, true);
+            assert.equal(results[0].artifactError, results[0].reason);
             const summary = auditResults(results);
             assert.equal(summary.status, "failed");
             assert.equal(summary.counts.failed, 1);

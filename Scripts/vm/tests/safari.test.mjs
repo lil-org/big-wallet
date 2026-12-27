@@ -4,7 +4,7 @@ import {mkdtemp, mkdir, realpath, rm, symlink, truncate, writeFile} from "node:f
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {SAFARI_SCENARIOS, SAFARI_TEST_CLASS} from "../../safari/scenarios.mjs";
+import {SAFARI_ARTIFACT_ERROR_EXIT_CODE, SAFARI_SCENARIOS, SAFARI_TEST_CLASS} from "../../safari/scenarios.mjs";
 import {expectedSynchronizationFramework} from "../../safari/synchronization.mjs";
 import {auditSafariLog, coverageReport, executeStages, readSafariEvidence, SAFARI_TERMINATION_GRACE_MILLISECONDS} from "../guest.mjs";
 import {atomicJSON, hashFile, EXCHANGE_PATH} from "../guest_bootstrap.mjs";
@@ -152,11 +152,33 @@ test("preparation execution retains cancellation grace and cannot pass without i
     assert.equal(auditResults(results).status, "passed");
     assert.equal(auditResults([{...results[0], audit: undefined}]).status, "failed");
     assert.equal(calls.length, 1);
+    await rm(artifact);
+    const missing = await executeStages([stage], {...options, execute: async () => success()});
+    assert.equal(missing[0].incompleteArtifacts, true);
     const failed = await executeStages([stage], {...options, execute: async () => {
         await writeFile(artifact, JSON.stringify({status: "passed"}));
         return success();
     }});
     assert.equal(failed[0].status, "failed");
+    assert.equal(failed[0].incompleteArtifacts, undefined);
+}));
+
+test("an unpublished Safari report requires retention without changing cancellation", async () => fixture(async directory => {
+    for (const selected of [fixtureStage(), createManifest(preparationJob()).at(-1)]) {
+        const stage = {...selected, dependencies: [], requirements: [], scratchDirectory: false};
+        for (const cancelled of [false, true]) {
+            const [result] = await executeStages([stage], {
+                workspace: directory, artifacts: directory, writeJSON: atomicJSON, hashFile, runId: job().runId, exchange: EXCHANGE_PATH,
+                preflight: {checks: {}, destinations: {macos: "platform=macOS,arch=arm64"}},
+                execute: async command => command === "node" ? {...success(), code: SAFARI_ARTIFACT_ERROR_EXIT_CODE, cancelled}
+                    : {...success(), code: 1},
+            });
+            assert.equal(result.status, cancelled ? "cancelled" : "failed");
+            assert.equal(result.exitCode, SAFARI_ARTIFACT_ERROR_EXIT_CODE);
+            assert.equal(result.incompleteArtifacts, true);
+            assert.match(result.artifactError, /Safari could not publish/);
+        }
+    }
 }));
 
 test("interactive Safari mode reaches only selected macOS runtime stages", () => {
@@ -576,6 +598,8 @@ test("Safari execution cannot pass from XCTest alone and retains separate browse
         }};
     const missing = await executeStages([stage], options);
     assert.equal(missing[0].status, "failed");
+    assert.equal(missing[0].incompleteArtifacts, true);
+    assert.match(missing[0].artifactError, /\.safari\.json/);
     const startupFailure = structuredClone(native);
     startupFailure.summary.passedTests -= 1;
     startupFailure.summary.failedTests = 1;
@@ -585,7 +609,13 @@ test("Safari execution cannot pass from XCTest alone and retains separate browse
         command === "node" ? {...success(), code: 1} : success(JSON.stringify(args.includes("summary") ? startupFailure.summary : startupFailure.tree))});
     assert.equal(failed[0].status, "failed");
     assert.ok(failed[0].reason.includes("Safari XCTest failure: Missing Safari extension permission control"));
+    assert.equal(failed[0].incompleteArtifacts, undefined);
     assert.ok(failed[0].reason.some(issue => issue.startsWith("Safari browser evidence is unavailable:")));
+    await writeFile(join(artifacts, `${stage.id}.safari.json`), "{");
+    const [truncated] = await executeStages([stage], options);
+    assert.equal(truncated.status, "failed");
+    assert.equal(truncated.incompleteArtifacts, true);
+    assert.match(truncated.artifactError, /\.safari\.json/);
     await writeFile(join(artifacts, `${stage.id}.safari.json`), JSON.stringify(evidence(stage)));
     const passed = await executeStages([stage], options);
     assert.equal(passed[0].status, "passed");
@@ -602,6 +632,7 @@ test("Safari execution cannot pass from XCTest alone and retains separate browse
         return result;
     }});
     assert.equal(warned[0].status, "failed");
+    assert.equal(warned[0].incompleteArtifacts, undefined);
     assert.equal(warned[0].audit.safari.ok, true);
     assert.equal(warned[0].audit.safariLog.animationIdleWarnings, 1);
     native.summary.runtimeWarnings = [{warningText: "XCTest runtime warning"}];
@@ -610,14 +641,18 @@ test("Safari execution cannot pass from XCTest alone and retains separate browse
     assert.ok(runtimeWarning[0].reason.includes("1 Safari XCTest runtime warnings"));
 }));
 
-test("XCTest audit queries honor cancellation and cannot pass after a timed-out or failed probe", async () => fixture(async directory => {
-    const stage = {id: "safari.audit-probe", group: "safari", command: "node", args: [], cwd: ".", dependencies: [], requirements: [],
-        timeoutSeconds: 1, resultBundle: true, nativeAudit: fixtureStage().nativeAudit};
-    for (const [failure, status] of [[{timedOut: true}, "failed"], [{error: "probe failed"}, "failed"], [{cancelled: true}, "cancelled"], [{stopAfterProbe: true}, "cancelled"]]) {
+const auditProbeStage = () => ({id: "safari.audit-probe", group: "safari", command: "node", args: [], cwd: ".", dependencies: [], requirements: [],
+    timeoutSeconds: 1, resultBundle: true, nativeAudit: fixtureStage().nativeAudit});
+
+test("XCTest audit queries honor cancellation and flag missing reports despite an intact result bundle", async () => fixture(async directory => {
+    const stage = auditProbeStage();
+    for (const [failure, status] of [[{timedOut: true}, "failed"], [{error: "probe failed"}, "failed"], [{code: 1}, "failed"],
+        [{cancelled: true}, "cancelled"], [{stopAfterProbe: true}, "cancelled"]]) {
         const calls = [];
         let stop = false;
         const stopRequested = async () => stop;
         const results = await executeStages([stage], {workspace: directory, artifacts: directory, writeJSON: atomicJSON, hashFile, stopRequested,
+            inspectResultBundle: async () => "a".repeat(64),
             preflight: {checks: {}, destinations: {macos: "platform=macOS,arch=arm64"}},
             execute: async (command, args, options) => {
                 calls.push([command, ...args]);
@@ -630,8 +665,38 @@ test("XCTest audit queries honor cancellation and cannot pass after a timed-out 
         assert.equal(results[0].status, status);
         assert.equal(calls.length, 2);
         assert.equal(results[0].audit, undefined);
+        assert.equal(results[0].incompleteArtifacts, status === "cancelled" ? undefined : true);
+        if (status === "failed") {
+            assert.equal(results[0].reason, `Could not audit XCTest result bundle: summary ${failure.timedOut ? "timed out" : "failed"}`);
+            assert.match(results[0].artifactError, /\.summary\.json/);
+        }
     }
 }));
+
+for (const {failure, summary = "{}", failedWrite, reason, missing} of [
+    {failure: "invalid probe JSON", summary: "{", reason: /JSON/, missing: /\.summary\.json/},
+    {failure: "a failed summary write", failedWrite: "summary", reason: /Could not write summary/, missing: /\.summary\.json/},
+    {failure: "a failed test tree write", failedWrite: "tests", reason: /Could not write tests/, missing: /\.tests\.json/},
+]) {
+    test(`XCTest flags incomplete reports after ${failure}`, async () => fixture(async directory => {
+        const stage = auditProbeStage();
+        const [result] = await executeStages([stage], {workspace: directory, artifacts: directory, hashFile,
+            inspectResultBundle: async () => "a".repeat(64),
+            preflight: {checks: {}, destinations: {macos: "platform=macOS,arch=arm64"}},
+            execute: async (command, args) => success(command === "xcrun" && args.includes("summary") ? summary : "{}"),
+            writeJSON: async (path, value) => {
+                if (failedWrite && path.endsWith(`.${failedWrite}.json`)) {
+                    await writeFile(path, "{");
+                    throw new Error(`Could not write ${failedWrite}`);
+                }
+                await atomicJSON(path, value);
+            }});
+        assert.equal(result.status, "failed");
+        assert.equal(result.incompleteArtifacts, true);
+        assert.match(result.reason, reason);
+        assert.match(result.artifactError, missing);
+    }));
+}
 
 test("Safari coverage separates actual browser results from signing, hardware, and lock coverage", () => {
     const selectedJob = job({payload: {configuration: "Debug"}});

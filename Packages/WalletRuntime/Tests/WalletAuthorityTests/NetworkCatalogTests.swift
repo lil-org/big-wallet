@@ -999,6 +999,23 @@ final class NetworkCatalogTests: XCTestCase {
         }
     }
 
+    func testNetworkPickerLoadsOffMainAndRetriesUnavailableCustomStorage() async throws {
+        let snapshot = CustomNetworkSnapshot(records: [
+            RuntimeTestCatalog.customRecord(chainId: 64_240, name: "Selected", rpcURL: "https://selected.example")
+        ])
+        let available = Mutex(false)
+        let resolver = NetworkResolver(catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { snapshot }, routingCustomSnapshot: {
+                XCTAssertFalse(Thread.isMainThread)
+                return available.withLock { $0 } ? snapshot : nil
+            })
+        let unavailable = await resolver.loadCustomNetworksForSelection()
+        XCTAssertNil(unavailable)
+        available.withLock { $0 = true }
+        let loaded = await resolver.loadCustomNetworksForSelection()
+        XCTAssertEqual(loaded?.map(\.chainId), [64_240])
+    }
+
     func testApprovalNetworkResolutionUsesFreshStatusInsteadOfCachedCustomRoutes() throws {
         let snapshot = CustomNetworkSnapshot(records: [
             RuntimeTestCatalog.customRecord(chainId: 64_240, name: "Reviewed", rpcURL: "https://reviewed.example"),

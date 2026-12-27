@@ -118,6 +118,9 @@ func preparationForTesting(
     accounts: [SpecificWalletAccount]? = nil
 ) -> DappRequestPreparation {
     let ethereumNetworkResolver: @Sendable (Int) -> ApprovalNetworkResolution = { chainID in
+        if binding.request.accountSelectionContext != nil {
+            return AuthorityTestNetworks.resolver.approvalResolution(chainId: chainID)
+        }
         if case .approveTransaction(let transaction) = action,
            transaction.chain.chainId == chainID {
             return .resolved(transaction.resolvedNetwork)

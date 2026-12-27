@@ -8,7 +8,9 @@ final class AccountsListView: NSView {
     @IBOutlet weak var secondaryButton: NSButton!
     @IBOutlet weak var primaryButton: NSButton!
     @IBOutlet weak var bottomButtonsStackView: NSStackView!
+    @IBOutlet private weak var bottomButtonsWidthConstraint: NSLayoutConstraint!
     @IBOutlet weak var accountsListBottomConstraint: NSLayoutConstraint!
+    @IBOutlet private weak var accountsListRegionHeightConstraint: NSLayoutConstraint!
     @IBOutlet private var accountsListTopConstraint: NSLayoutConstraint!
     @IBOutlet weak var titleLabelTopConstraint: NSLayoutConstraint!
     @IBOutlet weak var websiteNameStackView: NSStackView!
@@ -23,6 +25,26 @@ final class AccountsListView: NSView {
     private var loadSpinner: NSProgressIndicator?
     private var retryLoad: (() -> Void)?
     private var loadStatusBottomConstraint: NSLayoutConstraint?
+
+    func updateSelectionButtonLayout() {
+        let stack = bottomButtonsStackView!
+        let networkWidth = networkButton.isHidden ? 0 : networkButton.fittingSize.width + stack.spacing
+        let rowWidth = secondaryButton.intrinsicContentSize.width + stack.spacing + networkWidth + primaryButton.intrinsicContentSize.width
+        let vertical = ceil(rowWidth) > bounds.width + bottomButtonsWidthConstraint.constant
+        let orientation: NSUserInterfaceLayoutOrientation = vertical ? .vertical : .horizontal
+        if stack.orientation != orientation {
+            stack.orientation = orientation
+            stack.alignment = vertical ? .centerX : .top
+        }
+
+        let extraHeight = vertical ? max(0, ceil(stack.fittingSize.height - primaryButton.intrinsicContentSize.height)) : 0
+        let bottomInset = 62 + extraHeight
+        if accountsListBottomConstraint.constant != bottomInset {
+            let availableHeight = accountsListRegionHeightConstraint.constant + accountsListBottomConstraint.constant
+            accountsListRegionHeightConstraint.constant = availableHeight - bottomInset
+            accountsListBottomConstraint.constant = bottomInset
+        }
+    }
 
     func updateLoadState(_ manager: WalletsManager, isLoading: Bool, isCreating: Bool = false,
                          offersRecovery: Bool = false, retry: @escaping () -> Void) {

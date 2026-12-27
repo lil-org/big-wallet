@@ -1,6 +1,6 @@
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
-import {randomBytes, randomUUID} from "node:crypto";
+import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {constants} from "node:fs";
 import {readFile, writeFile, rename, mkdir, realpath, open, lstat} from "node:fs/promises";
 import {dirname, join} from "node:path";
@@ -38,10 +38,28 @@ const oneSigningScenarios = new Set(["ethereum-signing", "solana-signing", "reje
     "vault-replacement", "custom-network-replacement"]);
 const hex = bytes => "0x" + Buffer.from(bytes).toString("hex");
 
-export async function atomicJSON(path, value) {
+async function writeAtomic(path, contents) {
     const temporary = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temporary, json(value), {mode: 0o600, flag: "wx"});
+    await writeFile(temporary, contents, {mode: 0o600, flag: "wx"});
     await rename(temporary, path);
+}
+
+export async function atomicJSON(path, value) {
+    await writeAtomic(path, json(value));
+}
+
+export async function recordDiagnostic(failures, operation, collect) {
+    try { return await collect(); }
+    catch (error) {
+        failures?.push({operation, error: error.message});
+        throw error;
+    }
+}
+
+async function writeEvidenceArray(path, records) {
+    const contents = Buffer.from(json(records));
+    await writeAtomic(path, contents);
+    return {bytes: contents.length, sha256: createHash("sha256").update(contents).digest("hex")};
 }
 
 export function fixtures() {
@@ -153,6 +171,7 @@ export class SafariFixtureServer {
         this.iterations = iterations;
         this.stageId = stageId;
         this.artifacts = artifacts;
+        this.diagnosticFailures = [];
         this.guestCredentialPath = guestCredentialPath ?? join("/Volumes/BigWalletBuild/Exchange", descriptor.runID, "safari/guest-credential.json");
         this.clipboardWriter = clipboardWriter;
         this.guestCredentialStaged = false;
@@ -471,7 +490,7 @@ export class SafariFixtureServer {
                     process.stdout.write(`Safari extension ${value.enabled ? "enabled" : "disabled"} state observed; continuing ${this.current.id}, iteration ${this.current.iteration}.\n`);
                 }
                 await mkdir(this.artifacts, {recursive: true, mode: 0o700});
-                await atomicJSON(join(this.artifacts, `${this.stageId}.safari-activation.json`), {
+                await this.writeArtifact("activation", {
                     version: 1, runId: this.descriptor.runID, stageId: this.stageId,
                     activationMode: "interactive", requests: this.activationRequests,
                 });
@@ -1100,9 +1119,18 @@ export class SafariFixtureServer {
         return row;
     }
 
+    async writeArtifact(kind, value) {
+        const suffix = kind === "ledger" ? "" : `-${kind}`;
+        const path = join(this.artifacts, `${this.stageId}.safari${suffix}.json`);
+        const write = kind === "evidence" || kind === "native" ? writeEvidenceArray : atomicJSON;
+        return recordDiagnostic(this.diagnosticFailures, kind, () => write(path, value));
+    }
+
     async persist({nativeRecords} = {}) {
         await mkdir(this.artifacts, {recursive: true, mode: 0o700});
-        const nativeEvents = (nativeRecords ?? await this.nativeEvents()).slice(this.stageEventOffset);
+        const events = nativeRecords ?? await this.nativeEvents();
+        if (!Array.isArray(events) || !Array.isArray(this.evidence)) { throw new Error("Safari evidence must contain arrays"); }
+        const nativeEvents = events.slice(this.stageEventOffset);
         for (const evidence of this.evidence) {
             evidence.events = nativeEvents.filter(event => event.scenario === evidence.id && event.iteration === evidence.iteration);
             const issues = [...this.check(evidence, evidence.id), ...auditSynchronizationProof(evidence.synchronization,
@@ -1110,10 +1138,13 @@ export class SafariFixtureServer {
             const row = this.scenarios.find(row => row.id === evidence.id && row.iteration === evidence.iteration);
             if (issues.length) { row.status = evidence.status = "failed"; row.issues = evidence.issues = issues; }
         }
-        await atomicJSON(join(this.artifacts, `${this.stageId}.safari-evidence.json`), this.evidence);
-        await atomicJSON(join(this.artifacts, `${this.stageId}.safari-native.json`), nativeEvents);
-        await atomicJSON(join(this.artifacts, `${this.stageId}.safari.json`), {
+        const evidenceFiles = {
+            evidence: await this.writeArtifact("evidence", this.evidence),
+            native: await this.writeArtifact("native", nativeEvents),
+        };
+        await this.writeArtifact("ledger", {
             version: 1, runId: this.descriptor.runID, stageId: this.stageId, platform: this.descriptor.platform,
+            evidenceFiles,
             configuration: this.descriptor.configuration, signing: this.descriptor.signingMode, iterations: this.iterations,
             synchronizationPolicy: this.synchronizationPolicy,
             activationMode: this.activationMode, ...(this.preparation === undefined ? {} : {preparation: this.preparation}),

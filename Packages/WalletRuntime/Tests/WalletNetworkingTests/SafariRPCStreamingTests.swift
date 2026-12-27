@@ -292,6 +292,59 @@ final class SafariRPCStreamingTests: XCTestCase {
         XCTAssertEqual(budget.bufferedBytes, 0)
     }
 
+    func testDeadlineReachedAfterTransferSetupPreventsDispatch() async {
+        let session = makeSession { _ in .init(chunks: []) }
+        defer { session.invalidateAndCancel(); RPCStreamingURLProtocol.reset() }
+        let initial = ContinuousClock.now
+        let deadline = initial + .seconds(1)
+        let clock = Mutex(initial)
+        let budget = SafariRPCResponseBudget(maximumBytes: 128)
+        let execution = SafariRPCExecution(deadline: deadline, now: {
+            clock.withLock { now in
+                defer { now = deadline }
+                return now
+            }
+        }, responseBudget: budget)
+        let lease = budget.acquire()
+        defer { lease.release() }
+        let transfer = HTTPResponseTransfer(execution: execution, lease: lease)
+        do {
+            _ = try await transfer.response(for: URLRequest(url: endpoint().url), session: session)
+            XCTFail("Expired transfer returned a response")
+        } catch {
+            XCTAssertEqual(error as? SafariRPCFailure, .timeout)
+        }
+        XCTAssertFalse(execution.dispatched)
+        XCTAssertFalse(transfer.wasDispatched)
+        XCTAssertEqual(RPCStreamingURLProtocol.requestCount, 0)
+    }
+
+    func testCancellationBeforeTransferSetupCompletesWithoutDispatch() async {
+        let session = makeSession { _ in .init(chunks: []) }
+        defer { session.invalidateAndCancel(); RPCStreamingURLProtocol.reset() }
+        let budget = SafariRPCResponseBudget(maximumBytes: 128)
+        let execution = execution(maximumResponseBytes: 128, budget: budget)
+        let lease = budget.acquire()
+        defer { lease.release() }
+        let transfer = HTTPResponseTransfer(execution: execution, lease: lease)
+        let finished = expectation(description: "Cancelled transfer completed")
+        let request = URLRequest(url: endpoint().url)
+        Task {
+            defer { finished.fulfill() }
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await transfer.response(for: request, session: session)
+                XCTFail("Cancelled transfer returned a response")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+        }
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertFalse(execution.dispatched)
+        XCTAssertFalse(transfer.wasDispatched)
+        XCTAssertEqual(RPCStreamingURLProtocol.requestCount, 0)
+    }
+
     func testDeadlineExpiredDuringAuthorizationPreventsDispatch() async throws {
         let clock = TestClock()
         let authorization = RPCStreamingAuthorization(onAuthorization: { clock.advance(by: 2_000_000_000) })

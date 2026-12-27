@@ -598,58 +598,6 @@ def stopped(host, directory, result):
     return True
 
 
-def suite_archive_identity(host, artifacts, inventory):
-    if (not isinstance(inventory, dict) or not isinstance(inventory.get('files'), list) or
-            not inventory['files'] or not isinstance(inventory.get('bundles'), dict) or
-            not isinstance(inventory.get('directories'), list)):
-        raise host.RunnerError('The full-suite result has no verified artifact inventory')
-    files, bundles, directories = inventory['files'], inventory['bundles'], inventory['directories']
-    for name in [*files, *bundles, *directories]:
-        if (not isinstance(name, str) or not name or Path(name).is_absolute() or
-                Path(name).as_posix() != name or '..' in Path(name).parts):
-            raise host.RunnerError('The verified artifact inventory contains an invalid path')
-    if any(not isinstance(value, str) or not re.fullmatch(r'[a-f0-9]{64}', value) for value in bundles.values()):
-        raise host.RunnerError('The verified artifact inventory contains an invalid bundle digest')
-    digest = hashlib.sha256()
-    digest.update(json.dumps(inventory, sort_keys=True, separators=(',', ':')).encode())
-
-    def fingerprint(path, info):
-        # APFS file identity and change time detect replacement or in-place edits without rereading large bundles.
-        digest.update(json.dumps([str(path.relative_to(artifacts)), info.st_dev, info.st_ino, info.st_size,
-                                  info.st_mtime_ns, info.st_ctime_ns]).encode())
-
-    def members(directory):
-        with os.scandir(directory) as entries:
-            for entry in sorted(entries, key=lambda item: item.name):
-                info = entry.stat(follow_symlinks=False)
-                if info.st_uid != os.getuid() or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
-                    raise host.RunnerError(f'Unsafe full-suite artifact: {entry.path}')
-                if stat.S_ISDIR(info.st_mode):
-                    yield from members(entry.path)
-                else:
-                    yield Path(entry.path), info
-
-    try:
-        for name in sorted(files):
-            path = canonical(host, artifacts / name)
-            info = path.stat()
-            if not info.st_size and path.suffix != '.log':
-                raise host.RunnerError(f'Empty full-suite artifact: {name}')
-            fingerprint(path, info)
-        for name in sorted(bundles.keys() | set(directories)):
-            directory = canonical(host, artifacts / name, directory=True)
-            bundle_inventory = []
-            for path, info in members(directory):
-                fingerprint(path, info)
-                if name in bundles:
-                    bundle_inventory.append(f'{path.relative_to(directory)}\0{info.st_size}\0'.encode())
-            if name in bundles and hashlib.sha256(b''.join(sorted(bundle_inventory))).hexdigest() != bundles[name]:
-                raise host.RunnerError(f'The full-suite archive is missing required artifacts or has changed sizes inside {name}')
-    except FileNotFoundError as error:
-        raise host.RunnerError(f'The full-suite archive is missing required artifacts: {error.filename}') from error
-    return digest.hexdigest()
-
-
 def checked_result(host, result, step, *, full=False):
     if not step.get('result'):
         raise host.RunnerError('The upgrade validation did not collect a result')
@@ -677,7 +625,7 @@ def checked_result(host, result, step, *, full=False):
             step['artifacts'] = host.verify_run_result(run_directory, job)['artifacts']
             if host.hash_regular_file(path) != digest:
                 raise host.RunnerError('The full-suite report changed before promotion')
-        archive = suite_archive_identity(host, path.parent, step.get('artifacts'))
+        archive = host.run_archive_identity(path.parent, step.get('artifacts'))
         if 'resultSHA256' in step and step.get('archiveIdentitySHA256') != archive:
             raise host.RunnerError('The full-suite archive changed since validation')
         step['archiveIdentitySHA256'] = archive

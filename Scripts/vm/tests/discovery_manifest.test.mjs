@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {appendFile, mkdtemp, rm, writeFile} from "node:fs/promises";
+import {appendFile, mkdtemp, rm, stat, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import test from "node:test";
 import {auditApprovalResult, auditNativeResult, auditResults} from "../result_audit.mjs";
 import {BOOTSTRAP_TOOL_NAMES, createManifest, PLATFORMS, stagePlan, validateJob} from "../test_manifest.mjs";
-import {executionStage} from "../test_discovery.mjs";
+import {captureRunArtifacts, executionStage} from "../test_discovery.mjs";
 import {auditFixtureSelection, fixtureEvidence, resolvedFixtureManifest} from "./discovery_support.mjs";
 
 const job = payload => ({version: 1, runId: "runtime-tests", vmId: "fixture-vm", kind: "run", profile: "all",
@@ -165,12 +165,12 @@ test("compile-only selections never expand to an unfiltered native test run", as
 
 async function verifyReport(directory, submitted, report, planned = {
     origin: "host-plan", runId: submitted.runId, vmId: submitted.vmId, stages: stagePlan(createManifest(submitted)),
-}) {
+}, flags = []) {
     await writeFile(join(directory, "result.json"), JSON.stringify(report));
     await writeFile(join(directory, "planned-result.json"), JSON.stringify(planned));
     return spawnSync(process.execPath, [
         fileURLToPath(new URL("../verify_discovery.mjs", import.meta.url)),
-        fileURLToPath(new URL("../test_manifest.mjs", import.meta.url)), directory,
+        fileURLToPath(new URL("../test_manifest.mjs", import.meta.url)), directory, ...flags,
     ], {input: JSON.stringify(submitted), encoding: "utf8"});
 }
 
@@ -183,16 +183,53 @@ test("the host accepts a 16 MiB resolved plan and rejects one extra byte", async
         stages: plan.map(stage => ({...stage, status: "passed", log: `${stage.id}.log`}))};
     const path = join(directory, "resolved-plan.json");
     await writeFile(path, JSON.stringify(plan).padEnd(16 * 1024 ** 2));
+    for (const stage of report.stages) { await writeFile(join(directory, stage.log), ""); }
+    Object.assign(report, await captureRunArtifacts(plan, report, directory));
     const accepted = await verifyReport(directory, submitted, report);
     assert.equal(accepted.status, 0, accepted.stderr);
     assert.deepEqual(JSON.parse(accepted.stdout), {stages: plan, artifacts: {
-        files: ["planned-result.json", "resolved-plan.json", ...plan.map(stage => `${stage.id}.log`)].sort(),
-        bundles: {}, directories: [],
+        files: {"planned-result.json": (await stat(join(directory, "planned-result.json"))).size, ...report.artifactFileSizes},
+        directories: {},
     }});
+    const incomplete = await verifyReport(directory, submitted, {...report, incompleteArtifacts: true});
+    assert.equal(incomplete.status, 2);
+    assert.match(incomplete.stderr, /Guest reported incomplete run artifacts/);
     await appendFile(path, " ");
     const rejected = await verifyReport(directory, submitted, report);
-    assert.notEqual(rejected.status, 0);
+    assert.equal(rejected.status, 2);
     assert.match(rejected.stderr, /bounded regular file/);
+});
+
+test("partial verification checks passed stages without granting a pass or requiring a blocked discovery", async t => {
+    const submitted = job({stages: ["test"], configuration: "Debug", onlyTesting: ["Tests macOS"]});
+    const plan = stagePlan(createManifest(submitted));
+    const directory = await mkdtemp(join(tmpdir(), "wallet-mixed-inventory-"));
+    t.after(() => rm(directory, {recursive: true, force: true}));
+    const records = plan.map(stage => ({...stage, status: "blocked"}));
+    const passed = records.find(stage => stage.id === "provider.install");
+    passed.status = "passed";
+    passed.log = `${passed.id}.log`;
+    records.find(stage => stage.id === "protocol.check").status = "failed";
+    assert.ok(records.some(stage => stage.nativeDiscovery && stage.status === "blocked"));
+    await writeFile(join(directory, "resolved-plan.json"), JSON.stringify(plan));
+    await writeFile(join(directory, passed.log), "ok");
+    const report = {...submitted, finishedAt: "fixture", status: "failed", stages: records};
+    await writeFile(join(directory, "protocol.check.log"), "failure details");
+    Object.assign(report, await captureRunArtifacts([passed], report, directory));
+    const partial = () => verifyReport(directory, submitted, report, undefined, ["--partial"]);
+    const verified = await partial();
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.deepEqual(JSON.parse(verified.stdout).stages.map(stage => stage.id), [passed.id]);
+    assert.equal((await verifyReport(directory, submitted, report)).status, 1);
+    await rm(join(directory, "protocol.check.log"));
+    const dropped = await partial();
+    assert.equal(dropped.status, 2);
+    assert.match(dropped.stderr, /diagnostics/);
+    await writeFile(join(directory, "protocol.check.log"), "failure details");
+    delete report.artifactFileSizes[passed.log];
+    assert.equal((await partial()).status, 2);
+    report.status = "passed";
+    assert.equal((await partial()).status, 1);
 });
 
 test("the host rejects a passing report with blocked discoveries, even if its resolved plan omits all executions", async t => {
@@ -225,7 +262,7 @@ test("the shared verifier rejects an archived host plan with changed identity or
         const planned = {origin: "host-plan", runId: submitted.runId, vmId: submitted.vmId, stages: structuredClone(stages)};
         change(planned);
         const result = await verifyReport(directory, submitted, report, planned);
-        assert.notEqual(result.status, 0);
+        assert.equal(result.status, 1);
         assert.match(result.stderr, /Archived host plan/);
     }
 });

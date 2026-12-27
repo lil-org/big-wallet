@@ -2653,7 +2653,9 @@ final class DappRequestProcessorTests: XCTestCase {
 
     func testSwitchAccountTreatsAccountlessEthereumAsDisconnectedButKeepsNetwork() async throws {
         let binding = try await switchAccountBinding(chainID: "0xa")
-        guard case .approval(let actionIntent) = await requestProcessorForTesting().prepare(binding, catalog: processorCatalog(accounts: [])),
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        let catalog = processorCatalog(accounts: [processorAccount(privateKey: key, coin: .ethereum)])
+        guard case .approval(let actionIntent) = await requestProcessorForTesting().prepare(binding, catalog: catalog),
               case .switchAccount(let action) = actionIntent.action else {
             return XCTFail("Expected switch-account action")
         }
@@ -2661,6 +2663,62 @@ final class DappRequestProcessorTests: XCTestCase {
         XCTAssertFalse(action.initiallyConnectedProviders.contains(.ethereum))
         XCTAssertEqual(action.network?.chainId, 10)
         XCTAssertEqual(binding.request.accountSelectionContext?.ethereumChainId, "0xa")
+    }
+
+    func testSwitchAccountRetriesUnavailableCustomRouteWithoutChangingTheSelectedChain() async throws {
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        let ethereum = processorAccount(privateKey: key, coin: .ethereum)
+        let binding = try await switchAccountBinding(accounts: [.init(walletID: "wallet", account: ethereum)], chainID: "0xa")
+        let snapshot = CustomNetworkSnapshot(records: [
+            RuntimeTestCatalog.customRecord(chainId: 10, name: "Selected", rpcURL: "https://selected.example")
+        ])
+        let storage = Mutex<CustomNetworkSnapshotLoadResult>(.unavailable)
+        let networks = NetworkResolver(catalog: try NetworkCatalog(records: []), catalogOwnedChainIds: [],
+            customSnapshot: { .empty }, freshCustomSnapshot: { storage.withLock { $0 } })
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: networks.approvalResolution)
+        let catalog = processorCatalog(accounts: [ethereum])
+        guard case .prepared(.unavailable, _) = await processor.prepare(binding, loadingCatalog: { catalog }) else {
+            return XCTFail("A temporary read failure must keep the switch pending")
+        }
+        storage.withLock { $0 = .loaded(snapshot) }
+        guard case .prepared(.approval(let intent), _) = await processor.prepare(binding, loadingCatalog: { catalog }),
+              case .switchAccount(let action) = intent.action else { return XCTFail("Expected a fresh review") }
+        XCTAssertEqual(action.network?.chainId, 10)
+        XCTAssertEqual(action.network?.nodeURLString, "https://selected.example")
+    }
+
+    func testSolanaOnlySwitchAndDisconnectSkipSavedEthereumNetwork() async throws {
+        let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
+        let account = processorAccount(privateKey: key, coin: .solana)
+        let current = WalletAccountDescriptor(walletID: "wallet", account: account)
+        let binding = try await switchAccountBinding(accounts: [current], chainID: "0xa")
+        XCTAssertEqual(binding.request.accountSelectionContext?.ethereumChainId, "0xa")
+        let otherKey = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 2, count: 32)))
+        let other = WalletAccountDescriptor(walletID: "other", account: processorAccount(privateKey: otherKey, coin: .solana))
+        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()),
+            orderedAccounts: [current.specificAccount, other.specificAccount])
+        let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in
+            XCTFail("A Solana-only picker must not read Ethereum network storage")
+            return .unavailable
+        })
+        for accounts in [[other], []] {
+            guard case .prepared(.approval(let intent), _) = await processor.prepare(binding, loadingCatalog: { catalog }),
+                  case .switchAccount(let action) = intent.action else { return XCTFail("Expected Solana selection") }
+            XCTAssertNil(action.network)
+            XCTAssertEqual(action.initiallyConnectedProviders, [.solana])
+            let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
+                selection: .init(accounts: accounts, ethereumNetwork: nil), approvedAt: Date()
+            ))
+            let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: { catalog }, networkResolver: { _ in
+                XCTFail("Solana changes must not require Ethereum routing")
+                return .unavailable
+            })
+            guard case .approved(let approved) = result, case .accountSelection(_, let selection) = approved.kind else {
+                return XCTFail("Expected the Solana change to be approved")
+            }
+            XCTAssertNil(selection.network)
+            XCTAssertEqual(selection.accounts, accounts.map(\.specificAccount))
+        }
     }
 
     func testPrepareReturnsUnauthorizedForUnownedKnownChainSwitch() async throws {
@@ -2814,23 +2872,34 @@ final class DappRequestProcessorTests: XCTestCase {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
         let catalog = processorCatalog(accounts: [account])
-        let processor = requestProcessorForTesting(selectionNetworkResolver: { chainID in
-            XCTAssertFalse(Thread.isMainThread)
-            XCTAssertEqual(chainID, "0xa")
-            return nil
-        })
-        guard case .approval(let intent) = await processor.prepare(binding, catalog: catalog),
-              case .selectAccount(let picker) = intent.action else { return XCTFail("Expected network picker") }
-        XCTAssertNil(picker.network)
-        let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
-            selection: .init(accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumNetwork: AuthorityTestNetworks.ethereum),
-            approvedAt: fixture.now
-        ))
-        let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: { catalog })
-        guard case .approved(let approved) = result, case .accountSelection(_, let selection) = approved.kind else {
-            return XCTFail("Expected the selected network to be approved")
+        let unavailable = requestProcessorForTesting(ethereumNetworkResolver: { _ in .unavailable })
+        guard case .unavailable = await unavailable.prepare(binding, catalog: catalog) else {
+            return XCTFail("A temporary network read failure must not preselect a different chain")
         }
-        XCTAssertEqual(selection.network?.chainId, 1)
+        let descriptor = WalletAccountDescriptor(walletID: "wallet", account: account)
+        for resolution in [ApprovalNetworkResolution.missing, .catalogOwnedButUnavailable, .repairRequired] {
+            let processor = requestProcessorForTesting(ethereumNetworkResolver: { chainID in
+                XCTAssertFalse(Thread.isMainThread)
+                XCTAssertEqual(chainID, 10)
+                return resolution
+            })
+            guard case .approval(let intent) = await processor.prepare(binding, catalog: catalog),
+                  case .selectAccount(let picker) = intent.action else { return XCTFail("Expected network picker") }
+            XCTAssertNil(picker.network)
+            XCTAssertNil(DappApprovalValidator.resolveSelection(
+                action: picker, selection: .init(accounts: [descriptor], ethereumNetwork: nil),
+                accounts: catalog.orderedAccounts, network: AuthorityTestNetworks.ethereum
+            ))
+            let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
+                selection: .init(accounts: [descriptor], ethereumNetwork: AuthorityTestNetworks.ethereum),
+                approvedAt: fixture.now
+            ))
+            let result = await resolveApprovalForTesting(consent, refreshWalletCatalog: { catalog })
+            guard case .approved(let approved) = result, case .accountSelection(_, let selection) = approved.kind else {
+                return XCTFail("Expected the selected network to be approved")
+            }
+            XCTAssertEqual(selection.network?.chainId, 1)
+        }
     }
 
     func testEthereumInvalidPreparationMatchesWithoutCatalog() async throws {

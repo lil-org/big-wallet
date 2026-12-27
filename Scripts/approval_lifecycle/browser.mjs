@@ -41,9 +41,9 @@ function publicProviderState(document, provider) {
         {publicKey: document.pageWindow.solana.publicKey?.toBase58() || ""};
 }
 
-function publicBytes(value) {
+function publicBytes(value, allowMultibyte = false) {
     if (value instanceof ArrayBuffer) { return Buffer.from(value); }
-    if (ArrayBuffer.isView(value) && value.BYTES_PER_ELEMENT === 1) {
+    if (ArrayBuffer.isView(value) && (allowMultibyte || value.BYTES_PER_ELEMENT === 1)) {
         return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
     }
     throw new LifecycleFailure("payload", "Dispatched Solana request has no original public bytes");
@@ -64,7 +64,7 @@ function publicRequestBody(operation, dispatchedState) {
         else { object = clone(params?.[0] || {}); }
         return {address, chainId: state.chainId, object};
     }
-    const encoded = value => typeof value === "string" ? value : base58.encode(publicBytes(value));
+    const encoded = value => typeof value === "string" ? value : base58.encode(publicBytes(value, true));
     let normalized;
     if (method === "connect" && params !== undefined) {
         normalized = params?.onlyIfTrusted === undefined ? {} : {onlyIfTrusted: params.onlyIfTrusted};

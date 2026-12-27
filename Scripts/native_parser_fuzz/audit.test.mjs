@@ -4,7 +4,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {gzipSync} from "node:zlib";
-import {auditParserFuzzEvidence} from "./audit.mjs";
+import {auditParserFuzzEvidence, verifyParserFuzzArtifacts} from "./audit.mjs";
 import {FIXTURES_PATH, LIMITS, caseDigest, sha256, typedDataEntryPoint} from "./contract.mjs";
 import {corpus, planSummary} from "./cases.mjs";
 import {graphFixture} from "./test_support.mjs";
@@ -82,6 +82,74 @@ test("complete build evidence is accepted without claiming fuzz execution", asyn
     assert.deepEqual(result.issues, []); assert.equal(result.ok, true); assert.equal(result.caseCounts, undefined); assert.equal(result.counts, undefined);
 }));
 
+test("known log failures trigger retention even when the inventory matches the partial file", async () => fixture(async value => {
+    value.report.status = "failed";
+    value.report.error = {kind: "timeout", message: "Original watchdog error"};
+    for (const path of ["build.log", "worker.log", "canary-crash.log", "reproduce-0.log"]) {
+        value.files[path] = "partial";
+        value.report.logError = {path, code: "ENOSPC", message: "No space left"};
+        await value.save();
+        await assert.rejects(verifyParserFuzzArtifacts(value.path), error => error.message.includes(path));
+        const audit = await auditParserFuzzEvidence(value.path, value.policy);
+        assert.equal(audit.ok, false);
+        assert.equal(audit.incompleteArtifacts, true);
+        assert.match(audit.issues[0], /Original watchdog error/);
+        assert.ok(audit.issues.some(issue => issue.includes(path) && issue.includes("ENOSPC")));
+    }
+}));
+
+test("a failed parser report still identifies missing or truncated evidence", async () => fixture(async value => {
+    value.report.status = "failed";
+    await value.save();
+    const log = join(value.directory, "build.log");
+    await writeFile(log, value.files["build.log"].slice(0, -1));
+    await assert.rejects(verifyParserFuzzArtifacts(value.path), /truncated parser evidence: build\.log/);
+    const truncated = await auditParserFuzzEvidence(value.path, value.policy);
+    assert.equal(truncated.ok, false);
+    assert.equal(truncated.incompleteArtifacts, true);
+    await rm(log);
+    await assert.rejects(verifyParserFuzzArtifacts(value.path), error => error.code === undefined &&
+        error.cause?.code === "ENOENT" && error.message.includes("build.log"));
+    const missing = await auditParserFuzzEvidence(value.path, value.policy);
+    assert.equal(missing.ok, false);
+    assert.equal(missing.incompleteArtifacts, true);
+}));
+
+test("interrupted parser reports require only their declared evidence", async () => fixture(async value => {
+    await writeFile(value.path, JSON.stringify({status: "running", evidence: [{path: "build.log", bytes: Buffer.byteLength(value.files["build.log"])}]}));
+    await verifyParserFuzzArtifacts(value.path);
+    await writeFile(value.path, JSON.stringify({evidence: [{path: "../build.log", bytes: 0}]}));
+    await assert.rejects(verifyParserFuzzArtifacts(value.path), /Invalid parser evidence reference/);
+    await writeFile(value.path, "{");
+    await assert.rejects(verifyParserFuzzArtifacts(value.path), SyntaxError);
+    await rm(value.path);
+    await assert.rejects(verifyParserFuzzArtifacts(value.path), {code: "ENOENT"});
+}));
+
+test("a failed parser case retains a usable replay independently of its evidence inventory", async () => fixture(async value => {
+    const artifact = join(value.directory, "failure-0123456789abcdef.json");
+    value.report.status = "failed";
+    value.report.failures = [{artifact}];
+    await value.save();
+    const replay = value.files["replay-input.json"];
+    await writeFile(artifact, replay);
+    await verifyParserFuzzArtifacts(value.path);
+    const failed = await auditParserFuzzEvidence(value.path, value.policy);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.incompleteArtifacts, undefined);
+    for (const invalid of ["", replay.slice(0, -1), "{}", JSON.stringify({...JSON.parse(replay), version: 2}),
+        JSON.stringify({version: 1, case: {name: "bad-input", mode: "solana", inputBase64: "!"}}),
+        Buffer.alloc(LIMITS.artifactBytes + 1)]) {
+        await writeFile(artifact, invalid);
+        await assert.rejects(verifyParserFuzzArtifacts(value.path), /Unusable parser replay failure-0123456789abcdef\.json/);
+        const result = await auditParserFuzzEvidence(value.path, value.policy);
+        assert.equal(result.ok, false);
+        assert.equal(result.incompleteArtifacts, true);
+    }
+    await rm(artifact);
+    assert.equal((await auditParserFuzzEvidence(value.path, value.policy)).incompleteArtifacts, true);
+}, "replay"));
+
 test("auditor recognizes Xcode shell-escaped sanitizer compile flags", async () => fixture(async value => {
     value.files["build.log"] = value.files["build.log"].replaceAll("=address", "\\=address");
     await value.save();
@@ -103,6 +171,7 @@ test("auditor reads retained Clang response arguments and rejects sanitizer-free
     await value.save();
     result = await auditParserFuzzEvidence(value.path, value.policy);
     assert.equal(result.ok, false); assert.ok(result.issues.some(issue => issue.includes("not instrumented")));
+    assert.equal(result.incompleteArtifacts, undefined);
 }));
 
 test("replay audits the exact staged artifact and one exact execution", async () => fixture(async ({path, policy}) => {
@@ -154,13 +223,17 @@ for (const [name, change] of [
     }, "replay"));
 }
 
-test("auditor rejects missing, changed, and symlinked evidence", async () => fixture(async ({path, policy, directory}) => {
-    await writeFile(join(directory, "worker.bin"), "changed");
-    assert.equal((await auditParserFuzzEvidence(path, policy)).ok, false);
+test("auditor rejects missing, changed, and symlinked evidence", async () => fixture(async ({path, policy, directory, files}) => {
+    await writeFile(join(directory, "worker.bin"), Buffer.alloc(files["worker.bin"].length));
+    const changed = await auditParserFuzzEvidence(path, policy);
+    assert.equal(changed.ok, false);
+    assert.equal(changed.incompleteArtifacts, undefined);
     await rm(join(directory, "worker.bin"));
     await symlink(join(directory, "build.log"), join(directory, "worker.bin"));
     assert.equal((await auditParserFuzzEvidence(path, policy)).ok, false);
-    assert.equal((await auditParserFuzzEvidence(join(directory, "absent.json"), policy)).ok, false);
+    const absent = await auditParserFuzzEvidence(join(directory, "absent.json"), policy);
+    assert.equal(absent.ok, false);
+    assert.equal(absent.incompleteArtifacts, undefined);
 }));
 
 function replaceReplay(value, candidate, result, oracle) {
@@ -235,6 +308,7 @@ test("failed audit retains a bounded original runner diagnostic", async () => fi
     await value.save();
     const result = await auditParserFuzzEvidence(value.path, value.policy);
     assert.equal(result.ok, false);
+    assert.equal(result.incompleteArtifacts, undefined);
     assert.ok(result.issues[0].startsWith("Runner failure: timeout: timeout: original pipe watchdog"));
     assert.ok(result.issues[0].length < 1100);
 }));

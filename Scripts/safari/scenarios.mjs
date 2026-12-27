@@ -1,4 +1,5 @@
 export const SAFARI_TEST_CLASS = "SafariLifecycleTests";
+export const SAFARI_ARTIFACT_ERROR_EXIT_CODE = 74;
 
 export function safariTestDeadlineSeconds(platform, iterations) {
     if (!["macos", "ios"].includes(platform) || ![1, 10].includes(iterations)) {

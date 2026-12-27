@@ -7,7 +7,7 @@ import {basename, dirname, isAbsolute, join, relative, resolve} from "node:path"
 import {pathToFileURL} from "node:url";
 import {gzipSync} from "node:zlib";
 import {inspectParserFuzzTarget} from "../validate_parser_fuzz_target.mjs";
-import {CANARIES, FIXTURES_PATH, HARNESS, LIMITS, PROFILES, ROOT, caseDigest, digest, parseOptions, sha256, validateCase} from "./contract.mjs";
+import {CANARIES, FIXTURES_PATH, HARNESS, LIMITS, PROFILES, ROOT, caseDigest, digest, parseOptions, parseReplayArtifact, sha256} from "./contract.mjs";
 import {planSummary, plannedCases} from "./cases.mjs";
 import {compareResult, oracleFingerprint, solanaOracle} from "./oracles.mjs";
 import {WorkerFailure, asanDiagnostics, runCommand, startWorker} from "./process.mjs";
@@ -46,8 +46,15 @@ async function sourceInventory() {
     return paths.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+export function processLog(report, directory, name) {
+    return {logPath: join(directory, name), onLogError: ({code, message}) => {
+        report.logError ??= {path: name, code, message};
+    }};
+}
+
 async function recordEvidence(report, directory, name) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) { throw new Error("Unsafe evidence name"); }
+    if (report.logError?.path === name) { return; }
     const bytes = await regularFile(join(directory, name), name.endsWith(".jsonl.gz") ? LIMITS.compressedLedgerBytes : 64 * 1_024 * 1_024);
     const evidence = {path: name, sha256: sha256(bytes), bytes: bytes.length};
     report.evidence = report.evidence.filter(value => value.path !== name);
@@ -76,7 +83,7 @@ async function build(options, report, signal) {
     await mkdir(CACHE, {recursive: true});
     const commands = [];
     async function execute(args, name, timeoutMilliseconds = 120_000, command = "xcrun") {
-        const result = await runCommand(command, args, {cwd: ROOT, logPath: join(directory, name), signal, timeoutMilliseconds});
+        const result = await runCommand(command, args, {cwd: ROOT, ...processLog(report, directory, name), signal, timeoutMilliseconds});
         commands.push({command, args, log: name, status: result.status, signal: result.signal});
         if (result.status !== 0 || result.signal) { throw new WorkerFailure("build", `Build command failed: ${name}`); }
         return result.output;
@@ -217,23 +224,23 @@ async function preserveFailure(options, report, executable, entry, failure, sign
     let attempt = 0;
     async function reproduce(candidate) {
         const remaining = LIMITS.shrinkMilliseconds - (performance.now() - started);
-        if (remaining <= 0 || signal.aborted) { return false; }
+        if (remaining <= 0 || signal.aborted || report.logError) { return false; }
         const name = `reproduce-${attempt++}.log`;
         let worker, observed;
         try {
-            worker = await startWorker(executable, {logPath: join(dirname(options.report), name), signal,
+            worker = await startWorker(executable, {...processLog(report, dirname(options.report), name), signal,
                 timeoutMilliseconds});
             observed = (await evaluate(candidate, worker)).failure;
             await worker.close();
         } catch (error) { observed ??= {kind: error.kind ?? "infrastructure", code: error.code ?? "error", message: error.message}; }
         finally { if (worker) { await worker.stop(); } await recordEvidence(report, dirname(options.report), name); }
-        return observed?.kind === failure.kind && observed?.code === failure.code;
+        return !report.logError && observed?.kind === failure.kind && observed?.code === failure.code;
     }
     if (!signal.aborted && failure.kind !== "cancelled") {
         artifact.reproduced = await reproduce(entry.candidate);
         if (artifact.reproduced && ["invariant", "oracle", "crash", "sanitizer", "timeout", "rss"].includes(failure.kind)) {
             for (const smaller of shrinkCandidates(entry.candidate)) {
-                if (attempt >= LIMITS.shrinkAttempts || LIMITS.shrinkMilliseconds - (performance.now() - started) < timeoutMilliseconds || signal.aborted) { break; }
+                if (attempt >= LIMITS.shrinkAttempts || LIMITS.shrinkMilliseconds - (performance.now() - started) < timeoutMilliseconds || signal.aborted || report.logError) { break; }
                 artifact.shrinkAttempts += 1;
                 if (await reproduce(smaller)) { artifact.case = smaller; break; }
             }
@@ -251,7 +258,7 @@ async function runCases(options, report, executable, replay, signal) {
     report.checks = {knownAnswers: 0, relations: 0, solanaComparisons: 0, solanaStrictnessDifferences: 0, keystoreRoundTrips: 0};
     report.resources = {peakRSSBytes: 0, rssSamples: 0, monitoring: "getrusage plus periodic ps; watchdog enforcement, not OS memory isolation"};
     const logName = "worker.log";
-    const worker = await startWorker(executable, {logPath: join(directory, logName), signal,
+    const worker = await startWorker(executable, {...processLog(report, directory, logName), signal,
         timeoutMilliseconds: options.phase === "decrypt" || replay?.mode === "decrypt" ? LIMITS.decryptMilliseconds : LIMITS.parserMilliseconds});
     let buffer = "", buffered = 0, currentEntry, compressedBytes = 0, expandedBytes = 0;
     const flush = async () => {
@@ -312,7 +319,7 @@ async function runCanaries(options, report, executable, signal) {
     const candidate = {name: "canary", mode: "eip712", inputBase64: Buffer.from("{}").toString("base64")};
     for (const name of CANARIES) {
         const log = `canary-${name}.log`;
-        const worker = await startWorker(executable, {logPath: join(directory, log), args: name === "protocol" ? [] : ["--canary", name], signal,
+        const worker = await startWorker(executable, {...processLog(report, directory, log), args: name === "protocol" ? [] : ["--canary", name], signal,
             timeoutMilliseconds: name === "hang" ? 750 : 5_000, rssBytes: name === "rss" ? 128 * 1_024 * 1_024 : LIMITS.rssBytes});
         let result, failure, stopped;
         try { result = await worker.evaluate(candidate); if (name === "protocol") { stopped = await worker.close(); } }
@@ -331,6 +338,7 @@ async function runCanaries(options, report, executable, signal) {
             peakRSSBytes: stopped.peakRSSBytes, log});
         await recordEvidence(report, directory, log);
         if (!passed) { throw new WorkerFailure("canary", `Harness canary ${name} failed (${failure?.kind ?? result?.status ?? stopped.signal ?? stopped.status})`); }
+        if (report.logError) { throw new WorkerFailure("evidence", report.logError.message, report.logError.code); }
     }
 }
 
@@ -362,9 +370,7 @@ export async function main(arguments_ = process.argv.slice(2)) {
                 let replay;
                 if (options.phase === "replay") {
                     const bytes = await regularFile(options.replay, LIMITS.artifactBytes);
-                    const artifact = JSON.parse(bytes);
-                    if (artifact.version !== 1) { throw new Error("Unsupported replay artifact"); }
-                    replay = validateCase(artifact.case);
+                    replay = parseReplayArtifact(bytes);
                     report.replaySHA256 = sha256(bytes);
                     await writeFile(join(directory, "replay-input.json"), bytes, {flag: "wx"});
                     await recordEvidence(report, directory, "replay-input.json");
@@ -373,6 +379,7 @@ export async function main(arguments_ = process.argv.slice(2)) {
             }
         }
         if (finishBudget) { const finish = finishBudget; finishBudget = undefined; await finish(); }
+        if (report.logError) { throw new WorkerFailure("evidence", report.logError.message, report.logError.code); }
         report.status = "passed";
     } catch (error) {
         report.status = "failed";

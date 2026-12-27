@@ -163,6 +163,22 @@ final class AccountsListViewControllerTests: XCTestCase {
         await expectEventually { host.window.attachedSheet == nil }
     }
 
+    func testCustomNetworkRepairReportsTemporaryCredentialFailureBeforeInspection() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        host.access.keychain.readStatus = errSecInteractionNotAllowed
+        host.controller.prepareCustomNetworkRecovery = { _ in
+            XCTFail("Inspected networks without a verified credential")
+            return nil
+        }
+
+        host.controller.repairCustomNetworks()
+
+        await expectEventually { host.sheetContains(Strings.customNetworkRecoveryFailed) }
+        XCTAssertTrue(host.sheetContains(Strings.customNetworkRecoveryRetry))
+        XCTAssertTrue(host.controller.walletAccess.validateCurrentAccess())
+    }
+
     func testCustomNetworkRecoveryFailureOffersAFreshRetry() async throws {
         for failure in [CustomNetworkRecoveryError.changed, .unavailable] {
             let host = try await WalletOperationRecoveryHost()

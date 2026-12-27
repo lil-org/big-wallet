@@ -505,8 +505,17 @@ and notifies open tabs. Repair preserves account connections, Solana state,
 bundled network selections and completed replies.
 
 Request preparation and final approval network refreshes wait asynchronously for
-competing cache readers within a bounded deadline. Actual storage unavailability still requires explicit Retry;
-an older cached route never substitutes for a fresh approval read.
+competing cache readers within a bounded deadline. Admission acknowledges queued
+Ethereum account requests and manual switches before review loads the wallet
+catalog and resolves the saved network. Existing Ethereum grants still answer
+account requests immediately. A manual switch with no
+available or connected Ethereum account skips Ethereum network resolution.
+A temporary storage failure while reading the site's selected Ethereum network
+keeps the account request pending for retry. If the saved network is missing,
+unusable or requires repair, both pickers require an explicit network choice
+before approving an Ethereum account. The macOS network picker loads custom networks off the main
+thread and keeps bundled networks available while a custom read is pending.
+An older cached route never substitutes for a fresh approval read.
 
 Within a supported native profile, any corruption in the site-permission map disconnects every site in that Safari profile and resets selected Ethereum chains to mainnet. Sites can then reconnect. Recovery advances permission revisions, invalidates pending approvals that depend on those permissions, and preserves request identities, completed results, broadcast recovery records, and valid disconnect receipts. It requires valid profile identity, revision metadata, and transaction records, and a successful durable write. Wallets, custom-network definitions, and other Safari profiles remain unchanged.
 
@@ -854,6 +863,10 @@ rejected by a 401, even when the body never arrives. That cleanup does
 not retry the request or delay the timeout.
 Submission remains uncertain, and a Solana confirmation failure retains the
 already accepted signature.
+
+Solana broadcast reviews offer only clusters with a configured endpoint at
+preparation time. If the site's suggested cluster is unavailable, the user
+must explicitly choose an available cluster.
 
 Solana confirmation uses one 45-second monotonic deadline across status reads
 and polling delays. If that deadline expires, the wallet returns the last

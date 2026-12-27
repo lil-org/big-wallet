@@ -115,7 +115,17 @@ public struct NetworkResolver: AuthorityNetworkCatalog {
     }
 
     public var visibleCustomNetworks: [EthereumNetwork] {
-        return customSnapshot().orderedEntries.compactMap { entry in
+        visibleCustomNetworks(in: customSnapshot())
+    }
+
+    @concurrent
+    public func loadCustomNetworksForSelection() async -> [EthereumNetwork]? {
+        guard !Task.isCancelled, let snapshot = routingCustomSnapshot(), !Task.isCancelled else { return nil }
+        return visibleCustomNetworks(in: snapshot)
+    }
+
+    private func visibleCustomNetworks(in snapshot: CustomNetworkSnapshot) -> [EthereumNetwork] {
+        snapshot.orderedEntries.compactMap { entry in
             guard !catalogOwnedChainIds.contains(entry.chainId) else { return nil }
             return entry.resolvedNetwork.network
         }

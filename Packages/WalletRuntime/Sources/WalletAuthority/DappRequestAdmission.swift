@@ -52,7 +52,10 @@ public final class DappRequestAdmission {
         guard let binding = snapshot.requestBinding else { return .unavailable }
         guard await store.authorityIsCurrent(handle: handle) else { return .unavailable }
         let preparation: DappRequestPreparation
-        let prepared = await requestProcessor.prepare(binding, loadingCatalog: { await reviewCatalog?() })
+        let prepared = await requestProcessor.prepare(binding, loadingCatalog: {
+            guard !binding.request.usesAccountSelectionContext else { return nil }
+            return await reviewCatalog?()
+        })
         guard !Task.isCancelled else { return .unavailable }
         switch prepared {
         case .catalogUnavailable:

@@ -34,7 +34,6 @@ final class HarnessNetworks: Sendable {
         try WalletAccountAvailability.acquireNetwork(reviewed, lock: lock) { resolved(reviewed.chainId)?.network }
     }
     func resolution(_ id: Int) -> EthereumNetworkResolution { resolved(id).map(EthereumNetworkResolution.resolved) ?? .unknown }
-    func network(_ value: String?) -> EthereumNetwork? { value.flatMap { Int(hexString: $0) }.flatMap { resolved($0)?.network } }
     func all() -> [EthereumNetwork] { ((try? load().keys.compactMap { Int($0) }.sorted()) ?? []).compactMap { resolved($0)?.network } }
 
     func matches(_ requested: EthereumNetworkFromDapp) -> CustomNetworkInsertionResult {
@@ -149,7 +148,7 @@ final class HarnessRuntime {
             notifications: .init(postLocalChange: {}, postMutation: {}, startObserving: { _, _ in }, stopObserving: { _ in }, isExternalChange: { _ in false }),
             authorityID: authorityID, clock: fixtures.clock.instant)
         processor = HarnessObservedProcessor(base: DappRequestProcessor(ethereumNetworkResolver: networks.approval,
-            selectionNetworkResolver: networks.network, customDefinitionResult: networks.matches,
+            customDefinitionResult: networks.matches,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration(trustsAlchemyURLBuilderOutput: false,
                 urlBuilder: { URL(string: "https://solana.fixture.invalid/" + $0) }), solanaSummaryLabels: .english), ipc: ipc,
             signingNonceEvidence: { try await persistence.signingNonceEvidence($0, directoryBoundary: fixtures.root) })

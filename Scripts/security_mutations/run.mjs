@@ -1,10 +1,11 @@
 import {constants} from "node:fs";
-import {chmod, lstat, mkdir, open, readFile, readlink, readdir, realpath, rename, writeFile} from "node:fs/promises";
+import {chmod, lstat, mkdir, open, readFile, readlink, readdir, realpath, rename, rm, writeFile} from "node:fs/promises";
 import {createHash, randomUUID} from "node:crypto";
 import {dirname, isAbsolute, join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {isDeepStrictEqual} from "node:util";
-import {materializeSource, validateJobEnvelope, validateSnapshotManifest} from "../vm/guest_bootstrap.mjs";
+import {atomicJSON, materializeSource, validateJobEnvelope, validateSnapshotManifest} from "../vm/guest_bootstrap.mjs";
+import {resultBundleInventory} from "../vm/result_audit.mjs";
 import {applyMutation, groupedWitnesses, LIMITS, loadManifest, selectedMutants, sha256, VERSION} from "./contract.mjs";
 import {auditMutationEvidence, classifyExecution, readEvidenceFile} from "./audit.mjs";
 import {commandEnvironment, runCommand} from "./process.mjs";
@@ -13,9 +14,21 @@ import {bindTestPlan, bundleExecutable, derivedDataLocation} from "./products.mj
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const EXCHANGE = "/Volumes/BigWalletBuild/Exchange";
-const complete = outcome => outcome.code === 0 && !outcome.signal && !outcome.timedOut && !outcome.cancelled && !outcome.error && !outcome.outputDrainTimedOut;
-const recordedOutcome = ({code, signal, timedOut, cancelled, outputDrainTimedOut, error}) =>
-    ({code, signal, timedOut, cancelled, outputDrainTimedOut: outputDrainTimedOut === true, error: error ?? null});
+const complete = outcome => outcome.code === 0 && !outcome.signal && !outcome.timedOut && !outcome.cancelled &&
+    !outcome.error && !outcome.logError && !outcome.outputDrainTimedOut;
+
+export async function commandEvidence(argv, cwd, outcome, path, artifact) {
+    const {code, signal, timedOut, cancelled, outputDrainTimedOut, error} = outcome;
+    const recorded = {code, signal, timedOut, cancelled, outputDrainTimedOut: outputDrainTimedOut === true, error: error ?? null};
+    let log = {path};
+    if (outcome.logError) {
+        recorded.logError = outcome.logError;
+    } else {
+        try { log = await artifact(path); }
+        catch (failure) { recorded.logError = `Could not inventory command log: ${failure.message}`; }
+    }
+    return {argv, cwd, outcome: recorded, log};
+}
 
 export function parseOptions(args) {
     const names = {"--tier": "tier", "--failure-dir": "failureDirectory", "--scratch-dir": "scratchDirectory",
@@ -137,6 +150,42 @@ async function replaceSource(path, bytes, mode) {
     await rename(temporary, path);
 }
 
+export async function finishNativeExecution(execution, {directory, binaries, witness, outcome, verifyProducts, invoke, writeArtifact}) {
+    const issues = [];
+    try { await verifyProducts(); }
+    catch (error) { issues.push(error.message); }
+
+    const parsed = {};
+    if (!outcome.timedOut && !outcome.cancelled && !outcome.signal && Number.isInteger(outcome.code)) {
+        const bundle = join(directory, execution.test.resultBundle);
+        const folder = dirname(execution.test.resultBundle);
+        for (const kind of ["summary", "tests"]) {
+            try {
+                const result = await invoke("xcrun", ["xcresulttool", "get", "test-results", kind, "--path", bundle], `${folder}-${kind}`);
+                if (!complete(result.outcome)) { throw new Error(`Unable to read mutation XCTest ${kind}`); }
+                parsed[kind] = JSON.parse(result.outcome.stdout);
+                execution.test[kind === "tests" ? "tree" : "summary"] = await writeArtifact(`${folder}/${kind}.json`, parsed[kind]);
+            } catch (error) { issues.push(error.message); }
+        }
+        try { execution.test.resultBundleInventorySHA256 = await resultBundleInventory(bundle); }
+        catch (error) { issues.push(error.message); }
+        if (issues.length) { return {...execution, status: "invalid-evidence", issues}; }
+    }
+    const classified = classifyExecution({...execution, binaries, summary: parsed.summary, tree: parsed.tests,
+        diagnosticText: outcome.stdout + outcome.stderr}, {witness});
+    return {...execution, ...classified, issues: [...issues, ...classified.issues]};
+}
+
+export async function finalizeMutationReport(destination, report, policy, publish = atomicJSON) {
+    await publish(destination, {...report, status: "running"});
+    const candidate = `${destination}.${randomUUID()}.tmp`;
+    await writeFile(candidate, JSON.stringify(report, null, 2) + "\n", {flag: "wx", mode: 0o600});
+    try { report.audit = await auditMutationEvidence(candidate, policy); }
+    finally { await rm(candidate, {force: true}); }
+    if (!report.audit.ok) { report.status = "failed"; }
+    await publish(destination, report);
+}
+
 export async function runMutations(options) {
     const runId = process.env.BW_TEST_VM_RUN_ID;
     if (process.env.BW_TEST_VM_EXCHANGE !== EXCHANGE || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(runId ?? "") || runId.includes("..")) {
@@ -170,19 +219,16 @@ export async function runMutations(options) {
         derivedDataDirectory: join(process.env.HOME, "Library/Developer/Xcode/DerivedData")};
     const publish = async partial => {
         Object.assign(report, partial);
-        const temporary = `${destination}.${randomUUID()}.tmp`;
-        await writeFile(temporary, JSON.stringify(report, null, 2) + "\n", {flag: "wx", mode: 0o600});
-        await rename(temporary, destination);
+        await atomicJSON(destination, {...report, status: "running"});
     };
     const invoke = async (command, args, label, {cwd = options.workspace, timeoutSeconds = LIMITS.querySeconds, build = false, logPath} = {}) => {
         const path = logPath ?? `commands/${String(++sequence).padStart(3, "0")}-${label}.log`;
-        await mkdir(dirname(join(options.failureDirectory, path)), {recursive: true, mode: 0o700});
         process.stdout.write(`Security mutations: ${label}\n`);
         const env = commandEnvironment();
         if (build && options.signing === "apple" && process.env.ALCHEMY_JWT_REQUEST_PROOF_KEY) { env.ALCHEMY_JWT_REQUEST_PROOF_KEY = process.env.ALCHEMY_JWT_REQUEST_PROOF_KEY; }
         const outcome = await runCommand(command, args, {cwd, env, logPath: join(options.failureDirectory, path),
             timeoutSeconds: Math.max(1, Math.min(timeoutSeconds, maximumSeconds - (performance.now() - startedMonotonic) / 1000)), stopRequested: stopped});
-        const evidence = {argv: [command, ...args], cwd, outcome: recordedOutcome(outcome), log: await artifact(path)};
+        const evidence = await commandEvidence([command, ...args], cwd, outcome, path, artifact);
         report.commands.push(evidence);
         return {evidence, outcome};
     };
@@ -248,7 +294,6 @@ export async function runMutations(options) {
             const selectors = witnesses.map(witness => witness.selector);
             const execution = {family, selectors};
             const folder = label;
-            await mkdir(join(options.failureDirectory, folder), {recursive: true, mode: 0o700});
             if (family === "javascript") {
                 const command = javascriptCommand(witnesses, report);
                 const test = await invoke(command.command, command.args, `${label}-test`, {cwd: workspace, timeoutSeconds: LIMITS.testSeconds, logPath: `${folder}/test.log`});
@@ -327,31 +372,23 @@ export async function runMutations(options) {
             const test = await invoke(testCommand.command, testCommand.args, `${label}-test`, {cwd: join(workspace, testCommand.cwd),
                 timeoutSeconds: LIMITS.testSeconds, logPath: `${folder}/test.log`});
             execution.test = {...test.evidence, resultBundle: bundle};
-            execution.build.testPlan.afterSHA256 = (await fileHash(plan.path)).sha256;
-            for (const product of execution.build.productInfo) {
-                const path = join(product.bundle, family === "ios-app" ? "Info.plist" : "Contents/Info.plist");
-                await confine(path);
-                product.afterSHA256 = (await fileHash(path)).sha256;
-                if (product.afterSHA256 !== product.source.sha256) { throw new Error("XCTest product metadata changed during execution"); }
-            }
-            const binariesAfter = [];
-            for (const binary of binaries) { await confine(binary.path); binariesAfter.push({...binary, ...await fileHash(binary.path)}); }
-            execution.test.binariesAfter = await writeArtifact(`${folder}/binaries-after.json`, binariesAfter);
-            if (execution.build.testPlan.afterSHA256 !== execution.build.testPlan.source.sha256 || !isDeepStrictEqual(binariesAfter, binaries)) {
-                throw new Error("Bound XCTest plan or executable bytes changed during the witness run");
-            }
-            if (test.outcome.timedOut || test.outcome.cancelled || test.outcome.signal || test.outcome.error) {
-                return {...execution, ...classifyExecution({...execution, binaries}, {witness: mutant?.witness})};
-            }
-            const parsed = {};
-            for (const kind of ["summary", "tests"]) {
-                const result = await invoke("xcrun", ["xcresulttool", "get", "test-results", kind, "--path", join(options.failureDirectory, bundle)], `${label}-${kind}`);
-                if (!complete(result.outcome)) { throw new Error(`Unable to read mutation XCTest ${kind}`); }
-                parsed[kind] = JSON.parse(result.outcome.stdout);
-                execution.test[kind === "tests" ? "tree" : "summary"] = await writeArtifact(`${folder}/${kind}.json`, parsed[kind]);
-            }
-            return {...execution, ...classifyExecution({...execution, binaries, summary: parsed.summary, tree: parsed.tests,
-                diagnosticText: test.outcome.stdout + test.outcome.stderr}, {witness: mutant?.witness})};
+            const verifyProducts = async () => {
+                execution.build.testPlan.afterSHA256 = (await fileHash(plan.path)).sha256;
+                for (const product of execution.build.productInfo) {
+                    const path = join(product.bundle, family === "ios-app" ? "Info.plist" : "Contents/Info.plist");
+                    await confine(path);
+                    product.afterSHA256 = (await fileHash(path)).sha256;
+                    if (product.afterSHA256 !== product.source.sha256) { throw new Error("XCTest product metadata changed during execution"); }
+                }
+                const binariesAfter = [];
+                for (const binary of binaries) { await confine(binary.path); binariesAfter.push({...binary, ...await fileHash(binary.path)}); }
+                execution.test.binariesAfter = await writeArtifact(`${folder}/binaries-after.json`, binariesAfter);
+                if (execution.build.testPlan.afterSHA256 !== execution.build.testPlan.source.sha256 || !isDeepStrictEqual(binariesAfter, binaries)) {
+                    throw new Error("Bound XCTest plan or executable bytes changed during the witness run");
+                }
+            };
+            return finishNativeExecution(execution, {directory: options.failureDirectory, binaries, witness: mutant?.witness,
+                outcome: test.outcome, verifyProducts, invoke, writeArtifact});
         };
         const result = await executeMatrix(mutants, {
             stopped, publish,
@@ -394,14 +431,11 @@ export async function runMutations(options) {
         report.finishedAt = new Date().toISOString();
         report.elapsedSeconds = (performance.now() - startedMonotonic) / 1000;
         if (report.elapsedSeconds >= maximumSeconds) { report.status = "failed"; report.error = "Mutation campaign watchdog expired"; }
-        await publish({});
         process.removeListener("SIGINT", onSignal); process.removeListener("SIGTERM", onSignal);
     }
-    const audit = await auditMutationEvidence(destination, {tier: options.tier, signing: options.signing, runId, sourceSHA256: process.env.BW_TEST_VM_SOURCE_SHA256});
-    report.audit = audit;
-    if (!audit.ok) { report.status = "failed"; }
-    await publish({});
-    process.stdout.write(`Security mutation result: ${report.status}; ${JSON.stringify(audit.mutationCounts)}\n`);
+    await finalizeMutationReport(destination, report, {tier: options.tier, signing: options.signing, runId,
+        sourceSHA256: process.env.BW_TEST_VM_SOURCE_SHA256});
+    process.stdout.write(`Security mutation result: ${report.status}; ${JSON.stringify(report.audit.mutationCounts)}\n`);
     return report;
 }
 

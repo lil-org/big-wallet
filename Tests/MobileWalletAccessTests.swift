@@ -222,6 +222,25 @@ final class MobileWalletAccessTests: XCTestCase {
         await expectEventually { host.controller.presentedViewController == nil }
     }
 
+    func testCustomNetworkRepairReportsTemporaryCredentialFailureBeforeInspection() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        host.access.keychain.readStatus = errSecInteractionNotAllowed
+        host.controller.prepareCustomNetworkRecovery = { _ in
+            XCTFail("Inspected networks without a verified credential")
+            return nil
+        }
+
+        host.controller.repairCustomNetworks()
+
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworkRecoveryFailed
+        }
+        XCTAssertEqual((host.controller.presentedViewController as? UIAlertController)?.message, Strings.customNetworkRecoveryRetry)
+        XCTAssertTrue(host.controller.validateCurrentAccess())
+    }
+
     func testCustomNetworkRecoveryFailureOffersAFreshRetry() async throws {
         for failure in [CustomNetworkRecoveryError.changed, .unavailable] {
             let host = try await MobileWalletOperationHost()
@@ -299,6 +318,25 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(host.access.scheduler.expirations.count, before + 1)
         host.access.advance(by: .seconds(500))
         XCTAssertFalse(host.controller.validateCurrentAccess())
+    }
+
+    func testRenameReportsTemporaryCredentialFailureAndAllowsRetry() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        let session = try host.controller.requireCurrentAccess()
+        host.access.keychain.readStatus = errSecInteractionNotAllowed
+        host.controller.confirmRename(wallet, from: nil, to: "Savings") { _ in
+            XCTFail("Saved a name without a verified credential")
+        }
+        await expectEventually { !host.controller.nameSaveFailureLabel.isHidden }
+
+        host.access.keychain.readStatus = nil
+        var savedWith: WalletAccessSession?
+        host.controller.confirmRename(wallet, from: nil, to: "Savings") { savedWith = $0 }
+        await expectEventually { savedWith === session }
+        XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
     }
 
     func testRenameReportsStoreFailureOnlyForCurrentSession() async throws {
@@ -684,6 +722,9 @@ final class MobileWalletAccessTests: XCTestCase {
         let retry = try XCTUnwrap(controller.loadRetryButton)
         XCTAssertTrue(controller.tableView.bounds.contains(retry.convert(retry.bounds, to: controller.tableView)))
         XCTAssertFalse(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
+        let header = try XCTUnwrap(controller.tableView(controller.tableView, viewForHeaderInSection: 0) as? AccountsHeaderView)
+        XCTAssertFalse(header.editSectionButton.isEnabled)
+        XCTAssertFalse(header.invisibleButton.isEnabled)
         XCTAssertTrue(retry.isEnabled)
         XCTAssertTrue(controller.view.isUserInteractionEnabled)
 
@@ -696,6 +737,9 @@ final class MobileWalletAccessTests: XCTestCase {
         retry.sendActions(for: .touchUpInside)
         await expectEventually { manager.isStoreReady && controller.loadRetryButton?.isHidden == true }
         XCTAssertTrue(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
+        let refreshedHeader = try XCTUnwrap(controller.tableView(controller.tableView, viewForHeaderInSection: 0) as? AccountsHeaderView)
+        XCTAssertTrue(refreshedHeader.editSectionButton.isEnabled)
+        XCTAssertTrue(refreshedHeader.invisibleButton.isEnabled)
     }
 
     func testCorruptRefreshRemovesPublicRowsAndRejectsRetainedCopyThroughRetry() async throws {
@@ -886,6 +930,7 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(controller.tableView.numberOfRows(inSection: 0), 1)
         let header = try XCTUnwrap(controller.tableView(controller.tableView, viewForHeaderInSection: 0) as? AccountsHeaderView)
         XCTAssertTrue(header.editSectionButton.isEnabled)
+        XCTAssertTrue(header.invisibleButton.isEnabled)
         XCTAssertFalse(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
         XCTAssertFalse(try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first).isEnabled)
 

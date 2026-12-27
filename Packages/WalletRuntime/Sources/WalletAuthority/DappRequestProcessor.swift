@@ -31,7 +31,6 @@ struct BoundApprovalIntent: Sendable {
 struct DappRequestProcessor: DappRequestProcessing {
 
     private let ethereumNetworkResolver: @Sendable (Int) async -> ApprovalNetworkResolution
-    private let selectionNetworkResolver: @Sendable (String?) -> EthereumNetwork?
     private let customDefinitionResult: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     private let ethereumSigningContent: @Sendable (SafariRequest.Ethereum) -> SigningReviewContent?
     private let ethereumTransactionParsing: @Sendable (SafariRequest.Ethereum) -> Result<Transaction, TransactionParsingError>
@@ -41,7 +40,6 @@ struct DappRequestProcessor: DappRequestProcessing {
 
     nonisolated init(
         ethereumNetworkResolver: @escaping @Sendable (Int) async -> ApprovalNetworkResolution,
-        selectionNetworkResolver: @escaping @Sendable (String?) -> EthereumNetwork?,
         customDefinitionResult: @escaping @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult,
         solanaEndpoints: any SolanaEndpointResolving,
         solanaSummaryLabels: SolanaTransactionSummaryFormatter.Labels,
@@ -54,7 +52,6 @@ struct DappRequestProcessor: DappRequestProcessing {
         }
     ) {
         self.ethereumNetworkResolver = ethereumNetworkResolver
-        self.selectionNetworkResolver = selectionNetworkResolver
         self.customDefinitionResult = customDefinitionResult
         self.ethereumSigningContent = ethereumSigningContent
         self.ethereumTransactionParsing = ethereumTransactionParsing
@@ -81,14 +78,17 @@ struct DappRequestProcessor: DappRequestProcessing {
         } else {
             transactionParsingResult = nil
         }
-        let network = initialSelectionNetwork(for: binding.request)
         return await resumePreparation(binding, catalog: catalog, ethereumSigningContent: signingContent,
-            ethereumTransactionParsingResult: transactionParsingResult, selectionNetwork: network)
+            ethereumTransactionParsingResult: transactionParsingResult)
     }
 
-    nonisolated func initialSelectionNetwork(for request: SafariRequest) -> EthereumNetwork? {
-        guard request.authorizedAccount == nil, let context = request.accountSelectionContext else { return nil }
-        return selectionNetworkResolver(context.ethereumChainId)
+    private nonisolated func selectionChainID(for request: SafariRequest, catalog: WalletReviewCatalog?) -> Int? {
+        guard let catalog, request.authorizedAccount == nil, let context = request.accountSelectionContext else { return nil }
+        if case .unknown = request.body, context.ethereumAccount == nil,
+           !catalog.orderedAccounts.contains(where: { $0.account.coin == .ethereum }) {
+            return nil
+        }
+        return Int(hexString: context.ethereumChainId)
     }
 
     nonisolated func resolvePreparation(
@@ -96,11 +96,20 @@ struct DappRequestProcessor: DappRequestProcessing {
         catalog: WalletReviewCatalog?,
         ethereumSigningContent: SigningReviewContent?,
         ethereumTransactionParsingResult: Result<Transaction, TransactionParsingError>?,
-        selectionNetwork: EthereumNetwork?,
         ethereumNetworkResolver: (Int) -> ApprovalNetworkResolution
     ) -> DappRequestPreparation {
         guard !Task.isCancelled else { return .unavailable }
         let request = binding.request
+        let selectionNetwork: EthereumNetwork?
+        if let chainID = selectionChainID(for: request, catalog: catalog) {
+            switch ethereumNetworkResolver(chainID) {
+            case .resolved(let route): selectionNetwork = route.network
+            case .unavailable: return .unavailable
+            case .missing, .catalogOwnedButUnavailable, .repairRequired: selectionNetwork = nil
+            }
+        } else {
+            selectionNetwork = nil
+        }
         let preparation: UnboundDappRequestPreparation
         switch request.body {
         case .ethereum(let body):
@@ -139,7 +148,7 @@ struct DappRequestProcessor: DappRequestProcessing {
         case .needsCatalog:
             return .needsCatalog { catalog in
                 await resumePreparation(binding, catalog: catalog, ethereumSigningContent: ethereumSigningContent,
-                    ethereumTransactionParsingResult: ethereumTransactionParsingResult, selectionNetwork: selectionNetwork)
+                    ethereumTransactionParsingResult: ethereumTransactionParsingResult)
             }
         case .unavailable:
             return .unavailable
@@ -160,12 +169,13 @@ struct DappRequestProcessor: DappRequestProcessing {
         _ binding: ExtensionBridge.RequestBinding,
         catalog: WalletReviewCatalog?,
         ethereumSigningContent: SigningReviewContent?,
-        ethereumTransactionParsingResult: Result<Transaction, TransactionParsingError>?,
-        selectionNetwork: EthereumNetwork?
+        ethereumTransactionParsingResult: Result<Transaction, TransactionParsingError>?
     ) async -> DappRequestPreparation {
         guard !Task.isCancelled else { return .unavailable }
         let resolvedNetwork: (chainID: Int, resolution: ApprovalNetworkResolution)?
-        if case .ethereum(let body) = binding.request.body,
+        if let chainID = selectionChainID(for: binding.request, catalog: catalog) {
+            resolvedNetwork = (chainID, await ethereumNetworkResolver(chainID))
+        } else if case .ethereum(let body) = binding.request.body,
            let chainID = EthereumDappRequestProcessor.preparationChainID(for: body, transactionParsingResult: ethereumTransactionParsingResult) {
             resolvedNetwork = (chainID, await ethereumNetworkResolver(chainID))
         } else {
@@ -174,7 +184,7 @@ struct DappRequestProcessor: DappRequestProcessing {
         guard !Task.isCancelled else { return .unavailable }
         return resolvePreparation(binding, catalog: catalog, ethereumSigningContent: ethereumSigningContent,
             ethereumTransactionParsingResult: ethereumTransactionParsingResult,
-            selectionNetwork: selectionNetwork, ethereumNetworkResolver: { chainID in
+            ethereumNetworkResolver: { chainID in
                 guard let resolvedNetwork, resolvedNetwork.chainID == chainID else { return .unavailable }
                 return resolvedNetwork.resolution
             })

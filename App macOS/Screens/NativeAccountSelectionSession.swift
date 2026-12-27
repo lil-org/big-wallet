@@ -36,7 +36,7 @@ final class NativeAccountSelectionSession {
         selectedAccounts = action.selectedAccounts
         initiallyConnectedProviders = action.initiallyConnectedProviders
         self.mode = mode
-        network = action.network ?? ApplicationServices.shared.networks.network(chainId: 1)
+        network = action.network
         self.completion = completion
     }
 
@@ -48,12 +48,16 @@ final class NativeAccountSelectionSession {
             selectedAccounts.contains { $0.account.coin == .ethereum }
     }
 
+    var needsNetworkSelection: Bool {
+        needsNetworkSelection(for: selectedAccounts)
+    }
+
+    private func needsNetworkSelection(for accounts: some Sequence<SpecificWalletAccount>) -> Bool {
+        network == nil && accounts.contains { $0.account.coin == .ethereum }
+    }
+
     func canSubmitSelection() -> Bool {
-        guard !selectedAccounts.isEmpty else { return false }
-        let needsEthereumNetwork = selectedAccounts.contains {
-            $0.account.coin == .ethereum
-        }
-        return !needsEthereumNetwork || network != nil
+        !selectedAccounts.isEmpty && !needsNetworkSelection
     }
 
     func complete(
@@ -61,6 +65,7 @@ final class NativeAccountSelectionSession {
         beforeCompletion: () -> Void = {}
     ) {
         guard review.isActive, !hasCompleted else { return }
+        if let accounts, needsNetworkSelection(for: accounts) { return }
         hasCompleted = true
         beforeCompletion()
         guard review.isActive else { return }

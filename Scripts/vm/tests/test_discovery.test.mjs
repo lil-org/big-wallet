@@ -5,7 +5,7 @@ import {mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from "node:f
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {executionStage, parseTestEnumeration, readRecordedDiscovery, resolveTestSelection, runDiscoveryCommand, validateDiscoveryPlan, verifyArchivedTestRuns, verifyDiscoveryProducts} from "../test_discovery.mjs";
+import {RunArtifactError, executionStage, parseTestEnumeration, readRecordedDiscovery, resolveTestSelection, runDiscoveryCommand, validateDiscoveryPlan, verifyArchivedTestRuns, verifyDiscoveryProducts} from "../test_discovery.mjs";
 import {auditNativeResult} from "../result_audit.mjs";
 import {APP_TEST_CLASS_PLATFORMS, APP_TEST_TARGETS, RUNTIME_TEST_TARGETS} from "../test_policy.mjs";
 import {ASAN_RUNTIME_TESTS} from "../test_manifest.mjs";
@@ -16,6 +16,7 @@ const policy = {runtime: true, targets: RUNTIME_TEST_TARGETS, testPlan: "WalletR
 const makeValue = identifiers => ({errors: [], values: [{testPlan: "Fixture", disabledTests: [],
     enabledTests: identifiers.map(identifier => ({identifier}))}]});
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+const artifactFailure = pattern => error => error instanceof RunArtifactError && pattern.test(error.message);
 const directory = "/Users/fixture/Library/Developer/Xcode/DerivedData";
 
 async function temporary(run) {
@@ -269,18 +270,18 @@ test("host acceptance compares both commands and re-audits the exported XCTest r
     }
     const dataPath = join(artifacts, bundle, "Data/data.fixture");
     await writeFile(dataPath, "larger data");
-    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), /bundle inventory/);
+    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), artifactFailure(/bundle inventory/));
     await rm(dataPath);
-    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), /Incomplete XCTest result bundle/);
+    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), artifactFailure(/Incomplete XCTest result bundle/));
     await writeFile(dataPath, "data");
     tree.testNodes[0].children[0].nodeIdentifier = "Suite/testOther()";
     await writeFile(treePath, JSON.stringify(tree));
     await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), /Archived XCTest results/);
     await rm(summaryPath);
-    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), /ENOENT/);
+    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), artifactFailure(/ENOENT/));
     await writeFile(summaryPath, JSON.stringify(summary));
     await rm(treePath);
-    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), /ENOENT/);
+    await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), artifactFailure(/ENOENT/));
 }));
 
 test("host acceptance requires matching clean ASan log evidence", async () => temporary(async artifacts => {
@@ -298,7 +299,8 @@ test("host acceptance requires matching clean ASan log evidence", async () => te
     ]}]};
     await writeFile(join(artifacts, `${execution.id}.summary.json`), JSON.stringify(summary));
     await writeFile(join(artifacts, `${execution.id}.tests.json`), JSON.stringify(tree));
-    const clean = "Test Suite passed\n";
+    const diagnostic = "ERROR: AddressSanitizer: heap-use-after-free\n";
+    const clean = "Test Suite passed\n".padEnd(diagnostic.length);
     const record = {id: execution.id, exitCode: 0, signal: null, command: ["xcodebuild", "test-without-building", "-xctestrun", plan, "-destination", destination,
         "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never", "-resultBundlePath", `/Volumes/BigWalletBuild/Exchange/artifacts/${bundle}`],
         log: `${execution.id}.log`, resultBundle: bundle, resultBundleInventorySHA256: await writeResultBundle(join(artifacts, bundle)),
@@ -311,10 +313,12 @@ test("host acceptance requires matching clean ASan log evidence", async () => te
     await assert.rejects(check(), /incomplete AddressSanitizer/);
     record.audit.asanLog.ok = true;
     await check();
-    await writeFile(path, "ERROR: AddressSanitizer: heap-use-after-free\n");
-    await assert.rejects(check(), /Archived AddressSanitizer log/);
+    await writeFile(path, clean.slice(0, -1));
+    await assert.rejects(check(), artifactFailure(/Archived AddressSanitizer log size/));
+    await writeFile(path, diagnostic);
+    await assert.rejects(check(), error => !(error instanceof RunArtifactError) && /Archived AddressSanitizer log/.test(error.message));
     await rm(path);
-    await assert.rejects(check(), /ENOENT/);
+    await assert.rejects(check(), artifactFailure(/ENOENT/));
 }));
 
 test("host verification independently binds discovery to its configuration and product bundles", async () => temporary(async artifacts => {

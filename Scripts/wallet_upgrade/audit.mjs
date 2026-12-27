@@ -1,5 +1,9 @@
+import {createHash} from "node:crypto";
+import {lstat} from "node:fs/promises";
+import {join} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 import {validateSourceIdentity} from "../approval_lifecycle/source_identity.mjs";
+import {regularFile} from "../vm/guest_bootstrap.mjs";
 import {ARCHIVE_SHA256, BASELINE, FAILURE_CASES, FIXTURE_ID, PHASES} from "./contract.mjs";
 
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -9,6 +13,8 @@ const hashPair = value => value && ["keychainSHA256", "preferencesSHA256"].every
 const equalSet = (actual, expected) => Array.isArray(actual) && actual.length === expected.length &&
     new Set(actual).size === actual.length && expected.every(value => actual.includes(value));
 const binaryIdentity = value => value && digest(value.sha256) && positive(value.bytes);
+const validCommandLog = command => typeof command?.log === "string" && /^[0-9]+-[a-z0-9-]+\.log$/.test(command.log) &&
+    nonnegative(command.logBytes);
 
 export function auditConsumerReport(report, phase, fixtureHashes) {
     const issues = [];
@@ -83,7 +89,7 @@ export function auditUpgradeResult(report, policy, {runId, sourceSHA256} = {}) {
         provenance.commitTreeProofVerified !== true || provenance.producerExitCode !== 0 || !positive(provenance.producerProcessID) ||
         !Array.isArray(provenance.undefinedSecurityStorageSymbols) || provenance.undefinedSecurityStorageSymbols.length !== 0 || provenance.undefinedSymbolsAuditExitCode !== 0 ||
         !digest(provenance.undefinedSymbolsSHA256) || !Array.isArray(provenance.commands) || provenance.commands.length < 8 ||
-        provenance.commands.some(command => !Array.isArray(command?.argv) || !command.argv.length ||
+        provenance.commands.some(command => !validCommandLog(command) || !Array.isArray(command.argv) || !command.argv.length ||
             command.argv.some(argument => typeof argument !== "string") || command.exitCode !== 0 || !positive(command.processID)) ||
         typeof provenance.swiftVersion !== "string" || !provenance.swiftVersion.trim() ||
         typeof provenance.clangVersion !== "string" || !provenance.clangVersion.trim()) {
@@ -115,4 +121,48 @@ export function auditUpgradeResult(report, policy, {runId, sourceSHA256} = {}) {
     return {ok: issues.length === 0, issues, phaseCount: report.phases?.length ?? 0,
         baseline: BASELINE, counts: {total: PHASES.length + FAILURE_CASES.length,
             passed: issues.length ? 0 : PHASES.length + FAILURE_CASES.length, failed: issues.length ? 1 : 0, skipped: 0}};
+}
+
+export async function verifyUpgradeArtifacts(directory, report) {
+    if (report?.incompleteArtifacts === true) {
+        throw new Error(report.artifactError ?? "Upgrade artifact publication did not finish");
+    }
+    for (const [name, expected] of [["archive-manifest.json", report?.provenance?.manifestSHA256],
+        ["provenance.json", report?.provenanceSHA256]]) {
+        if (report?.status !== "passed" && expected === undefined) { continue; }
+        if (!digest(expected)) { throw new Error(`Missing upgrade artifact digest for ${name}`); }
+        const bytes = await regularFile(join(directory, name));
+        if (createHash("sha256").update(bytes).digest("hex") !== expected) {
+            throw new Error(`Upgrade artifact changed: ${name}`);
+        }
+    }
+    const commands = report?.provenance?.commands;
+    if (!Array.isArray(commands)) { return; }
+    for (const command of commands) {
+        if (!validCommandLog(command)) { throw new Error("Invalid upgrade command log reference"); }
+        if (command.logError !== undefined) { throw new Error(`Upgrade command log ${command.log}: ${command.logError}`); }
+        if (command.logPending) { throw new Error(`Upgrade command log ${command.log} did not finish writing`); }
+        try {
+            const info = await lstat(join(directory, command.log));
+            if (!info.isFile() || info.size !== command.logBytes) {
+                throw new Error(`Expected a regular file of ${command.logBytes} bytes`);
+            }
+        } catch (error) {
+            throw new Error(`Upgrade command log ${command.log}: ${error.message}`, {cause: error});
+        }
+    }
+}
+
+export async function auditUpgradeEvidence(directory, report, policy, context) {
+    const checksCompleted = report?.incompleteArtifacts === true && report.audit?.ok === true && report.error === undefined;
+    const audit = auditUpgradeResult(checksCompleted ? {...report, status: "passed"} : report, policy, context);
+    try {
+        await verifyUpgradeArtifacts(directory, report);
+        if (report?.status === "running") { throw new Error("The upgrade runner exited without publishing its final report"); }
+    } catch (error) {
+        audit.ok = false;
+        audit.incompleteArtifacts = true;
+        audit.issues.push(error.message);
+    }
+    return audit;
 }

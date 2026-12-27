@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdirSync, rmSync} from "node:fs";
+import {mkdtemp, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {PassThrough} from "node:stream";
 import test from "node:test";
-import {asanDiagnostics, startWorker} from "./process.mjs";
+import {asanDiagnostics, runCommand, startWorker} from "./process.mjs";
 
 const candidate = {name: "empty", mode: "eip712", inputBase64: ""};
 const response = request => ({version: 1, id: request.id, mode: request.mode, status: "ok", accepted: false, peakRSSBytes: 1024, durationNanoseconds: 1});
@@ -31,6 +32,44 @@ async function fixture(run) {
     try { await run(join(directory, "worker.log")); }
     finally { await rm(directory, {recursive: true, force: true}); }
 }
+
+test("command and worker log creation failures are reported before launch", async () => fixture(async logPath => {
+    await writeFile(logPath, "existing");
+    const errors = [];
+    const options = {logPath, onLogError: error => errors.push(error), spawnProcess: () => assert.fail("Unexpected launch")};
+    await assert.rejects(runCommand("mock", [], options), {kind: "evidence", code: "EEXIST"});
+    await assert.rejects(startWorker("mock", options), {kind: "evidence", code: "EEXIST"});
+    assert.deepEqual(errors.map(error => error.code), ["EEXIST", "EEXIST"]);
+}));
+
+test("command log append errors survive a successful process exit", async () => fixture(async logPath => {
+    const spawnProcess = () => {
+        const child = new EventEmitter();
+        child.stdout = new PassThrough(); child.stderr = new PassThrough();
+        rmSync(logPath); mkdirSync(logPath);
+        queueMicrotask(() => { child.stdout.write("output"); child.emit("close", 0, null); });
+        return child;
+    };
+    let logError;
+    await assert.rejects(runCommand("mock", [], {spawnProcess, logPath, onLogError: error => { logError = error; }}),
+        {kind: "evidence", code: "EISDIR"});
+    assert.equal(logError.code, "EISDIR");
+}));
+
+test("worker log append errors are recorded even after cancellation", async () => fixture(async logPath => {
+    const controller = new AbortController();
+    let logError;
+    const worker = await startWorker("mock", {logPath, signal: controller.signal, onLogError: error => { logError = error; },
+        spawnProcess: spawnFake(({child}) => {
+            rmSync(logPath); mkdirSync(logPath);
+            child.stderr.write("partial");
+            controller.abort();
+        })});
+    await assert.rejects(worker.evaluate(candidate), {kind: "cancelled"});
+    const stopped = await worker.stop();
+    assert.equal(stopped.failure.kind, "cancelled");
+    assert.equal(logError.code, "EISDIR");
+}));
 
 test("worker protocol accepts one matching bounded response and drains cleanly", async () => fixture(async logPath => {
     const worker = await startWorker("mock", {logPath, spawnProcess: spawnFake(({child, request}) => child.stdout.write(JSON.stringify(response(request)) + "\n"))});
