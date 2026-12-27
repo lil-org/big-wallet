@@ -773,7 +773,10 @@ of every selected Safari lifecycle scenario in Release on both browser platforms
 planner skips disjoint tiers and test targets. An explicit `--stage tsan` selection
 must match a focused test in the selected profile.
 App methods must exist in the instrumented macOS Debug inventory, and every
-selected test must run exactly once.
+selected test must run exactly once. The guest checks XCTest runtime warnings
+and the complete stage log for ThreadSanitizer findings and initialization
+failures. Missing or incomplete logs fail the stage. The host repeats these
+checks against the archived evidence.
 
 Ordinary app XCTest runs require the exact discovered method inventory, including
 classes outside the critical-suite policy. Critical suites such as wallet access,

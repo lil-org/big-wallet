@@ -442,6 +442,62 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertFalse(saved)
     }
 
+#if os(iOS)
+    func testPendingRenameFinishesWhileCoveredAndReportsFailureOnReturn() async throws {
+        for (shouldFail, inactiveOnReturn) in [(false, false), (true, false), (true, true)] {
+            let notifications = NotificationCenter()
+            let host = try await MobileWalletOperationHost(sceneNotifications: notifications)
+            addTeardownBlock { @MainActor in try await host.tearDown() }
+            let scene = try XCTUnwrap(host.controller.view.window?.windowScene)
+            let gate = TestGate<Void>()
+            defer { gate.resolve(()); host.close() }
+            let entered = expectation(description: "Name save started")
+            let finished = expectation(description: "Name save finished")
+            var saved = false
+            host.controller.confirmRename(try XCTUnwrap(host.manager.wallets.first), from: nil, to: "Savings") { _ in
+                defer { finished.fulfill() }
+                entered.fulfill()
+                await gate.wait()
+                try Task.checkCancellation()
+                if shouldFail { throw WalletCredentialError.failedToSave(errSecInteractionNotAllowed) }
+                saved = true
+            }
+            await fulfillment(of: [entered], timeout: 3)
+
+            let sheet = UINavigationController(rootViewController: UIViewController())
+            sheet.modalPresentationStyle = .fullScreen
+            let presented = expectation(description: "Accounts list covered")
+            host.controller.present(sheet, animated: false) { presented.fulfill() }
+            await fulfillment(of: [presented], timeout: 3)
+            XCTAssertNil(host.controller.view.window)
+            gate.resolve(())
+            await fulfillment(of: [finished], timeout: 3)
+            XCTAssertEqual(saved, !shouldFail)
+            XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+
+            if inactiveOnReturn {
+                host.controller.sceneActivationState = { _ in .foregroundInactive }
+                notifications.post(name: UIScene.willDeactivateNotification, object: scene)
+            }
+            let dismissed = expectation(description: "Accounts list visible")
+            sheet.dismiss(animated: false) { dismissed.fulfill() }
+            await fulfillment(of: [dismissed], timeout: 3)
+            if inactiveOnReturn {
+                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+                host.controller.sceneActivationState = { _ in .foregroundActive }
+                notifications.post(name: UIScene.didActivateNotification, object: nil)
+                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+                notifications.post(name: UIScene.didActivateNotification, object: scene)
+                await expectEventually { !host.controller.nameSaveFailureLabel.isHidden }
+            }
+            XCTAssertEqual(host.controller.nameSaveFailureLabel.isHidden, !shouldFail)
+            host.controller.nameSaveFailureLabel.isHidden = true
+            notifications.post(name: UIScene.didActivateNotification, object: scene)
+            XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+        }
+    }
+#endif
+
     func testRenameFailureIsInlineAndReleasesNameActionsWithoutWaitingForAnOpenSheet() async throws {
         for lock in [false, true] {
             let host = try await MobileWalletOperationHost()

@@ -719,9 +719,13 @@ class PopupRequestController {
         this.completeCommand(command, outcome);
     }
 
+    get canSetSpeed() {
+        return !this.isSubmitting && this.allows("setTransactionSpeed") &&
+            ["viewing", "dragging"].includes(this.interaction.kind) && this.interaction.draftNonce === undefined;
+    }
+
     async setSpeed(payload, reviewToken) {
-        if (this.isSubmitting || !this.allows("setTransactionSpeed") ||
-            !["viewing", "dragging"].includes(this.interaction.kind) || !isRequestToken(reviewToken)) { return null; }
+        if (!this.canSetSpeed || !isRequestToken(reviewToken)) { return null; }
         const operation = this.beginCommand("speed");
         const staleReview = this.state?.review?.reviewToken !== reviewToken;
         const outcome = await this.sendCommand(staleReview
@@ -735,9 +739,8 @@ class PopupRequestController {
 
     updateInteractionControls() {
         if (!this.isActive) { return; }
-        const editing = this.editorDraft !== null;
         const busy = this.isSubmitting;
-        document.getElementById("tx-slider").disabled = busy || editing || !this.allows("setTransactionSpeed");
+        document.getElementById("tx-slider").disabled = !this.canSetSpeed;
         document.getElementById("tx-reset-nonce").disabled = !this.canResetNonce;
         document.getElementById("editor-apply").disabled = busy || !this.allows("editTransaction");
         document.getElementById("editor-suggested").disabled = busy || !this.allows("editTransaction");
@@ -1255,8 +1258,7 @@ class PopupRequestController {
 
     beginSliderInteraction() {
         const reviewToken = this.state?.review?.reviewToken;
-        if (this.isSubmitting || !this.allows("setTransactionSpeed") || this.interaction.kind !== "viewing" ||
-            !isRequestToken(reviewToken)) { return false; }
+        if (!this.canSetSpeed || this.interaction.kind !== "viewing" || !isRequestToken(reviewToken)) { return false; }
         ignoreSliderUntilRelease = false;
         this.changeInteraction({kind: "dragging", gesture: {
             reviewToken, value: Number(document.getElementById("tx-slider").value),

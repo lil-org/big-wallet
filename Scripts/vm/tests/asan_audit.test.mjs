@@ -3,7 +3,7 @@ import {mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile} from "nod
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {asanDiagnostics, auditASanLog, auditNativeResult, auditResults} from "../result_audit.mjs";
+import {asanDiagnostics, auditSanitizerLog, auditNativeResult, auditResults} from "../result_audit.mjs";
 import {executeStages} from "../guest.mjs";
 import {atomicJSON, hashFile} from "../guest_bootstrap.mjs";
 
@@ -16,6 +16,7 @@ const success = output => ({code: 0, signal: null, output: output ?? "", timedOu
 const summary = (passed, skipped = 0, failed = 0) => ({totalTestCount: passed + skipped + failed, passedTests: passed, skippedTests: skipped, failedTests: failed});
 const runtimeTarget = "WalletAuthorityTests";
 const appTarget = "Tests macOS";
+const auditASanLog = (path, options) => auditSanitizerLog(path, "asan", options);
 const identifiers = ["SecretLifetimeTests/testBorrow", "SecretLifetimeTests/testInvalidate"];
 const policy = target => ({kind: "asan", platform: "macos", configuration: "Debug",
     ...(target === runtimeTarget ? {runtime: true} : {}), requiredTests: identifiers.map(name => `${target}/${name}`)});
@@ -142,10 +143,10 @@ test("ASan log evidence rejects missing, empty, redirected, oversized, changing,
     await assert.rejects(auditASanLog(log), /nonempty bounded regular file/);
 }));
 
-const runStage = async ({target = runtimeTarget, log = "Test Suite passed\n", outcome = {}, probe = {}, runtimeWarnings} = {}, inspect = () => {}) => fixture(async directory => {
-    const stage = {id: target === runtimeTarget ? "asan.focused.runtime" : "asan.focused", group: "asan", command: "xcodebuild",
-        args: ["test", "-enableAddressSanitizer", "YES"], cwd: ".", dependencies: [], requirements: [], timeoutSeconds: 1,
-        nativeAudit: policy(target), resultBundle: true};
+const runStage = async ({kind = "asan", target = runtimeTarget, log = "Test Suite passed\n", outcome = {}, probe = {}, runtimeWarnings} = {}, inspect = () => {}) => fixture(async directory => {
+    const stage = {id: target === runtimeTarget ? `${kind}.focused.runtime` : `${kind}.focused`, group: kind, command: "xcodebuild",
+        args: ["test", kind === "asan" ? "-enableAddressSanitizer" : "-enableThreadSanitizer", "YES"], cwd: ".", dependencies: [], requirements: [], timeoutSeconds: 1,
+        nativeAudit: {...policy(target), kind}, resultBundle: true};
     const calls = [];
     const results = await executeStages([stage], {workspace: directory, artifacts: directory, inspectResultBundle: async () => "a".repeat(64),
         preflight: {checks: {}, destinations: {macos: "platform=macOS,arch=arm64"}}, writeJSON: atomicJSON, hashFile,
@@ -161,6 +162,26 @@ const runStage = async ({target = runtimeTarget, log = "Test Suite passed\n", ou
         }});
     await inspect(results[0], directory, calls);
     return results;
+});
+
+test("TSan execution rejects warnings, incomplete logs and races spanning log chunks despite a passing XCTest exit", async () => {
+    for (const target of [runtimeTarget, appTarget]) {
+        const run = options => runStage({target, kind: "tsan", ...options});
+        const passed = await run();
+        assert.equal(passed[0].audit.tsanLog.ok, true);
+        assert.equal(passed[0].audit.tsanLog.bytesScanned, 18);
+        assert.equal(auditResults(passed).status, "passed");
+        for (const options of [{log: null}, {log: ""}, {outcome: {outputDrainTimedOut: true}},
+            {log: ".".repeat(64 * 1024 - 17) + "\nWARNING: ThreadSanitizer: data race\n"},
+            {runtimeWarnings: [{issueType: "Thread Sanitizer", message: "Concurrent access"}]}]) {
+            const [failed] = await run(options);
+            assert.equal(failed.status, "failed");
+            assert.equal(failed.exitCode, 0);
+            assert.equal(failed.audit.ok, false);
+            assert.equal(failed.audit.tsanLog.ok, Boolean(options.runtimeWarnings));
+            assert.equal(failed.incompleteArtifacts, options.log === null || options.log === "" ? true : undefined);
+        }
+    }
 });
 
 test("ASan execution requires both native and full-log audits for app and runtime tests", async () => {

@@ -10,7 +10,7 @@ import {dirname, isAbsolute, join, resolve, sep} from "node:path";
 import {StringDecoder} from "node:string_decoder";
 import {pathToFileURL} from "node:url";
 import {createManifest, validateJob, commandForStage, stagePlan} from "./test_manifest.mjs";
-import {auditASanLog, directoryInventory, resultBundleInventory, auditApprovalResult, auditNativeResult, auditResults, auditSafariPreparation, auditSafariResult} from "./result_audit.mjs";
+import {auditSanitizerLog, sanitizerPolicies, directoryInventory, resultBundleInventory, auditApprovalResult, auditNativeResult, auditResults, auditSafariPreparation, auditSafariResult} from "./result_audit.mjs";
 import {auditUpgradeEvidence, verifyUpgradeArtifacts} from "../wallet_upgrade/audit.mjs";
 import {SAFARI_ARTIFACT_ERROR_EXIT_CODE} from "../safari/scenarios.mjs";
 import {auditParserFuzzEvidence, verifyParserFuzzArtifacts} from "../native_parser_fuzz/audit.mjs";
@@ -736,20 +736,22 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
             }
             if (result.resultBundle) {
                 const bundle = join(artifacts, result.resultBundle);
-                let asanLog;
-                if (stage.nativeAudit.kind === "asan") {
+                const {kind} = stage.nativeAudit;
+                const sanitizer = sanitizerPolicies[kind];
+                let sanitizerLog;
+                if (sanitizer) {
                     try {
-                        asanLog = await auditASanLog(join(artifacts, result.log), {stopRequested});
+                        sanitizerLog = await auditSanitizerLog(join(artifacts, result.log), kind, {stopRequested});
                     } catch (error) {
                         if (error.cancelled) { throw error; }
                         if (commandPassed) { result.incompleteArtifacts = true; }
-                        asanLog = {ok: false, issues: [`AddressSanitizer stage log could not be audited: ${String(error.message).slice(0, 2048)}`]};
+                        sanitizerLog = {ok: false, issues: [`${sanitizer.name} stage log could not be audited: ${String(error.message).slice(0, 2048)}`]};
                     }
                     if (outcome.outputDrainTimedOut) {
-                        asanLog.ok = false;
-                        asanLog.issues.push("AddressSanitizer stage output did not finish draining");
+                        sanitizerLog.ok = false;
+                        sanitizerLog.issues.push(`${sanitizer.name} stage output did not finish draining`);
                     }
-                    result.audit = {ok: false, issues: [...asanLog.issues], asanLog};
+                    result.audit = {ok: false, issues: [...sanitizerLog.issues], [`${kind}Log`]: sanitizerLog};
                 }
                 const auditQuery = async kind => {
                     const outcome = await execute("xcrun", ["xcresulttool", "get", "test-results", kind, "--path", bundle], {timeoutSeconds: 120, stopRequested});
@@ -768,10 +770,10 @@ export async function executeStages(manifest, {workspace, artifacts, preflight: 
                 await writeJSON(join(artifacts, `${stage.id}.summary.json`), summary);
                 await writeJSON(join(artifacts, `${stage.id}.tests.json`), tree);
                 result.audit = auditNativeResult(summary, tree, stage.nativeAudit);
-                if (asanLog) {
-                    result.audit.asanLog = asanLog;
-                    result.audit.issues.push(...asanLog.issues);
-                    result.audit.ok = result.audit.ok && asanLog.ok;
+                if (sanitizerLog) {
+                    result.audit[`${kind}Log`] = sanitizerLog;
+                    result.audit.issues.push(...sanitizerLog.issues);
+                    result.audit.ok = result.audit.ok && sanitizerLog.ok;
                 }
                 if (stage.nativeAudit.kind === "safari") {
                     try {

@@ -8,7 +8,7 @@ import {isDeepStrictEqual} from "node:util";
 import {bindTestPlan} from "../security_mutations/products.mjs";
 import {buildWorkspaceIdentity, captureDerivedDataRoots, captureProductInventory, discoveryProductsDirectory, recordedProductInventory} from "./test_products.mjs";
 import {BUILD_VOLUME, EXCHANGE_PATH} from "./guest_bootstrap.mjs";
-import {auditASanLog, auditNativeResult, directoryInventory, resultBundleInventory} from "./result_audit.mjs";
+import {auditSanitizerLog, sanitizerPolicies, auditNativeResult, directoryInventory, resultBundleInventory} from "./result_audit.mjs";
 import {commandForStage} from "./test_manifest.mjs";
 import {APP_TEST_CLASS_PLATFORMS, APP_TEST_TARGETS, RUNTIME_TEST_TARGETS, isCompileOnlyTarget, matchesTestSelector} from "./test_policy.mjs";
 
@@ -192,17 +192,20 @@ export async function verifyArchivedTestRuns(stages, report, artifacts) {
         if (!audit.ok || Object.entries(audit).some(([key, value]) => !isDeepStrictEqual(value, record.audit?.[key]))) {
             throw new Error(`Archived XCTest results do not match the execution policy and audit: ${stage.id}`);
         }
-        if (stage.nativeAudit.kind === "asan") {
+        const {kind} = stage.nativeAudit;
+        const sanitizer = sanitizerPolicies[kind];
+        if (sanitizer) {
             const log = `${stage.id}.log`;
-            if (record.log !== log || record.outputDrainTimedOut || record.audit.asanLog?.ok !== true) {
-                throw new RunArtifactError(`Missing or incomplete AddressSanitizer log audit: ${stage.id}`);
+            const logAudit = record.audit[`${kind}Log`];
+            if (record.log !== log || record.outputDrainTimedOut || logAudit?.ok !== true) {
+                throw new RunArtifactError(`Missing or incomplete ${sanitizer.name} log audit: ${stage.id}`);
             }
-            const scanned = await readArtifact(join(artifacts, log), auditASanLog);
-            if (scanned.bytesScanned !== record.audit.asanLog.bytesScanned) {
-                throw new RunArtifactError(`Archived AddressSanitizer log size differs from its audit: ${stage.id}`);
+            const scanned = await readArtifact(join(artifacts, log), path => auditSanitizerLog(path, kind));
+            if (scanned.bytesScanned !== logAudit.bytesScanned) {
+                throw new RunArtifactError(`Archived ${sanitizer.name} log size differs from its audit: ${stage.id}`);
             }
-            if (!scanned.ok || !isDeepStrictEqual(scanned, record.audit.asanLog)) {
-                throw new Error(`Archived AddressSanitizer log does not match its passing audit: ${stage.id}`);
+            if (!scanned.ok || !isDeepStrictEqual(scanned, logAudit)) {
+                throw new Error(`Archived ${sanitizer.name} log does not match its passing audit: ${stage.id}`);
             }
         }
     }
@@ -443,7 +446,7 @@ export async function verifiedRunArtifacts(stages, report, artifacts) {
     for (const record of report.stages) {
         if (record.status !== "passed") { continue; }
         const kind = record.nativeAudit?.kind;
-        if (kind !== "safari" && kind !== "asan") { continue; }
+        if (kind !== "safari" && !sanitizerPolicies[kind]) { continue; }
         const audit = record.audit?.[`${kind}Log`];
         if (audit?.ok !== true || audit.bytesScanned !== sizes[record.log]) {
             throw new RunArtifactError(`Guest log size differs from its audit: ${record.log}`);

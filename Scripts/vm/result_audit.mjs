@@ -54,31 +54,53 @@ export function asanDiagnostics(text) {
     return diagnostics;
 }
 
-export async function auditASanLog(path, {stopRequested = async () => false} = {}) {
+export function tsanDiagnostics(text) {
+    const diagnostics = [];
+    if (/\b(?:WARNING|SUMMARY|ERROR|FATAL):[ \t]*(?:Thread[ \t]*Sanitizer|TSan)\b/i.test(text) ||
+        /\bruntime warning:[ \t]*(?:data race|Swift access race)\b/i.test(text) ||
+        /\b(?:Thread[ \t]*Sanitizer|TSan)(?::[ \t]*|[ \t]+)(?:data race|Swift access race|race on|heap-use-after-free|thread leak|lock-order-inversion|deadlock|use of an invalid mutex|unlock of an unlocked mutex|destroy of a locked mutex|signal-unsafe call|reported [1-9]\d* warnings?|DEADLYSIGNAL|CHECK failed|WARNING|ERROR|FATAL)\b/i.test(text)) {
+        diagnostics.push("ThreadSanitizer diagnostic");
+    }
+    if (/\b(?:TSan|Thread[ \t]*Sanitizer)(?:[ \t]+runtime)?[^\r\n]{0,160}(?:cannot proceed correctly|is not loaded|failed to (?:initialize|allocate|mmap|map|create)|unable to (?:mmap|map)|is loaded too late|unexpected memory mapping)/i.test(text) ||
+        /\b(?:incompatible[ \t]+TSan[ \t]+runtimes|Sanitizer[ \t]+load[ \t]+violates[ \t]+platform[ \t]+policy)\b/i.test(text) ||
+        /\b(?:Library not loaded|failed to load|could not load):?[ \t]*[^\r\n]{0,4096}libclang_rt\.tsan/i.test(text) ||
+        /\b(?:dyld|dlopen)[^\r\n]{0,4096}libclang_rt\.tsan[^\r\n]{0,1024}(?:not found|could not be loaded|no suitable image|not permitted|code signature)/i.test(text)) {
+        diagnostics.push("ThreadSanitizer runtime initialization failure");
+    }
+    return diagnostics;
+}
+
+export const sanitizerPolicies = {
+    asan: {name: "AddressSanitizer", issueType: /\bAddress[ \t]*Sanitizer\b/i, diagnostics: asanDiagnostics},
+    tsan: {name: "ThreadSanitizer", issueType: /\b(?:Thread[ \t]*Sanitizer|TSan)\b/i, diagnostics: tsanDiagnostics},
+};
+
+export async function auditSanitizerLog(path, kind, {stopRequested = async () => false} = {}) {
+    const sanitizer = sanitizerPolicies[kind];
     const maximum = 256 * 1024 * 1024;
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const info = await file.stat();
         if (!info.isFile() || info.size === 0 || info.size > maximum) {
-            throw new Error("AddressSanitizer log must be a nonempty bounded regular file");
+            throw new Error(`${sanitizer.name} log must be a nonempty bounded regular file`);
         }
         const bytes = Buffer.alloc(64 * 1024);
         const diagnostics = new Set();
         let bytesScanned = 0;
         let carry = "";
         for (;;) {
-            if (await stopRequested()) { throw Object.assign(new Error("AddressSanitizer log auditing was cancelled"), {cancelled: true}); }
+            if (await stopRequested()) { throw Object.assign(new Error(`${sanitizer.name} log auditing was cancelled`), {cancelled: true}); }
             const {bytesRead} = await file.read(bytes, 0, bytes.length, bytesScanned);
             if (!bytesRead) { break; }
             bytesScanned += bytesRead;
-            if (bytesScanned > maximum) { throw new Error("AddressSanitizer log exceeded its size limit"); }
+            if (bytesScanned > maximum) { throw new Error(`${sanitizer.name} log exceeded its size limit`); }
             const chunk = carry + bytes.subarray(0, bytesRead).toString("latin1");
-            for (const diagnostic of asanDiagnostics(chunk)) { diagnostics.add(diagnostic); }
+            for (const diagnostic of sanitizer.diagnostics(chunk)) { diagnostics.add(diagnostic); }
             carry = chunk.slice(-8192);
         }
         const after = await file.stat();
         if (bytesScanned !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
-            throw new Error("AddressSanitizer log changed during auditing");
+            throw new Error(`${sanitizer.name} log changed during auditing`);
         }
         const issues = [...diagnostics].map(diagnostic => `${diagnostic} in the stage log`);
         return {ok: !issues.length, issues, diagnostics: [...diagnostics], bytesScanned};
@@ -153,7 +175,7 @@ export function auditNativeResult(summary, tree, policy) {
     if (policy.kind === "performance") {
         for (const name of PERFORMANCE_TESTS) { if (!performancePassed.includes(name)) { issues.push(`Release performance gate did not pass: ${name}`); } }
     }
-    const sanitizer = {asan: "AddressSanitizer", tsan: "ThreadSanitizer"}[policy.kind];
+    const sanitizer = sanitizerPolicies[policy.kind]?.name;
     if (policy.runtime || sanitizer || policy.kind === "full") {
         const label = policy.runtime ? "Runtime" : sanitizer ?? "App";
         const targets = policy.runtime ? RUNTIME_TEST_TARGETS : [sanitizer ? APP_TEST_TARGETS.macos : APP_TEST_TARGETS[policy.platform]];
@@ -190,18 +212,20 @@ export function auditNativeResult(summary, tree, policy) {
             }
         }
     }
-    if (policy.kind === "asan") {
+    if (sanitizer) {
+        const {issueType, diagnostics} = sanitizerPolicies[policy.kind];
         if (summary.runtimeWarnings !== undefined && !Array.isArray(summary.runtimeWarnings)) {
-            issues.push("AddressSanitizer XCTest summary has an invalid runtime-warning inventory");
+            issues.push(`${sanitizer} XCTest summary has an invalid runtime-warning inventory`);
         } else {
             for (const warning of summary.runtimeWarnings ?? []) {
                 const message = warning?.message ?? warning?.warningText;
                 if (!warning || typeof warning !== "object" || Array.isArray(warning) ||
                     typeof message !== "string" || !message.trim() ||
                     warning.issueType !== undefined && typeof warning.issueType !== "string") {
-                    issues.push("AddressSanitizer XCTest summary has an invalid runtime-warning entry");
-                } else if (/\bAddress[ \t]*Sanitizer\b/i.test(warning.issueType ?? "") || asanDiagnostics(message).length) {
-                    issues.push("AddressSanitizer diagnostic in XCTest runtime warnings");
+                    issues.push(`${sanitizer} XCTest summary has an invalid runtime-warning entry`);
+                } else if (issueType.test(warning.issueType ?? "") || diagnostics(message).length ||
+                    policy.kind === "tsan" && /^\s*(?:data race|Swift access race)\b/i.test(message)) {
+                    issues.push(`${sanitizer} diagnostic in XCTest runtime warnings`);
                 }
             }
         }
@@ -482,11 +506,10 @@ export function auditResults(stages, discoveryAudit) {
             if (stage.nativeAudit?.runtime === true && stage.audit?.ok !== true) {
                 issues.push(`${stage.id} has no passing runtime XCTest audit`);
             }
-            if (stage.nativeAudit?.kind === "tsan" && stage.audit?.ok !== true) {
-                issues.push(`${stage.id} has no passing ThreadSanitizer XCTest audit`);
-            }
-            if (stage.nativeAudit?.kind === "asan" && (stage.audit?.ok !== true || stage.audit.asanLog?.ok !== true)) {
-                issues.push(`${stage.id} has no passing AddressSanitizer diagnostic audit`);
+            const kind = stage.nativeAudit?.kind;
+            const sanitizer = sanitizerPolicies[kind];
+            if (sanitizer && (stage.audit?.ok !== true || stage.audit[`${kind}Log`]?.ok !== true || stage.outputDrainTimedOut)) {
+                issues.push(`${stage.id} has no passing ${sanitizer.name} diagnostic audit`);
             }
             if (stage.approvalAudit && stage.audit?.ok !== true) {
                 issues.push(`${stage.id} has no passing approval exploration audit`);

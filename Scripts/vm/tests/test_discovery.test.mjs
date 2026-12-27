@@ -284,12 +284,12 @@ test("host acceptance compares both commands and re-audits the exported XCTest r
     await assert.rejects(verifyArchivedTestRuns(stages, report, artifacts), artifactFailure(/ENOENT/));
 }));
 
-test("host acceptance requires matching clean ASan log evidence", async () => temporary(async artifacts => {
-    const discovery = {id: "discover.asan.focused", command: "xcodebuild", nativeDiscovery: {
-        ...policy, kind: "asan", runtime: false, targets: ["Tests macOS"], executionID: "asan.focused",
+async function verifySanitizerLogEvidence(artifacts, kind, name, diagnostic) {
+    const discovery = {id: `discover.${kind}.focused`, command: "xcodebuild", nativeDiscovery: {
+        ...policy, kind, runtime: false, targets: ["Tests macOS"], executionID: `${kind}.focused`,
     }};
     const id = "Tests macOS/Suite/testOne";
-    const plan = "/fixture/DerivedData/Wallet/Build/Products/asan.xctestrun";
+    const plan = `/fixture/DerivedData/Wallet/Build/Products/${kind}.xctestrun`;
     const execution = executionStage(discovery, [id], {plan: {path: plan}});
     const destination = "platform=macOS,arch=arm64";
     const bundle = `${execution.id}.xcresult`;
@@ -299,7 +299,6 @@ test("host acceptance requires matching clean ASan log evidence", async () => te
     ]}]};
     await writeFile(join(artifacts, `${execution.id}.summary.json`), JSON.stringify(summary));
     await writeFile(join(artifacts, `${execution.id}.tests.json`), JSON.stringify(tree));
-    const diagnostic = "ERROR: AddressSanitizer: heap-use-after-free\n";
     const clean = "Test Suite passed\n".padEnd(diagnostic.length);
     const record = {id: execution.id, exitCode: 0, signal: null, command: ["xcodebuild", "test-without-building", "-xctestrun", plan, "-destination", destination,
         "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never", "-resultBundlePath", `/Volumes/BigWalletBuild/Exchange/artifacts/${bundle}`],
@@ -308,17 +307,27 @@ test("host acceptance requires matching clean ASan log evidence", async () => te
     const check = () => verifyArchivedTestRuns([execution], {preflight: {destinations: {macos: destination}}, stages: [record]}, artifacts);
     const path = join(artifacts, record.log);
     await writeFile(path, clean);
-    await assert.rejects(check(), /incomplete AddressSanitizer/);
-    record.audit.asanLog = {ok: false, issues: [], diagnostics: [], bytesScanned: clean.length};
-    await assert.rejects(check(), /incomplete AddressSanitizer/);
-    record.audit.asanLog.ok = true;
+    const missing = artifactFailure(new RegExp(`incomplete ${name}`));
+    await assert.rejects(check(), missing);
+    const audit = {ok: false, issues: [], diagnostics: [], bytesScanned: clean.length};
+    record.audit[`${kind}Log`] = audit;
+    await assert.rejects(check(), missing);
+    audit.ok = true;
+    record.outputDrainTimedOut = true;
+    await assert.rejects(check(), missing);
+    delete record.outputDrainTimedOut;
     await check();
     await writeFile(path, clean.slice(0, -1));
-    await assert.rejects(check(), artifactFailure(/Archived AddressSanitizer log size/));
+    await assert.rejects(check(), artifactFailure(new RegExp(`Archived ${name} log size`)));
     await writeFile(path, diagnostic);
-    await assert.rejects(check(), error => !(error instanceof RunArtifactError) && /Archived AddressSanitizer log/.test(error.message));
+    await assert.rejects(check(), error => !(error instanceof RunArtifactError) && error.message.includes(`Archived ${name} log`));
     await rm(path);
     await assert.rejects(check(), artifactFailure(/ENOENT/));
+}
+
+test("host acceptance requires matching clean sanitizer log evidence", async () => temporary(async artifacts => {
+    await verifySanitizerLogEvidence(artifacts, "asan", "AddressSanitizer", "ERROR: AddressSanitizer: heap-use-after-free\n");
+    await verifySanitizerLogEvidence(artifacts, "tsan", "ThreadSanitizer", "WARNING: ThreadSanitizer: data race\n");
 }));
 
 test("host verification independently binds discovery to its configuration and product bundles", async () => temporary(async artifacts => {

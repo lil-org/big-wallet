@@ -3498,13 +3498,13 @@ test("Reset fees keeps the reviewed manual nonce available for a separate reset"
 });
 
 test("Reset fees preserves the typed nonce until Apply, including while gas is being estimated", async () => {
-    for (const preparing of [false, true]) {
+    for (const preparingActions of [null, ["reject"], ["reject", "setTransactionSpeed"]]) {
         const harness = await reviewedPopup(transactionState);
         const {controller} = harness;
         const editor = {...controller.state.review.editor, gasPriceGwei: "3"};
         const ready = transactionState(controller.request, {editor, reviewToken: requestToken(103)});
-        const afterReset = preparing
-            ? transactionState(controller.request, {editor, reviewToken: requestToken(102)}, {actions: ["reject"]})
+        const afterReset = preparingActions
+            ? transactionState(controller.request, {editor, reviewToken: requestToken(102)}, {actions: preparingActions})
             : ready;
         harness.handlers.native = (message, fallback) => message.payload?.mode === "suggested"
             ? commandReply(afterReset) : fallback(message);
@@ -3513,9 +3513,20 @@ test("Reset fees preserves the typed nonce until Apply, including while gas is b
         harness.get("edit-nonce").emit("input");
         await harness.get("editor-suggested").click();
         assert.deepEqual(harness.nativeMessages[0].payload, {mode: "suggested"});
-        if (preparing) {
+        if (preparingActions) {
+            const slider = harness.get("tx-slider");
+            assert.equal(slider.disabled, true);
+            const refresh = harness.followUpTimerId();
+            slider.emit("pointerdown");
+            slider.emit("pointerup");
+            slider.value = "145";
+            slider.emit("input");
+            slider.emit("change");
+            await flushPopup();
+            assert.equal(harness.nativeMessages.length, 1);
+            assert.equal(harness.followUpTimerId(), refresh);
             harness.setState(controller.request, ready);
-            await controller.readState({refresh: true});
+            await harness.fire(refresh);
         }
         assert.equal(harness.get("tx-editor").open, true);
         assert.equal(harness.get("edit-gas-price").value, "3");
@@ -3523,6 +3534,7 @@ test("Reset fees preserves the typed nonce until Apply, including while gas is b
         await harness.get("editor-apply").click();
         assert.deepEqual(harness.nativeMessages.at(-1).payload, {mode: "custom", gasPriceGwei: "3", nonce: "9"});
         assert.equal(harness.nativeMessages.at(-1).reviewToken, requestToken(103));
+        assert.equal(harness.get("tx-slider").disabled, false);
     }
 });
 
@@ -4064,6 +4076,16 @@ test("transaction review shows the full destination or contract creation before 
         assert.equal(harness.get("tx-data-row").classList.contains("hidden"), false);
         assert.equal(harness.get("button-approve").disabled, false);
     }
+});
+
+test("long transaction balances are readable in a labeled, focusable region", async () => {
+    const balance = "0." + "0".repeat(59) + "1 COIN";
+    const harness = await reviewedPopup(request => transactionState(request, {balance}));
+    assert.equal(harness.get("tx-balance-row").classList.contains("hidden"), false);
+    assert.equal(harness.get("tx-balance").textContent, balance);
+    assert.equal(harness.get("tx-balance").classList.contains("inspectable-value"), true);
+    assert.equal(harness.get("tx-balance-label").dataset.string, "balance");
+    assert.match(markup, /id="tx-balance"[^>]*role="region"[^>]*tabindex="0"[^>]*aria-labelledby="tx-balance-label"/);
 });
 
 test("the approval summary shows the full manual nonce until a nonce reset", async () => {

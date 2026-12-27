@@ -65,9 +65,9 @@ const passedManifest = manifest => manifest.map(stage => ({id: stage.id, status:
     ...(stage.upgradeAudit ? {upgradeAudit: stage.upgradeAudit} : {}),
     ...(stage.parserFuzzAudit ? {parserFuzzAudit: stage.parserFuzzAudit} : {}),
     ...(stage.mutationAudit ? {mutationAudit: stage.mutationAudit} : {}),
-    ...(stage.nativeAudit?.runtime || stage.nativeAudit?.kind === "full" || stage.nativeAudit?.kind === "tsan" || stage.approvalAudit || stage.upgradeAudit || stage.parserFuzzAudit || stage.mutationAudit ? {audit: {ok: true}} : {}),
+    ...(stage.nativeAudit?.runtime || stage.nativeAudit?.kind === "full" || stage.approvalAudit || stage.upgradeAudit || stage.parserFuzzAudit || stage.mutationAudit ? {audit: {ok: true}} : {}),
     ...(stage.nativeAudit?.kind === "safari" ? {audit: {ok: true, safari: {ok: true}, safariLog: {ok: true}}} : {}),
-    ...(stage.nativeAudit?.kind === "asan" ? {audit: {ok: true, asanLog: {ok: true}}} : {})}));
+    ...(["asan", "tsan"].includes(stage.nativeAudit?.kind) ? {audit: {ok: true, [`${stage.nativeAudit.kind}Log`]: {ok: true}}} : {})}));
 
 test("provider-bundle builds just the provider and its prerequisites", () => {
     const stages = staticManifest(job({payload: {stages: ["provider-bundle"]}}));

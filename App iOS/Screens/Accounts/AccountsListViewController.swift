@@ -60,6 +60,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         !isMutatingWallet && backup == nil && customNetworkRecoveryID == nil
     }
     private var nameSaveTask: Task<Void, Never>?
+    private weak var pendingNameSaveFailureScene: UIWindowScene?
     private var isVisible = false
     private weak var accountSheet: UIAlertController?
     private var walletActions: (wallet: WalletSnapshot, account: WalletAccount?, store: [UIAlertAction], names: [UIAlertAction], exports: [UIAlertAction])?
@@ -128,12 +129,16 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         layoutTask?.cancel()
-        if isBeingDismissed || isMovingFromParent || view.window == nil {
+        let leaving = isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true
+        if leaving {
+            nameSaveTask?.cancel()
+            pendingNameSaveFailureScene = nil
+        }
+        if leaving || view.window == nil {
             loadTask?.cancel()
             loadTask = nil
             cancelAuthenticationAndSecretPresentation()
             walletMutationTask?.cancel()
-            nameSaveTask?.cancel()
         }
     }
 
@@ -165,6 +170,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged(_:)), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
         startLoadingIfNeeded()
+        sceneNotifications.addObserver(self, selector: #selector(sceneActivated(_:)), name: UIScene.didActivateNotification, object: nil)
         sceneNotifications.addObserver(self, selector: #selector(secretSceneDeactivated(_:)), name: UIScene.willDeactivateNotification, object: nil)
         sceneNotifications.addObserver(self, selector: #selector(secretSceneExited(_:)), name: UIScene.didEnterBackgroundNotification, object: nil)
         sceneNotifications.addObserver(self, selector: #selector(secretSceneExited(_:)), name: UIScene.didDisconnectNotification, object: nil)
@@ -194,6 +200,12 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         isVisible = true
         updateDataState()
         startLoadingIfNeeded()
+        showPendingNameSaveFailure()
+    }
+
+    @objc private func sceneActivated(_ notification: Notification) {
+        guard let scene = notification.object as? UIWindowScene, scene === pendingNameSaveFailureScene else { return }
+        showPendingNameSaveFailure()
     }
 
     override func walletAccessDidLock() {
@@ -204,6 +216,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         walletMutationTask?.cancel()
         walletMutationTask = nil
         nameSaveTask?.cancel()
+        pendingNameSaveFailureScene = nil
         nameSaveFailureLabel.isHidden = true
         loadTask?.cancel()
         loadTask = nil
@@ -772,6 +785,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     
     private func editName(for wallet: WalletSnapshot, account: WalletAccount? = nil) {
         guard canStartWalletAction, nameSaveTask == nil, walletsManager.canRename(wallet, account: account), beginWalletAction(), viewIfLoaded?.window != nil else { return }
+        pendingNameSaveFailureScene = nil
         nameSaveFailureLabel.isHidden = true
         view.setNeedsLayout()
         let initialName = if let account {
@@ -801,8 +815,9 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
 
     func confirmRename(_ wallet: WalletSnapshot, account: WalletAccount? = nil, from initialName: String?, to name: String,
                        rename: @escaping @MainActor (WalletAccessSession) async throws -> Void) {
-        guard nameSaveTask == nil, beginWalletAction(), name != (initialName ?? ""),
+        guard nameSaveTask == nil, beginWalletAction(), name != (initialName ?? ""), canPresent(in: nil),
               let scene = viewIfLoaded?.window?.windowScene, let session = access.session else { return }
+        pendingNameSaveFailureScene = nil
         nameSaveFailureLabel.isHidden = true
         view.setNeedsLayout()
         nameSaveTask = Task { [weak self, weak scene] in
@@ -810,9 +825,9 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
                 self?.nameSaveTask = nil
                 self?.updateWalletActions()
             }
-            guard !Task.isCancelled, scene != nil, self?.canPresent(in: scene) == true else { return }
+            guard !Task.isCancelled, scene != nil, self?.validateCurrentAccess() == true else { return }
             guard self?.walletsManager.canRename(wallet, account: account) == true else {
-                self?.showNameSaveFailure(in: scene)
+                self?.recordNameSaveFailure(in: scene)
                 return
             }
             do {
@@ -820,14 +835,21 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
                 try await rename(session)
             } catch {
                 guard !(error is CancellationError) else { return }
-                self?.showNameSaveFailure(in: scene)
+                self?.recordNameSaveFailure(in: scene)
             }
         }
         updateWalletActions()
     }
 
-    private func showNameSaveFailure(in scene: UIWindowScene?) {
-        guard !Task.isCancelled, let scene, canPresent(in: scene) else { return }
+    private func recordNameSaveFailure(in scene: UIWindowScene?) {
+        guard !Task.isCancelled, let scene, hasCurrentWalletPresentation else { return }
+        pendingNameSaveFailureScene = scene
+        showPendingNameSaveFailure()
+    }
+
+    private func showPendingNameSaveFailure() {
+        guard let scene = pendingNameSaveFailureScene, canPresent(in: scene) else { return }
+        pendingNameSaveFailureScene = nil
         nameSaveFailureLabel.isHidden = false
         view.setNeedsLayout()
         view.layoutIfNeeded()

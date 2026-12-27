@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {auditNativeResult, auditResults} from "../result_audit.mjs";
+import {auditNativeResult, auditResults, tsanDiagnostics} from "../result_audit.mjs";
 
 const identifiers = ["AccountPreviewStateTests/testFirst", "AccountPreviewStateTests/testSecond"];
 const policy = {kind: "tsan", platform: "macos", configuration: "Debug", filtered: true,
@@ -41,13 +41,40 @@ test("app TSan requires a nonempty unique method inventory and matching bundle i
     assert.ok(mismatched.issues.some(issue => issue.startsWith("ThreadSanitizer test bundle does not match its identifier")));
 });
 
-test("aggregate TSan results require a passing XCTest inventory audit", () => {
+test("TSan audits reject malformed warnings and sanitizer findings while retaining unrelated warnings", () => {
+    const check = runtimeWarnings => auditNativeResult({...summary(2), runtimeWarnings}, tree(), policy);
+    const qos = {issueType: "Runtime Warning", message: "Thread waiting on a lower QoS thread", sourceURL: "file:///ThreadSanitizer.swift"};
+    assert.equal(check([qos]).ok, true);
+    for (const runtimeWarnings of [null, {}, [null], [{message: ""}], [{message: "warning", issueType: 42}]]) {
+        assert.equal(check(runtimeWarnings).ok, false);
+    }
+    for (const warning of [{issueType: "Thread Sanitizer", message: "Concurrent write"},
+        {issueType: "ThreadSanitizer", warningText: "Data race"},
+        {issueType: "Runtime Warning", message: "Data race in concurrent access"},
+        {issueType: "Runtime Warning", message: "ThreadSanitizer: data race"},
+        {warningText: "WARNING: ThreadSanitizer: Swift access race"}]) {
+        assert.ok(check([qos, warning]).issues.includes("ThreadSanitizer diagnostic in XCTest runtime warnings"));
+    }
+});
+
+test("TSan diagnostics distinguish warnings and runtime failures from normal instrumentation logs", () => {
+    assert.deepEqual(tsanDiagnostics("xcodebuild -enableThreadSanitizer YES\nDYLD_INSERT_LIBRARIES=/fixture/libclang_rt.tsan_osx_dynamic.dylib"), []);
+    for (const text of ["==1234==WARNING: ThreadSanitizer: data race", "SUMMARY: ThreadSanitizer: lock-order-inversion",
+        "Thread Sanitizer: Swift access race", "ThreadSanitizer: reported 2 warnings", "ThreadSanitizer CHECK failed",
+        "file.swift:41: runtime warning: Swift access race in worker",
+        "FATAL: ThreadSanitizer: unexpected memory mapping", "ThreadSanitizer: failed to allocate",
+        "dyld: Library not loaded: @rpath/libclang_rt.tsan_osx_dynamic.dylib"]) {
+        assert.ok(tsanDiagnostics(text).length, text);
+    }
+});
+
+test("aggregate TSan results require passing XCTest and diagnostic audits", () => {
     const stage = {id: "tsan.focused", status: "passed", nativeAudit: policy,
-        audit: auditNativeResult(summary(2), tree(), policy)};
+        audit: {...auditNativeResult(summary(2), tree(), policy), tsanLog: {ok: true}}};
     assert.equal(auditResults([stage]).status, "passed");
-    for (const audit of [undefined, {...stage.audit, ok: false}]) {
+    for (const audit of [undefined, {...stage.audit, ok: false}, {ok: true}, {ok: true, tsanLog: {ok: false}}]) {
         const result = auditResults([{...stage, audit}]);
         assert.equal(result.status, "failed");
-        assert.ok(result.issues.includes("tsan.focused has no passing ThreadSanitizer XCTest audit"));
+        assert.ok(result.issues.includes("tsan.focused has no passing ThreadSanitizer diagnostic audit"));
     }
 });
