@@ -1266,7 +1266,7 @@ class PopupRequestController {
             reviewToken: state.review.reviewToken,
             usesEIP1559: editor.usesEIP1559,
             values,
-            nonceWasEdited: draftNonce !== undefined,
+            editedFields: new Set(draftNonce === undefined ? [] : ["nonce"]),
             error: null,
         }};
     }
@@ -1289,7 +1289,7 @@ class PopupRequestController {
         if (!this.isActive || this.isSubmitting || this.interaction.kind !== "editing" ||
             !Object.hasOwn(this.interaction.draft.values, name)) { return; }
         this.interaction.draft.values[name] = value;
-        if (name === "nonce") { this.interaction.draft.nonceWasEdited = true; }
+        this.interaction.draft.editedFields.add(name);
     }
 
     beginSliderInteraction() {
@@ -1329,7 +1329,7 @@ class PopupRequestController {
         if (this.isSubmitting || !this.allows("editTransaction") || this.interaction.kind !== "editing") { return; }
         const draft = this.interaction.draft;
         const payload = suggested ? {mode: "suggested"} : {mode: "custom", ...draft.values};
-        if (!draft.nonceWasEdited) { delete payload.nonce; }
+        if (!draft.editedFields.has("nonce")) { delete payload.nonce; }
         const operation = this.beginCommand("edits");
         const outcome = await this.sendCommand({subject: "applyTransactionEdits", payload, reviewToken: draft.reviewToken});
         if (!this.ownsCommand(operation)) { return; }
@@ -1342,10 +1342,12 @@ class PopupRequestController {
         let next = {kind: "viewing"};
         if (preservesDraft && (reply.status === "ignored" || reply.editsError)) {
             draft.reviewToken = state.review.reviewToken;
-            if (!draft.nonceWasEdited) { draft.values.nonce = state.review.editor.nonce; }
+            for (const [name, value] of Object.entries(transactionEditorValues(state.review.editor))) {
+                if (!draft.editedFields.has(name)) { draft.values[name] = value; }
+            }
             draft.error = reply.status === "ignored" ? "reviewChanged" : "invalidValues";
             next = {kind: "editing", draft};
-        } else if (suggested && draft.nonceWasEdited && reply.status === "ok" && !reply.editsError) {
+        } else if (suggested && draft.editedFields.has("nonce") && reply.status === "ok" && !reply.editsError) {
             next.draftNonce = draft.values.nonce;
         }
         this.finishCommand(operation, state, next);

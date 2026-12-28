@@ -5627,6 +5627,54 @@ test("stale Apply adopts its reply without a read and preserves the draft for an
     assert.equal(harness.get("tx-editor").open, false);
 });
 
+test("retrying a stale nonce-only edit uses the new gas price", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const {controller} = harness;
+    controller.openEditor();
+    harness.get("edit-nonce").value = "7";
+    harness.get("edit-nonce").emit("input");
+    const fresh = transactionState(controller.request, {
+        reviewToken: requestToken(102),
+        editor: {usesEIP1559: false, nonce: "2", gasPriceGwei: "4"},
+    });
+    harness.handlers.native = () => commandReply(fresh, "ignored");
+    await harness.get("editor-apply").click();
+    assert.equal(harness.get("edit-nonce").value, "7");
+    assert.equal(harness.get("edit-gas-price").value, "4");
+    assert.equal(harness.nativeMessages.length, 1);
+
+    await harness.get("editor-apply").click();
+    assert.equal(harness.nativeMessages[1].reviewToken, requestToken(102));
+    assert.deepEqual(harness.nativeMessages[1].payload, {mode: "custom", nonce: "7", gasPriceGwei: "4"});
+});
+
+test("stale and invalid EIP-1559 edits retain only the fields the user edited", async () => {
+    for (const editPriority of [true, false]) {
+        const editor = {usesEIP1559: true, nonce: "1", maxPriorityFeePerGasGwei: "2", maxFeePerGasGwei: "22"};
+        const harness = await reviewedPopup(request => transactionState(request, {editor}));
+        const {controller} = harness;
+        controller.openEditor();
+        const field = harness.get(editPriority ? "edit-max-priority" : "edit-max-fee");
+        field.value = editPriority ? "5" : "25";
+        field.emit("input");
+        const fresh = transactionState(controller.request, {
+            reviewToken: requestToken(102),
+            editor: {...editor, nonce: "3", maxPriorityFeePerGasGwei: "4", maxFeePerGasGwei: "24"},
+        });
+        harness.handlers.native = () => editPriority
+            ? commandReply(fresh, "ignored") : {...commandReply(fresh), editsError: true};
+        await harness.get("editor-apply").click();
+        assert.equal(harness.get("edit-nonce").value, "3");
+        assert.equal(harness.get("edit-max-priority").value, editPriority ? "5" : "4");
+        assert.equal(harness.get("edit-max-fee").value, editPriority ? "24" : "25");
+
+        await harness.get("editor-apply").click();
+        assert.deepEqual(harness.nativeMessages[1].payload, {
+            mode: "custom", maxPriorityFeePerGasGwei: editPriority ? "5" : "4", maxFeePerGasGwei: editPriority ? "24" : "25",
+        });
+    }
+});
+
 test("stale Apply discards a draft when recovery changes the fee model or edit capability", async () => {
     for (const changedModel of [true, false]) {
         const harness = await reviewedPopup(transactionState);

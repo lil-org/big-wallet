@@ -1531,13 +1531,13 @@ class BigWalletSolana {
         return this.standardSignatureBytes(signatureBytes(value));
     }
 
-    standardSignAndSendOptions(input) {
-        const options = outboundDataSnapshot(input?.options || {});
-        if (typeof options.mode !== "undefined" && options.mode !== "serial") {
+    standardSignAndSendOptions(rawOptions, chain) {
+        const options = outboundDataSnapshot(rawOptions ?? {});
+        if (!options || typeof options !== "object" || isArrayNormally(options) ||
+            (typeof options.mode !== "undefined" && options.mode !== "serial")) {
             throw new ProviderRpcError(4200, invalidSolanaTransactionOptions);
         }
-        if (input?.chain) { options.bigWalletCluster = input.chain; }
-        return options;
+        return {__proto__: null, ...options, bigWalletCluster: chain};
     }
 
     signerDetailsForMessage(messageBytes, publicKeyBytes) {
@@ -1686,10 +1686,11 @@ class BigWalletSolana {
         for (let index = 0; index < inputs.length; index += 1) {
             const input = inputs[index];
             this.assertStandardAccount(input?.account);
-            this.assertSupportedStandardChain(input?.chain, true);
+            const chain = input?.chain;
+            this.assertSupportedStandardChain(chain, true);
             prepared[index] = {
-                options: this.standardSignAndSendOptions(input),
                 transaction: transactionBytesSnapshot(input?.transaction),
+                options: this.standardSignAndSendOptions(input?.options, chain),
             };
         }
         if (prepared.length > 0 && authorization.revision === null) {

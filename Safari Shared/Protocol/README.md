@@ -215,6 +215,11 @@ getter. Only booleans and `undefined` are accepted. Invalid or conflicting
 options are rejected before dispatch so a silent reconnect cannot turn into
 an interactive approval.
 
+For each Wallet Standard `signAndSendTransaction` input, the provider reads
+and validates the chain once and copies the transaction bytes before
+serializing the send options. The serialized options must be an object.
+The validated chain supplies the suggested cluster.
+
 Solana object APIs support ordinary web3.js-compatible legacy and versioned transactions, including versioned transactions containing legacy messages and the SDK's built-in getters. Signing captures the message bytes and resulting signature array before waiting for approval, compares each current message once when a response arrives, and validates the complete batch before applying any returned wallet signature. A changed message, replaced signature array, invalid signature, unavailable signer, read-only signature slot, or overlapping batch output rejects the operation. Successful calls return the original transaction objects and preserve their captured signature arrays and unrelated cosignatures. For `signAndSendTransaction`, `transaction` accepts a legacy or versioned SDK transaction object, serialized transaction bytes, or their Base58 encoding. SDK transactions are serialized once; a serializer error or invalid result rejects the request without retrying or falling back to message-only broadcasting. Supply `message` as serialized message bytes (such as `tx.message.serialize()` for a versioned transaction) or their Base58 encoding. If both are supplied, the message bytes must match the transaction's message. Message-only broadcasts require the wallet to be the sole signer. For transactions requiring multiple signatures, supply a serialized transaction with the other signers' signatures. Signing and broadcasting enforce the 1,232-byte wire limit including all required signatures. The provider rejects encoded inputs longer than 1,683 characters before decoding. Custom Proxies, reentrant serializers, and signature getters or setters are outside this contract; descriptor reconstruction and recovery from side effects during signature writes are not guaranteed. Native authorization and committed-result handling remain authoritative.
 
 Wire boundaries reject malformed data, accessors, cycles, and failing proxy traps before passing detached records to internal handlers. Private runtime collections and generated payload containers use ordinary JavaScript operations. Arbitrary replacement of global constructors, collection methods, array-index accessors, or reflection functions is outside the supported behavior; the provider does not guarantee recovery from that interference. Inexpensive captured JSON and reflection functions, null-prototype data records, and the snapshot `toJSON` protection remain useful safeguards, not a security boundary within the page's JavaScript realm. Native authorization, origin checks, and approval validation remain authoritative.
@@ -244,6 +249,11 @@ RPC forwarding has separate capacity from approvals and transaction execution. L
 If the popup times out waiting for `approveRequest`, it reads
 `getApprovalState` with the same request ID and token. A pending approval
 resumes polling. The popup never resends the decision automatically.
+
+When a transaction edit is stale or invalid, the popup keeps the user's
+edits and refreshes each untouched fee or nonce field from the latest
+review. The user must press Apply again. A change of fee model or loss of
+editing access discards the draft.
 
 If the request, review token, action, or approval choices change while a user
 holds a decision button, the popup ignores the release and waits for a new

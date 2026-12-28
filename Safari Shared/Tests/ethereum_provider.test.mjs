@@ -4647,6 +4647,55 @@ for (const adapter of ["direct", "Wallet Standard"]) {
     });
 }
 
+test("Wallet Standard captures the validated chain and transaction before serializing send options", async () => {
+    const harness = connectedSolanaHarness();
+    const transaction = Uint8Array.of(1);
+    const encoded = moduleHarness(base58Source).exports.encode(transaction);
+    let chain = "solana:devnet";
+    let reads = 0;
+    let serializations = 0;
+    const pending = harness.wallet.features["solana:signAndSendTransaction"].signAndSendTransaction({
+        account: harness.wallet.accounts[0],
+        get chain() { reads++; return chain; },
+        transaction,
+        options: {
+            toJSON() {
+                serializations++;
+                chain = "solana:mainnet";
+                transaction.fill(2);
+                return {skipPreflight: false};
+            },
+        },
+    });
+    assert.equal(reads, 1);
+    assert.equal(serializations, 1);
+    assert.equal(harness.requests.length, 1);
+    const [request] = harness.requests;
+    assert.deepEqual(normalized(request.body.object.params), {
+        transaction: encoded,
+        options: {skipPreflight: false, bigWalletCluster: "solana:devnet"},
+    });
+    harness.applyDecodedEnvelope(harness.provider, {
+        id: request.id, kind: "result", name: "signAndSendTransaction", result: validSignature,
+    });
+    const [result] = await pending;
+    assert.equal(result.signature.length, 64);
+});
+
+test("Wallet Standard rejects serialized send options that cannot carry the selected chain", async () => {
+    const harness = connectedSolanaHarness();
+    const {signAndSendTransaction} = harness.wallet.features["solana:signAndSendTransaction"];
+    for (const serialized of [[], null, "serial"]) {
+        const pending = signAndSendTransaction({
+            account: harness.wallet.accounts[0],
+            chain: "solana:devnet",
+            transaction: Uint8Array.of(1),
+            options: {toJSON() { return serialized; }},
+        });
+        assert.equal(harness.requests.length, 0);
+        await assert.rejects(pending, error => error.code === 4200);
+    }
+});
 
 test("Solana rejects non-string encoder results before dispatch", async () => {
     const cases = [

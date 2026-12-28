@@ -1,2 +1,3 @@
-Shared/WalletCoreProxy/Secp256k1Backend/** linguist-vendored
-Shared/WalletCoreProxy/ScryptBackend/** linguist-vendored
+Packages/WalletRuntime/Sources/CWalletCrypto/secp256k1/** linguist-vendored
+Packages/WalletRuntime/Sources/CWalletCrypto/big_wallet_secp256k1_shim.c linguist-vendored
+Packages/WalletRuntime/Sources/CWalletCrypto/big_wallet_scrypt_shim.c linguist-vendored
