@@ -20,6 +20,10 @@ import time
 import uuid
 
 
+_spec = importlib.util.spec_from_file_location('big_wallet_vm_network', Path(__file__).with_name('vm_network.py'))
+vm_network = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(vm_network)
+
 DETACH_CLEANUP_SECONDS = 60
 DETACH_COMMAND_SECONDS = 10
 DETACH_RETRY_DELAYS = (5, 10)
@@ -84,16 +88,6 @@ def _plist(command, *, timeout=60):
         raise GuestAccessError('Guest disk inventory was not a valid plist') from None
 
 
-def _mac(value):
-    parts = str(value).lower().split(':')
-    if len(parts) != 6 or any(not re.fullmatch('[0-9a-f]{1,2}', part) for part in parts):
-        raise GuestAccessError('The candidate VM requires a valid fixed MAC address')
-    normalized = ':'.join(part.zfill(2) for part in parts)
-    if int(parts[0], 16) & 1 or normalized == '00:00:00:00:00:00':
-        raise GuestAccessError('The candidate VM requires a unicast MAC address')
-    return normalized
-
-
 def candidate_mac(candidate):
     candidate = Path(candidate).absolute()
     if candidate.resolve() != candidate or candidate.suffix != '.vbvm' or not candidate.is_dir():
@@ -101,12 +95,14 @@ def candidate_mac(candidate):
     contents, _ = _read(candidate / '.vbdata/Config.plist')
     try:
         configuration = plistlib.loads(contents)
-        networks = configuration['hardware']['networkDevices']
-        if configuration.get('systemType') != 'mac' or len(networks) != 1:
+        if not isinstance(configuration, dict) or configuration.get('systemType') != 'mac':
             raise ValueError()
-        return _mac(networks[0]['macAddress'])
-    except (KeyError, TypeError, ValueError, plistlib.InvalidFileException):
+    except (TypeError, ValueError, plistlib.InvalidFileException):
         raise GuestAccessError('The candidate must have one configured macOS network device') from None
+    try:
+        return vm_network.configured_mac(configuration.get('hardware'))
+    except ValueError as error:
+        raise GuestAccessError(str(error)) from None
 
 
 def select_data_volume(attachment, inventory):
@@ -444,17 +440,20 @@ def prepare_guest_access(candidate, private_workdir, vm_id, console_user, first_
 
 
 def parse_dhcp_leases(contents, mac, now=None):
-    mac = _mac(mac)
+    try:
+        mac = vm_network.normalize_mac(mac)
+    except ValueError as error:
+        raise GuestAccessError(str(error)) from None
     now = time.time() if now is None else now
     active = []
     for block in re.findall(r'\{([^{}]*)\}', contents):
         record = dict(re.findall(r'^\s*([a-z_]+)\s*=\s*([^\r\n]+)', block, re.MULTILINE))
         raw_mac = record.get('hw_address', '').strip().removeprefix('1,')
         try:
-            address_mac = _mac(raw_mac)
+            address_mac = vm_network.normalize_mac(raw_mac)
             expiry = int(record.get('lease', '').strip(), 0)
             address = ipaddress.IPv4Address(record.get('ip_address', '').strip())
-        except (GuestAccessError, ValueError):
+        except ValueError:
             if raw_mac.lower() == mac:
                 raise GuestAccessError('The candidate DHCP lease is malformed') from None
             continue

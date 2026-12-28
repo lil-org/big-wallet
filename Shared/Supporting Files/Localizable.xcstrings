@@ -45761,6 +45761,566 @@
         }
       }
     },
+    "Automatic verification limit exceeded. Choose “%@” to back up this wallet, then import the backup." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم تجاوز حدّ التحقق التلقائي. اختر «%@» لإنشاء نسخة احتياطية من هذه المحفظة، ثم استورد النسخة الاحتياطية."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "স্বয়ংক্রিয় যাচাইয়ের সীমা ছাড়িয়ে গেছে। এই ওয়ালেটের ব্যাকআপ নিতে “%@” বেছে নিন, তারপর ব্যাকআপটি ইমপোর্ট করুন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S’ha superat el límit de verificació automàtica. Tria «%@» per fer una còpia de seguretat d’aquesta cartera i després importa la còpia."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Byl překročen limit automatického ověření. Chcete-li tuto peněženku zálohovat, zvolte „%@“. Poté zálohu importujte."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grænsen for automatisk bekræftelse er overskredet. Vælg »%@« for at sikkerhedskopiere denne tegnebog, og importér derefter sikkerhedskopien."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Limit für die automatische Überprüfung wurde überschritten. Wähle „%@“, um diese Wallet zu sichern, und importiere dann die Sicherung."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ξεπεράστηκε το όριο αυτόματης επαλήθευσης. Επιλέξτε «%@» για να δημιουργήσετε αντίγραφο ασφαλείας αυτού του πορτοφολιού και στη συνέχεια εισαγάγετε το αντίγραφο."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic verification limit exceeded. Choose “%@” to back up this wallet, then import the backup."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se ha superado el límite de verificación automática. Selecciona «%@» para hacer una copia de seguridad de esta cartera y luego importa la copia."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se superó el límite de verificación automática. Selecciona “%@” para hacer una copia de seguridad de esta cartera y luego importa la copia."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automaattisen vahvistuksen raja ylittyi. Varmuuskopioi tämä lompakko valitsemalla ”%@” ja tuo sitten varmuuskopio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La limite de vérification automatique a été dépassée. Choisissez « %@ » pour sauvegarder ce portefeuille, puis importez la sauvegarde."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "આપમેળે ચકાસણીની મર્યાદા વટાવી છે. આ વૉલેટનો બૅકઅપ લેવા માટે “%@” પસંદ કરો અને પછી બૅકઅપ આયાત કરો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "חריגה ממגבלת האימות האוטומטי. כדי לגבות את הארנק הזה, יש לבחור באפשרות ״%@״ ולאחר מכן לייבא את הגיבוי."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्वचालित सत्यापन की सीमा पार हो गई है। इस वॉलेट का बैकअप लेने के लिए “%@” चुनें, फिर बैकअप आयात करें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Premašeno je ograničenje automatske provjere. Za izradu sigurnosne kopije ovog novčanika odaberite „%@”, a zatim uvezite sigurnosnu kopiju."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az automatikus ellenőrzés korlátját túlléptük. A tárca biztonsági mentéséhez válassza a „%@” lehetőséget, majd importálja a mentést."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Batas verifikasi otomatis terlampaui. Pilih “%@” untuk mencadangkan dompet ini, lalu impor cadangan tersebut."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È stato superato il limite per la verifica automatica. Scegli “%@” per eseguire il backup di questo portafoglio, poi importa il backup."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自動検証の上限を超えています。「%@」を選んでこのウォレットをバックアップしてから、そのバックアップをインポートしてください。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಸ್ವಯಂಚಾಲಿತ ಪರಿಶೀಲನೆಯ ಮಿತಿ ಮೀರಿದೆ. ಈ ವಾಲೆಟ್‌ನ ಬ್ಯಾಕಪ್ ತೆಗೆದುಕೊಳ್ಳಲು “%@” ಆಯ್ಕೆಮಾಡಿ, ನಂತರ ಆ ಬ್ಯಾಕಪ್ ಅನ್ನು ಆಮದು ಮಾಡಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "자동 확인 한도를 초과했습니다. ‘%@’를 선택하여 이 지갑을 백업한 다음 백업을 가져오세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "സ്വയമേവയുള്ള പരിശോധനയുടെ പരിധി കവിഞ്ഞു. ഈ വാലറ്റിന്റെ ബാക്കപ്പ് എടുക്കാൻ “%@” തിരഞ്ഞെടുക്കുക. തുടർന്ന് ആ ബാക്കപ്പ് ഇറക്കുമതി ചെയ്യുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्वयंचलित पडताळणीची मर्यादा ओलांडली आहे. या वॉलेटचा बॅकअप घेण्यासाठी “%@” निवडा, नंतर तो बॅकअप आयात करा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Had pengesahan automatik telah dilampaui. Pilih “%@” untuk membuat sandaran dompet ini, kemudian import sandaran itu."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grensen for automatisk bekreftelse er overskredet. Velg «%@» for å sikkerhetskopiere denne lommeboken, og importer deretter sikkerhetskopien."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De limiet voor automatische verificatie is overschreden. Kies ‘%@’ om een reservekopie van deze wallet te maken en importeer daarna de reservekopie."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ସ୍ୱୟଂଚାଳିତ ଯାଞ୍ଚର ସୀମା ଅତିକ୍ରମ କରିଛି। ଏହି ୱାଲେଟ୍‌ର ବ୍ୟାକଅପ୍ ନେବା ପାଇଁ “%@” ବାଛନ୍ତୁ, ତା’ପରେ ବ୍ୟାକଅପ୍‌ଟି ଆମଦାନି କରନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਸਵੈਚਲਿਤ ਪੁਸ਼ਟੀਕਰਨ ਦੀ ਹੱਦ ਪਾਰ ਹੋ ਗਈ ਹੈ। ਇਸ ਵਾਲਿਟ ਦਾ ਬੈਕਅੱਪ ਲੈਣ ਲਈ “%@” ਚੁਣੋ, ਫਿਰ ਬੈਕਅੱਪ ਇੰਪੋਰਟ ਕਰੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przekroczono limit automatycznej weryfikacji. Aby utworzyć kopię zapasową tego portfela, wybierz „%@”, a następnie zaimportuj tę kopię."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O limite de verificação automática foi excedido. Escolha “%@” para fazer um backup desta carteira e depois importe o backup."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O limite de verificação automática foi excedido. Escolha «%@» para fazer uma cópia de segurança desta carteira e depois importe a cópia."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S-a depășit limita de verificare automată. Alegeți „%@” pentru a crea o copie de siguranță a acestui portofel, apoi importați copia."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Превышен лимит автоматической проверки. Выберите «%@», чтобы создать резервную копию этого кошелька, а затем импортируйте её."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bol prekročený limit automatického overenia. Ak chcete zálohovať túto peňaženku, vyberte možnosť „%@“. Potom zálohu importujte."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omejitev samodejnega preverjanja je presežena. Izberite »%@«, da ustvarite varnostno kopijo te denarnice, nato pa jo uvozite."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gränsen för automatisk verifiering har överskridits. Välj ”%@” för att säkerhetskopiera den här plånboken och importera sedan säkerhetskopian."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தானியங்கிச் சரிபார்ப்பு வரம்பு மீறப்பட்டது. இந்த வாலட்டைக் காப்புப் பிரதி எடுக்க “%@” என்பதைத் தேர்ந்தெடுத்து, பின்னர் அந்தப் பிரதியை இறக்குமதி செய்யவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ఆటోమేటిక్ ధృవీకరణ పరిమితి దాటింది. ఈ వాలెట్‌ను బ్యాకప్ చేయడానికి “%@” ఎంచుకుని, ఆపై ఆ బ్యాకప్‌ను దిగుమతి చేయండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "เกินขีดจำกัดการตรวจสอบอัตโนมัติแล้ว เลือก “%@” เพื่อสำรองข้อมูลกระเป๋าเงินนี้ แล้วนำเข้าข้อมูลสำรอง"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otomatik doğrulama sınırı aşıldı. Bu cüzdanı yedeklemek için “%@” seçeneğini seçin, ardından yedeği içe aktarın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевищено ліміт автоматичної перевірки. Виберіть «%@», щоб створити резервну копію цього гаманця, а потім імпортуйте її."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "خودکار تصدیق کی حد سے تجاوز ہو گیا ہے۔ اس والیٹ کا بیک اپ لینے کے لیے ”%@“ منتخب کریں، پھر بیک اپ درآمد کریں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã vượt quá giới hạn xác minh tự động. Chọn “%@” để sao lưu ví này, sau đó nhập bản sao lưu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已超出自动验证限制。请选择“%@”来备份此钱包，然后导入备份。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已超出自動驗證限制。請選擇「%@」來備份此錢包，然後匯入備份。"
+          }
+        }
+      }
+    },
+    "Automatic verification limit exceeded. Select a marked account for backup instructions." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم تجاوز حدّ التحقق التلقائي. اختر حسابًا عليه علامة لعرض تعليمات النسخ الاحتياطي."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "স্বয়ংক্রিয় যাচাইয়ের সীমা ছাড়িয়ে গেছে। ব্যাকআপ নেওয়ার নির্দেশনা দেখতে একটি চিহ্নিত অ্যাকাউন্ট বেছে নিন।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S’ha superat el límit de verificació automàtica. Selecciona un compte marcat per veure com fer una còpia de seguretat."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Byl překročen limit automatického ověření. Pokyny k zálohování zobrazíte výběrem označeného účtu."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grænsen for automatisk bekræftelse er overskredet. Vælg en markeret konto for at se vejledningen til sikkerhedskopiering."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Limit für die automatische Überprüfung wurde überschritten. Wähle ein markiertes Konto aus, um die Anleitung zur Sicherung anzuzeigen."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ξεπεράστηκε το όριο αυτόματης επαλήθευσης. Επιλέξτε έναν επισημασμένο λογαριασμό για να δείτε οδηγίες δημιουργίας αντιγράφου ασφαλείας."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic verification limit exceeded. Select a marked account for backup instructions."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se ha superado el límite de verificación automática. Selecciona una cuenta marcada para ver cómo hacer una copia de seguridad."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se superó el límite de verificación automática. Selecciona una cuenta marcada para ver cómo hacer una copia de seguridad."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automaattisen vahvistuksen raja ylittyi. Näet varmuuskopiointiohjeet valitsemalla merkityn tilin."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La limite de vérification automatique a été dépassée. Sélectionnez un compte marqué pour afficher les instructions de sauvegarde."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "આપમેળે ચકાસણીની મર્યાદા વટાવી છે. બૅકઅપ લેવાની સૂચનાઓ જોવા માટે ચિહ્નિત એકાઉન્ટ પસંદ કરો."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "חריגה ממגבלת האימות האוטומטי. כדי לראות את הוראות הגיבוי, יש לבחור חשבון מסומן."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्वचालित सत्यापन की सीमा पार हो गई है। बैकअप लेने के निर्देश देखने के लिए कोई चिह्नित खाता चुनें।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Premašeno je ograničenje automatske provjere. Odaberite označeni račun za prikaz uputa za izradu sigurnosne kopije."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az automatikus ellenőrzés korlátját túlléptük. A biztonsági mentés lépéseinek megtekintéséhez válasszon ki egy megjelölt fiókot."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Batas verifikasi otomatis terlampaui. Pilih akun yang ditandai untuk melihat petunjuk pencadangan."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È stato superato il limite per la verifica automatica. Seleziona un account contrassegnato per vedere come eseguire il backup."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自動検証の上限を超えています。マークの付いたアカウントを選択すると、バックアップの手順が表示されます。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ಸ್ವಯಂಚಾಲಿತ ಪರಿಶೀಲನೆಯ ಮಿತಿ ಮೀರಿದೆ. ಬ್ಯಾಕಪ್ ತೆಗೆದುಕೊಳ್ಳುವ ಸೂಚನೆಗಳನ್ನು ನೋಡಲು ಗುರುತು ಹಾಕಿರುವ ಖಾತೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "자동 확인 한도를 초과했습니다. 백업 방법을 보려면 표시가 있는 계정을 선택하세요."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "സ്വയമേവയുള്ള പരിശോധനയുടെ പരിധി കവിഞ്ഞു. ബാക്കപ്പ് എടുക്കുന്നതിനുള്ള നിർദ്ദേശങ്ങൾ കാണാൻ അടയാളപ്പെടുത്തിയ അക്കൗണ്ട് തിരഞ്ഞെടുക്കുക."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्वयंचलित पडताळणीची मर्यादा ओलांडली आहे. बॅकअप घेण्याच्या सूचना पाहण्यासाठी चिन्हांकित खाते निवडा."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Had pengesahan automatik telah dilampaui. Pilih akaun yang ditandai untuk melihat arahan membuat sandaran."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grensen for automatisk bekreftelse er overskredet. Velg en merket konto for å se hvordan du tar en sikkerhetskopi."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De limiet voor automatische verificatie is overschreden. Selecteer een gemarkeerd account om te zien hoe je een reservekopie maakt."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ସ୍ୱୟଂଚାଳିତ ଯାଞ୍ଚର ସୀମା ଅତିକ୍ରମ କରିଛି। ବ୍ୟାକଅପ୍ ନେବାର ନିର୍ଦ୍ଦେଶ ଦେଖିବା ପାଇଁ ଏକ ଚିହ୍ନିତ ଆକାଉଣ୍ଟ ବାଛନ୍ତୁ।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ਸਵੈਚਲਿਤ ਪੁਸ਼ਟੀਕਰਨ ਦੀ ਹੱਦ ਪਾਰ ਹੋ ਗਈ ਹੈ। ਬੈਕਅੱਪ ਲੈਣ ਦੀਆਂ ਹਿਦਾਇਤਾਂ ਦੇਖਣ ਲਈ ਨਿਸ਼ਾਨ ਲੱਗਿਆ ਕੋਈ ਖਾਤਾ ਚੁਣੋ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przekroczono limit automatycznej weryfikacji. Wybierz oznaczone konto, aby zobaczyć, jak utworzyć kopię zapasową."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O limite de verificação automática foi excedido. Selecione uma conta marcada para ver como fazer o backup."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O limite de verificação automática foi excedido. Selecione uma conta assinalada para ver como fazer uma cópia de segurança."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S-a depășit limita de verificare automată. Selectați un cont marcat pentru a vedea cum se creează o copie de siguranță."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Превышен лимит автоматической проверки. Выберите отмеченный аккаунт, чтобы узнать, как создать резервную копию."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bol prekročený limit automatického overenia. Ak chcete zobraziť pokyny na zálohovanie, vyberte označený účet."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omejitev samodejnega preverjanja je presežena. Za ogled navodil za varnostno kopiranje izberite označeni račun."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gränsen för automatisk verifiering har överskridits. Välj ett markerat konto för att se hur du gör en säkerhetskopia."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "தானியங்கிச் சரிபார்ப்பு வரம்பு மீறப்பட்டது. காப்புப் பிரதி எடுப்பதற்கான வழிமுறைகளைப் பார்க்க, குறிக்கப்பட்ட கணக்கைத் தேர்ந்தெடுக்கவும்."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ఆటోమేటిక్ ధృవీకరణ పరిమితి దాటింది. బ్యాకప్ ఎలా చేయాలో తెలుసుకోవడానికి గుర్తు పెట్టిన ఖాతాను ఎంచుకోండి."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "เกินขีดจำกัดการตรวจสอบอัตโนมัติแล้ว เลือกบัญชีที่มีเครื่องหมายเพื่อดูวิธีสำรองข้อมูล"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otomatik doğrulama sınırı aşıldı. Yedekleme talimatlarını görmek için işaretli bir hesap seçin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевищено ліміт автоматичної перевірки. Виберіть позначений акаунт, щоб переглянути інструкції зі створення резервної копії."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "خودکار تصدیق کی حد سے تجاوز ہو گیا ہے۔ بیک اپ لینے کی ہدایات دیکھنے کے لیے نشان زدہ اکاؤنٹ منتخب کریں۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã vượt quá giới hạn xác minh tự động. Chọn một tài khoản được đánh dấu để xem hướng dẫn sao lưu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已超出自动验证限制。请选择带有标记的账户，查看备份步骤。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已超出自動驗證限制。請選擇有標記的帳戶，查看備份步驟。"
+          }
+        }
+      }
+    },
     "Some wallets can’t be unlocked. Their data is unchanged. Import a backup to use them again." : {
       "localizations" : {
         "ar" : {

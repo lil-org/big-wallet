@@ -23,11 +23,17 @@ import sys
 import time
 from types import SimpleNamespace
 import uuid
+from xml.parsers.expat import ExpatError
 
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location('big_wallet_vm_network', TOOLS / 'vm_network.py')
+vm_network = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(vm_network)
+
 PROVISIONING_SOURCE_NAMES = ('provision_guest.sh', 'provision_guest.mjs', 'runtime_verification.mjs')
+BOOTSTRAP_TOOL_NAMES = ('VMGuestAgent', 'guest_runner', 'guest_bootstrap.mjs')
 DEFAULT_VM = Path.home() / 'Library/Application Support/VirtualBuddy/tests machine.vbvm'
 DEFAULT_STATE = Path.home() / 'Library/Application Support/Big Wallet Test VM'
 MACOS_UPGRADE_ID_PATTERN = r'macos-upgrade-\d{8}T\d{6}Z-[0-9a-f]{8}'
@@ -63,6 +69,17 @@ def checked(command, **kwargs):
 def read_json(path):
     with open_regular(path) as file:
         return json.load(file)
+
+
+def read_plist_dictionary(path):
+    with open_regular(path) as file:
+        try:
+            value = plistlib.load(file)
+        except (ExpatError, ValueError, TypeError, LookupError, AttributeError, OverflowError, RecursionError) as error:
+            raise RunnerError(f'Cannot decode property list at {path}') from error
+    if not isinstance(value, dict):
+        raise RunnerError(f'Expected a property list dictionary at {path}')
+    return value
 
 
 def bounded_json_bytes(path, description):
@@ -107,9 +124,43 @@ def normalize_source_vm(value):
 
 
 def matches_source_vm(record, requested):
+    if not isinstance(record, dict):
+        return False
     source = record.get('sourceVM')
     return (isinstance(source, str) and Path(source).is_absolute() and
             normalize_source_vm(source) == normalize_source_vm(requested))
+
+
+def valid_vm_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', value) is not None
+
+
+def require_vm_id(record):
+    if not isinstance(record, dict) or not valid_vm_id(record.get('vmId')):
+        raise RunnerError('The recorded VM identity is missing or invalid. Preserve this state and use another --state-dir.')
+    return record['vmId']
+
+
+def require_baseline_identity(record):
+    vm_id = require_vm_id(record)
+    if 'promotionPending' in record:
+        raise RunnerError('Unexpected promotionPending in baseline.json. Preserve this state and restore a matching '
+                          'verified baseline bundle and record, or run setup with a new --state-dir.')
+    return vm_id
+
+
+def valid_console_user(value):
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,64}', value) is not None
+
+
+def valid_guest_access_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', value) is not None
+
+
+def require_guest_account(record):
+    if not valid_console_user(record.get('consoleUser')) or not valid_guest_access_id(record.get('guestAccessID')):
+        raise RunnerError('The guest account identity is missing or invalid (consoleUser or guestAccessID). '
+                          'Run setup with --provision-config for the existing guest account.')
 
 
 @contextlib.contextmanager
@@ -299,32 +350,56 @@ def snapshot_source(repository, exchange, state_directory):
             'fileCount': len(entries), 'bytes': size}
 
 
-def validate_vm(path):
+def validate_vm(path, *, prepared_build_bytes=None):
     path = Path(path)
     if path.is_symlink() or path.suffix != '.vbvm' or not path.is_dir():
         raise RunnerError(f'Expected an existing, nonsymlink .vbvm bundle: {path}')
     if (path / '.vbdata').is_symlink() or not (path / '.vbdata').is_dir():
         raise RunnerError('VM metadata must be a real directory within the bundle')
-    for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier', '.vbdata/Config.plist'):
+    for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier'):
         with open_regular(path / name):
             pass
-    with open_regular(path / '.vbdata/Config.plist') as file:
-        configuration = plistlib.load(file)
+    configuration = read_plist_dictionary(path / '.vbdata/Config.plist')
     if configuration.get('systemType') != 'mac':
         raise RunnerError('Only existing macOS VirtualBuddy VMs are supported')
-    devices = configuration.get('hardware', {}).get('_storageDevices', [])
-    if len(devices) not in (1, 2) or not devices[0].get('isBootVolume'):
+    hardware = configuration.get('hardware')
+    devices = hardware.get('_storageDevices') if isinstance(hardware, dict) else None
+    if (not isinstance(devices, list) or len(devices) not in (1, 2) or
+            not all(isinstance(device, dict) for device in devices) or not devices[0].get('isBootVolume')):
         raise RunnerError('VM must have one managed boot disk and only the optional managed build disk')
-    image = devices[0].get('backing', {}).get('managedImage', {}).get('_0', {})
-    if image.get('filename') != 'Disk' or image.get('format') != 0:
+
+    def managed_disk(device, name):
+        try:
+            image = device['backing']['managedImage']['_0']
+        except (KeyError, TypeError):
+            return False
+        return isinstance(image, dict) and image.get('filename') == name and image.get('format') == 0
+
+    if not managed_disk(devices[0], 'Disk'):
         raise RunnerError('Expected the managed raw Disk.img boot disk')
     if len(devices) == 2:
-        build_image = devices[1].get('backing', {}).get('managedImage', {}).get('_0', {})
-        if devices[1].get('isBootVolume') or build_image.get('filename') != 'BuildData' or build_image.get('format') != 0:
+        if devices[1].get('isBootVolume') or not managed_disk(devices[1], 'BuildData'):
             raise RunnerError('Only the managed BuildData.img secondary disk is supported')
-        with open_regular(path / 'BuildData.img'):
-            pass
+        with open_regular(path / 'BuildData.img') as disk:
+            if prepared_build_bytes is not None and os.fstat(disk.fileno()).st_size != prepared_build_bytes:
+                raise RunnerError('Prepared BuildData.img size does not match the pinned environment')
+    elif prepared_build_bytes is not None:
+        raise RunnerError('Prepared VM requires a managed BuildData.img secondary disk')
+    if any(type(hardware.get(key)) is not int or hardware[key] <= 0 for key in ('cpuCount', 'memorySize')):
+        raise RunnerError(f'VM configuration requires a positive CPU count and memory size: {path}')
+    if prepared_build_bytes is not None:
+        try:
+            vm_network.configured_mac(hardware)
+        except ValueError as error:
+            raise RunnerError(str(error)) from error
     return configuration
+
+
+def validate_prepared_vm(path, environment):
+    build_data = environment.get('buildData') if isinstance(environment, dict) else None
+    if not isinstance(build_data, dict) or type(build_data.get('bytes')) is not int or build_data['bytes'] <= 0:
+        raise RunnerError('The pinned environment is missing a valid build disk size')
+    return validate_vm(path, prepared_build_bytes=build_data['bytes'])
 
 
 def ensure_disk_idle(vm):
@@ -363,35 +438,47 @@ def clone_vm(source, destination, *, clone_only=False):
     validate_vm(destination)
 
 
-def configure_build_storage(vm, byte_count):
-    config_path = vm / '.vbdata/Config.plist'
+def setup_network_device(configuration):
+    try:
+        return vm_network.network_device(configuration['hardware'])
+    except ValueError as error:
+        raise RunnerError(str(error)) from error
+
+
+def validate_setup_candidate(vm, byte_count):
     configuration = validate_vm(vm)
+    setup_network_device(configuration)
     disk = vm / 'BuildData.img'
-    if disk.is_symlink() or (disk.exists() and len(configuration['hardware']['_storageDevices']) != 2):
+    needs_disk = len(configuration['hardware']['_storageDevices']) == 1
+    if needs_disk and os.path.lexists(disk):
         raise RunnerError('Unregistered or symlinked build disk found; preserve it and inspect the candidate before continuing')
-    created = not disk.exists()
-    if not disk.exists():
-        with open(disk, 'xb') as file:
+    if not needs_disk and disk.stat().st_size != byte_count:
+        raise RunnerError('Existing build disk size does not match the pinned environment; it will not be reformatted')
+    return configuration, needs_disk
+
+
+def configure_build_storage(vm, byte_count):
+    configuration, needs_disk = validate_setup_candidate(vm, byte_count)
+    if needs_disk:
+        with open(vm / 'BuildData.img', 'xb') as file:
             file.truncate(byte_count)
         configuration['hardware']['_storageDevices'].append({
             'id': str(uuid.uuid4()), 'isBootVolume': False, 'isEnabled': True,
             'isReadOnly': False, 'isSavedStateClone': False, 'isUSBMassStorageDevice': False,
             'backing': {'managedImage': {'_0': {'id': '__BIG_WALLET_BUILD__', 'filename': 'BuildData',
                                               'format': 0, 'size': byte_count}}}})
-    elif disk.stat().st_size != byte_count:
-        raise RunnerError('Existing build disk size does not match the pinned environment; it will not be reformatted')
-    atomic_plist(config_path, configuration)
-    return created
+    atomic_plist(vm / '.vbdata/Config.plist', configuration)
+    return needs_disk
 
 
 def configure_guest_hardware(vm, vm_id=None):
     configuration = validate_vm(vm)
     if vm_id is not None:
-        networks = configuration['hardware'].get('networkDevices', [])
-        if len(networks) != 1 or not isinstance(vm_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', vm_id):
-            raise RunnerError('Headless guest setup requires one network device and a valid VM identity')
+        if not valid_vm_id(vm_id):
+            raise RunnerError('Headless guest setup requires a valid VM identity')
+        network = setup_network_device(configuration)
         octets = b'\x02' + hashlib.sha256(('big-wallet-vm:' + vm_id).encode()).digest()[:5]
-        networks[0]['macAddress'] = ':'.join(f'{value:02x}' for value in octets)
+        network['macAddress'] = ':'.join(f'{value:02x}' for value in octets)
     configuration['guestAdditionsEnabled'] = False
     configuration['captureSystemKeys'] = False
     configuration['hardware']['soundDevices'] = []
@@ -640,7 +727,7 @@ def cached_xcode_archive(state, xcode, environment):
 
 def bootstrap_tool_hashes(binaries):
     return {name: hashlib.sha256((binaries / name if name == 'VMGuestAgent' else TOOLS / name).read_bytes()).hexdigest()
-            for name in ('VMGuestAgent', 'guest_runner', 'guest_bootstrap.mjs')}
+            for name in BOOTSTRAP_TOOL_NAMES}
 
 
 def bootstrap_source_digest(directory=None):
@@ -665,6 +752,7 @@ def same_runtime_pins(recorded, requested):
 
 
 def require_ordinary_setup_candidate(state, record, environment, source_vm):
+    require_vm_id(record)
     if any(key in record for key in ('safariActivationSource', 'safariActivationAttempt',
                                      'safariActivationConstructionPending', 'safariActivationFileID')):
         try:
@@ -861,8 +949,48 @@ def run_archive_identity(artifacts, inventory):
 def job_selection(job):
     payload = job['payload']
     return {'signing': payload.get('signing', 'local'),
-            **{key: payload[key] for key in ('stages', 'onlyTesting', 'configuration', 'approvalArgs', 'parserFuzzReplay', 'runtimePlatforms',
-                                            'interactiveSafari', 'prepareSafari', 'preparedSafari') if key in payload}}
+            **{key: payload[key] for key in ('stages', 'onlyTesting', 'configuration', 'approvalArgs', 'parserFuzzReplay',
+                                            'wireFuzzReplay', 'runtimePlatforms', 'interactiveSafari', 'prepareSafari',
+                                            'preparedSafari') if key in payload}}
+
+
+def has_baseline_verification(record):
+    verified = record.get('verifiedAt')
+    return isinstance(verified, str) and bool(verified.strip()) and record.get('verificationSigningMode') == 'local'
+
+
+def prepared_vm_record(state, source_vm, environment, *, candidate=False):
+    candidate_path = state / 'candidate.json'
+    pending = read_json(candidate_path) if candidate_path.exists() else {}
+    if not isinstance(pending, dict):
+        raise RunnerError('Invalid candidate metadata. Check the VM state directory.')
+    if 'promotionPending' in pending:
+        raise RunnerError('Baseline promotion is incomplete. Run setup to finish it before testing.')
+    if candidate:
+        record = pending or None
+    else:
+        baseline_path = state / 'baseline.json'
+        record = read_json(baseline_path) if baseline_path.exists() else None
+    if not isinstance(record, dict):
+        raise RunnerError('No verified baseline. Run Scripts/test_vm.sh setup first; no host tests were started.')
+    if not matches_source_vm(record, source_vm):
+        raise RunnerError('Prepared VM belongs to another source VM; use the matching --vm and --state-dir')
+    if candidate and not record.get('baseVerifiedAt'):
+        raise RunnerError('Candidate base setup has not been verified. Run setup first; no host tests were started.')
+    expected_macos = macos_identity(record.get('macos'))
+    if candidate:
+        require_vm_id(record)
+    else:
+        require_baseline_identity(record)
+        if not has_baseline_verification(record):
+            raise RunnerError('Baseline verification is missing. Re-run setup to verify the baseline.')
+    require_guest_account(record)
+    if record.get('environment') != environment:
+        raise RunnerError('Pinned environment changed. Re-run setup to validate a new baseline.')
+    if record.get('bootstrapSourceDigest') != bootstrap_source_digest():
+        raise RunnerError('Guest bootstrap/environment changed. Re-run setup before testing.')
+    validate_prepared_vm(state / ('candidate.vbvm' if candidate else 'baseline.vbvm'), environment)
+    return record, expected_macos
 
 
 def host_doctor(args, state, environment):
@@ -873,13 +1001,14 @@ def host_doctor(args, state, environment):
             checks.append({'name': name, 'status': 'passed', 'detail': detail})
         except (RunnerError, OSError, ValueError) as error:
             checks.append({'name': name, 'status': 'blocked', 'detail': str(error)})
-    check('vm', lambda: {'cpuCount': validate_vm(args.vm)['hardware']['cpuCount'],
-                        'memoryBytes': validate_vm(args.vm)['hardware']['memorySize']})
+    def source_vm():
+        hardware = validate_vm(args.vm)['hardware']
+        return {'cpuCount': hardware['cpuCount'], 'memoryBytes': hardware['memorySize']}
+    check('vm', source_vm)
     check('disk', lambda: check_capacity(state, HOST_RESERVE_BYTES))
     check('manifestNode', manifest_node)
     def xcode():
-        with open_regular(args.xcode / 'Contents/version.plist') as file:
-            version = plistlib.load(file)
+        version = read_plist_dictionary(args.xcode / 'Contents/version.plist')
         installed = {'version': version.get('CFBundleShortVersionString'), 'buildVersion': version.get('ProductBuildVersion')}
         if (version.get('CFBundleShortVersionString'), version.get('ProductBuildVersion')) != (
                 environment['xcode']['version'], environment['xcode']['buildVersion']):
@@ -889,13 +1018,15 @@ def host_doctor(args, state, environment):
         return {'installed': installed, 'pinned': environment['xcode']}
     check('xcode', xcode)
     def baseline():
-        record = read_json(state / 'baseline.json')
-        if record.get('environment') != environment or record.get('bootstrapSourceDigest') != bootstrap_source_digest():
-            raise RunnerError('Prepared baseline needs the current guest bootstrap/environment; run setup')
-        if not matches_source_vm(record, args.vm):
-            raise RunnerError('Prepared baseline belongs to another source VM')
-        return {'verifiedAt': record.get('verifiedAt'), 'vmId': record['vmId'],
-                'verificationSigningMode': record.get('verificationSigningMode'), 'macos': macos_identity(record.get('macos'))}
+        if os.path.lexists(state / 'macos-upgrade-active.json'):
+            macos_upgrade_module().check_baseline_promotion(host_services(), state)
+        record, macos = prepared_vm_record(state, args.vm, environment)
+        tools = record.get('bootstrapTools')
+        if (not isinstance(tools, dict) or set(tools) != set(BOOTSTRAP_TOOL_NAMES) or
+                any(not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest) for digest in tools.values())):
+            raise RunnerError('Baseline bootstrap tool hashes are missing or invalid. Re-run setup.')
+        return {'verifiedAt': record['verifiedAt'], 'vmId': record['vmId'],
+                'verificationSigningMode': record['verificationSigningMode'], 'macos': macos}
     check('baseline', baseline)
     return {'version': 1, 'status': 'passed' if all(c['status'] == 'passed' for c in checks) else 'blocked',
             'scope': 'host prerequisites; guest readiness is verified during setup and each run',
@@ -948,7 +1079,7 @@ def selected_console_user(args, record, supplied=None):
         raise RunnerError('--guest-user and provision-config consoleUser must agree')
     pending = record.get('pendingProvisioning', {})
     user = args.guest_user or configured or pending.get('consoleUser') or record.get('consoleUser') or 'wallet-test'
-    if not isinstance(user, str) or re.fullmatch(r'[A-Za-z0-9_-]+', user) is None:
+    if not valid_console_user(user):
         raise RunnerError('The selected guest console user is invalid')
     return user
 
@@ -968,17 +1099,19 @@ def validate_guest_password_options(new_account, autologin):
 
 def pending_provisioning_package(state, record):
     pending = record['pendingProvisioning']
+    if not isinstance(pending, dict) or not valid_guest_access_id(pending.get('id')):
+        raise RunnerError('Pending guest provisioning identity is invalid')
     try:
-        valid_id = str(uuid.UUID(pending['id'])) == pending['id']
         source = Path(pending['path'])
     except (KeyError, TypeError, ValueError):
         raise RunnerError('Pending guest provisioning identity is invalid')
-    if (not valid_id or not source.is_absolute() or source.name != 'provision' or source.is_symlink() or
+    if (not source.is_absolute() or source.name != 'provision' or source.is_symlink() or
             source.resolve() != source or not source.is_relative_to(state / 'setup') or not source.is_dir() or
             source.stat().st_uid != os.getuid()):
         raise RunnerError('Pending provisioning must remain in its runner-owned setup directory')
     configuration = read_json(source / 'config.json')
-    if (configuration.get('provisioningRequestID') != pending['id'] or configuration.get('vmId') != record['vmId'] or
+    if (not isinstance(configuration, dict) or configuration.get('provisioningRequestID') != pending['id'] or
+            configuration.get('vmId') != record['vmId'] or
             configuration.get('consoleUser') != pending.get('consoleUser')):
         raise RunnerError('Pending provisioning package does not match its recorded identity')
     if configuration.get('provisionNewAccount') and pending.get('initialAccountPasswordPath') != str(state / 'initial-guest-password'):
@@ -1612,9 +1745,10 @@ def approval_replay_bytes(path):
     return contents
 
 
-def print_approval_replays(state, original, *, recovered=None):
+def print_failure_replays(state, original, *, recovered=None):
     failures = (recovered or original) / 'artifacts/failures'
     replays = sorted(failures.glob('approval.*/*/replay.json'))
+    replays.extend(sorted(failures.glob('fuzz.*/*/replay.json')))
     if not replays:
         return
     try:
@@ -1626,33 +1760,39 @@ def print_approval_replays(state, original, *, recovered=None):
                 type(target.get('candidate')) is not bool or
                 any(not isinstance(target.get(key), str) or not Path(target[key]).is_absolute()
                     for key in ('sourceVM', 'xcode'))):
-            raise RunnerError('Invalid approval replay target')
+            raise RunnerError('Invalid replay target')
         options = approval_replay_options(plan['selection'].get('approvalArgs', []))
     except (OSError, ValueError, RunnerError):
-        print(f'Cannot verify the original VM settings for approval replays in {failures}', file=sys.stderr)
+        print(f'Cannot verify the original VM settings for replays in {failures}', file=sys.stderr)
         return
+    command = ['Scripts/test_vm.sh', '--state-dir', str(state)]
+    if Path(target['sourceVM']) != DEFAULT_VM:
+        command.extend(['--vm', target['sourceVM']])
+    if target['xcode'] != '/Applications/Xcode.app':
+        command.extend(['--xcode', target['xcode']])
+    command.extend(['run', 'all'])
+    if target['candidate']:
+        command.append('--candidate')
     for replay in replays:
-        stage = re.fullmatch(r'approval\.(?:(?:systematic|soak)-)?(debug|release)', replay.parent.parent.name)
-        if not stage:
+        stage = replay.parent.parent.name
+        approval = re.fullmatch(r'approval\.(?:(?:systematic|soak)-)?(debug|release)', stage)
+        if not approval and not re.fullmatch(r'fuzz\.(?:default|regressions|seed-[0-9]+|replay)', stage):
             continue
         try:
             if not replay.is_file() or replay.resolve() != replay:
                 raise RunnerError('Expected a regular file at its canonical path')
-            approval_replay_bytes(replay)
+            if approval:
+                approval_replay_bytes(replay)
+                arguments = ['--stage', 'approval', '--configuration', approval[1].capitalize(),
+                             '--approval-arg=--replay', f'--approval-arg={replay}']
+                arguments.extend(f'--approval-arg={option}' for option in options)
+            else:
+                fuzz_replay_bytes(replay, wire=True)
+                arguments = ['--stage', 'fuzz', '--wire-fuzz-replay', str(replay)]
         except (OSError, RuntimeError, RunnerError) as error:
-            print(f'Skipping approval replay {replay}: {error}', file=sys.stderr)
+            print(f'Skipping {"approval" if approval else "wire"} replay {replay}: {error}', file=sys.stderr)
             continue
-        command = ['Scripts/test_vm.sh', '--state-dir', str(state)]
-        if Path(target['sourceVM']) != DEFAULT_VM:
-            command.extend(['--vm', target['sourceVM']])
-        if target['xcode'] != '/Applications/Xcode.app':
-            command.extend(['--xcode', target['xcode']])
-        command.extend(['run', 'all', '--stage', 'approval', '--configuration', stage[1].capitalize()])
-        if target['candidate']:
-            command.append('--candidate')
-        command.extend(['--approval-arg=--replay', f'--approval-arg={replay}'])
-        command.extend(f'--approval-arg={option}' for option in options)
-        print(f'Replay: {shlex.join(command)}')
+        print(f'Replay: {shlex.join(command + arguments)}')
 
 
 def stage_approval_arguments(arguments, exchange):
@@ -1672,8 +1812,9 @@ def stage_approval_arguments(arguments, exchange):
     return arguments
 
 
-def stage_parser_fuzz_replay(path, exchange):
-    contents = bounded_json_bytes(Path(path).expanduser(), 'Native parser replay JSON')
+def fuzz_replay_bytes(path, *, wire):
+    name = 'Wire protocol' if wire else 'Native parser'
+    contents = bounded_json_bytes(Path(path).expanduser(), f'{name} replay JSON')
     def bounded_number(conversion):
         def parse(value):
             if len(value) > 128:
@@ -1684,12 +1825,25 @@ def stage_parser_fuzz_replay(path, exchange):
         artifact = json.loads(contents.decode('utf-8'), parse_int=bounded_number(int),
                               parse_float=bounded_number(float), parse_constant=reject_replay_constant)
     except (ValueError, RecursionError) as error:
-        raise RunnerError('Native parser replay must contain valid UTF-8 JSON within decoder limits') from error
-    if not isinstance(artifact, dict):
+        raise RunnerError(f'{name} replay must contain valid UTF-8 JSON within decoder limits') from error
+    if wire:
+        cases = [artifact.get('case')] if isinstance(artifact, dict) else artifact
+        if not isinstance(cases, list) or not cases or any(
+                not isinstance(case, dict) or not isinstance(case.get('type'), str) or
+                not isinstance(case.get('json'), str) or not isinstance(case.get('expectedValid', True), bool)
+                for case in cases):
+            raise RunnerError('Wire protocol replay requires a saved failure or a nonempty array of wire cases')
+    elif not isinstance(artifact, dict):
         raise RunnerError('Native parser replay must contain one JSON artifact')
-    destination = private_directory(exchange / 'inputs') / 'parser-fuzz-replay.json'
+    return contents
+
+
+def stage_fuzz_replay(path, exchange, *, wire):
+    contents = fuzz_replay_bytes(path, wire=wire)
+    filename = 'wire-fuzz-replay.json' if wire else 'parser-fuzz-replay.json'
+    destination = private_directory(exchange / 'inputs') / filename
     destination.write_bytes(contents)
-    return {'path': '/Volumes/BigWalletBuild/Exchange/inputs/parser-fuzz-replay.json',
+    return {'path': f'/Volumes/BigWalletBuild/Exchange/inputs/{filename}',
             'sha256': hashlib.sha256(contents).hexdigest()}
 
 
@@ -1910,7 +2064,7 @@ def preserve_previous_baseline_record(state, record, promoted, backup):
                 original = file.read()
             previous = json.loads(original)
             original_hash = hashlib.sha256(original).hexdigest()
-            if not isinstance(previous, dict) or previous.get('promotionPending'):
+            if require_baseline_identity(previous) != record['vmId']:
                 raise RunnerError('The previous baseline record is invalid; preserving both baselines')
             if backup_record.exists() or backup_record.is_symlink():
                 if hash_regular_file(backup_record) != original_hash:
@@ -1954,6 +2108,8 @@ def completed_baseline_record(record):
 
 
 def finish_baseline_promotion(state, record, *, before_swap=None):
+    require_vm_id(record)
+    require_guest_account(record)
     pending = record['promotionPending']
     backup_name = pending.get('backup')
     if not isinstance(backup_name, str) or re.fullmatch(r'previous-baseline-[0-9a-f]{32}\.vbvm', backup_name) is None:
@@ -1962,10 +2118,10 @@ def finish_baseline_promotion(state, record, *, before_swap=None):
     baseline = state / 'baseline.vbvm'
     backup = state / backup_name
     promoted = candidate if candidate.exists() or candidate.is_symlink() else baseline
-    validate_vm(promoted)
     metadata = promoted.lstat()
     if [metadata.st_dev, metadata.st_ino] != pending.get('candidateFileID'):
         raise RunnerError('Pending promotion no longer owns the candidate; preserving all VM bundles')
+    validate_prepared_vm(promoted, record.get('environment'))
     ensure_disk_idle(promoted)
     preserve_previous_baseline_record(state, record, promoted, backup)
     if promoted == candidate:
@@ -2032,7 +2188,7 @@ def create_initial_guest_password(path):
 
 
 def guest_setup_password(module, state, record, configuration, exchange, initial_password):
-    if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', record['vmId']):
+    if not valid_vm_id(record.get('vmId')):
         raise RunnerError('The guest access identity is invalid')
     parent = private_directory(private_directory(state / 'guest-access') / record['vmId'])
     identity = {'vmId': record['vmId'], 'consoleUser': configuration['consoleUser']}
@@ -2044,11 +2200,7 @@ def guest_setup_password(module, state, record, configuration, exchange, initial
     else:
         source = initial_password
     access_id = configuration.get('provisioningRequestID') if source is not None else record.get('guestAccessID')
-    try:
-        valid_access_id = str(uuid.UUID(access_id)) == access_id
-    except (ValueError, AttributeError, TypeError):
-        valid_access_id = False
-    if not valid_access_id:
+    if not valid_guest_access_id(access_id):
         raise RunnerError('Headless guest setup needs the existing guest account password in '
                           'autologin.passwordFile, or --provision-new-account on first boot. '
                           'No additional Apple signing credentials are required.')
@@ -2062,7 +2214,7 @@ def guest_setup_password(module, state, record, configuration, exchange, initial
             try:
                 with open(temporary / 'password', 'xb') as file:
                     os.fchmod(file.fileno(), 0o600)
-                    file.write(contents + b'\n')
+                    file.write(contents)
                     file.flush()
                     os.fsync(file.fileno())
                 atomic_json(temporary / 'identity.json', identity)
@@ -2544,8 +2696,11 @@ def prepare_safari_activation(args, state, environment, operation):
     baseline = state / 'baseline.vbvm'
     candidate_path = state / 'candidate.json'
     candidate = state / 'candidate.vbvm'
-    if candidate_path.exists() and read_json(candidate_path).get('promotionPending'):
+    pending = None
+    if candidate_path.exists():
         pending = read_json(candidate_path)
+        require_vm_id(pending)
+    if pending is not None and pending.get('promotionPending'):
         if (not matches_source_vm(pending, args.vm) or pending.get('environment') != environment or
                 pending.get('consoleUser') != selected_console_user(args, pending) or
                 pending.get('bootstrapSourceDigest') != bootstrap_source_digest() or
@@ -2561,14 +2716,16 @@ def prepare_safari_activation(args, state, environment, operation):
     if not baseline_path.exists():
         raise RunnerError('Safari activation requires a verified baseline; run ordinary setup first')
     existing = read_json(baseline_path)
+    require_baseline_identity(existing)
+    require_guest_account(existing)
     macos_identity(existing.get('macos'))
     source_digest = bootstrap_source_digest()
     if (not matches_source_vm(existing, args.vm) or existing.get('environment') != environment or
-            existing.get('bootstrapSourceDigest') != source_digest or existing.get('verificationSigningMode') != 'local' or
-            not existing.get('verifiedAt') or existing.get('consoleUser') != selected_console_user(args, existing)):
+            existing.get('bootstrapSourceDigest') != source_digest or not has_baseline_verification(existing) or
+            existing.get('consoleUser') != selected_console_user(args, existing)):
         raise RunnerError('Safari activation requires the current verified baseline and guest account; run ordinary setup first')
     check_capacity(state, HOST_RESERVE_BYTES)
-    validate_vm(baseline)
+    validate_prepared_vm(baseline, environment)
     ensure_disk_idle(baseline)
     baseline_identity = safari_activation_source(state)
     binaries = build_tools(state, args.xcode)
@@ -2579,7 +2736,9 @@ def prepare_safari_activation(args, state, environment, operation):
     check_setup_stop(operation)
     if candidate_path.exists():
         record = read_json(candidate_path)
+        require_vm_id(record)
         if (record.get('safariActivationSource') != baseline_identity or not matches_source_vm(record, args.vm) or
+                record['vmId'] != existing['vmId'] or
                 record.get('environment') != environment or record.get('bootstrapSourceDigest') != source_digest):
             raise RunnerError('An unrelated candidate already exists; preserve it and finish its ordinary setup first')
         if not record.get('safariActivationConstructionPending') or 'safariActivationAttempt' in record:
@@ -2736,12 +2895,13 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     run_id, exchange = operation['runId'], operation['exchange']
     check_capacity(state, HOST_RESERVE_BYTES)
     record_path = state / 'candidate.json'
+    candidate = state / 'candidate.vbvm'
+    record = None
     if record_path.exists():
         pending = read_json(record_path)
         backup = require_ordinary_setup_candidate(state, pending, environment, args.vm)
         if backup is not None:
             check_setup_stop(operation)
-            candidate = state / 'candidate.vbvm'
             if candidate.exists():
                 candidate.rename(backup)
             record_path.rename(backup.with_suffix('.json'))
@@ -2752,34 +2912,38 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             inherited_safari_preparation(state, pending, pending.get('consoleUser'))
             check_setup_stop(operation)
             finish_baseline_promotion(state, pending)
+        else:
+            record = pending
+    existing_baseline = state / 'baseline.vbvm'
+    baseline_path = state / 'baseline.json'
+    existing_record = {}
+    if baseline_path.exists():
+        existing_record = read_json(baseline_path)
+        if not matches_source_vm(existing_record, args.vm):
+            raise RunnerError('Baseline belongs to another source VM; use a different --state-dir')
+        baseline_id = require_baseline_identity(existing_record)
+        if record is not None and record.get('vmId') != baseline_id:
+            raise RunnerError('Baseline belongs to another source VM; use a different --state-dir')
+    elif existing_baseline.exists() or existing_baseline.is_symlink():
+        raise RunnerError('Unrecorded baseline exists; preserve it and use another --state-dir')
     source_digest = bootstrap_source_digest()
     binaries = build_tools(state, args.xcode)
     bootstrap_tools = bootstrap_tool_hashes(binaries)
     require_current_bootstrap_sources(source_digest)
     check_setup_stop(operation)
-    candidate = state / 'candidate.vbvm'
-    if (not force_verification and (state / 'baseline.json').exists() and not record_path.exists() and not candidate.exists() and not args.provision_config and
-            not args.proof_key_bundle and not args.provision_new_account and not args.interactive):
-        existing = read_json(state / 'baseline.json')
-        if (matches_source_vm(existing, args.vm) and existing.get('environment') == environment and
-                existing.get('bootstrapTools') == bootstrap_tools and existing.get('bootstrapSourceDigest') == source_digest and
-                existing.get('consoleUser') == selected_console_user(args, existing) and
-                existing.get('verificationSigningMode') == 'local' and existing.get('macos') is not None):
-            macos_identity(existing['macos'])
-            validate_vm(state / 'baseline.vbvm')
-            inherited_safari_preparation(state, existing, selected_console_user(args, existing))
-            print('The prepared baseline already passed local verification with the pinned environment and guest bootstrap.')
-            print('Run Scripts/test_vm.sh run all; each run checks live guest readiness again.')
-            return 0
-    record = read_json(record_path) if record_path.exists() else None
-    existing_baseline = state / 'baseline.vbvm'
-    existing_record = read_json(state / 'baseline.json') if (state / 'baseline.json').exists() else None
-    if existing_record is None and (existing_baseline.exists() or existing_baseline.is_symlink()):
-        raise RunnerError('Unrecorded baseline exists; preserve it and use another --state-dir')
-    if existing_record is not None and (not matches_source_vm(existing_record, args.vm) or
-            record is not None and record.get('vmId') != existing_record.get('vmId')):
-        raise RunnerError('Baseline belongs to another source VM; use a different --state-dir')
-    existing_record = existing_record or {}
+    if (not force_verification and existing_record and record is None and not candidate.exists() and
+            not args.provision_config and not args.proof_key_bundle and not args.provision_new_account and not args.interactive and
+            existing_record.get('environment') == environment and existing_record.get('bootstrapTools') == bootstrap_tools and
+            existing_record.get('bootstrapSourceDigest') == source_digest and
+            existing_record.get('consoleUser') == selected_console_user(args, existing_record) and
+            has_baseline_verification(existing_record) and existing_record.get('macos') is not None):
+        require_guest_account(existing_record)
+        macos_identity(existing_record['macos'])
+        validate_prepared_vm(existing_baseline, environment)
+        inherited_safari_preparation(state, existing_record, existing_record['consoleUser'])
+        print('The prepared baseline already passed local verification with the pinned environment and guest bootstrap.')
+        print('Run Scripts/test_vm.sh run all; each run checks live guest readiness again.')
+        return 0
     requested = environment.get('runtimes', [])
     retired = [old for old in map(runtime_pin, existing_record.get('environment', {}).get('runtimes', []))
                if any(pin['platform'] == old['platform'] and runtime_pin(pin) != old for pin in requested)]
@@ -2813,7 +2977,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     else:
         if candidate.exists() or candidate.is_symlink():
             raise RunnerError('Unrecorded candidate exists; preserve it and use another --state-dir')
-        record = {'version': 1, 'vmId': existing_record.get('vmId', str(uuid.uuid4())),
+        record = {'version': 1, 'vmId': existing_record['vmId'] if existing_record else str(uuid.uuid4()),
                   'sourceVM': str(args.vm), 'environment': environment,
                   'constructionPending': True,
                   'constructionConsoleUser': selected_console_user(args, existing_record)}
@@ -2836,11 +3000,9 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             clone_vm(existing_baseline if existing_baseline.exists() else args.vm, candidate)
             created_build_data = configure_build_storage(candidate, environment['buildData']['bytes'])
             metadata_path = candidate / '.vbdata/Metadata.plist'
-            with open_regular(metadata_path) as file:
-                metadata = plistlib.load(file)
+            metadata = read_plist_dictionary(metadata_path)
             metadata['uuid'] = record['vmId']
-            with open(metadata_path, 'wb') as file:
-                plistlib.dump(metadata, file)
+            atomic_plist(metadata_path, metadata)
             record.update({'environment': environment, 'buildDataInitializationAllowed': created_build_data})
             record.pop('constructionPending')
             record.pop('constructionConsoleUser')
@@ -2977,23 +3139,8 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
 
 
 def run_tests(args, state, environment, *, result_callback=None):
-    candidate_record = state / 'candidate.json'
-    if candidate_record.exists() and read_json(candidate_record).get('promotionPending'):
-        raise RunnerError('Baseline promotion is incomplete. Run setup to finish it before testing.')
-    record_path = state / ('candidate.json' if args.candidate else 'baseline.json')
+    record, expected_macos = prepared_vm_record(state, args.vm, environment, candidate=args.candidate)
     template = state / ('candidate.vbvm' if args.candidate else 'baseline.vbvm')
-    if not record_path.exists():
-        raise RunnerError('No verified baseline. Run Scripts/test_vm.sh setup first; no host tests were started.')
-    record = read_json(record_path)
-    if not matches_source_vm(record, args.vm):
-        raise RunnerError('Prepared VM belongs to another source VM; use the matching --vm and --state-dir')
-    if args.candidate and not record.get('baseVerifiedAt'):
-        raise RunnerError('Candidate base setup has not been verified. Run setup first; no host tests were started.')
-    expected_macos = macos_identity(record.get('macos'))
-    if record.get('environment') != environment:
-        raise RunnerError('Pinned environment changed. Re-run setup to validate a new baseline.')
-    if record.get('bootstrapSourceDigest') != bootstrap_source_digest():
-        raise RunnerError('Guest bootstrap/environment changed. Re-run setup before testing.')
     check_capacity(state, HOST_RESERVE_BYTES)
     run_id, exchange = new_exchange(state, 'run')
     clone = state / 'runs' / (run_id + '.vbvm')
@@ -3028,7 +3175,9 @@ def run_tests(args, state, environment, *, result_callback=None):
                 if args.approval_arg:
                     job['payload']['approvalArgs'] = stage_approval_arguments(args.approval_arg, exchange)
                 if getattr(args, 'parser_fuzz_replay', None):
-                    job['payload']['parserFuzzReplay'] = stage_parser_fuzz_replay(args.parser_fuzz_replay, exchange)
+                    job['payload']['parserFuzzReplay'] = stage_fuzz_replay(args.parser_fuzz_replay, exchange, wire=False)
+                if getattr(args, 'wire_fuzz_replay', None):
+                    job['payload']['wireFuzzReplay'] = stage_fuzz_replay(args.wire_fuzz_replay, exchange, wire=True)
                 atomic_json(exchange / 'job.json', job)
                 plan = stage_planned_result(exchange, job, args)
                 preparation = prepared_safari_for_job(record, job, plan)
@@ -3083,7 +3232,7 @@ def run_tests(args, state, environment, *, result_callback=None):
                 clear_owned_operation(state, run_id)
     print(f'{result["status"].upper()}: {exchange / "artifacts/result.json"}')
     if result['status'] != 'passed':
-        print_approval_replays(state, exchange)
+        print_failure_replays(state, exchange)
     return 0 if result['status'] == 'passed' else 1
 
 
@@ -3139,8 +3288,11 @@ def parser():
                             help='Limit package XCTest destinations; repeat to select multiple platforms (default: all three)')
     run_parser.add_argument('--configuration', choices=('Debug', 'Release'))
     run_parser.add_argument('--approval-arg', action='append', default=[])
-    run_parser.add_argument('--parser-fuzz-replay', type=Path,
-                            help='Replay one native parser fuzz artifact with --stage fuzz inside the VM')
+    replay = run_parser.add_mutually_exclusive_group()
+    replay.add_argument('--parser-fuzz-replay', type=Path,
+                        help='Replay one native parser fuzz artifact with --stage fuzz or --stage parser-fuzz inside the VM')
+    replay.add_argument('--wire-fuzz-replay', type=Path,
+                        help='Replay a wire protocol failure or case array with --stage fuzz inside the VM')
     run_parser.add_argument('--timeout', type=int)
     return parser
 
@@ -3177,12 +3329,15 @@ def host_services():
         open_regular=open_regular,
         operation_stop_requested=operation_stop_requested,
         parser=parser,
-        print_approval_replays=print_approval_replays,
+        pending_provisioning_package=pending_provisioning_package,
+        print_failure_replays=print_failure_replays,
         private_directory=private_directory,
         publish_stop=publish_stop,
         read_json=read_json,
         reconcile_interrupted_operation=reconcile_interrupted_operation,
         register_operation=register_operation,
+        require_baseline_identity=require_baseline_identity,
+        require_guest_account=require_guest_account,
         require_ordinary_setup_candidate=require_ordinary_setup_candidate,
         require_pending_setup_validation=require_pending_setup_validation,
         run_archive_identity=run_archive_identity,
@@ -3191,6 +3346,8 @@ def host_services():
         setup_viewer_binary=setup_viewer_binary,
         snapshot_source=snapshot_source,
         stop_owned_process=stop_owned_process,
+        validate_prepared_vm=validate_prepared_vm,
+        validate_setup_candidate=validate_setup_candidate,
         validate_vm=validate_vm,
         verify_run_result=verify_run_result,
         xcode_upgrade_module=xcode_upgrade_module,

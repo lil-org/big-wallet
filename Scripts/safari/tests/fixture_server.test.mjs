@@ -438,6 +438,23 @@ test("guest authorization transfers privately without returning or recording the
     assert.ok(!JSON.stringify(await server.state()).includes(password));
 });
 
+test("guest credential limits count UTF-8 password bytes separately from JSON escaping", async context => {
+    let clipboard = "";
+    const {server} = await harness(context, "install-native-roundtrip", {clipboardWriter: async value => { clipboard = value; }});
+    const encode = password => JSON.stringify({version: 1, runID: server.descriptor.runID, consoleUser: userInfo().username, password});
+    for (const password of ["x".repeat(4096), "é".repeat(2048), "\u0001".repeat(4096)]) {
+        await writeFile(server.guestCredentialPath, encode(password), {mode: 0o600});
+        await server.stageGuestCredential();
+        assert.equal(clipboard, password);
+        await server.clearGuestCredential();
+    }
+    for (const input of [encode("x".repeat(4097)), encode("é".repeat(2048) + "x"), encode("ok").padEnd(256 + 6 * 4096 + 1)]) {
+        await writeFile(server.guestCredentialPath, input, {mode: 0o600});
+        await assert.rejects(server.stageGuestCredential(), /unavailable or invalid/);
+        assert.equal(clipboard, "");
+    }
+});
+
 test("guest credential transfer is unavailable to website origins and other signing modes", async context => {
     const {server, control} = await harness(context, "install-native-roundtrip", {clipboardWriter: async () => { assert.fail("Inapplicable authorization must not access the clipboard"); }});
     assert.equal((await fetch(`${server.dappURL}/control/stage-guest-credential`, {method: "POST", headers: {Authorization: `Bearer ${server.token}`}})).status, 403);

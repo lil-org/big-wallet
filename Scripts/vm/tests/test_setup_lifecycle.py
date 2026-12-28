@@ -62,7 +62,8 @@ class SetupFixture:
         (path / '.vbdata').mkdir(parents=True)
         for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier'):
             (path / name).write_bytes(disk)
-        configuration = {'systemType': 'mac', 'hardware': {'_storageDevices': [{'isBootVolume': True,
+        configuration = {'systemType': 'mac', 'hardware': {'cpuCount': 4, 'memorySize': 8 * 1024 ** 3,
+            '_storageDevices': [{'isBootVolume': True,
             'backing': {'managedImage': {'_0': {'filename': 'Disk', 'format': 0}}}}],
             'networkDevices': [{'macAddress': '02:00:00:00:00:01'}]}, 'sharedFolders': []}
         (path / '.vbdata/Config.plist').write_bytes(plistlib.dumps(configuration))
@@ -161,6 +162,7 @@ class SetupFixture:
 
     def doctor(self, args, state, candidate, environment, operation, record, configuration,
                binaries, bootstrap_tools, source, password, source_digest):
+        record.setdefault('guestAccessID', '11111111-2222-4333-8444-555555555555')
         run_id, exchange = operation['runId'], operation['exchange']
         host.atomic_json(exchange / 'job.json', {'version': 1, 'runId': run_id, 'vmId': record['vmId'],
             'kind': 'doctor', 'profile': 'all', 'payload': {'stages': [], 'onlyTesting': [],
@@ -345,6 +347,60 @@ class SetupPreparationTests(unittest.TestCase):
             validation_path = Path(baseline['validationResult'])
             self.assertEqual(observed, [(validation_path, host.read_json(validation_path))] * 2)
 
+    def test_setup_cannot_reuse_a_verified_baseline_without_guest_access_id(self):
+        with SetupFixture(self) as fixture:
+            self.assertEqual(fixture.run(), 0)
+            path = fixture.state / 'baseline.json'
+            record = host.read_json(path)
+            del record['guestAccessID']
+            host.atomic_json(path, record)
+            fixture.launches.clear()
+            with self.assertRaisesRegex(host.RunnerError, 'guest account'):
+                fixture.run()
+            self.assertEqual(fixture.launches, [])
+            self.assertFalse(fixture.candidate.exists())
+            self.assertEqual(host.read_json(path), record)
+
+    def test_setup_rejects_a_promotion_marker_in_the_baseline_before_cloning(self):
+        with SetupFixture(self, baseline=True) as fixture:
+            path = fixture.state / 'baseline.json'
+            record = host.read_json(path)
+            for marker in (None, {}, {'backup': 'previous.vbvm'}):
+                with self.subTest(marker=marker), patch.object(host, 'clone_vm') as clone:
+                    saved = {**record, 'promotionPending': marker}
+                    host.atomic_json(path, saved)
+                    with self.assertRaisesRegex(host.RunnerError, 'promotionPending in baseline.json.*--state-dir'):
+                        fixture.run()
+                    clone.assert_not_called()
+                    self.assertEqual(host.read_json(path), saved)
+                    self.assertFalse((fixture.state / 'candidate.json').exists())
+
+    def test_unchanged_setup_checks_the_prepared_disk_and_network_before_reuse(self):
+        with SetupFixture(self) as fixture:
+            self.assertEqual(fixture.run(), 0)
+            fixture.launches.clear()
+            path = fixture.baseline / '.vbdata/Config.plist'
+            original = path.read_bytes()
+            disk = fixture.baseline / 'BuildData.img'
+            contents = disk.read_bytes()
+            disk.unlink()
+            without_disk = plistlib.loads(original)
+            without_disk['hardware']['_storageDevices'].pop()
+            path.write_bytes(plistlib.dumps(without_disk))
+            with self.assertRaisesRegex(host.RunnerError, 'BuildData.img'):
+                fixture.run()
+            self.assertFalse(disk.exists())
+            disk.write_bytes(contents)
+            without_address = plistlib.loads(original)
+            del without_address['hardware']['networkDevices'][0]['macAddress']
+            path.write_bytes(plistlib.dumps(without_address))
+            with self.assertRaisesRegex(host.RunnerError, 'MAC address'):
+                fixture.run()
+            self.assertFalse(fixture.candidate.exists())
+            path.write_bytes(original)
+            self.assertEqual(fixture.run(), 0)
+            self.assertEqual(fixture.launches, [])
+
     def test_forced_setup_reverifies_an_unchanged_baseline_and_pins_every_job_to_its_os(self):
         with SetupFixture(self) as fixture:
             self.assertEqual(fixture.run(), 0)
@@ -457,16 +513,19 @@ class SetupPreparationTests(unittest.TestCase):
             self.assertEqual(fixture.launches, ['doctor', 'run'])
 
     def test_baseline_without_local_verification_requires_smoke_tests(self):
-        with SetupFixture(self) as fixture:
-            self.assertEqual(fixture.run(), 0)
-            baseline_path = fixture.state / 'baseline.json'
-            baseline = host.read_json(baseline_path)
-            baseline.pop('verificationSigningMode')
-            host.atomic_json(baseline_path, baseline)
-            fixture.launches.clear()
-            self.assertEqual(fixture.run(), 0)
-            self.assertEqual(fixture.launches, ['doctor', 'run'])
-            self.assertEqual(host.read_json(baseline_path)['verificationSigningMode'], 'local')
+        for missing in ('verifiedAt', 'verificationSigningMode'):
+            with self.subTest(missing=missing), SetupFixture(self) as fixture:
+                self.assertEqual(fixture.run(), 0)
+                baseline_path = fixture.state / 'baseline.json'
+                baseline = host.read_json(baseline_path)
+                baseline.pop(missing)
+                host.atomic_json(baseline_path, baseline)
+                fixture.launches.clear()
+                self.assertEqual(fixture.run(), 0)
+                self.assertEqual(fixture.launches, ['doctor', 'run'])
+                verified = host.read_json(baseline_path)
+                self.assertEqual(verified['verificationSigningMode'], 'local')
+                self.assertTrue(verified['verifiedAt'])
 
     def test_stop_during_preparation_cancels_before_the_next_vm_launch(self):
         phases = ('tools', 'clone', 'archive', 'snapshot', 'doctor-shutdown', 'doctor-signal', 'validation-snapshot', 'validation-plan')
@@ -732,6 +791,7 @@ class BaselinePromotionTests(unittest.TestCase):
             configuration['provisioningRequestID'] = '12345678-1234-1234-1234-123456789abc'
             directory, password = host.guest_setup_password(access, fixture.state, record, configuration, exchange, None)
             fixture.make_vm(fixture.candidate, b'verified-candidate')
+            host.configure_build_storage(fixture.candidate, fixture.environment['buildData']['bytes'])
             metadata = fixture.candidate.stat()
             record['promotionPending'] = {'backup': 'previous-baseline-' + 'a' * 32 + '.vbvm',
                                           'candidateFileID': [metadata.st_dev, metadata.st_ino]}
@@ -810,6 +870,27 @@ class BaselinePromotionTests(unittest.TestCase):
                 self.assertFalse((fixture.state / 'active.json').exists())
                 self.assertNotIn('promotionPending', host.read_json(fixture.state / 'baseline.json'))
                 self.assertEqual(host.validate_vm(fixture.baseline)['sharedFolders'], [])
+
+    def test_invalid_previous_identity_blocks_promotion_before_the_swap(self):
+        with SetupFixture(self, baseline=True) as fixture:
+            with patch.object(host, 'finish_baseline_promotion', side_effect=OSError('promotion interrupted')), \
+                    self.assertRaisesRegex(OSError, 'promotion interrupted'):
+                fixture.run()
+            path = fixture.state / 'baseline.json'
+            previous = host.read_json(path)
+            candidate = host.read_json(fixture.state / 'candidate.json')
+            for vm_id in (None, 'other-vm'):
+                with self.subTest(vm_id=vm_id):
+                    host.atomic_json(path, {**previous, 'vmId': vm_id})
+                    with self.assertRaisesRegex(host.RunnerError, 'VM identity|previous baseline record'):
+                        fixture.run()
+                    self.assertEqual((fixture.baseline / 'Disk.img').read_bytes(), b'old-baseline')
+                    self.assertEqual((fixture.candidate / 'Disk.img').read_bytes(), b'verified-candidate')
+                    self.assertEqual(host.read_json(fixture.state / 'candidate.json'), candidate)
+                    self.assertFalse(list(fixture.state.glob('previous-baseline-*')))
+            host.atomic_json(path, previous)
+            self.assertEqual(fixture.run(), 0)
+            self.assertEqual(fixture.launches, ['doctor', 'run'])
 
     def test_changed_backup_metadata_blocks_interrupted_promotion(self):
         with SetupFixture(self, baseline=True) as fixture:

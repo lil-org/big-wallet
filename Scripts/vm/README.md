@@ -24,6 +24,7 @@ Scripts/test_vm.sh run all --stage upgrade
 Scripts/test_vm.sh run all --stage asan
 Scripts/test_vm.sh run all --stage asan --only-testing WalletAuthorityTests/SecretBytesTests
 Scripts/test_vm.sh run all --stage fuzz
+Scripts/test_vm.sh run all --stage fuzz --wire-fuzz-replay /absolute/path/to/replay.json
 Scripts/test_vm.sh run all --stage parser-fuzz
 Scripts/test_vm.sh run extended --stage mutation
 Scripts/test_vm.sh run all --stage fuzz --parser-fuzz-replay /absolute/path/to/reproducer.json
@@ -293,6 +294,41 @@ The host also needs Node.js 18 or newer, checked by `doctor`, solely to generate
 the planned stage inventory from the source snapshot. Test commands execute in
 the guest. The host plan remains separate from guest execution results and
 identifies every requested stage if the guest cannot start.
+
+`doctor` checks both VM bundles, including their CPU and memory settings.
+The source VM can have just its boot disk. Prepared VMs require a registered
+`BuildData.img` of the pinned size and one network device with a fixed
+unicast MAC address. The same checks apply before setup reuses a baseline
+and before a run clones a VM. `doctor` also checks the recorded console
+user, guest access ID and verification metadata without reading credentials.
+
+A candidate still awaiting verification leaves the existing verified
+baseline available. If a swap was interrupted, `doctor` reports which
+operation owns it. Rerun `setup` for an ordinary promotion.
+For a macOS upgrade, use `upgrade-macos --resume <upgrade-id>` with the
+original VM settings, even if the candidate record has already been removed.
+
+An ordinary promotion stores `promotionPending` in `candidate.json`.
+If that field appears in `baseline.json`, preserve the state directory.
+Restore the verified bundle and its matching record together or run
+`setup` with a fresh `--state-dir`.
+
+Setup checks recorded VM IDs before creating or rebuilding a candidate.
+Upgrade previews check the VM and guest account identities before proceeding.
+Before changing repository pins, the Xcode upgrade checks the identity and
+hardware of any candidate that setup will reuse. Setup can create a missing
+build disk and assign a MAC address to an existing network device. An
+existing build disk must be registered and match the pinned size. Pending
+provisioning may refresh access for the verified baseline's console user.
+The preview rejects a different account before changing pins. If provisioning
+names a password file, the preview checks that it is a regular file of 1 to
+4096 bytes without reading its contents. During a pending promotion, the
+build disk must match both the recorded candidate size and the target size,
+even if the candidate has already replaced the baseline. If both bundles
+are still in place, the upgrade also requires the previous baseline's metadata.
+
+If an existing record has a missing or invalid VM ID, preserve that state
+directory and use a separate `--state-dir` for a fresh setup.
 
 The host keeps a 10 GB (10,000,000,000 bytes; about 9.31 GiB) available-capacity
 reserve, defined by `HOST_RESERVE_BYTES` in `host.py`. On macOS this includes
@@ -738,6 +774,21 @@ Process kills do not simulate power loss; the persistence disk-model tests cover
 
 ## Suites and reports
 
+### Safari wire protocol fuzzing
+
+The `fuzz` group compares the JavaScript and Swift wire codecs inside the VM.
+For each mismatch, `failure.json` holds the full diagnostics and `replay.json`
+holds just the failing case. The host prints a command using the exported
+`replay.json` path and the original VM settings. Run it from the repository
+root. The same command is available after artifact recovery.
+
+Use `--wire-fuzz-replay` with only `--stage fuzz` for a saved failure or a
+nonempty array of [wire cases](../../Safari%20Shared/Protocol/README.md#differential-fuzzing).
+The host copies up to 16 MiB of UTF-8 JSON from a regular file into the guest.
+This limit applies to the selected input file. A larger diagnostic report can
+still be replayed using its companion `replay.json`. The guest checks the file
+digest and runs just the protocol check and replay.
+
 ### Native parser fuzzing
 
 The `fuzz` group retains the JavaScript/Swift wire-codec checks and adds an isolated
@@ -1018,11 +1069,14 @@ temporary Swift or framework memory copy.
 Local macOS Safari can require the dedicated guest account password when enabling
 unsigned extensions. For runs whose captured plan includes that browser suite, the
 existing pinned SSH transport stages the already-retained guest password in a
-run-specific private file after verifying the guest session. The authenticated
-test controller uses it only for Safari's guest authentication sheet and scoped
-guest clipboard input. It is excluded from source snapshots, job JSON, command
-arguments, logs, and exported artifacts, and is removed on cancellation or final
-artifact collection. Apple-signed runs and iOS-only selections do not receive this
+run-specific private file after verifying the guest session. The Safari test
+runner accepts up to 4096 UTF-8 bytes of password data. The private JSON file
+has a separate limit of 24,832 bytes for the escaped password and the run and
+account identifiers. The authenticated test controller uses it only for Safari's
+guest authentication sheet and scoped guest clipboard input. The runner excludes
+it from source snapshots, job JSON, command arguments, logs, and exported
+artifacts and removes it on cancellation or final artifact collection.
+Apple-signed runs and iOS-only selections do not receive this
 UI credential. This uses the VM account password already required for SSH setup;
 it does not require Apple signing credentials or change host authentication.
 

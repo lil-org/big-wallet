@@ -525,19 +525,22 @@ if (fs.existsSync(stopMarker)) { publishStop(); process.exit(86); }
 const verified = cp.spawnSync('/usr/local/libexec/big-wallet-vm/guest_runner', ['--verify-session'],
     {stdio: 'ignore', env: {...process.env, BW_TEST_VM_RUN_ID: runId, BW_TEST_VM_EXCHANGE: exchange}, timeout: 30000, killSignal: 'SIGKILL'});
 if (verified.status !== 0) fail('Safari credential requires a verified guest session');
-const bytes = Buffer.alloc(4097);
+const maximumGuestPasswordBytes = 4096;
+const maximumGuestCredentialBytes = 256 + 6 * maximumGuestPasswordBytes;
+const bytes = Buffer.alloc(maximumGuestPasswordBytes + 1);
 let length = 0;
 while (length < bytes.length) {
     const count = fs.readSync(0, bytes, length, bytes.length - length, null);
     if (!count) break;
     length += count;
 }
-if (!length || length > 4096 || bytes.subarray(0, length).some(byte => byte === 0 || byte === 10 || byte === 13)) fail('Invalid Safari guest credential');
+if (!length || length > maximumGuestPasswordBytes ||
+    bytes.subarray(0, length).some(byte => byte === 0 || byte === 10 || byte === 13)) fail('Invalid Safari guest credential');
 let password;
-try { password = new TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, length)); }
+try { password = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes.subarray(0, length)); }
 catch { fail('Invalid Safari guest credential encoding'); }
 const value = Buffer.from(JSON.stringify({version: 1, runID: runId, consoleUser, password}));
-if (value.length > 4096) fail('Safari guest credential exceeds its private-file budget');
+if (value.length > maximumGuestCredentialBytes) fail('Safari guest credential exceeds its private-file budget');
 for (const directory of [path.join(exchange, runId), path.dirname(safariCredentialPath)]) {
     try { fs.mkdirSync(directory, {mode: 0o700}); } catch (error) { if (error.code !== 'EEXIST') throw error; }
     const metadata = fs.lstatSync(directory);

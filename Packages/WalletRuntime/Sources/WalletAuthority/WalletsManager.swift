@@ -161,9 +161,11 @@ public final class WalletsManager: NSObject {
     }
 
     public func needsWalletCheck(_ wallet: WalletSnapshot) -> Bool {
-        guard !wallet.accounts.isEmpty else { return false }
-        let check = verification(of: wallet)
-        return check == nil || check == .overBudget
+        !wallet.accounts.isEmpty && verification(of: wallet) == nil
+    }
+
+    public func exceedsAutomaticVerificationLimit(_ wallet: WalletSnapshot) -> Bool {
+        verification(of: wallet) == .overBudget
     }
 
     public func canEdit(_ wallet: WalletSnapshot) -> Bool {

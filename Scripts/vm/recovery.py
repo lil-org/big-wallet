@@ -624,7 +624,7 @@ def recover(host, args, state):
                 host.clear_owned_operation(state, recovery_id)
     print(f'{result["status"].upper()}: {result_path}\nOriginal run remains {plan["originalStatus"]}; retained VM preserved.', flush=True)
     if result['status'] == 'passed':
-        host.print_approval_replays(state, plan['original'], recovered=attempt / 'recovered')
+        host.print_failure_replays(state, plan['original'], recovered=attempt / 'recovered')
     return 0 if result['status'] == 'passed' else 1
 
 

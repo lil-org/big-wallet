@@ -164,6 +164,47 @@ def adopt_pins(host, state, root, installed):
     return target
 
 
+def check_retained_candidate(host, state, record, source_vm, build_bytes, baseline_user):
+    def require_baseline_user(user):
+        if user != baseline_user:
+            raise host.RunnerError('The setup candidate must use the verified baseline guest account')
+
+    if not host.matches_source_vm(record, source_vm):
+        raise host.RunnerError('The setup candidate belongs to another source VM')
+    require_baseline_user(record.get('consoleUser'))
+    account = record
+    if 'pendingProvisioning' in record:
+        provision, configuration = host.pending_provisioning_package(state, record)
+        require_baseline_user(configuration.get('consoleUser'))
+        autologin = configuration.get('autologin', {})
+        new_account = configuration.get('provisionNewAccount', False)
+        if not isinstance(autologin, dict) or not isinstance(new_account, bool):
+            raise host.RunnerError('Pending provisioning has invalid guest account settings')
+        if 'passwordFile' in autologin:
+            password_file = autologin['passwordFile']
+            if not isinstance(password_file, str) or not password_file or Path(password_file).name != password_file:
+                raise host.RunnerError('Pending provisioning has an invalid guest account password filename')
+            try:
+                metadata = (provision / password_file).lstat()
+            except (OSError, ValueError) as error:
+                raise host.RunnerError('Pending provisioning cannot locate the guest account password file') from error
+            if not stat.S_ISREG(metadata.st_mode):
+                raise host.RunnerError('Pending provisioning requires a regular guest account password file')
+            if not 0 < metadata.st_size <= 4096:
+                raise host.RunnerError('Pending guest account password file must contain 1 to 4096 bytes')
+        if new_account or 'passwordFile' in autologin:
+            account = {**record, 'guestAccessID': configuration['provisioningRequestID']}
+    bundle = state / 'candidate.vbvm'
+    if record.get('constructionPending'):
+        if bundle.is_symlink() or bundle.exists() and not bundle.is_dir():
+            raise host.RunnerError('The unfinished candidate path changed type; preserve it before upgrading Xcode')
+        require_baseline_user(record.get('constructionConsoleUser'))
+    else:
+        host.validate_setup_candidate(bundle, build_bytes)
+    host.require_guest_account(account)
+    host.inherited_safari_preparation(state, record, baseline_user)
+
+
 def preview(host, args, state):
     installed = inspect_xcode(host, args.xcode)
     environment_path, header_path = pin_paths(host.ROOT)
@@ -187,23 +228,41 @@ def preview(host, args, state):
     check('manifestNode', host.manifest_node)
     def baseline():
         candidate_path = state / 'candidate.json'
+        candidate_vm = state / 'candidate.vbvm'
+        baseline_path = state / 'baseline.json'
+        baseline_vm = state / 'baseline.vbvm'
         candidate = {}
         if os.path.lexists(candidate_path):
             candidate = host.read_json(candidate_path)
-            host.require_ordinary_setup_candidate(state, candidate, target, args.vm)
-        elif os.path.lexists(state / 'candidate.vbvm'):
+            if host.require_ordinary_setup_candidate(state, candidate, target, args.vm) is not None:
+                candidate = {}
+        elif os.path.lexists(candidate_vm):
             raise host.RunnerError('Unrecorded candidate exists; preserve it before upgrading Xcode')
         pending_promotion = candidate.get('promotionPending')
-        record = candidate if pending_promotion else host.read_json(state / 'baseline.json')
-        if not host.matches_source_vm(record, args.vm) or not record.get('verifiedAt') or not record.get('consoleUser'):
+        record = candidate
+        before_swap = os.path.lexists(candidate_vm) and os.path.lexists(baseline_vm)
+        if not pending_promotion or before_swap or os.path.lexists(baseline_path):
+            baseline_record = host.read_json(baseline_path)
+            baseline_id = host.require_baseline_identity(baseline_record)
+            if candidate and candidate['vmId'] != baseline_id:
+                raise host.RunnerError('The setup candidate and baseline have different VM identities')
+            if pending_promotion and before_swap:
+                host.validate_vm(baseline_vm)
+            if not pending_promotion:
+                record = baseline_record
+        host.require_guest_account(record)
+        if not host.matches_source_vm(record, args.vm) or not record.get('verifiedAt'):
             raise host.RunnerError('Xcode upgrade requires the existing verified baseline and guest account; run setup first')
-        template = state / 'baseline.vbvm'
+        template = baseline_vm
         if pending_promotion:
-            template = state / 'candidate.vbvm' if (state / 'candidate.vbvm').exists() else template
+            template = candidate_vm if os.path.lexists(candidate_vm) else baseline_vm
             metadata = template.lstat()
             if [metadata.st_dev, metadata.st_ino] != pending_promotion.get('candidateFileID'):
                 raise host.RunnerError('Pending baseline promotion no longer owns its candidate')
-        host.validate_vm(template)
+            host.validate_prepared_vm(template, record.get('environment'))
+        elif candidate:
+            check_retained_candidate(host, state, candidate, args.vm, target['buildData']['bytes'], record['consoleUser'])
+        host.validate_prepared_vm(template, target)
         inherited = host.inherited_safari_preparation(state, record, record['consoleUser'])
         return {'consoleUser': record['consoleUser'], 'xcode': record.get('environment', {}).get('xcode'),
                 'safariPreparation': inherited.get('safariPreparation'), 'promotionPending': bool(pending_promotion)}

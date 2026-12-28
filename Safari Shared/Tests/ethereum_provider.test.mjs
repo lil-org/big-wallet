@@ -1450,6 +1450,33 @@ test("Ethereum keeps the standard legacy adapters and public properties", async 
     ]);
 });
 
+test("Ethereum string send snapshots explicit parameters before configuration arrives", async () => {
+    const harness = ethereumHarness();
+    const params = [firstEthereumAddress, "latest"];
+    const pending = harness.provider.send("eth_getBalance", params);
+    params[1] = "pending";
+    applyEthereumConfiguration(harness);
+
+    const {message} = harness.rpc[0];
+    const body = JSON.parse(message.body);
+    assert.equal(body.method, "eth_getBalance");
+    assert.deepEqual(body.params, [firstEthereumAddress, "latest"]);
+    harness.applyDecodedEnvelope({id: message.id, kind: "result", result: "0x10"});
+    assert.equal(await pending, "0x10");
+});
+
+test("Ethereum string send forwards signing parameters through the approval path", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness, firstEthereumAddress);
+    const pending = harness.provider.send("personal_sign", ["0x6869", firstEthereumAddress]);
+
+    const request = harness.requests[0];
+    assert.equal(request.name, "signPersonalMessage");
+    assert.deepEqual(normalized(request.data), {data: "0x6869"});
+    harness.applyDecodedEnvelope({id: request.id, kind: "result", name: request.name, result: "0xsignature"});
+    assert.equal(await pending, "0xsignature");
+});
+
 test("Ethereum string send ignores inherited parameters", async () => {
     const harness = ethereumHarness();
     applyEthereumConfiguration(harness);

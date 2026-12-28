@@ -203,6 +203,39 @@ class SetupConstructionTests(unittest.TestCase):
                         self.assertEqual(host.read_json(baseline_record_path), baseline_record)
                         baseline_record_path.unlink()
 
+    def test_invalid_baseline_identity_blocks_setup_before_creating_a_candidate(self):
+        baseline = self.state / 'baseline.vbvm'
+        baseline.mkdir()
+        disk = baseline / 'Disk.img'
+        disk.write_bytes(b'preserve')
+        path = self.state / 'baseline.json'
+        for identity in ({}, {'vmId': None}, {'vmId': ''}, {'vmId': ' '}, {'vmId': 'bad/id'}, {'vmId': '-vm'},
+                         {'vmId': 'x' * 129}, {'vmId': True}, {'vmId': ['fixture']}):
+            with self.subTest(identity=identity):
+                record = {'sourceVM': str(self.original), 'environment': self.environment, **identity}
+                host.atomic_json(path, record)
+                with self.assertRaisesRegex(host.RunnerError, 'VM identity.*--state-dir'):
+                    host.setup(self.args(), self.state, self.environment)
+                self.clone.assert_not_called()
+                self.assertFalse(self.record_path.exists())
+                self.assertFalse(self.candidate.exists())
+                self.assertEqual(host.read_json(path), record)
+                self.assertEqual(disk.read_bytes(), b'preserve')
+
+    def test_invalid_retained_identity_blocks_rebuild_before_removing_the_partial_copy(self):
+        record = {'sourceVM': str(self.original), 'vmId': None, 'environment': self.environment,
+                  'constructionPending': True, 'constructionConsoleUser': 'wallet-test'}
+        host.atomic_json(self.record_path, record)
+        self.candidate.mkdir()
+        partial = self.candidate / 'Disk.img'
+        partial.write_bytes(b'preserve')
+        with self.assertRaisesRegex(host.RunnerError, 'VM identity'):
+            host.setup(self.args(), self.state, self.environment)
+        self.clone.assert_not_called()
+        self.idle.assert_not_called()
+        self.assertEqual(host.read_json(self.record_path), record)
+        self.assertEqual(partial.read_bytes(), b'preserve')
+
     def test_matching_baseline_is_reused_after_partial_copy_failure(self):
         baseline = self.state / 'baseline.vbvm'
         baseline.mkdir()

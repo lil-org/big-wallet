@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import {execFile, spawn} from "node:child_process";
+import {createHash} from "node:crypto";
 import {mkdtemp, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {createRequire} from "node:module";
 import {tmpdir} from "node:os";
@@ -10,7 +11,6 @@ import {fileURLToPath} from "node:url";
 import {promisify, isDeepStrictEqual} from "node:util";
 import {generateCases} from "./wire_protocol_fuzz_cases.mjs";
 
-const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const productionProtocol = require("../Safari Shared/Resources/protocol.generated.js");
@@ -254,12 +254,30 @@ export async function prepareFailure(candidate, result, evaluate, minimize = tru
     return {case: minimized, ...(reproduced ? checked : result), reproduced};
 }
 
-async function main() {
-    const options = parseOptions(process.argv.slice(2));
+export function decodeReplay(contents, expectedSHA256) {
+    if (expectedSHA256 !== undefined && createHash("sha256").update(contents).digest("hex") !== expectedSHA256) {
+        throw new Error("Wire protocol replay differs from the staged input");
+    }
+    return replayCases(JSON.parse(contents.toString("utf8")));
+}
+
+export async function writeFailureArtifacts(directory, report) {
+    const path = join(directory, "failure.json");
+    const {type, json, expectedValid} = report.case;
+    await writeFile(join(directory, "replay.json"), JSON.stringify([{type, json, expectedValid}]), {flag: "wx"});
+    await writeFile(path, JSON.stringify(report, null, 2) + "\n", {flag: "wx"});
+    return path;
+}
+
+export async function main(arguments_ = process.argv.slice(2), execute = promisify(execFile)) {
+    const options = parseOptions(arguments_);
     if (options.help) {
-        console.log("Usage: node Scripts/fuzz_wire_protocol.mjs [--seed uint32] [--iterations count] [--replay file] [--failure-dir directory] [--timeout-ms milliseconds] [--no-minimize]");
+        console.log("Host: Scripts/test_vm.sh run all --stage fuzz [--wire-fuzz-replay file]\n" +
+            "Guest: node Scripts/fuzz_wire_protocol.mjs [--seed uint32] [--iterations count] [--replay file] [--failure-dir directory] [--timeout-ms milliseconds] [--no-minimize]");
         return;
     }
+    await execute("/bin/sh", ["-c", '. "$1"; test_vm_require_guest_session', "wire-protocol-fuzz",
+        join(root, "Scripts/vm/guest_session.sh")], {cwd: root, timeout: 30000});
     await execute(process.execPath, [join(root, "Scripts/generate_wire_protocol.mjs"), "--check"], {timeout: 30000});
     const definition = JSON.parse(await readFile(join(root, "Safari Shared/Protocol/wire-protocol.json"), "utf8"));
     const fixtures = JSON.parse(await readFile(fixturePath, "utf8"));
@@ -268,7 +286,7 @@ async function main() {
         "Every contract needs an independently labeled positive fixture");
     assert(fixtures.some(fixture => !fixture.valid), "Independent negative fixtures are required");
     const cases = options.replay
-        ? replayCases(JSON.parse(await readFile(options.replay, "utf8")))
+        ? decodeReplay(await readFile(options.replay), process.env.BW_WIRE_FUZZ_REPLAY_SHA256)
         : [...replayCases(JSON.parse(await readFile(regressionPath, "utf8"))),
             ...generateCases({...options, definition, fixtures}).map(({value, ...candidate}) => ({...candidate, json: JSON.stringify(value)}))];
     for (const candidate of cases) {
@@ -300,11 +318,10 @@ async function main() {
             const failureDirectory = options.failureDirectory ?? await mkdtemp(join(tmpdir(), "big-wallet-protocol-failure-"));
             await mkdir(failureDirectory, {recursive: true});
             const runDirectory = await mkdtemp(join(failureDirectory, `seed-${options.seed}-case-${index}-`));
-            const path = join(runDirectory, "failure.json");
-            await writeFile(path, JSON.stringify({version: 1, seed: options.seed, index,
-                originalCase: candidate, ...failure}, null, 2) + "\n", {flag: "wx"});
-            const quotedPath = "'" + path.replaceAll("'", "'\\''") + "'";
-            throw new Error(`${result.message}: ${candidate.name ?? candidate.type}\nSaved failure: ${path}\nReplay: node Scripts/fuzz_wire_protocol.mjs --replay ${quotedPath}`);
+            const path = await writeFailureArtifacts(runDirectory, {
+                version: 1, seed: options.seed, index, originalCase: candidate, ...failure,
+            });
+            throw new Error(`${result.message}: ${candidate.name ?? candidate.type}\nSaved failure: ${path}\nUse the replay command printed by Scripts/test_vm.sh after artifact export.`);
         }
         await oracle.close();
         oracle = null;

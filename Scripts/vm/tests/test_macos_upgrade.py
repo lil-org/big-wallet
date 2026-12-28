@@ -61,7 +61,7 @@ class MacOSUpgradeTests(unittest.TestCase):
                             ('manifest_node', {'version': 'v24.22.0'}), ('inherited_safari_preparation', {}),
                             ('bootstrap_source_digest', 'fixture-bootstrap')]:
             self.stack.enter_context(patch.object(host, name, return_value=value))
-        self.stack.enter_context(patch.object(host, 'validate_vm', side_effect=lambda vm: plistlib.loads((vm / '.vbdata/Config.plist').read_bytes())))
+        self.stack.enter_context(patch.object(host, 'validate_vm', side_effect=lambda vm, **kw: plistlib.loads((vm / '.vbdata/Config.plist').read_bytes())))
         self.stack.enter_context(patch.object(host, 'guest_access_module', return_value=SimpleNamespace(
             read_private_password=lambda path: path.read_bytes())))
         self.stack.enter_context(patch.object(host, 'xcode_upgrade_module', return_value=SimpleNamespace(
@@ -241,6 +241,21 @@ class MacOSUpgradeTests(unittest.TestCase):
         self.assertEqual(upgrade.upgrade(host, self.args, self.state), 2)
         self.clones.assert_not_called()
         self.assertFalse((self.state / 'upgrades').exists())
+
+    def test_invalid_baseline_identity_blocks_preview_before_guest_access(self):
+        for changes, issue in [({'vmId': None, 'guestAccessID': None}, 'VM identity'),
+                               ({'vmId': 7}, 'VM identity'), ({'vmId': '_fixture'}, 'VM identity'),
+                               ({'promotionPending': {}}, 'promotionPending in baseline.json'),
+                               ({'promotionPending': None}, 'promotionPending in baseline.json'),
+                               ({'consoleUser': 7}, 'guest account'), ({'guestAccessID': 'invalid'}, 'guest account')]:
+            with self.subTest(changes=changes):
+                host.atomic_json(self.state / 'baseline.json', {**self.record, **changes})
+                report = upgrade.preview(host.host_services(), self.args, self.state)
+                check = next(item for item in report['prerequisites'] if item['name'] == 'baseline')
+                self.assertEqual(report['status'], 'blocked')
+                self.assertEqual(check['status'], 'blocked')
+                self.assertIn(issue, check['detail'])
+                host.guest_access_module.assert_not_called()
 
     def test_fresh_admission_rechecks_the_selected_baseline_and_prerequisites_under_lock(self):
         acquire = host.execution_lock
@@ -986,6 +1001,41 @@ class MacOSUpgradeTests(unittest.TestCase):
                         upgrade.require_source(host, self.directory, self.source, self.state)
                 self.assertEqual(list(self.directory.glob('source-check-*')), [])
 
+    def test_doctor_recognizes_upgrade_promotion_before_during_and_after_the_candidate_swap(self):
+        (self.xcode / 'Contents').mkdir(parents=True)
+        (self.xcode / 'Contents/version.plist').write_bytes(plistlib.dumps({
+            'CFBundleShortVersionString': self.environment['xcode']['version'],
+            'ProductBuildVersion': self.environment['xcode']['buildVersion']}))
+        pointer = self.state / 'macos-upgrade-active.json'
+        host.atomic_json(pointer, {'version': 1, 'upgradeID': self.identifier})
+        record = {**self.record, 'bootstrapTools': {name: 'a' * 64 for name in host.BOOTSTRAP_TOOL_NAMES}}
+        host.atomic_json(self.state / 'baseline.json', record)
+        candidate = self.state / 'candidate.json'
+        for step, status, phase in [('handoff', 'running', 'promoting'), ('swap', 'blocked', 'promoting'),
+                                    ('cleanup', 'blocked', 'promoting'), ('released', 'passed', 'complete')]:
+            with self.subTest(step=step):
+                if step == 'swap':
+                    host.atomic_json(candidate, {**record, 'promotionPending': {'backup': 'previous.vbvm'}})
+                if step == 'cleanup':
+                    candidate.unlink()
+                    host.atomic_json(self.state / 'baseline.json', {**record, 'macos': self.target})
+                self.result.update(phase=phase, status=status)
+                self.save()
+                with patch.object(host, 'macos_upgrade_module', return_value=upgrade), \
+                        patch.object(host, 'validate_vm', return_value={'hardware': {'cpuCount': 4, 'memorySize': 1024}}), \
+                        patch.object(host, 'atomic_json', side_effect=AssertionError('Doctor rewrote the upgrade')), \
+                        patch.object(host, 'ensure_disk_idle', side_effect=AssertionError('Doctor inspected live VMs')), \
+                        patch.object(host, 'guest_access_module', side_effect=AssertionError('Doctor consulted credentials')):
+                    report = host.host_doctor(self.args, self.state, self.environment)
+                baseline = next(item for item in report['checks'] if item['name'] == 'baseline')
+                self.assertTrue(pointer.exists())
+                if step == 'released':
+                    self.assertEqual(report['status'], 'passed', report)
+                else:
+                    self.assertEqual(report['status'], 'blocked')
+                    self.assertEqual(baseline['status'], 'blocked')
+                    self.assertIn(f'upgrade-macos --resume {self.identifier}', baseline['detail'])
+
     def test_interrupted_parent_promotion_resumes_only_the_recorded_candidate(self):
         record_path = self.state / 'baseline.json'
         record_path.write_text(json.dumps(self.record, indent=4) + '\n')
@@ -1674,7 +1724,7 @@ class MacOSUpgradeTests(unittest.TestCase):
         grow_mock = Mock(side_effect=grow)
         stack, installer = self.execution_fixture()
         with stack, patch.object(upgrade, 'module', side_effect=lambda name: SimpleNamespace(grow=grow_mock) if name == 'macos_disk' else SimpleNamespace(install=installer)), \
-                patch.object(host, 'validate_vm', side_effect=lambda vm: ((vm / 'Disk.img').stat(), plistlib.loads((vm / '.vbdata/Config.plist').read_bytes()))[1]):
+                patch.object(host, 'validate_vm', side_effect=lambda vm, **kw: ((vm / 'Disk.img').stat(), plistlib.loads((vm / '.vbdata/Config.plist').read_bytes()))[1]):
             upgrade.execute(host, self.state, self.directory, self.result, self.save)
         grow_mock.assert_called_once()
         self.assertEqual(installer.call_args.args[1].system_disk_growth, proof)

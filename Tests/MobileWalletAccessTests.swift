@@ -928,6 +928,163 @@ final class MobileWalletAccessTests: XCTestCase {
         await expectEventually { host.controller.presentedViewController == nil }
     }
 
+    private func walletExceedingAutomaticVerificationLimit(isMnemonic: Bool = false) throws -> Data {
+        let fixture = WalletCoreProxyTestVectors.walletCoreJSONVariantPrivateKeyFixtures[0].json
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        var crypto = try XCTUnwrap(object["crypto"] as? [String: Any])
+        var parameters = try XCTUnwrap(crypto["kdfparams"] as? [String: Any])
+        parameters["c"] = WalletImportLimits.maximumPBKDF2Work + 1
+        crypto["kdfparams"] = parameters
+        object["crypto"] = crypto
+        if isMnemonic {
+            object["type"] = "mnemonic"
+            let addresses = [WalletCoreProxyTestVectors.multiAccountEthereumAddress, WalletCoreProxyTestVectors.oneEthereumAddress]
+            object["address"] = addresses[0]
+            object["activeAccounts"] = addresses.enumerated().map { index, address in
+                ["address": address, "coin": WalletCoin.ethereum.rawValue,
+                 "derivationPath": "m/44'/60'/0'/0/\(index)"] as [String: Any]
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    func testWalletHeaderSheetDismissesWhenVerificationLimitWarningChanges() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let id = try XCTUnwrap(host.manager.wallets.first?.id)
+        let password = host.reader.passwordData
+        host.reader.walletData[id] = try walletExceedingAutomaticVerificationLimit(isMnemonic: true)
+        await assertWalletReload(host.manager)
+        let wallet = try XCTUnwrap(host.manager.currentWallet(id: id))
+        let controller = host.controller
+        let table = try XCTUnwrap(controller.tableView)
+        func showHeaderSheet() throws -> UIAlertController {
+            table.layoutIfNeeded()
+            let header = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
+            controller.didTapEditButton(header, sectionIndex: 0)
+            return try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        }
+
+        let warning = try showHeaderSheet()
+        let guidance = String(format: Strings.walletVerificationLimitFormat, Strings.showSecretWords)
+        XCTAssertEqual(warning.message, guidance)
+        let banner = try XCTUnwrap(controller.loadRetryButton?.superview as? UIStackView)
+        XCTAssertEqual(banner.arrangedSubviews.compactMap { $0 as? UILabel }.first?.text, guidance)
+        host.reader.passwordData = nil
+        await assertWalletReload(host.manager)
+        XCTAssertTrue(host.manager.needsWalletCheck(wallet))
+        await expectEventually { controller.presentedViewController == nil }
+
+        let unchecked = try showHeaderSheet()
+        XCTAssertNil(unchecked.message)
+        host.reader.passwordData = password
+        await assertWalletReload(host.manager)
+        XCTAssertTrue(host.manager.exceedsAutomaticVerificationLimit(wallet))
+        await expectEventually { controller.presentedViewController == nil }
+    }
+
+    func testVerificationLimitOffersOnlyBackupWhileRecoveringFromACorruptSibling() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let id = try XCTUnwrap(host.manager.wallets.first?.id)
+        let attributes = host.reader.attributes
+        host.reader.walletData[id] = try walletExceedingAutomaticVerificationLimit(isMnemonic: true)
+        host.reader.attributes.append(host.reader.walletAttributes(id: "broken"))
+        host.reader.walletData["broken"] = Data()
+        await assertWalletReload(host.manager, succeeds: false)
+
+        let wallet = try XCTUnwrap(host.manager.walletsForDisplay.first)
+        XCTAssertTrue(host.manager.offersWalletRecovery)
+        XCTAssertTrue(host.manager.exceedsAutomaticVerificationLimit(wallet))
+        XCTAssertEqual(wallet.accounts.count, 2)
+        let controller = host.controller
+        let add = try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first)
+        XCTAssertFalse(add.isEnabled)
+        let table = try XCTUnwrap(controller.tableView)
+        table.layoutIfNeeded()
+        let header = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
+        controller.didTapEditButton(header, sectionIndex: 0)
+        let headerSheet = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(headerSheet.message, Strings.walletRecoveryAvailable)
+        XCTAssertTrue(headerSheet.actions.contains { $0.title == Strings.showSecretWords && $0.isEnabled })
+        await expectEventually { !headerSheet.isBeingPresented }
+        controller.dismiss(animated: false)
+        await expectEventually { controller.presentedViewController == nil }
+
+        let row = IndexPath(row: 0, section: 0)
+        controller.tableView(table, didSelectRowAt: row)
+        let accountSheet = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(accountSheet.message, Strings.walletRecoveryAvailable)
+        XCTAssertTrue(accountSheet.actions.contains { $0.title == Strings.showPrivateKey && $0.isEnabled })
+        await expectEventually { !accountSheet.isBeingPresented }
+
+        host.reader.attributes = attributes
+        host.reader.walletData["broken"] = nil
+        await assertWalletReload(host.manager)
+        await expectEventually { controller.presentedViewController == nil }
+        XCTAssertTrue(add.isEnabled)
+        table.layoutIfNeeded()
+        controller.tableView(table, didSelectRowAt: row)
+        let restored = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertTrue(restored.actions.contains { $0.title == Strings.showSecretWords && $0.isEnabled })
+        XCTAssertTrue(restored.actions.contains { $0.title == Strings.showPrivateKey && $0.isEnabled })
+        XCTAssertEqual(restored.message, String(format: Strings.walletVerificationLimitFormat, Strings.showSecretWords))
+    }
+
+    func testAutomaticVerificationLimitOffersBackupInsteadOfRetry() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let id = try XCTUnwrap(host.manager.wallets.first?.id)
+        let stored = try walletExceedingAutomaticVerificationLimit()
+        host.reader.walletData[id] = stored
+        await assertWalletReload(host.manager)
+
+        let wallet = try XCTUnwrap(host.manager.currentWallet(id: id))
+        let account = try XCTUnwrap(wallet.accounts.first)
+        XCTAssertTrue(host.manager.exceedsAutomaticVerificationLimit(wallet))
+        XCTAssertFalse(host.manager.needsWalletCheck(wallet))
+        XCTAssertFalse(host.manager.isWalletUnreadable(wallet))
+        XCTAssertFalse(host.manager.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertFalse(host.manager.canEdit(wallet))
+        XCTAssertTrue(host.manager.canExport(wallet))
+        let controller = host.controller
+        let retry = try XCTUnwrap(controller.loadRetryButton)
+        let banner = try XCTUnwrap(retry.superview as? UIStackView)
+        let label = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        let spinner = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+        XCTAssertFalse(banner.isHidden)
+        let guidance = String(format: Strings.walletVerificationLimitFormat, Strings.showPrivateKey)
+        XCTAssertEqual(label.text, guidance)
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.first?.isEnabled == true)
+        let table = try XCTUnwrap(controller.tableView)
+        let row = IndexPath(row: 0, section: 0)
+        XCTAssertFalse(controller.tableView(table, canEditRowAt: row))
+        table.layoutIfNeeded()
+        controller.tableView(table, didSelectRowAt: row)
+        let sheet = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(sheet.message, guidance)
+        XCTAssertFalse(sheet.actions.contains { $0.title == Strings.copyAddress })
+        XCTAssertTrue(sheet.actions.contains { $0.title == Strings.showPrivateKey && $0.isEnabled })
+        XCTAssertFalse(sheet.actions.contains { $0.title == Strings.removeWallet && $0.isEnabled })
+
+        host.reader.attributes.append(host.reader.walletAttributes(id: "sibling"))
+        host.reader.walletData["sibling"] = try walletExceedingAutomaticVerificationLimit(isMnemonic: true)
+        await assertWalletReload(host.manager)
+        XCTAssertEqual(label.text, Strings.walletVerificationLimitSummary)
+        XCTAssertTrue(retry.isHidden)
+
+        host.reader.walletData["sibling"] = WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture
+        await assertWalletReload(host.manager)
+        XCTAssertFalse(retry.isHidden)
+        XCTAssertEqual(label.text, Strings.walletUnlockRecovery)
+        XCTAssertEqual(host.reader.walletData[id], stored)
+    }
+
     func testUndecryptableWalletOffersBackupImportWithoutAddressOrDeletionActions() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }

@@ -901,11 +901,12 @@ class BigWalletEthereum {
         return requestOperation(this, payload);
     }
 
-    send(payload, callback) {
+    send(payload, paramsOrCallback) {
+        const callback = typeof paramsOrCallback === "function" ? paramsOrCallback : null;
         const requestPayload = typeof payload === "string"
-            ? {__proto__: null, method: payload}
+            ? {__proto__: null, method: payload, params: callback ? undefined : paramsOrCallback}
             : payload;
-        if (typeof callback === "function") {
+        if (callback) {
             this.sendAsync(requestPayload, callback);
             return;
         }

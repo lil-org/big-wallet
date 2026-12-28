@@ -568,6 +568,16 @@ os.execv(sys.argv[2], [sys.argv[2], '-e', shim + script, *arguments[3:]])
             if path.is_file():
                 self.assertNotIn(secret, path.read_bytes())
 
+    def test_safari_credential_preserves_maximum_utf8_input_after_json_escaping(self):
+        self.safari_plan()
+        password = '\ufeff' + '\x01' * 4093
+        self.password.write_bytes(password.encode('utf-8'))
+        self.start()
+        self.uploaded()
+        staged = self.guest_credential().read_bytes()
+        self.assertGreater(len(staged), 4096)
+        self.assertEqual(json.loads(staged)['password'], password)
+
     def test_safari_credential_is_not_staged_for_apple_ios_or_build_only_selection(self):
         for options in ({'signing': 'apple'}, {'platform': 'ios'}, {'stages': ['build']}, {'stages': ['test']}):
             with self.subTest(options=options):

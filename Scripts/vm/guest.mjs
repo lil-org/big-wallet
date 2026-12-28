@@ -344,7 +344,9 @@ function credentialCoverage(job, stages, preflight) {
 
 export function coverageReport(job, stages, preflight, manifest) {
     const options = job.payload;
-    const selected = options.stages.length > 0 || options.onlyTesting.length > 0 || Boolean(options.configuration) || Boolean(options.approvalArgs?.length) || Boolean(options.parserFuzzReplay) || Boolean(options.runtimePlatforms?.length);
+    const selected = options.stages.length > 0 || options.onlyTesting.length > 0 || Boolean(options.configuration) ||
+        Boolean(options.approvalArgs?.length) || Boolean(options.parserFuzzReplay) || Boolean(options.wireFuzzReplay) ||
+        Boolean(options.runtimePlatforms?.length);
     const missingPrerequisites = requiredPrerequisites(job).filter(name => preflight?.checks?.[name] !== true);
     const signingMode = options.signing ?? "local";
     const credentials = credentialCoverage(job, stages, preflight);

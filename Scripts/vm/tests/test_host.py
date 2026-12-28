@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -344,12 +345,140 @@ class ConfigurationWriteTests(unittest.TestCase):
         for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier'):
             (self.vm / name).write_bytes(b'fixture')
         (self.vm / 'BuildData.img').write_bytes(b'0' * 1024)
-        self.configuration = {'systemType': 'mac', 'hardware': {'networkDevices': [{'macAddress': '02:00:00:00:00:01'}],
+        self.configuration = {'systemType': 'mac', 'hardware': {'cpuCount': 4, 'memorySize': 8 * 1024 ** 3,
+            'networkDevices': [{'macAddress': '02:00:00:00:00:01'}],
             '_storageDevices': [{'isBootVolume': True, 'backing': {'managedImage': {'_0': {'filename': 'Disk', 'format': 0}}}},
                                 {'isBootVolume': False, 'backing': {'managedImage': {'_0': {'filename': 'BuildData', 'format': 0}}}}]}}
         self.path = self.vm / '.vbdata/Config.plist'
         self.original = plistlib.dumps(self.configuration)
         self.path.write_bytes(self.original)
+
+    def test_doctor_requires_a_valid_baseline_bundle_and_completed_promotion(self):
+        source = shutil.copytree(self.vm, self.root / 'original.vbvm')
+        source_configuration = plistlib.loads(self.original)
+        source_configuration['hardware']['_storageDevices'].pop()
+        source_configuration['hardware']['networkDevices'] = [{}]
+        (source / 'BuildData.img').unlink()
+        (source / '.vbdata/Config.plist').write_bytes(plistlib.dumps(source_configuration))
+        baseline = self.root / 'baseline.vbvm'
+        xcode = self.root / 'Xcode.app'
+        (xcode / 'Contents').mkdir(parents=True)
+        (xcode / 'Contents/version.plist').write_bytes(plistlib.dumps({
+            'CFBundleShortVersionString': '27.0', 'ProductBuildVersion': '27A123'}))
+        args = SimpleNamespace(vm=source, xcode=xcode)
+        environment = {'xcode': {'version': '27.0', 'buildVersion': '27A123'}, 'buildData': {'bytes': 1024}}
+        record = {'sourceVM': str(source), 'vmId': 'fixture-vm', 'environment': environment,
+                  'consoleUser': 'wallet-test', 'guestAccessID': '11111111-2222-4333-8444-555555555555',
+                  'macos': {'version': '27.0.1', 'buildVersion': '26A434'},
+                  'bootstrapTools': {name: 'a' * 64 for name in host.BOOTSTRAP_TOOL_NAMES},
+                  'bootstrapSourceDigest': host.bootstrap_source_digest(), 'verificationSigningMode': 'local',
+                  'verifiedAt': '2026-12-01T00:00:00Z'}
+        host.atomic_json(self.root / 'baseline.json', record)
+
+        def check(expected, message=None):
+            with patch.object(host, 'check_capacity', return_value=100), patch.object(host, 'manifest_node', return_value='node'), \
+                    patch.object(host, 'guest_access_module', side_effect=AssertionError('Doctor consulted credentials')):
+                report = host.host_doctor(args, self.root, environment)
+            result = next(item for item in report['checks'] if item['name'] == 'baseline')
+            self.assertEqual(result['status'], expected, result)
+            self.assertEqual(report['status'], expected, report)
+            if message:
+                self.assertIn(message, result['detail'])
+
+        check('blocked', 'baseline.vbvm')
+        shutil.copytree(self.vm, baseline)
+        host.atomic_json(self.root / 'candidate.json', {'baseVerifiedAt': record['verifiedAt']})
+        check('passed')
+        host.atomic_json(self.root / 'candidate.json', {**record, 'promotionPending': {'backup': 'previous.vbvm'}})
+        baseline.rename(self.root / 'previous.vbvm')
+        check('blocked', 'Run setup')
+        self.vm.rename(baseline)
+        check('blocked', 'Run setup')
+        (self.root / 'candidate.json').unlink()
+        check('passed')
+        host.atomic_json(self.root / 'baseline.json', {**record, 'promotionPending': None})
+        check('blocked', 'promotionPending in baseline.json')
+        for field in ('verifiedAt', 'verificationSigningMode'):
+            with self.subTest(field=field):
+                host.atomic_json(self.root / 'baseline.json', {**record, field: None})
+                check('blocked', 'verification is missing')
+                with self.assertRaisesRegex(host.RunnerError, 'verification is missing'):
+                    host.run_tests(SimpleNamespace(vm=source, candidate=False), self.root, environment)
+        for vm_id in (None, ' ', 'bad/id', 7, ['fixture-vm']):
+            with self.subTest(vm_id=vm_id):
+                host.atomic_json(self.root / 'baseline.json', {**record, 'vmId': vm_id})
+                check('blocked', 'VM identity')
+                with self.assertRaisesRegex(host.RunnerError, 'VM identity'):
+                    host.run_tests(SimpleNamespace(vm=source, candidate=False), self.root, environment)
+        for field, values in [('consoleUser', (None, 7, 'bad/user', 'x' * 65)),
+                              ('guestAccessID', (None, 7, 'invalid', 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'))]:
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    invalid = {**record, field: value}
+                    if value is None:
+                        del invalid[field]
+                    host.atomic_json(self.root / 'baseline.json', invalid)
+                    check('blocked', 'guest account')
+                    with patch.object(host, 'new_exchange') as exchange, self.assertRaisesRegex(host.RunnerError, 'guest account'):
+                        host.run_tests(SimpleNamespace(vm=source, candidate=False), self.root, environment)
+                    exchange.assert_not_called()
+        host.atomic_json(self.root / 'baseline.json', {**record, 'bootstrapTools': {}})
+        check('blocked', 'bootstrap tool hashes')
+        host.atomic_json(self.root / 'baseline.json', record)
+        config = baseline / '.vbdata/Config.plist'
+        original = config.read_bytes()
+        disk = baseline / 'BuildData.img'
+        disk.unlink()
+        check('blocked', 'BuildData.img')
+        single_disk = plistlib.loads(original)
+        single_disk['hardware']['_storageDevices'].pop()
+        config.write_bytes(plistlib.dumps(single_disk))
+        check('blocked', 'BuildData.img')
+        disk.write_bytes(b'0' * 1024)
+        check('blocked', 'BuildData.img')
+        config.write_bytes(original)
+        disk.write_bytes(b'0' * 512)
+        check('blocked', 'BuildData.img size')
+        disk.write_bytes(b'0' * 1024)
+        for networks, message in (
+                ([], 'network device'), ([{}, {}], 'network device'), (['invalid'], 'network device'),
+                ([{}], 'MAC address'), ([{'macAddress': 'invalid'}], 'MAC address'),
+                ([{'macAddress': '01:00:00:00:00:01'}], 'unicast'), ([{'macAddress': '00:00:00:00:00:00'}], 'unicast')):
+            with self.subTest(networks=networks):
+                changed = plistlib.loads(original)
+                changed['hardware']['networkDevices'] = networks
+                config.write_bytes(plistlib.dumps(changed))
+                check('blocked', message)
+                with patch.object(host, 'new_exchange') as exchange, self.assertRaisesRegex(host.RunnerError, message):
+                    host.run_tests(SimpleNamespace(vm=source, candidate=False), self.root, environment)
+                exchange.assert_not_called()
+        for field in ('cpuCount', 'memorySize'):
+            for value in (None, False, '4', 0, -1):
+                with self.subTest(field=field, value=value):
+                    changed = plistlib.loads(original)
+                    if value is None:
+                        del changed['hardware'][field]
+                    else:
+                        changed['hardware'][field] = value
+                    config.write_bytes(plistlib.dumps(changed))
+                    check('blocked', 'CPU count and memory size')
+        for contents, message in (
+                (original[:len(original) // 2], 'Config.plist'),
+                (b'<plist><dict><key>stamp</key><date>bad</date></dict></plist>', 'Config.plist'),
+                (b'<?xml version="1.0" encoding="unknown-encoding"?><plist><dict/></plist>', 'Config.plist'),
+                (plistlib.dumps([]), 'Config.plist'),
+                (plistlib.dumps({'systemType': 'mac', 'hardware': []}), 'managed boot disk'),
+                (plistlib.dumps({'systemType': 'mac', 'hardware': {'_storageDevices': {}}}), 'managed boot disk'),
+                (plistlib.dumps({'systemType': 'mac', 'hardware': {'_storageDevices': [[]]}}), 'managed boot disk'),
+                (plistlib.dumps({'systemType': 'mac', 'hardware': {'_storageDevices': [
+                    {'isBootVolume': True, 'backing': {'managedImage': []}}]}}), 'Disk.img')):
+            with self.subTest(message=message):
+                config.write_bytes(contents)
+                check('blocked', message)
+        config.write_bytes(original)
+        check('passed')
+        (baseline / 'Disk.img').unlink()
+        check('blocked', 'Disk.img')
 
     def test_candidate_configuration_survives_partial_write_failure_or_interruption(self):
         operations = [lambda: host.configure_build_storage(self.vm, 1024),
@@ -476,12 +605,16 @@ class LifecycleTests(unittest.TestCase):
                 args = host.parser().parse_args(['--vm', os.path.relpath(source), 'run', 'all'] +
                                                (['--candidate'] if candidate else []))
                 host.atomic_json(self.root / ('candidate.json' if candidate else 'baseline.json'),
-                                 {'sourceVM': recorded, 'baseVerifiedAt': 'fixture', 'environment': environment, 'macos': {'version': '27.0.1', 'buildVersion': '26A434'},
+                                 {'sourceVM': recorded, 'vmId': 'fixture-vm', 'environment': environment, 'macos': {'version': '27.0.1', 'buildVersion': '26A434'},
+                                  'consoleUser': 'wallet-test', 'guestAccessID': '11111111-2222-4333-8444-555555555555',
+                                  **({'baseVerifiedAt': 'fixture'} if candidate else {'verifiedAt': 'fixture', 'verificationSigningMode': 'local'}),
                                   'bootstrapSourceDigest': 'fixture'})
                 with patch.object(host, 'bootstrap_source_digest', return_value='fixture'), \
+                        patch.object(host, 'validate_prepared_vm') as validate, \
                         patch.object(host, 'check_capacity', side_effect=host.RunnerError('fixture preparation reached')) as capacity:
                     with self.assertRaisesRegex(host.RunnerError, 'fixture preparation reached'):
                         host.run_tests(args, self.root, environment)
+                validate.assert_called_once_with(self.root / ('candidate.vbvm' if candidate else 'baseline.vbvm'), environment)
                 capacity.assert_called_once_with(self.root, host.HOST_RESERVE_BYTES)
 
     def test_source_comparison_rejects_invalid_records_and_does_not_follow_symlinks(self):
@@ -531,7 +664,8 @@ class LifecycleTests(unittest.TestCase):
         (bundle / '.vbdata').mkdir(parents=True)
         for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier'):
             (bundle / name).write_bytes(b'fixture')
-        configuration = {'systemType': 'mac', 'hardware': {'_storageDevices': [{'isBootVolume': True,
+        configuration = {'systemType': 'mac', 'hardware': {'cpuCount': 4, 'memorySize': 8 * 1024 ** 3,
+            '_storageDevices': [{'isBootVolume': True,
             'backing': {'managedImage': {'_0': {'filename': 'Disk', 'format': 0, 'size': 7}}}}],
             'soundDevices': [{'enableInput': True}]}, 'guestAdditionsEnabled': True}
         with open(bundle / '.vbdata/Config.plist', 'wb') as file:

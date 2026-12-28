@@ -2462,6 +2462,44 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         }
     }
 
+    func testStoredWalletOverAutomaticVerificationLimitCanBeBackedUpAndReimported() async throws {
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: Vectors.ethereumWeb3PBKDF2Fixture) as? [String: Any])
+        var crypto = try XCTUnwrap(record["crypto"] as? [String: Any])
+        var parameters = try XCTUnwrap(crypto["kdfparams"] as? [String: Any])
+        // Request eight blocks while preserving the fixture's first 32 bytes used for decryption and authentication.
+        parameters["dklen"] = 256
+        crypto["kdfparams"] = parameters
+        record["crypto"] = crypto
+        record["address"] = Vectors.walletCoreJSONPrivateKeyAddress
+        record["coin"] = WalletCoin.ethereum.rawValue
+        let stored = try JSONSerialization.data(withJSONObject: record)
+        let fixture = try makeRemovalFixture()
+        fixture.keychain.passwordData = Vectors.walletCoreJSONPrivateKeyPassword
+        fixture.keychain.walletData = [fixture.walletID: stored]
+        let manager = fixture.manager { _ in XCTFail("Backup and import must not revoke authority") }
+        await assertWalletReload(manager)
+        let source = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        let account = try XCTUnwrap(source.accounts.first)
+        XCTAssertTrue(manager.canExport(source))
+#if os(iOS) || os(visionOS)
+        XCTAssertTrue(manager.exceedsAutomaticVerificationLimit(source))
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: source))
+#endif
+        let backup = try await exportPrivateKeyForTesting(manager: manager, wallet: source)
+        let imported = try await manager.addWallet(input: backup, inputPassword: nil, access: manager.accessForTesting())
+        await assertWalletReload(manager)
+
+        let restored = try XCTUnwrap(manager.currentWallet(id: imported.id))
+        let restoredAccount = try XCTUnwrap(restored.accounts.first)
+        XCTAssertNotEqual(restored.id, source.id)
+        XCTAssertEqual(restoredAccount.address, account.address)
+        XCTAssertFalse(manager.exceedsAutomaticVerificationLimit(restored))
+        XCTAssertTrue(manager.canUsePublicAccount(restoredAccount, wallet: restored))
+        XCTAssertEqual(fixture.keychain.walletData[source.id], stored)
+        let reexported = try await exportPrivateKeyForTesting(manager: manager, wallet: restored)
+        XCTAssertEqual(reexported, backup)
+    }
+
     func testAdmittedMnemonicSolanaAndJSONImportsRoundTripThroughManager() async throws {
         let fixture = try makeRemovalFixture()
         fixture.keychain.walletData = [:]

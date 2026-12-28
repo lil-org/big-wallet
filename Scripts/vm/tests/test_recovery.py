@@ -46,7 +46,8 @@ class RecoveryFixture:
         (self.vm / '.vbdata').mkdir(parents=True, mode=0o700)
         for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier'):
             (self.vm / name).write_bytes(b'preserved VM fixture')
-        configuration = {'systemType': 'mac', 'hardware': {'networkDevices': [{'macAddress': '02:00:00:00:00:01'}],
+        configuration = {'systemType': 'mac', 'hardware': {'cpuCount': 4, 'memorySize': 8 * 1024 ** 3,
+            'networkDevices': [{'macAddress': '02:00:00:00:00:01'}],
             '_storageDevices': [{'isBootVolume': True, 'backing': {'managedImage': {'_0': {'filename': 'Disk', 'format': 0}}}}]}}
         (self.vm / '.vbdata/Config.plist').write_bytes(plistlib.dumps(configuration))
         self.snapshot = b'{"files": []}\n'

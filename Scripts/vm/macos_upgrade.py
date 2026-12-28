@@ -177,14 +177,22 @@ def load_result(host, state, identifier, *, active=False):
     return directory, value
 
 
-def active_result(host, state, *, clear_complete=False):
+def read_active_upgrade(host, state):
     path = state / 'macos-upgrade-active.json'
     if not path.exists() and not path.is_symlink():
         return None
     pointer = host.read_json(canonical(host, path))
     if not isinstance(pointer, dict) or set(pointer) != {'version', 'upgradeID'} or pointer['version'] != 1:
         raise host.RunnerError('The active macOS upgrade pointer is invalid')
-    directory, result = load_result(host, state, pointer['upgradeID'], active=True)
+    return load_result(host, state, pointer['upgradeID'], active=True)
+
+
+def active_result(host, state, *, clear_complete=False):
+    current = read_active_upgrade(host, state)
+    if current is None:
+        return None
+    directory, result = current
+    path = state / 'macos-upgrade-active.json'
     if (cancelled_validation(result) or terminal_installation(result)) and not supervisor_alive(result):
         try:
             staged = canonical(host, result['stagingDirectory'], directory=True)
@@ -210,11 +218,24 @@ def active_result(host, state, *, clear_complete=False):
     return directory, result
 
 
+def require_complete_promotion(host, result):
+    if result.get('phase') == 'promoting':
+        if result.get('repository') != str(host.ROOT):
+            raise host.RunnerError('Resume the macOS promotion from the repository that started it.')
+        raise host.RunnerError(f"macOS upgrade promotion is incomplete. Run Scripts/test_vm.sh upgrade-macos --resume {result['upgradeID']} "
+                               "with the original VM settings to attach or resume.")
+
+
+def check_baseline_promotion(host, state):
+    current = read_active_upgrade(host, state)
+    if current:
+        require_complete_promotion(host, current[1])
+
+
 def require_idle_upgrade(host, result):
     if supervisor_alive(result):
         raise host.RunnerError('A macOS upgrade supervisor owns this state; use status or stop')
-    if result.get('phase') == 'promoting':
-        raise host.RunnerError('Resume the interrupted macOS upgrade to complete its verified promotion')
+    require_complete_promotion(host, result)
     if cancelled_validation(result):
         raise host.RunnerError('The cancelled validation still owns its resources; resume it to reconcile the operation')
     if terminal_installation(result):
@@ -347,14 +368,12 @@ def preview(host, args, state):
             host.ensure_disk_idle(promoted[0])
             reconciling = reconciling or promoted[0] == withdrawn or stopped(host, handoff.parent, retained)
         record = host.read_json(canonical(host, baseline_record))
+        vm_id = host.require_baseline_identity(record)
+        host.require_guest_account(record)
         if (not host.matches_source_vm(record, args.vm) or not record.get('verifiedAt') or
-                not record.get('consoleUser') or record.get('verificationSigningMode') != 'local' or
+                record.get('verificationSigningMode') != 'local' or
                 record.get('environment') != (retained['environment'] if reconciling else environment)):
             raise host.RunnerError('macOS upgrade requires the existing verified local baseline and unchanged toolchain pins')
-        if (re.fullmatch(r'[A-Za-z0-9_-]{1,128}', str(record.get('vmId', ''))) is None or
-                re.fullmatch(r'[A-Za-z0-9_-]{1,64}', str(record.get('consoleUser', ''))) is None or
-                re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', str(record.get('guestAccessID', ''))) is None):
-            raise host.RunnerError('The baseline guest account identity is invalid')
         host.ensure_disk_idle(baseline_vm)
         value = identity(host, baseline_vm, baseline_record)
         if retained and retained.get('phase') == 'promoting' and value != retained['sourceBaseline']:
@@ -364,10 +383,10 @@ def preview(host, args, state):
                 raise host.RunnerError('The original baseline changed after this upgrade began')
         if retained and retained.get('phase') in ('promoted', 'default-verification', 'complete'):
             verify_promoted_baseline(host, state, retained)
-        access = state / 'guest-access' / record['vmId'] / record['guestAccessID']
+        access = state / 'guest-access' / vm_id / record['guestAccessID']
         canonical(host, access, directory=True)
         if host.read_json(canonical(host, access / 'identity.json')) != {
-                'vmId': record['vmId'], 'consoleUser': record['consoleUser']}:
+                'vmId': vm_id, 'consoleUser': record['consoleUser']}:
             raise host.RunnerError('The existing guest account access identity does not match the baseline')
         host.guest_access_module().read_private_password(access / 'password')
         host.inherited_safari_preparation(state, record, record['consoleUser'])
@@ -1214,7 +1233,7 @@ def control(host, args, state):
     return 0
 
 
-def print_staged_approval_replays(host, result):
+def print_staged_failure_replays(host, result):
     steps = result.get('steps')
     if result.get('phase') != 'full-suite' or not isinstance(steps, list) or not steps:
         return
@@ -1227,7 +1246,7 @@ def print_staged_approval_replays(host, result):
     report = Path(step['result'])
     run = report.parent.parent
     if run.parent == staged / 'results' and run.name.startswith('run-') and report == run / 'artifacts/result.json':
-        host.print_approval_replays(staged, run)
+        host.print_failure_replays(staged, run)
 
 
 def wait_for_worker(host, state, identifier, process=None, *, interactive=False):
@@ -1243,7 +1262,7 @@ def wait_for_worker(host, state, identifier, process=None, *, interactive=False)
                 if result.get('reason'):
                     print(result['reason'], flush=True)
                 if result['status'] != 'passed':
-                    print_staged_approval_replays(host, result)
+                    print_staged_failure_replays(host, result)
                 return 0 if result['status'] == 'passed' else 2
             if interactive:
                 check_setup_window(host, result)

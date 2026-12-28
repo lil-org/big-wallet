@@ -805,6 +805,12 @@ must fit a budget of 2,000,000 iterations across all SHA-256 output blocks
 (`iterations * ceil(derivedKeyBytes / 32)`). Existing scrypt limits still apply.
 Automatic checks also skip stored keys above the PBKDF2 budget. Skipped keys
 and temporary credential read failures leave authenticated backup available.
+On iOS and visionOS, select a marked account for backup instructions.
+When the store is ready, mnemonic wallets recommend **Show Secret Words**
+for backup and reimport. A private key from a mnemonic wallet restores only
+the selected account. Private-key wallets recommend **Show Private Key**.
+During read-only recovery, the app suggests backing up the wallets shown.
+Retry remains available for a separate load or verification failure.
 
 Initial password setup only inserts a missing credential; it never replaces an existing password. Unreadable or malformed credentials, and wallet records without their password, stop setup and offer Retry. Competing setup sessions must authenticate with the credential that was actually stored.
 

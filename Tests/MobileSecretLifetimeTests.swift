@@ -418,6 +418,54 @@ final class MobileSecretLifetimeTests: XCTestCase {
         XCTAssertTrue(alert?.textFields?.first?.text?.isEmpty ?? false)
     }
 
+    func testDismissingDuringReturnValidationStopsSubmissionAndRestoresOnlyTheDraftOnCancellation() async throws {
+        for result in [WalletsManager.InputValidationResult.valid, .requiresPassword] {
+            let controller = try makeImportController()
+            let validation = TestGate<Void>()
+            let started = expectation(description: "Return validation started")
+            let returned = expectation(description: "Return validation returned")
+            var validations = 0
+            controller.validateWalletInput = { input in
+                XCTAssertEqual(input, "pending import")
+                validations += 1
+                if validations == 1 {
+                    started.fulfill()
+                    await validation.wait()
+                    XCTAssertTrue(Task.isCancelled)
+                    returned.fulfill()
+                }
+                return result
+            }
+            controller.importWallet = { _, _, _ in
+                XCTFail("A dismissed Return action must not import")
+                throw Failure.failed
+            }
+            controller.textView.text = "pending import"
+            let range = NSRange(location: controller.textView.text.utf16.count, length: 0)
+            XCTAssertFalse(controller.textView(controller.textView, shouldChangeTextIn: range, replacementText: "\n"))
+            await fulfillment(of: [started], timeout: 2)
+
+            let transition = RemovalTransition()
+            controller.removalTransition = transition
+            controller.removing = true
+            controller.viewWillDisappear(true)
+            validation.resolve(())
+            await fulfillment(of: [returned], timeout: 2)
+            XCTAssertFalse(controller.okButton.isEnabled)
+            XCTAssertFalse(controller.pasteButton.isEnabled)
+            XCTAssertTrue(controller.presentedAlerts.isEmpty)
+
+            controller.removing = false
+            transition.finish(cancelled: true)
+            await expectEventually { validations == 2 && controller.okButton.isEnabled }
+            XCTAssertEqual(controller.textView.text, "pending import")
+            XCTAssertTrue(controller.pasteButton.isEnabled)
+            XCTAssertTrue(controller.presentedAlerts.isEmpty)
+            XCTAssertEqual(controller.dismissals, 0)
+            controller.cancelImport()
+        }
+    }
+
     func testTransientAndCanceledRemovalPreserveDraftUntilRemovalCompletes() throws {
         let controller = try makeImportController()
         controller.textView.text = "retained import"

@@ -62,7 +62,7 @@ export function validateJob(value) {
     if (typeof value.vmId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/.test(value.vmId)) { throw new Error("Invalid VM identifier"); }
     if (!["run", "doctor"].includes(value.kind) || !["all", "extended"].includes(value.profile)) { throw new Error("Invalid job kind or profile"); }
     const options = value.payload;
-    const optionNames = new Set(["stages", "onlyTesting", "configuration", "approvalArgs", "parserFuzzReplay", "signing", "interactiveSafari", "prepareSafari", "preparedSafari", "runtimePlatforms", "expectedMacOS"]);
+    const optionNames = new Set(["stages", "onlyTesting", "configuration", "approvalArgs", "parserFuzzReplay", "wireFuzzReplay", "signing", "interactiveSafari", "prepareSafari", "preparedSafari", "runtimePlatforms", "expectedMacOS"]);
     if (!options || typeof options !== "object" || Array.isArray(options) || Object.keys(options).some(key => !optionNames.has(key))) {
         throw new Error("Unsupported job payload");
     }
@@ -94,13 +94,17 @@ export function validateJob(value) {
         throw new Error("Safari XCTest selectors require --stage safari or --stage build");
     }
     if (options.configuration !== undefined && !["Debug", "Release"].includes(options.configuration)) { throw new Error("Invalid configuration"); }
-    if (options.parserFuzzReplay !== undefined && (value.kind !== "run" ||
-        options.parserFuzzReplay === null || typeof options.parserFuzzReplay !== "object" ||
-        Object.keys(options.parserFuzzReplay).sort().join(",") !== "path,sha256" ||
-        options.parserFuzzReplay.path !== "/Volumes/BigWalletBuild/Exchange/inputs/parser-fuzz-replay.json" ||
-        typeof options.parserFuzzReplay.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(options.parserFuzzReplay.sha256) ||
-        options.stages.length !== 1 || !["fuzz", "parser-fuzz"].includes(options.stages[0]) || options.onlyTesting.length)) {
+    const validReplay = (replay, filename) => value.kind === "run" && options.stages.length === 1 && !options.onlyTesting.length &&
+        replay !== null && typeof replay === "object" && Object.keys(replay).sort().join(",") === "path,sha256" &&
+        replay.path === `/Volumes/BigWalletBuild/Exchange/inputs/${filename}` &&
+        typeof replay.sha256 === "string" && /^[a-f0-9]{64}$/.test(replay.sha256);
+    if (options.parserFuzzReplay !== undefined && (!validReplay(options.parserFuzzReplay, "parser-fuzz-replay.json") ||
+        !["fuzz", "parser-fuzz"].includes(options.stages[0]))) {
         throw new Error("Native parser replay requires only --stage fuzz or --stage parser-fuzz and a staged replay artifact");
+    }
+    if (options.wireFuzzReplay !== undefined && (!validReplay(options.wireFuzzReplay, "wire-fuzz-replay.json") ||
+        options.stages[0] !== "fuzz" || options.parserFuzzReplay !== undefined)) {
+        throw new Error("Wire protocol replay requires only --stage fuzz and a staged wire replay artifact");
     }
     if (options.stages.includes("mutation") && options.onlyTesting.length) {
         throw new Error("Mutation verification uses its declared witness inventory and does not accept --only-testing");
@@ -403,7 +407,12 @@ export function createManifest(job) {
             throw new Error(`Explicit ${kind} selection did not match any focused tests`);
         }
     }
-    if (!options.parserFuzzReplay) {
+    if (options.wireFuzzReplay) {
+        add("fuzz.replay", "fuzz", "node", ["Scripts/fuzz_wire_protocol.mjs", "--replay", options.wireFuzzReplay.path], {
+            dependencies: ["protocol.check"], requirements: ["node", "xcode"], timeoutSeconds: 3600, failureDirectory: true,
+            env: {BW_WIRE_FUZZ_REPLAY_SHA256: options.wireFuzzReplay.sha256},
+        });
+    } else if (!options.parserFuzzReplay) {
         add("fuzz.default", "fuzz", "node", ["Scripts/fuzz_wire_protocol.mjs"], {dependencies: ["protocol.check"], requirements: ["node", "xcode"], timeoutSeconds: 3600, failureDirectory: true});
         add("fuzz.regressions", "fuzz", "node", ["Scripts/fuzz_wire_protocol.mjs", "--replay", "Safari Shared/Tests/fixtures/protocol_fuzz_regressions.json"], {
             dependencies: ["protocol.check"], requirements: ["node", "xcode"], timeoutSeconds: 1800, failureDirectory: true,
@@ -416,7 +425,8 @@ export function createManifest(job) {
             }
         }
     }
-    const nativeFuzzPhases = options.parserFuzzReplay ? ["build", "replay"] : ["build", "canaries", "parsers", "decrypt"];
+    const nativeFuzzPhases = options.wireFuzzReplay ? [] :
+        options.parserFuzzReplay ? ["build", "replay"] : ["build", "canaries", "parsers", "decrypt"];
     for (const [index, phase] of nativeFuzzPhases.entries()) {
         add(`fuzz.native.${phase}`, "fuzz", "node", ["Scripts/native_parser_fuzz/run.mjs", "--phase", phase, "--profile", job.profile,
             ...(phase === "replay" ? ["--replay", options.parserFuzzReplay.path] : [])], {

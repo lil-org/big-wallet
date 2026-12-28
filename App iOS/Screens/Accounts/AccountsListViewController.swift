@@ -62,7 +62,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     private var nameSaveTask: Task<Void, Never>?
     private weak var pendingNameSaveFailureScene: UIWindowScene?
     private var isVisible = false
-    private weak var accountSheet: UIAlertController?
+    private weak var walletActionSheet: UIAlertController?
     private var walletActions: (wallet: WalletSnapshot, account: WalletAccount?, store: [UIAlertAction], names: [UIAlertAction], exports: [UIAlertAction])?
     private var statusHeaderView: UIStackView?
     private var loadStatusView: UIStackView?
@@ -291,33 +291,39 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         case .failed: failed = true
         case .idle, .loading, .ready: failed = false
         }
-        if walletsManager.isStoreReady {
+        let ready = walletsManager.isStoreReady
+        if ready {
             dataState = sections.isEmpty ? .noData : .hasData
         } else if sections.isEmpty {
             dataState = failed ? .failedToLoad : .loading
         } else {
             dataState = .hasData
         }
-        let hasUnreadableWallets = walletsManager.isStoreReady && wallets.contains(where: walletsManager.isWalletUnreadable)
-        let needsCheck = walletsManager.isStoreReady && wallets.contains(where: walletsManager.needsWalletCheck)
-        let showStatus = !sections.isEmpty && (!walletsManager.isStoreReady || hasUnreadableWallets || needsCheck)
+        let hasUnreadableWallets = ready && wallets.contains(where: walletsManager.isWalletUnreadable)
+        let needsCheck = ready && wallets.contains(where: walletsManager.needsWalletCheck)
+        let canRetry = failed || hasUnreadableWallets || needsCheck
+        let exceedsLimit = ready && !canRetry && wallets.contains(where: walletsManager.exceedsAutomaticVerificationLimit)
+        let showStatus = !sections.isEmpty && (!ready || canRetry || exceedsLimit)
         loadStatusView?.isHidden = !showStatus
         if hasUnreadableWallets {
             loadStatusLabel?.text = Strings.walletUnlockRecovery
         } else if walletsManager.offersWalletRecovery {
             loadStatusLabel?.text = Strings.walletRecoveryAvailable
+        } else if exceedsLimit {
+            loadStatusLabel?.text = wallets.count == 1
+                ? verificationLimitMessage(for: wallets[0])
+                : Strings.walletVerificationLimitSummary
         } else {
             loadStatusLabel?.text = failed || needsCheck ? Strings.failedToLoad : Strings.loading
         }
-        let canRetry = failed || hasUnreadableWallets || needsCheck
         loadRetryButton?.isHidden = !(showStatus && canRetry)
         loadRetryButton?.isEnabled = canRetry && loadTask == nil
-        let showProgress = showStatus && (!canRetry || loadTask != nil)
+        let showProgress = showStatus && ((!ready && !failed) || loadTask != nil)
         if showProgress { loadSpinner?.startAnimating() }
         else { loadSpinner?.stopAnimating() }
         view.setNeedsLayout()
         tableView.isScrollEnabled = !sections.isEmpty
-        addWalletItem?.isEnabled = walletsManager.isStoreReady && view.isUserInteractionEnabled
+        addWalletItem?.isEnabled = ready && view.isUserInteractionEnabled
         updateWalletActions()
         for section in sections.indices {
             (tableView.headerView(forSection: section) as? AccountsHeaderView)?.setEditButtonEnabled(walletsManager.canExportWallets)
@@ -416,7 +422,9 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         canStartWalletAction && walletsManager.isStoreReady && beginWalletAction()
     }
 
-    private func trackWalletActions(for wallet: WalletSnapshot, account: WalletAccount? = nil, store: [UIAlertAction] = [], names: [UIAlertAction] = [], exports: [UIAlertAction]) {
+    private func trackWalletActions(for wallet: WalletSnapshot, sheet: UIAlertController? = nil, account: WalletAccount? = nil,
+                                    store: [UIAlertAction] = [], names: [UIAlertAction] = [], exports: [UIAlertAction]) {
+        walletActionSheet = sheet
         walletActions = (wallet, account, store, names, exports)
         updateWalletActions()
     }
@@ -428,9 +436,12 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         for action in walletActions.store { action.isEnabled = canEdit }
         for action in walletActions.names { action.isEnabled = nameSaveTask == nil && walletsManager.canRename(walletActions.wallet, account: walletActions.account) }
         for action in walletActions.exports { action.isEnabled = canExport }
-        if let sheet = accountSheet, let account = walletActions.account {
-            let canUseAddress = walletsManager.canUsePublicAccount(account, wallet: walletActions.wallet)
-            if canUseAddress != (sheet.message != nil) { sheet.dismissAfterCurrentTransition(animated: false) }
+        if let sheet = walletActionSheet {
+            let address = walletActions.account.flatMap { account in
+                walletsManager.canUsePublicAccount(account, wallet: walletActions.wallet) ? account.address : nil
+            }
+            let message = address ?? verificationLimitMessage(for: walletActions.wallet)
+            if sheet.message != message { sheet.dismissAfterCurrentTransition(animated: false) }
         }
     }
     
@@ -742,12 +753,24 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         present(importViewController.inNavigationController, animated: true)
     }
     
+    private func backupActionTitle(for wallet: WalletSnapshot) -> String {
+        wallet.isMnemonic ? Strings.showSecretWords : Strings.showPrivateKey
+    }
+
+    private func verificationLimitMessage(for wallet: WalletSnapshot) -> String? {
+        guard walletsManager.exceedsAutomaticVerificationLimit(wallet) else { return nil }
+        if walletsManager.offersWalletRecovery { return Strings.walletRecoveryAvailable }
+        guard walletsManager.isStoreReady else { return nil }
+        return String(format: Strings.walletVerificationLimitFormat, backupActionTitle(for: wallet))
+    }
+
     private func showActionsForWallet(wallet: WalletSnapshot, headerView: AccountsHeaderView) {
         guard canStartWalletAction, beginWalletAction() else { return }
         if walletsManager.isWalletUnreadable(wallet) { showUnlockRecovery(for: wallet); return }
         let currentName = ApplicationServices.shared.metadata.getWalletName(wallet: wallet)
         
-        let actionSheet = UIAlertController(title: currentName ?? Strings.multicoinWallet, message: nil, preferredStyle: .actionSheet)
+        let actionSheet = UIAlertController(title: currentName ?? Strings.multicoinWallet,
+                                            message: verificationLimitMessage(for: wallet), preferredStyle: .actionSheet)
         actionSheet.popoverPresentationController?.sourceView = headerView.editSectionButton
         actionSheet.popoverPresentationController?.sourceRect = headerView.editSectionButton.bounds
         
@@ -765,7 +788,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
             self?.editName(for: wallet)
         }
         
-        let showKeyAction = UIAlertAction(title: Strings.showSecretWords, style: .default) { [weak self] _ in
+        let showKeyAction = UIAlertAction(title: backupActionTitle(for: wallet), style: .default) { [weak self] _ in
             self?.didTapExportWallet(wallet, specificAccount: nil)
         }
         
@@ -775,7 +798,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         
         let cancelAction = UIAlertAction(title: Strings.cancel, style: .cancel)
         
-        trackWalletActions(for: wallet, store: [editAction, removeAction], names: [nameAction], exports: [showKeyAction])
+        trackWalletActions(for: wallet, sheet: actionSheet, store: [editAction, removeAction], names: [nameAction], exports: [showKeyAction])
         actionSheet.addAction(editAction)
         actionSheet.addAction(nameAction)
         actionSheet.addAction(showKeyAction)
@@ -891,14 +914,13 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
             if walletsManager.isWalletUnreadable(wallet) { showUnlockRecovery(for: wallet) }
             return
         }
-        let actionSheet = UIAlertController(title: account.coin.name, message: canUseAddress ? account.address : nil, preferredStyle: .actionSheet)
-        accountSheet = actionSheet
+        let message = canUseAddress ? account.address : verificationLimitMessage(for: wallet)
+        let actionSheet = UIAlertController(title: account.coin.name, message: message, preferredStyle: .actionSheet)
         let sourceView = cell?.moreButton ?? cell
         actionSheet.popoverPresentationController?.sourceView = sourceView
         actionSheet.popoverPresentationController?.sourceRect = sourceView?.bounds ?? .zero
         
-        let showKeyTitle = wallet.isMnemonic ? Strings.showSecretWords : Strings.showPrivateKey
-        let showKeyAction = UIAlertAction(title: showKeyTitle, style: .default) { [weak self] _ in
+        let showKeyAction = UIAlertAction(title: backupActionTitle(for: wallet), style: .default) { [weak self] _ in
             self?.didTapExportWallet(wallet, specificAccount: nil)
         }
         
@@ -942,7 +964,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
             actionSheet.addAction(showPrivateKeyAction)
             exports.append(showPrivateKeyAction)
         }
-        trackWalletActions(for: wallet, account: account, store: [removeAction], names: [nameAction], exports: exports)
+        trackWalletActions(for: wallet, sheet: actionSheet, account: account, store: [removeAction], names: [nameAction], exports: exports)
         actionSheet.addAction(removeAction)
         actionSheet.addAction(cancelAction)
         present(actionSheet, animated: true)
@@ -1198,7 +1220,8 @@ extension AccountsListViewController: UITableViewDataSource {
         let account = accountForIndexPath(indexPath)
         let wallet = walletForIndexPath(indexPath)
         let title = account.nameOrCroppedAddress(walletId: wallet.id)
-        cell.setup(title: walletsManager.isWalletUnreadable(wallet) ? "⚠️ " + title : title,
+        let needsRecovery = walletsManager.isWalletUnreadable(wallet) || walletsManager.exceedsAutomaticVerificationLimit(wallet)
+        cell.setup(title: needsRecovery ? "⚠️ " + title : title,
                    image: account.image,
                    delegate: self)
         

@@ -121,6 +121,8 @@ class CloneRetentionTests(unittest.TestCase):
         args = host.parser().parse_args(['--vm', str(self.root / 'original.vbvm'), 'run', '--stage', 'worker'])
         environment = {'minimumHostFreeBytes': 1}
         host.atomic_json(self.root / 'baseline.json', {'vmId': 'fixture-vm', 'sourceVM': str(args.vm),
+            'consoleUser': 'wallet-test', 'guestAccessID': '11111111-2222-4333-8444-555555555555',
+            'verifiedAt': 'fixture', 'verificationSigningMode': 'local',
             'macos': {'version': '27.0.1', 'buildVersion': '26A434'}, 'environment': environment, 'bootstrapSourceDigest': 'fixture-digest', 'bootstrapTools': {}})
         def clone(source, destination):
             self.assertEqual(destination, self.clone)
@@ -139,7 +141,7 @@ class CloneRetentionTests(unittest.TestCase):
             return result
         with contextlib.ExitStack() as stack:
             replacements = {'bootstrap_source_digest': {'return_value': 'fixture-digest'},
-                'check_capacity': {}, 'build_tools': {'return_value': self.root / 'tools'},
+                'validate_prepared_vm': {}, 'check_capacity': {}, 'build_tools': {'return_value': self.root / 'tools'},
                 'bootstrap_tool_hashes': {'return_value': {}}, 'new_exchange': {'return_value': (self.run_id, self.exchange)},
                 'snapshot_source': {'return_value': {'sha256': 'a' * 64}}, 'stage_planned_result': {},
                 'clone_vm': {'side_effect': clone}, 'prepared_guest_hook': {'return_value': None},

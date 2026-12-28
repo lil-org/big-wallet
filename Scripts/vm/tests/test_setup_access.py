@@ -187,6 +187,7 @@ class SetupAccessTests(unittest.TestCase):
             self.config, self.exchange, None)
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         self.assertEqual(password.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(password.read_bytes(), b'fixture guest password')
         self.assertEqual(self.record['guestAccessID'], self.request_id)
         self.config.pop('autologin')
         self.assertEqual(host.guest_setup_password(self.module, self.state, self.record,
@@ -194,6 +195,26 @@ class SetupAccessTests(unittest.TestCase):
         self.config['consoleUser'] = 'another-user'
         with self.assertRaisesRegex(host.RunnerError, 'existing guest account password'):
             host.guest_setup_password(self.module, self.state, self.record, self.config, self.exchange, None)
+
+    def test_maximum_size_password_survives_retry_and_reuse(self):
+        contents = b'x' * 4096
+        self.password_path().write_bytes(contents)
+        directory, password = host.guest_setup_password(self.module, self.state, self.record,
+            self.config, self.exchange, None)
+        self.assertEqual(password.read_bytes(), contents)
+        self.assertEqual(host.guest_setup_password(self.module, self.state, self.record,
+            self.config, self.exchange, None), (directory, password))
+        self.config.pop('autologin')
+        self.assertEqual(host.guest_setup_password(self.module, self.state, self.record,
+            self.config, self.exchange, None), (directory, password))
+        self.assertEqual(self.module.read_private_password(password), contents)
+
+    def test_oversized_password_file_is_rejected_before_retention(self):
+        self.password_path().write_bytes(b'x' * 4096 + b'\n')
+        with self.assertRaisesRegex(self.module.GuestAccessError, 'invalid size'):
+            host.guest_setup_password(self.module, self.state, self.record, self.config, self.exchange, None)
+        self.assertNotIn('guestAccessID', self.record)
+        self.assertFalse((self.state / 'guest-access/fixture-vm' / self.request_id).exists())
 
     def test_failed_candidate_password_or_account_update_preserves_baseline_access(self):
         directory, password = host.guest_setup_password(self.module, self.state, self.record,

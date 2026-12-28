@@ -52,6 +52,7 @@ class SafariPreparationTests(unittest.TestCase):
         self.environment = host.read_json(host.TOOLS / 'environment.json')
         self.tools = {name: 'a' * 64 for name in ('VMGuestAgent', 'guest_runner', 'guest_bootstrap.mjs')}
         self.baseline_record = {'version': 1, 'vmId': 'fixture-vm', 'sourceVM': str(self.original),
+            'guestAccessID': '11111111-2222-4333-8444-555555555555',
             'environment': self.environment, 'macos': {'version': '27.0.1', 'buildVersion': '26A434'}, 'consoleUser': 'wallet-test', 'verificationSigningMode': 'local',
             'verifiedAt': '2026-10-20T09:00:00Z', 'baseVerifiedAt': '2026-10-20T09:00:00Z',
             'bootstrapSourceDigest': host.bootstrap_source_digest(), 'bootstrapTools': self.tools}

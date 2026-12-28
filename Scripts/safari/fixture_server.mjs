@@ -25,6 +25,9 @@ const json = value => JSON.stringify(value);
 const maxBody = 4 * 1024 * 1024;
 const maximumWebsiteOrigins = SAFARI_SCENARIOS.length * 24;
 const maximumOriginRegistryBytes = 64 * 1024;
+const maximumGuestPasswordBytes = 4096;
+// The v1 envelope fits in 256 bytes. Each password byte can take up to six bytes when JSON-escaped.
+const maximumGuestCredentialBytes = 256 + 6 * maximumGuestPasswordBytes;
 const darwinOExlock = 0x20; // Darwin's O_EXLOCK is missing from node:fs constants.
 const canonicalUUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ethereumSendActions = new Set(["ethereum-send", "ethereum-send-custom", "ethereum-send-estimated"]);
@@ -723,7 +726,7 @@ export class SafariFixtureServer {
         try {
             file = await open(this.guestCredentialPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
             const info = await file.stat();
-            if (!info.isFile() || info.size < 1 || info.size > 4096 || info.uid !== process.getuid() ||
+            if (!info.isFile() || info.size < 1 || info.size > maximumGuestCredentialBytes || info.uid !== process.getuid() ||
                 (info.mode & 0o777) !== 0o600 || info.nlink !== 1) { throw new Error(); }
             const bytes = Buffer.alloc(info.size);
             let offset = 0;
@@ -737,7 +740,8 @@ export class SafariFixtureServer {
             const value = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
             if (value.version !== 1 || value.runID !== this.descriptor.runID ||
                 value.consoleUser !== userInfo().username ||
-                typeof value.password !== "string" || !value.password.length || value.password.length > 1024 || /[\r\n\0]/.test(value.password)) { throw new Error(); }
+                typeof value.password !== "string" || !value.password.length ||
+                Buffer.byteLength(value.password, "utf8") > maximumGuestPasswordBytes || /[\r\n\0]/.test(value.password)) { throw new Error(); }
             return value.password;
         } catch { throw new Error("The dedicated guest credential is unavailable or invalid; refresh VM setup"); }
         finally { await file?.close(); }

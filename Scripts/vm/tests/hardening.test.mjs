@@ -55,6 +55,27 @@ test("native replay runs only native build and replay with a staged bounded arti
     ]) { assert.throws(() => validateJob(job(payload)), /Native parser replay/); }
 });
 
+test("wire replay runs only the staged protocol cases in either profile", () => {
+    const wire = {path: "/Volumes/BigWalletBuild/Exchange/inputs/wire-fuzz-replay.json", sha256: "e".repeat(64)};
+    for (const profile of ["all", "extended"]) {
+        const manifest = createManifest(job({profile, stages: ["fuzz"], wireFuzzReplay: wire}));
+        assert.deepEqual(manifest.map(stage => stage.id), ["protocol.check", "fuzz.replay"]);
+        const stage = manifest[1];
+        assert.equal(stage.env.BW_WIRE_FUZZ_REPLAY_SHA256, wire.sha256);
+        assert.deepEqual(commandForStage(stage, {destinations: {}, artifacts: "/artifacts"}), {
+            command: "node", args: ["Scripts/fuzz_wire_protocol.mjs", "--replay", wire.path,
+                "--failure-dir", "/artifacts/failures/fuzz.replay"],
+        });
+    }
+    for (const overrides of [
+        {stages: []}, {stages: ["parser-fuzz"]}, {stages: ["fuzz", "approval"]},
+        {onlyTesting: ["Tests macOS"]}, {parserFuzzReplay: replay}, {wireFuzzReplay: replay},
+        {wireFuzzReplay: null}, {wireFuzzReplay: {...wire, sha256: "bad"}},
+    ]) {
+        assert.throws(() => validateJob(job({stages: ["fuzz"], wireFuzzReplay: wire, ...overrides})), /Wire protocol replay/);
+    }
+});
+
 test("native parser selection omits the unchanged wire campaigns without changing its workload", () => {
     for (const profile of ["all", "extended"]) {
         const selected = createManifest(job({profile, stages: ["parser-fuzz"]}));

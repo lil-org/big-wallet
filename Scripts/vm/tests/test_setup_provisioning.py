@@ -359,7 +359,7 @@ process.stdout.write(receipt(configuration, undefined, ['request-proof key']));
         self.assertTrue(host.provisioning_inputs_requested(self.args('--guest-user', 'another-user'), self.record))
         with self.assertRaisesRegex(host.RunnerError, 'must agree'):
             host.selected_console_user(self.args('--guest-user', 'another-user'), self.record, {'consoleUser': 'configured-user'})
-        for value in ['', None, '../user']:
+        for value in ['', None, '../user', 'x' * 65]:
             with self.assertRaisesRegex(host.RunnerError, 'invalid'):
                 host.selected_console_user(self.args(), self.record, {'consoleUser': value})
 
@@ -400,6 +400,7 @@ class SetupReceiptTests(unittest.TestCase):
         (self.candidate / '.vbdata').mkdir(parents=True)
         self.environment = {'minimumHostFreeBytes': 1, 'buildData': {'bytes': 96 * 1024 ** 3}}
         self.record = {'version': 1, 'vmId': 'fixture-vm', 'consoleUser': 'selected-user',
+                       'guestAccessID': '11111111-2222-4333-8444-555555555555',
                        'sourceVM': str(self.args.vm), 'environment': self.environment}
         host.atomic_json(self.state / 'candidate.json', self.record)
         self.request_id = str(uuid.uuid4())
@@ -557,7 +558,7 @@ class SetupReceiptTests(unittest.TestCase):
         shutil.rmtree(self.candidate)
         (self.state / 'candidate.json').unlink()
         (self.state / 'baseline.vbvm').mkdir()
-        host.atomic_json(self.state / 'baseline.json', {**self.record, 'bootstrapTools': self.tools,
+        host.atomic_json(self.state / 'baseline.json', {**self.record, 'bootstrapTools': self.tools, 'verifiedAt': 'fixture',
                         'bootstrapSourceDigest': host.bootstrap_source_digest(), 'verificationSigningMode': 'local', 'macos': {'version': '27.0.1', 'buildVersion': '26A434'}})
         with patch.object(host, 'validate_vm', return_value={}), patch.object(host, 'check_capacity'), \
                 patch.object(host, 'build_tools', return_value=self.state / 'tools'), \

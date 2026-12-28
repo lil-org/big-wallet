@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
-import {resolve} from "node:path";
+import {createHash} from "node:crypto";
+import {mkdtemp, readFile, rm, stat} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join, resolve} from "node:path";
 import test from "node:test";
 import {
     compareResults,
+    decodeReplay,
     evaluateJavaScript,
+    main,
     minimizeCase,
     parseOptions,
     prepareFailure,
     replayCases,
     startOracle,
+    writeFailureArtifacts,
 } from "../../Scripts/fuzz_wire_protocol.mjs";
 
 const fixtures = JSON.parse(await readFile(new URL("fixtures/wire_protocol_contract.json", import.meta.url), "utf8"));
@@ -239,6 +244,52 @@ test("fuzz options accept bounded integers and reject malformed CLI values", () 
     ]) {
         assert.throws(() => parseOptions(arguments_), /Unknown argument|Missing value|Invalid value/, JSON.stringify(arguments_));
     }
+});
+
+test("wire fuzzing requires a verified guest session before running any other command", async () => {
+    for (const args of [[], ["--replay", "failure.json"]]) {
+        const calls = [];
+        await assert.rejects(main(args, async (command, parameters) => {
+            calls.push([command, parameters]);
+            throw new Error("no guest session");
+        }), /no guest session/);
+        assert.equal(calls.length, 1);
+        const [[command, parameters]] = calls;
+        assert.equal(command, "/bin/sh");
+        assert.match(parameters[1], /test_vm_require_guest_session/);
+        assert.match(parameters.at(-1), /Scripts\/vm\/guest_session\.sh$/);
+    }
+});
+
+test("wire replay verifies the staged bytes before consuming the artifact", () => {
+    const contents = Buffer.from(JSON.stringify({version: 1, case: request}));
+    const digest = createHash("sha256").update(contents).digest("hex");
+    assert.deepEqual(decodeReplay(contents, digest), [request]);
+    assert.throws(() => decodeReplay(Buffer.concat([contents, Buffer.from("\n")]), digest), /staged input/);
+});
+
+test("wire diagnostics preserve the full report and export only the failing case for replay", async context => {
+    const directory = await mkdtemp(join(tmpdir(), "wire-failure-"));
+    context.after(() => rm(directory, {recursive: true, force: true}));
+    const candidate = {type: "NativeResult", json: ' [ "雪", "\\u0061" ] ', expectedValid: false};
+    const report = {originalCase: request, case: {...candidate, name: "diagnostic"}, message: "fixture mismatch"};
+    const path = await writeFailureArtifacts(directory, report);
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), report);
+    assert.deepEqual(decodeReplay(await readFile(join(directory, "replay.json"))), [candidate]);
+});
+
+test("a wire case at the host byte limit still fits after an oversized report is saved", async context => {
+    const directory = await mkdtemp(join(tmpdir(), "wire-failure-"));
+    context.after(() => rm(directory, {recursive: true, force: true}));
+    const limit = 16 * 1024 * 1024;
+    const candidate = {type: "NativeResult", json: '""'};
+    const overhead = Buffer.byteLength(JSON.stringify([candidate]));
+    candidate.json = JSON.stringify("x".repeat(limit - overhead));
+    const path = await writeFailureArtifacts(directory, {case: candidate, message: "oracle output too large"});
+    assert.ok((await stat(path)).size > limit);
+    const replay = await readFile(join(directory, "replay.json"));
+    assert.equal(replay.byteLength, limit);
+    assert.deepEqual(decodeReplay(replay), [candidate]);
 });
 
 test("replay retains exact candidate JSON bytes including whitespace, escaped Unicode, and numeric spelling", () => {

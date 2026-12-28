@@ -43,11 +43,11 @@ final class SecretImportTextView: UITextView {
 
 class ImportViewController: WalletAccessViewController {
     private enum Phase {
-        case editing, prompting, preparing, importing, failed, retired
+        case editing, prompting, preparing, importing, failed, dismissing, retired
 
         var acceptsInput: Bool { self == .editing || self == .failed }
         var isWaiting: Bool { self == .preparing || self == .importing }
-        var allowsCancellation: Bool { self != .importing && self != .retired }
+        var allowsCancellation: Bool { self != .importing && self != .dismissing && self != .retired }
     }
 
     var completion: ((Bool) -> Void)?
@@ -103,9 +103,19 @@ class ImportViewController: WalletAccessViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         guard isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true else { return }
+        let previousPhase = phase
+        let validationPending = validationTask != nil
+        if phase.acceptsInput {
+            cancelValidation()
+            setPhase(.dismissing)
+        }
         if let transitionCoordinator,
            transitionCoordinator.animate(alongsideTransition: nil, completion: { [weak self] context in
-               if !context.isCancelled { self?.retireImport() }
+               guard let self else { return }
+               guard context.isCancelled else { retireImport(); return }
+               guard phase == .dismissing else { return }
+               setPhase(previousPhase)
+               if validationPending { validateInput(proceedIfValid: false) }
            }) { return }
         retireImport()
     }
@@ -192,9 +202,7 @@ class ImportViewController: WalletAccessViewController {
 
     private func attemptImportWithCurrentInput() {
         guard phase.acceptsInput, inputValidationResult.canSubmit, validateCurrentAccess() else { return }
-        validationGeneration &+= 1
-        validationTask?.cancel()
-        validationTask = nil
+        cancelValidation()
         submissionGeneration &+= 1
         let generation = submissionGeneration
         let input = textView.text ?? ""
@@ -271,11 +279,9 @@ class ImportViewController: WalletAccessViewController {
         guard !isRetired else { return }
         phase = .retired
         submissionGeneration &+= 1
-        validationGeneration &+= 1
+        cancelValidation()
         layoutTask?.cancel()
         layoutTask = nil
-        validationTask?.cancel()
-        validationTask = nil
         importTask?.cancel()
         importTask = nil
         passwordPrompt?.cancel()
@@ -307,14 +313,19 @@ class ImportViewController: WalletAccessViewController {
         okButton?.setNeedsUpdateConfiguration()
     }
 
+    private func cancelValidation() {
+        validationGeneration &+= 1
+        validationTask?.cancel()
+        validationTask = nil
+    }
+
     private func validateInput(proceedIfValid: Bool) {
         guard phase.acceptsInput, validateCurrentAccess() else { return }
         inputValidationResult = .invalid
         setPhase(.editing)
         placeholderLabel.isHidden = !textView.text.isEmpty
-        validationGeneration &+= 1
+        cancelValidation()
         let generation = validationGeneration
-        validationTask?.cancel()
         let input = textView.text ?? ""
         let validate = validateWalletInput
         validationTask = Task { [weak self] in

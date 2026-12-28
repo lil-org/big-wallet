@@ -69,6 +69,7 @@ class XcodeUpgradeTests(unittest.TestCase):
     def ready(self, pending=False, prepared=True):
         record = {'vmId': 'fixture', 'sourceVM': str(self.args.vm), 'verifiedAt': 'verified',
                   'consoleUser': 'wallet-test', 'environment': self.environment,
+                  'guestAccessID': '11111111-2222-4333-8444-555555555555',
                   'safariPreparation': {'preparationRunID': 'prepared', 'receiptSHA256': 'a' * 64},
                   'safariPreparationResult': str(self.state / 'results/prepared/artifacts/result.json')}
         if not prepared:
@@ -78,14 +79,17 @@ class XcodeUpgradeTests(unittest.TestCase):
         template.mkdir()
         if pending:
             metadata = template.lstat()
-            record['promotionPending'] = {'candidateFileID': [metadata.st_dev, metadata.st_ino]}
+            record['promotionPending'] = {'backup': 'previous-baseline-' + 'a' * 32 + '.vbvm',
+                                          'candidateFileID': [metadata.st_dev, metadata.st_ino]}
             run_id, exchange = host.new_exchange(self.state, 'setup-validation')
             report = exchange / 'artifacts/result.json'
             host.atomic_json(report, {'status': 'passed', 'runId': run_id, 'vmId': record['vmId'], 'finishedAt': 'fixture',
                                       'identity': {'vmId': record['vmId'], 'consoleUser': record['consoleUser']}})
             record['validationResult'] = str(report)
         host.atomic_json(self.state / ('candidate.json' if pending else 'baseline.json'), record)
-        self.stack.enter_context(patch.object(host, 'validate_vm', return_value={'hardware': {'cpuCount': 5}}))
+        self.stack.enter_context(patch.object(host, 'validate_vm', return_value={
+            'hardware': {'cpuCount': 5, 'networkDevices': [{}], '_storageDevices': [{}]}}))
+        self.validate_prepared = self.stack.enter_context(patch.object(host, 'validate_prepared_vm'))
         self.stack.enter_context(patch.object(host, 'check_capacity', return_value={'availableBytes': 123}))
         self.stack.enter_context(patch.object(host, 'manifest_node', return_value={'version': 'v26.5.0'}))
         self.stack.enter_context(patch.object(host, 'inherited_safari_preparation', side_effect=lambda state, record, user: {
@@ -93,6 +97,21 @@ class XcodeUpgradeTests(unittest.TestCase):
 
     def report(self):
         return host.read_json(Path(host.read_json(self.state / 'latest-xcode-upgrade.json')['result']))
+
+    def assert_blocked_before_pin_adoption(self, issue):
+        original = [(path.read_bytes(), path.stat().st_mtime_ns) for path in self.paths]
+        for check in (True, False):
+            with self.subTest(check=check), patch.object(self.args, 'check', check), \
+                    contextlib.redirect_stdout(io.StringIO()) as output, \
+                    patch.object(upgrade, 'adopt_pins', side_effect=AssertionError('No pin adoption')):
+                self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 2)
+                report = json.loads(output.getvalue())
+                baseline = next(item for item in report['prerequisites'] if item['name'] == 'baseline')
+                self.assertEqual(baseline['status'], 'blocked')
+                self.assertIn(issue, baseline['detail'])
+                self.assertEqual([(path.read_bytes(), path.stat().st_mtime_ns) for path in self.paths], original)
+        self.assertFalse((self.state / 'upgrades').exists())
+        self.assertFalse((self.state / 'xcode-pin-update.json').exists())
 
     def test_inspection_uses_selected_signed_xcode_and_arm64_framework(self):
         value = self.installed()
@@ -193,7 +212,7 @@ class XcodeUpgradeTests(unittest.TestCase):
     def test_check_entrypoint_suppresses_dynamic_import_bytecode(self):
         wrapper = self.root / 'Scripts/test_vm.sh'
         shutil.copyfile(Path(__file__).resolve().parents[2] / 'test_vm.sh', wrapper)
-        for name in ('host.py', 'xcode_upgrade.py', 'environment_pins.py'):
+        for name in ('host.py', 'vm_network.py', 'xcode_upgrade.py', 'environment_pins.py'):
             shutil.copyfile(host.TOOLS / name, self.root / 'Scripts/vm' / name)
         missing = self.directory / 'absent-state'
         completed = subprocess.run(['/bin/sh', str(wrapper), '--xcode', str(self.xcode),
@@ -209,6 +228,237 @@ class XcodeUpgradeTests(unittest.TestCase):
         report, _ = upgrade.preview(host, self.args, self.state)
         self.assertEqual(report['status'], 'ready')
         self.assertTrue(next(check for check in report['prerequisites'] if check['name'] == 'baseline')['detail']['promotionPending'])
+        self.assertEqual(self.validate_prepared.call_args.args[0], self.state / 'candidate.vbvm')
+
+    def test_pending_promotion_after_swap_can_publish_missing_baseline_record(self):
+        self.ready(pending=True)
+        (self.state / 'candidate.vbvm').rename(self.state / 'baseline.vbvm')
+        self.args.check = True
+        self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+        self.assertEqual(self.validate_prepared.call_args.args[0], self.state / 'baseline.vbvm')
+        self.assertFalse((self.state / 'baseline.json').exists())
+
+    def make_candidate_hardware(self, candidate):
+        (candidate / '.vbdata').mkdir(parents=True)
+        for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier'):
+            (candidate / name).write_bytes(b'fixture')
+        devices = [{'isBootVolume': True, 'backing': {'managedImage': {'_0': {'filename': 'Disk', 'format': 0}}}}]
+        return {'cpuCount': 4, 'memorySize': 8 * 1024 ** 3, '_storageDevices': devices}
+
+    def test_pending_promotion_requires_recorded_and_target_build_disk_sizes_before_and_after_swap(self):
+        validate_vm, validate_prepared_vm = host.validate_vm, host.validate_prepared_vm
+        self.environment['buildData']['bytes'] = 1024
+        host.atomic_json(self.paths[0], self.environment)
+        self.ready(pending=True)
+        self.validate_prepared.side_effect = validate_prepared_vm
+        host.validate_vm.side_effect = lambda vm, **kwargs: (
+            host.validate_vm.return_value if vm == self.args.vm else validate_vm(vm, **kwargs))
+        candidate = self.state / 'candidate.vbvm'
+        baseline = self.state / 'baseline.vbvm'
+        hardware = self.make_candidate_hardware(candidate)
+        hardware['networkDevices'] = [{'macAddress': '02:00:00:00:00:01'}]
+        host.atomic_plist(candidate / '.vbdata/Config.plist', {'systemType': 'mac', 'hardware': hardware})
+        shutil.copytree(candidate, baseline)
+        host.configure_build_storage(candidate, 1024)
+        host.configure_build_storage(baseline, 2048)
+        record_path = self.state / 'candidate.json'
+        record = host.read_json(record_path)
+        previous = host.read_json(record_path)
+        previous.pop('promotionPending')
+        previous['environment']['buildData']['bytes'] = 2048
+        host.atomic_json(self.state / 'baseline.json', previous)
+        self.args.check = True
+        for template in (candidate, baseline):
+            if template == baseline:
+                backup = self.state / record['promotionPending']['backup']
+                with patch.object(host, 'ensure_disk_idle'):
+                    host.preserve_previous_baseline_record(self.state, record, candidate, backup)
+                baseline.rename(backup)
+                candidate.rename(baseline)
+            for recorded, actual, issue in [(None, 1024, 'valid build disk size'), (0, 1024, 'valid build disk size'),
+                                            (512, 1024, 'BuildData.img size'), (512, 512, 'BuildData.img size'),
+                                            (1024, 1024, None)]:
+                with self.subTest(template=template, recorded=recorded, actual=actual):
+                    if recorded is None:
+                        record['environment'].pop('buildData')
+                    else:
+                        record['environment']['buildData'] = {**self.environment['buildData'], 'bytes': recorded}
+                    host.atomic_json(record_path, record)
+                    (template / 'BuildData.img').write_bytes(b'x' * actual)
+                    if issue:
+                        self.assert_blocked_before_pin_adoption(issue)
+                    else:
+                        self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+
+    def test_pending_promotion_requires_previous_record_and_matching_identity_before_swap(self):
+        self.ready(pending=True)
+        (self.state / 'baseline.vbvm').mkdir()
+        self.assert_blocked_before_pin_adoption('baseline.json')
+        for previous, issue in [({'vmId': None}, 'VM identity'), ({'vmId': 'other-vm'}, 'different VM identities'),
+                                ({'vmId': 'fixture', 'promotionPending': {}}, 'promotionPending in baseline.json')]:
+            with self.subTest(previous=previous):
+                host.atomic_json(self.state / 'baseline.json', previous)
+                self.assert_blocked_before_pin_adoption(issue)
+
+    def test_invalid_baseline_identity_blocks_upgrade_before_pin_adoption(self):
+        self.ready()
+        baseline = self.state / 'baseline.json'
+        record = host.read_json(baseline)
+        for changes, issue in [({'vmId': None, 'guestAccessID': None}, 'VM identity'),
+                               ({'vmId': 7}, 'VM identity'), ({'vmId': '_fixture'}, 'VM identity'),
+                               ({'promotionPending': {}}, 'promotionPending in baseline.json'),
+                               ({'promotionPending': None}, 'promotionPending in baseline.json'),
+                               ({'consoleUser': 7}, 'guest account'), ({'guestAccessID': 'invalid'}, 'guest account')]:
+            with self.subTest(changes=changes):
+                host.atomic_json(baseline, {**record, **changes})
+                self.assert_blocked_before_pin_adoption(issue)
+
+    def test_retained_candidate_requires_matching_vm_source_and_valid_guest_account(self):
+        self.ready()
+        record = host.read_json(self.state / 'baseline.json')
+        record.pop('verifiedAt')
+        (self.state / 'candidate.vbvm').mkdir()
+        for changes, issue in [({'vmId': 'another-vm'}, 'different VM identities'),
+                               ({'sourceVM': str(self.directory / 'other.vbvm')}, 'another source VM'),
+                               ({'consoleUser': 'bad/user'}, 'guest account'),
+                               ({'consoleUser': 'other-user'}, 'verified baseline guest account'),
+                               ({'guestAccessID': 'invalid'}, 'guest account'),
+                               ({'guestAccessID': None}, 'guest account')]:
+            with self.subTest(changes=changes):
+                host.atomic_json(self.state / 'candidate.json', {**record, **changes})
+                self.assert_blocked_before_pin_adoption(issue)
+
+    def test_retained_candidate_hardware_is_checked_without_configuring_it(self):
+        validate_vm = host.validate_vm
+        self.environment['buildData']['bytes'] = 1024
+        host.atomic_json(self.paths[0], self.environment)
+        self.ready(prepared=False)
+        candidate = self.state / 'candidate.vbvm'
+        hardware = self.make_candidate_hardware(candidate)
+        record = host.read_json(self.state / 'baseline.json')
+        record.pop('verifiedAt')
+        host.atomic_json(self.state / 'candidate.json', record)
+        host.validate_vm.side_effect = lambda vm: validate_vm(vm) if vm == candidate else {'hardware': {'cpuCount': 5}}
+        config = candidate / '.vbdata/Config.plist'
+        disk = candidate / 'BuildData.img'
+        devices = hardware['_storageDevices']
+        def write_configuration():
+            config.write_bytes(plistlib.dumps({'systemType': 'mac', 'hardware': hardware}))
+
+        for networks in ([], [{}, {}], ['invalid']):
+            with self.subTest(networks=networks):
+                hardware['networkDevices'] = networks
+                write_configuration()
+                self.assert_blocked_before_pin_adoption('network device')
+                self.assertFalse(disk.exists())
+        hardware['networkDevices'] = [{}]
+        write_configuration()
+        original = config.read_bytes()
+        self.args.check = True
+        self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+        self.assertFalse(disk.exists())
+        self.assertEqual(config.read_bytes(), original)
+
+        disk.write_bytes(b'x' * 512)
+        self.assert_blocked_before_pin_adoption('Unregistered')
+        devices.append({'isBootVolume': False, 'backing': {'managedImage': {'_0': {'filename': 'BuildData', 'format': 0}}}})
+        write_configuration()
+        original = config.read_bytes()
+        self.assert_blocked_before_pin_adoption('build disk size')
+        self.assertEqual(disk.stat().st_size, 512)
+        disk.write_bytes(b'x' * 1024)
+        self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+        self.assertEqual(config.read_bytes(), original)
+
+    def test_only_an_unfinished_construction_can_rebuild_a_partial_candidate(self):
+        validate_vm = host.validate_vm
+        self.ready()
+        candidate = self.state / 'candidate.vbvm'
+        candidate.mkdir()
+        record = host.read_json(self.state / 'baseline.json')
+        record.pop('verifiedAt')
+        host.atomic_json(self.state / 'candidate.json', record)
+        host.validate_vm.side_effect = lambda vm: validate_vm(vm) if vm == candidate else {'hardware': {'cpuCount': 5}}
+        self.assert_blocked_before_pin_adoption('VM metadata')
+        record.update(constructionPending=True, constructionConsoleUser=record['consoleUser'])
+        host.atomic_json(self.state / 'candidate.json', record)
+        self.args.check = True
+        self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+        self.assertTrue(candidate.is_dir())
+        for changes, issue in [({'constructionConsoleUser': None}, 'guest account'),
+                               ({'constructionConsoleUser': 'different-user'}, 'guest account'),
+                               ({'guestAccessID': None}, 'guest account'),
+                               ({'sourceVM': str(self.directory / 'other.vbvm')}, 'another source VM')]:
+            with self.subTest(changes=changes):
+                host.atomic_json(self.state / 'candidate.json', {**record, **changes})
+                self.assert_blocked_before_pin_adoption(issue)
+
+    def pending_provisioning_candidate(self):
+        self.ready(prepared=False)
+        record = host.read_json(self.state / 'baseline.json')
+        record.pop('verifiedAt')
+        record.pop('guestAccessID')
+        (self.state / 'candidate.vbvm').mkdir()
+        _, exchange = host.new_exchange(self.state, 'setup')
+        provision = exchange / 'provision'
+        provision.mkdir()
+        request = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        record['pendingProvisioning'] = {'path': str(provision), 'id': request, 'consoleUser': record['consoleUser']}
+        configuration = {'vmId': record['vmId'], 'provisioningRequestID': request, 'consoleUser': record['consoleUser']}
+        return record, provision, configuration
+
+    def test_pending_access_replacement_requires_the_verified_baseline_user(self):
+        record, provision, configuration = self.pending_provisioning_candidate()
+        user = record['consoleUser']
+        users = ((user, 'other-user'), ('other-user', user), ('other-user', 'other-user'), (user, user))
+        (provision / 'password').write_bytes(b'fixture input')
+        for options in ({'autologin': {'passwordFile': 'password'}}, {'provisionNewAccount': True}):
+            pending = record['pendingProvisioning'].copy()
+            if options.get('provisionNewAccount'):
+                pending['initialAccountPasswordPath'] = str(self.state / 'initial-guest-password')
+            for recorded, selected in users:
+                with self.subTest(options=options, recorded=recorded, selected=selected):
+                    pending['consoleUser'] = selected
+                    candidate = {**record, 'consoleUser': recorded, 'pendingProvisioning': pending}
+                    host.atomic_json(self.state / 'candidate.json', candidate)
+                    host.atomic_json(provision / 'config.json', {**configuration, **options, 'consoleUser': selected})
+                    if recorded == selected == user:
+                        with patch.object(self.args, 'check', True):
+                            self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+                    else:
+                        self.assert_blocked_before_pin_adoption('verified baseline guest account')
+
+    def test_only_pending_provisioning_with_new_access_can_replace_missing_guest_access(self):
+        record, provision, configuration = self.pending_provisioning_candidate()
+        host.atomic_json(self.state / 'candidate.json', record)
+        host.atomic_json(provision / 'config.json', configuration)
+        self.assert_blocked_before_pin_adoption('guest account')
+        for invalid in (7, None, '../config.json'):
+            with self.subTest(password_file=invalid):
+                host.atomic_json(provision / 'config.json', {**configuration, 'autologin': {'passwordFile': invalid}})
+                self.assert_blocked_before_pin_adoption('guest account password filename')
+        configuration['autologin'] = {'passwordFile': 'password'}
+        host.atomic_json(provision / 'config.json', {**configuration, 'vmId': 'another-vm'})
+        self.assert_blocked_before_pin_adoption('recorded identity')
+        host.atomic_json(provision / 'config.json', configuration)
+        self.assert_blocked_before_pin_adoption('cannot locate the guest account password file')
+        password = provision / 'password'
+        password.mkdir()
+        self.assert_blocked_before_pin_adoption('regular guest account password file')
+        password.rmdir()
+        password.symlink_to(provision / 'config.json')
+        self.assert_blocked_before_pin_adoption('regular guest account password file')
+        password.unlink()
+        password.touch(mode=0o600)
+        self.assert_blocked_before_pin_adoption('1 to 4096 bytes')
+        password.write_bytes(b'x' * 4097)
+        self.assert_blocked_before_pin_adoption('1 to 4096 bytes')
+        password.write_bytes(b'x' * 4096)
+        original = [(path.read_bytes(), path.stat().st_mtime_ns) for path in self.paths]
+        self.args.check = True
+        with patch.object(host, 'guest_access_module', side_effect=AssertionError('No guest access')):
+            self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+        self.assertEqual([(path.read_bytes(), path.stat().st_mtime_ns) for path in self.paths], original)
 
     def test_stale_candidate_runtime_pins_block_upgrade_before_pin_adoption(self):
         self.ready()
@@ -222,15 +472,7 @@ class XcodeUpgradeTests(unittest.TestCase):
                     info = candidate.stat()
                     record['promotionPending'] = {'candidateFileID': [info.st_dev, info.st_ino]}
                 host.atomic_json(self.state / 'candidate.json', record)
-                report, _ = upgrade.preview(host, self.args, self.state)
-                baseline = next(item for item in report['prerequisites'] if item['name'] == 'baseline')
-                self.assertEqual(report['status'], 'blocked')
-                self.assertIn('simulator runtime pins', baseline['detail'])
-                with patch.object(upgrade, 'adopt_pins', side_effect=AssertionError('No pin adoption')):
-                    for check in (True, False):
-                        self.args.check = check
-                        self.assertEqual(upgrade.upgrade(host, self.args, self.state), 2)
-        self.assertFalse((self.state / 'upgrades').exists())
+                self.assert_blocked_before_pin_adoption('simulator runtime pins')
 
     def test_unfinished_safari_activation_blocks_upgrade_before_pin_adoption(self):
         self.ready()
@@ -263,6 +505,7 @@ class XcodeUpgradeTests(unittest.TestCase):
                   'safariActivationAttempt': {'runId': run_id, 'result': str(archived), 'artifactsExported': True,
                                               'resultSHA256': host.hash_regular_file(archived)}}
         record.pop('verifiedAt')
+        record.pop('guestAccessID')
         host.atomic_json(self.state / 'candidate.json', record)
         self.args.check = True
         with patch.object(host, 'ensure_disk_idle'):

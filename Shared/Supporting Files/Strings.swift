@@ -74,6 +74,8 @@ struct Strings {
     static let failedToLoad = loc("Failed to load")
     static let walletRecoveryAvailable = loc("Some wallets could not be loaded. Try backing up the wallets shown.")
     static let walletUnlockRecovery = loc("Some wallets can’t be unlocked. Their data is unchanged. Import a backup to use them again.")
+    static let walletVerificationLimitFormat = loc("Automatic verification limit exceeded. Choose “%@” to back up this wallet, then import the backup.")
+    static let walletVerificationLimitSummary = loc("Automatic verification limit exceeded. Select a marked account for backup instructions.")
     static let walletBackupFailed = loc("Wallet backup failed")
     static let createdWalletBackupHelp = loc("Your wallet was created. Choose “%@” from its menu to back it up.")
     static let failedToRemoveWallet = loc("Failed to remove wallet")

@@ -211,6 +211,10 @@ Internal transport currentness checks only read installation state; they do not 
 
 ## RPC forwarding
 
+Legacy Ethereum `send(method, params)` returns a promise and snapshots its
+parameters just like `request({method, params})`. With a callback as the
+second argument, `send` uses the `sendAsync` response format.
+
 `RPC_POLICY.knownReadMethods` is the shared exact-name list for native unauthorized-response replay and browser bootstrap chain handling. Forwarded calls preserve an observed native chain. Before the first native configuration, only listed reads may adopt that configuration's chain when the provider copied an unconfigured predecessor; all other forwarded methods retain the copied chain and reject a mismatch. A fresh installation with no copied chain adopts its first native chain for every method. Unknown vendor names remain forwardable after configuration and are never classified by a name prefix.
 
 Ethereum `eth_sign` is unsupported and returns error `4200` without opening an approval. Use `personal_sign` or typed-data signing; there is no raw-signing opt-in or automatic conversion.
@@ -349,16 +353,24 @@ see the [runtime guide](../../Packages/WalletRuntime/README.md#site-permissions-
 
 ## Differential fuzzing
 
-Run `Scripts/test_vm.sh run all --stage fuzz` from the host, or use `run extended
---stage fuzz` for the three fixed 20,000-case seeds. The VM retains the logs and
-failure artifacts. The following low-level commands run from the repository
-root inside the guest with Node.js and the project's Xcode Swift toolchain:
+Run these commands from the host repository root. The extended profile adds
+three fixed 20,000-case seeds. For each exported wire failure the host prints
+a replay command with the host path to `replay.json` and the original VM settings.
+
+```sh
+Scripts/test_vm.sh run all --stage fuzz
+Scripts/test_vm.sh run extended --stage fuzz
+Scripts/test_vm.sh run all --stage fuzz --wire-fuzz-replay /path/to/replay.json
+```
+
+The low-level runner requires a verified guest session before compiling or
+running the Swift oracle. Inside that session it accepts these options.
 
 ```sh
 node Scripts/fuzz_wire_protocol.mjs
 node Scripts/fuzz_wire_protocol.mjs --seed 42 --iterations 20000
 node Scripts/fuzz_wire_protocol.mjs --iterations 0
-node Scripts/fuzz_wire_protocol.mjs --replay /path/to/failure.json
+node Scripts/fuzz_wire_protocol.mjs --replay /path/to/replay.json
 ```
 
 Inside the guest, `npm run test:protocol-fuzz` in
@@ -372,14 +384,16 @@ Snapshot comparisons treat signed zero consistently across serializers while ret
 
 Every run includes all independent contract fixtures and boundary mutations, followed by 5,000 random cases by default. `--iterations` controls only the random cases and is capped at 100,000 to bound corpus memory; zero retains the fixtures and boundaries. The unsigned 32-bit `--seed` defaults to `12648430`. Mutations cover missing/null/extra fields, prototype-named keys, numeric limits, token formats, UTF-16 string lengths, array limits, and nested container budgets. Random cases combine schema-generated values with mutations of valid fixtures. Generated candidates use finite JSON numbers and well-formed Unicode; replay accepts verbatim JSON text for additional parser cases. This tests codec behavior, not browser sender authorization or approval state transitions.
 
-On the first discrepancy the command exits nonzero, attempts up to 200 reductions preserving the discrepancy, and writes an artifact containing the original input, reduced input, seed, and both outcomes. It rechecks the reduction, falls back to the original case if reduction fails or no longer reproduces, and records whether the discrepancy reproduced. `--no-minimize` disables reduction. Artifacts default to a printed temporary directory; use `--failure-dir /path/to/artifacts` to retain them for CI. Saved artifacts and arrays of `{ "type": "RPCResponse", "json": "...", "expectedValid": true }` can be replayed without regenerating the corpus. Oracle crashes, invalid replies, and timeouts fail the run rather than count as rejected inputs. `--timeout-ms` bounds each oracle exchange and shutdown (default 10 seconds).
+On the first discrepancy the command exits nonzero after attempting up to 200 reductions. It rechecks the reduction, falls back to the original case if the reduction fails or no longer reproduces, and records whether the discrepancy reproduced. `--no-minimize` disables reduction. The runner writes the original input, reduced input, seed and both outcomes to `failure.json`. A separate `replay.json` contains the failing case as a one-element array, keeping the diagnostics outside the host's 16 MiB replay limit. Use `--failure-dir /path/to/artifacts` to retain artifacts outside the default temporary directory.
+
+Replay accepts either a full report within the limit or an array of cases such as `[{ "type": "RPCResponse", "json": "...", "expectedValid": true }]`. It runs only the supplied cases. Oracle crashes, invalid replies and timeouts fail the run. `--timeout-ms` bounds each oracle exchange and shutdown (default 10 seconds).
 
 ### Unicode-key regression
 
 The initial default-seed run exposed distinct keys such as `é` and `e\u0301` being preserved by JavaScript but merged by Swift dictionary conversion. Both validators accepted the original input, so acceptance-only testing missed the content change. Both codecs now reject these ambiguous objects; ordinary non-NFC keys remain supported. The captured, minimized Solana request is retained as an expected-rejection regression and replayed in every generated run. Shared fixtures also cover NFC/NFD, Hangul, and Kelvin-sign collisions and exact field names.
 
-Replay the retained Unicode-key, numeric comparison, and deep-input regressions:
+Replay the retained Unicode-key, numeric comparison, and deep-input regressions from the host.
 
 ```sh
-node Scripts/fuzz_wire_protocol.mjs --replay 'Safari Shared/Tests/fixtures/protocol_fuzz_regressions.json'
+Scripts/test_vm.sh run all --stage fuzz --wire-fuzz-replay 'Safari Shared/Tests/fixtures/protocol_fuzz_regressions.json'
 ```

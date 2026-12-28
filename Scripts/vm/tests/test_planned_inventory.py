@@ -63,10 +63,12 @@ class RunSnapshotBindingTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         host.atomic_json(self.state / 'baseline.json', {'vmId': 'fixture-vm', 'sourceVM': str(self.args.vm), 'macos': {'version': '27.0.1', 'buildVersion': '26A434'},
+            'consoleUser': 'wallet-test', 'guestAccessID': '11111111-2222-4333-8444-555555555555',
+            'verifiedAt': 'fixture', 'verificationSigningMode': 'local',
             'environment': self.environment, 'bootstrapSourceDigest': host.bootstrap_source_digest(),
             'bootstrapTools': host.bootstrap_tool_hashes(binaries)})
         for name, options in (
-                ('check_capacity', {}), ('build_tools', {'return_value': binaries}),
+                ('validate_prepared_vm', {}), ('check_capacity', {}), ('build_tools', {'return_value': binaries}),
                 ('prepared_guest_hook', {'return_value': None}), ('ensure_disk_idle', {}),
                 ('clone_vm', {'side_effect': lambda source, destination: destination.mkdir()}),
                 ('monitor_vm', {'side_effect': self.complete_run})):
@@ -196,7 +198,7 @@ class RunSnapshotBindingTests(unittest.TestCase):
                 replay.parent.mkdir(parents=True)
                 replay.write_text('{"scenario":{}}')
                 with patch('sys.stdout', new=io.StringIO()) as output:
-                    host.print_approval_replays(self.state, exchange)
+                    host.print_failure_replays(self.state, exchange)
                 label, runner, *arguments = shlex.split(output.getvalue())
                 self.assertEqual((label, runner), ('Replay:', 'Scripts/test_vm.sh'))
                 parsed = host.parser().parse_args(arguments)
@@ -208,6 +210,39 @@ class RunSnapshotBindingTests(unittest.TestCase):
                 self.assertEqual(parsed.configuration, configuration)
                 self.assertEqual(parsed.approval_arg, ['--replay', str(replay)])
                 replay.unlink()
+
+    def test_wire_failure_command_replays_exported_bytes_using_the_original_vm(self):
+        self.args.stage = ['fuzz']
+        self.args.xcode = self.root / "Runner's Xcode.app"
+        self.assertEqual(host.run_tests(self.args, self.state, self.environment), 0)
+        original = self.monitor_vm.call_args.args[3]
+        for recovered in (None, self.state / 'results/recovery-example/recovered'):
+            with self.subTest(recovered=recovered):
+                replay = (recovered or original) / "artifacts/failures/fuzz.default/seed-42-case-1-abc/replay.json"
+                replay.parent.mkdir(parents=True)
+                replay.write_text('[{"type":"RequestID","json":" -0 ","expectedValid":false}]')
+                with replay.with_name('failure.json').open('wb') as diagnostic:
+                    diagnostic.truncate(20 * 1024 ** 2)
+                with patch('sys.stdout', new=io.StringIO()) as output, patch('sys.stderr', new=io.StringIO()) as warnings:
+                    host.print_failure_replays(self.state, original, recovered=recovered)
+                self.assertEqual(warnings.getvalue(), '')
+                line, = output.getvalue().splitlines()
+                label, runner, *arguments = shlex.split(line)
+                self.assertEqual((label, runner), ('Replay:', 'Scripts/test_vm.sh'))
+                parsed = host.parser().parse_args(arguments)
+                self.assertEqual(parsed.vm, self.args.vm)
+                self.assertEqual(parsed.xcode, self.args.xcode)
+                self.assertEqual(parsed.state_dir, self.state)
+                self.assertEqual(parsed.wire_fuzz_replay, replay)
+                self.assertEqual(parsed.stage, ['fuzz'])
+                self.assertEqual(host.run_tests(parsed, self.state, self.environment), 0)
+                exchange = self.monitor_vm.call_args.args[3]
+                self.assertEqual((exchange / 'inputs/wire-fuzz-replay.json').read_bytes(), replay.read_bytes())
+                plan = host.read_json(exchange / 'artifacts/planned-result.json')
+                self.assertEqual([stage['id'] for stage in plan['stages']], ['protocol.check', 'fuzz.replay'])
+                self.assertEqual(plan['selection']['wireFuzzReplay'], {
+                    'path': '/Volumes/BigWalletBuild/Exchange/inputs/wire-fuzz-replay.json',
+                    'sha256': hashlib.sha256(replay.read_bytes()).hexdigest()})
 
     def test_approval_replay_preserves_effective_timeout_and_minimization_options(self):
         previous = self.root / 'previous.json'
@@ -223,7 +258,7 @@ class RunSnapshotBindingTests(unittest.TestCase):
                 replay.parent.mkdir(parents=True)
                 replay.write_text('{"scenario":{}}')
                 with patch('sys.stdout', new=io.StringIO()) as output:
-                    host.print_approval_replays(self.state, original, recovered=recovered)
+                    host.print_failure_replays(self.state, original, recovered=recovered)
                 parsed = host.parser().parse_args(shlex.split(output.getvalue())[2:])
                 self.assertEqual(parsed.approval_arg, ['--replay', str(replay), '--timeout-ms', '0x1388', '--no-minimize'])
 
@@ -259,7 +294,7 @@ class RunSnapshotBindingTests(unittest.TestCase):
                     file.truncate(16 * 1024 ** 2 + 1)
                 valid.write_bytes(example.encode('utf-8'))
                 with patch('sys.stdout', new=io.StringIO()) as output, patch('sys.stderr', new=io.StringIO()) as warnings:
-                    host.print_approval_replays(self.state, original, recovered=recovered)
+                    host.print_failure_replays(self.state, original, recovered=recovered)
                 line, = output.getvalue().splitlines()
                 parsed = host.parser().parse_args(shlex.split(line)[2:])
                 self.assertEqual(parsed.approval_arg, ['--replay', str(valid)])
@@ -296,7 +331,7 @@ class RunSnapshotBindingTests(unittest.TestCase):
                 replay.parent.mkdir(parents=True)
                 replay.write_text('{"scenario":{}}')
                 with patch('sys.stdout', new=io.StringIO()) as output:
-                    host.print_approval_replays(staged, original, recovered=recovered)
+                    host.print_failure_replays(staged, original, recovered=recovered)
                 label, runner, *arguments = shlex.split(output.getvalue())
                 self.assertEqual((label, runner), ('Replay:', 'Scripts/test_vm.sh'))
                 parsed = host.parser().parse_args(arguments)
@@ -576,13 +611,15 @@ class PlannedInventoryTests(unittest.TestCase):
         args = host.parser().parse_args(['run', 'all', '--stage', 'test', '--configuration', 'Debug',
                                          '--only-testing', 'Tests visionOS'])
         host.atomic_json(self.root / 'baseline.json', {'vmId': self.job['vmId'], 'environment': self.environment,
+                         'consoleUser': 'wallet-test', 'guestAccessID': '11111111-2222-4333-8444-555555555555',
+                         'verifiedAt': 'fixture', 'verificationSigningMode': 'local',
                          'sourceVM': str(args.vm), 'macos': {'version': '27.0.1', 'buildVersion': '26A434'}, 'bootstrapSourceDigest': 'digest', 'bootstrapTools': self.job['bootstrapTools']})
         with patch.object(host, 'bootstrap_source_digest', return_value='digest'), \
                 patch.object(host, 'check_capacity'), patch.object(host, 'build_tools', return_value=self.root / 'tools'), \
                 patch.object(host, 'bootstrap_tool_hashes', return_value=self.job['bootstrapTools']), \
                 patch.object(host, 'new_exchange', return_value=(self.job['runId'], self.exchange)), \
                 patch.object(host, 'snapshot_source', return_value=self.job['source']), \
-                patch.object(host, 'clone_vm', side_effect=clone) as copy, \
+                patch.object(host, 'validate_prepared_vm'), patch.object(host, 'clone_vm', side_effect=clone) as copy, \
                 patch.object(host, 'monitor_vm', side_effect=AssertionError('A VM was launched')) as boot, \
                 patch.object(host, 'ensure_disk_idle', side_effect=idle_error) as idle, \
                 patch.object(host.shutil, 'rmtree', wraps=host.shutil.rmtree) as remove, \
@@ -743,6 +780,8 @@ class PlannedInventoryTests(unittest.TestCase):
         args = host.parser().parse_args(['run', 'all', '--stage', 'test', '--configuration', 'Debug',
                                          '--only-testing', 'Tests visionOS'])
         host.atomic_json(self.root / 'baseline.json', {'vmId': self.job['vmId'], 'environment': self.environment,
+                         'consoleUser': 'wallet-test', 'guestAccessID': '11111111-2222-4333-8444-555555555555',
+                         'verifiedAt': 'fixture', 'verificationSigningMode': 'local',
                          'sourceVM': str(args.vm), 'macos': {'version': '27.0.1', 'buildVersion': '26A434'}, 'bootstrapSourceDigest': 'digest', 'bootstrapTools': self.job['bootstrapTools']})
         events = []
         def clone(source, destination):
@@ -763,7 +802,8 @@ class PlannedInventoryTests(unittest.TestCase):
                 patch.object(host, 'bootstrap_tool_hashes', return_value=self.job['bootstrapTools']), \
                 patch.object(host, 'new_exchange', return_value=(self.job['runId'], self.exchange)), \
                 patch.object(host, 'snapshot_source', return_value=self.job['source']), \
-                patch.object(host, 'clone_vm', side_effect=clone), patch.object(host, 'monitor_vm', side_effect=boot), \
+                patch.object(host, 'validate_prepared_vm'), patch.object(host, 'clone_vm', side_effect=clone), \
+                patch.object(host, 'monitor_vm', side_effect=boot), \
                 patch.object(host, 'ensure_disk_idle'), patch.object(host, 'checked', wraps=host.checked) as commands, \
                 patch('sys.stdout', new=io.StringIO()):
             self.assertEqual(host.run_tests(args, self.root, self.environment), 1)
