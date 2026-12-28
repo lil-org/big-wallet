@@ -19,6 +19,7 @@ class SetupConstructionTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.state = Path(self.temporary.name).resolve()
         self.original = self.state / 'original.vbvm'
+        self.make_source(self.original)
         self.candidate = self.state / 'candidate.vbvm'
         self.record_path = self.state / 'candidate.json'
         self.environment = {'minimumHostFreeBytes': 1, 'buildData': {'bytes': 1024}}
@@ -28,7 +29,8 @@ class SetupConstructionTests(unittest.TestCase):
         self.selected_users = []
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
-        for name, result in [('validate_vm', {}), ('check_capacity', None), ('build_tools', self.state / 'tools'),
+        configuration = {'hardware': {'networkDevices': [{}], '_storageDevices': [{}]}}
+        for name, result in [('validate_vm', configuration), ('check_capacity', None), ('build_tools', self.state / 'tools'),
                              ('bootstrap_tool_hashes', {}), ('configure_guest_hardware', None),
                              ('snapshot_source', {'sha256': 'a' * 64, 'commit': 'b' * 40}),
                              ('environment_attested', False), ('verify_setup_sources', None)]:
@@ -44,6 +46,10 @@ class SetupConstructionTests(unittest.TestCase):
     def args(self, *options):
         return host.parser().parse_args(['--vm', str(self.original), 'setup', '--stage-only', *options])
 
+    def make_source(self, bundle):
+        (bundle / '.vbdata').mkdir(parents=True)
+        host.atomic_plist(bundle / '.vbdata/Metadata.plist', {'uuid': 'original-identity'})
+
     def copy_candidate(self, source, destination):
         self.assertFalse(destination.exists())
         record = host.read_json(self.record_path)
@@ -51,7 +57,7 @@ class SetupConstructionTests(unittest.TestCase):
         self.clones.append((source, record['vmId']))
         (destination / '.vbdata').mkdir(parents=True)
         (destination / 'Disk.img').write_bytes(b'copied fixture disk')
-        (destination / '.vbdata/Metadata.plist').write_bytes(plistlib.dumps({'uuid': 'original-identity'}))
+        (destination / '.vbdata/Metadata.plist').write_bytes((source / '.vbdata/Metadata.plist').read_bytes())
         if self.clone_failure:
             raise self.clone_failure
 
@@ -76,12 +82,14 @@ class SetupConstructionTests(unittest.TestCase):
                         host.setup(self.args('--guest-user', 'selected-user'), self.state, self.environment)
                 pending = host.read_json(self.record_path)
                 self.assertIs(pending['constructionPending'], True)
+                self.assertEqual(pending['constructionSource']['kind'], 'original')
                 self.assertTrue((self.candidate / 'Disk.img').exists())
                 self.clone_failure = None
                 self.assertEqual(host.setup(self.args(), self.state, self.environment), 2)
                 completed = host.read_json(self.record_path)
                 self.assertEqual(completed['vmId'], pending['vmId'])
                 self.assertNotIn('constructionPending', completed)
+                self.assertNotIn('constructionSource', completed)
                 self.assertNotIn('constructionConsoleUser', completed)
                 self.assertEqual(self.selected_users[-1], 'selected-user')
                 with host.open_regular(self.candidate / '.vbdata/Metadata.plist') as file:
@@ -108,8 +116,10 @@ class SetupConstructionTests(unittest.TestCase):
                 self.record_path.unlink()
 
     def test_next_invocation_recovers_durable_ownership_after_abrupt_process_loss(self):
+        info = self.original.lstat()
         host.atomic_json(self.record_path, {'version': 1, 'vmId': 'retained-vm', 'sourceVM': str(self.original),
             'environment': self.environment, 'constructionPending': True, 'constructionConsoleUser': 'retained-user',
+            'constructionSource': {'kind': 'original', 'fileID': [info.st_dev, info.st_ino]},
             'consoleUser': 'baseline-user'})
         self.candidate.mkdir()
         (self.candidate / 'Disk.img').write_bytes(b'incomplete copy')
@@ -170,7 +180,6 @@ class SetupConstructionTests(unittest.TestCase):
         baseline = self.state / 'baseline.vbvm'
         baseline.mkdir()
         (baseline / 'Disk.img').write_bytes(b'unowned baseline')
-        self.original.mkdir()
         (self.original / 'Disk.img').write_bytes(b'original')
         baseline_record_path = self.state / 'baseline.json'
         for baseline_record in (None, {}, {'sourceVM': str(self.state / 'another.vbvm')}):
@@ -202,6 +211,31 @@ class SetupConstructionTests(unittest.TestCase):
                     if baseline_record is not None:
                         self.assertEqual(host.read_json(baseline_record_path), baseline_record)
                         baseline_record_path.unlink()
+
+    def test_missing_baseline_bundle_blocks_construction_and_preserves_partial_candidate(self):
+        path = self.state / 'baseline.json'
+        record = {'vmId': 'baseline-vm', 'sourceVM': str(self.original), 'environment': self.environment,
+                  'consoleUser': 'baseline-user', 'guestAccessID': '11111111-2222-4333-8444-555555555555',
+                  'macos': {'version': '27.0.1', 'buildVersion': '26A434'}}
+        host.atomic_json(path, record)
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                if retry:
+                    pending = {**record, 'constructionPending': True, 'constructionConsoleUser': record['consoleUser']}
+                    host.atomic_json(self.record_path, pending)
+                    self.candidate.mkdir()
+                    (self.candidate / 'Disk.img').write_bytes(b'incomplete copy')
+                with self.assertRaisesRegex(host.RunnerError, 'baseline.vbvm.*--state-dir'):
+                    host.setup(self.args(), self.state, self.environment, force_verification=True)
+                self.clone.assert_not_called()
+                self.idle.assert_not_called()
+                self.assertEqual(host.read_json(path), record)
+                if retry:
+                    self.assertEqual(host.read_json(self.record_path), pending)
+                    self.assertEqual((self.candidate / 'Disk.img').read_bytes(), b'incomplete copy')
+                else:
+                    self.assertFalse(self.record_path.exists())
+                    self.assertFalse(self.candidate.exists())
 
     def test_invalid_baseline_identity_blocks_setup_before_creating_a_candidate(self):
         baseline = self.state / 'baseline.vbvm'
@@ -238,7 +272,7 @@ class SetupConstructionTests(unittest.TestCase):
 
     def test_matching_baseline_is_reused_after_partial_copy_failure(self):
         baseline = self.state / 'baseline.vbvm'
-        baseline.mkdir()
+        self.make_source(baseline)
         (baseline / 'Disk.img').write_bytes(b'prepared baseline')
         host.atomic_json(self.state / 'baseline.json', {'version': 1, 'vmId': 'baseline-vm',
             'sourceVM': str(self.original), 'consoleUser': 'baseline-user'})
@@ -251,6 +285,59 @@ class SetupConstructionTests(unittest.TestCase):
         self.assertEqual(self.selected_users, ['baseline-user'])
         self.assertEqual((baseline / 'Disk.img').read_bytes(), b'prepared baseline')
         self.assertNotIn('constructionPending', host.read_json(self.record_path))
+
+    def test_interrupted_baseline_clone_requires_the_same_bundle_and_record_on_retry(self):
+        baseline = self.state / 'baseline.vbvm'
+        self.make_source(baseline)
+        path = self.state / 'baseline.json'
+        record = {'vmId': 'baseline-vm', 'sourceVM': str(self.original), 'consoleUser': 'baseline-user',
+                  'guestAccessID': '11111111-2222-4333-8444-555555555555',
+                  'macos': {'version': '27.0.1', 'buildVersion': '26A434'}}
+        host.atomic_json(path, record)
+        self.clone_failure = host.RunnerError('copy failed')
+        with self.assertRaisesRegex(host.RunnerError, 'copy failed'):
+            host.setup(self.args(), self.state, self.environment)
+        self.clone_failure = None
+        pending = host.read_json(self.record_path)
+        self.assertEqual(pending['constructionSource'], {'kind': 'baseline', **host.baseline_clone_identity(self.state)})
+        partial = self.candidate / 'Disk.img'
+        partial.write_bytes(b'incomplete copy')
+
+        def assert_preserved():
+            with self.assertRaisesRegex(host.RunnerError, 'clone source'):
+                host.setup(self.args(), self.state, self.environment)
+            self.assertEqual(self.clones, [(baseline, 'baseline-vm')])
+            self.idle.assert_not_called()
+            self.assertEqual(host.read_json(self.record_path), pending)
+            self.assertEqual(partial.read_bytes(), b'incomplete copy')
+
+        saved_bundle = baseline.rename(self.state / 'saved.vbvm')
+        saved_record = path.rename(self.state / 'saved.json')
+        assert_preserved()
+        saved_record.rename(path)
+        baseline.mkdir()
+        assert_preserved()
+        baseline.rmdir()
+        saved_bundle.rename(baseline)
+        host.atomic_json(path, {**record, 'consoleUser': 'another-user'})
+        assert_preserved()
+        host.atomic_json(path, record)
+        self.assertEqual(host.setup(self.args(), self.state, self.environment), 2)
+        self.assertEqual(self.clones, [(baseline, 'baseline-vm')] * 2)
+        self.assertNotIn('constructionSource', host.read_json(self.record_path))
+
+    def test_replaced_original_source_preserves_the_partial_copy(self):
+        self.clone_failure = KeyboardInterrupt()
+        self.assertEqual(host.setup(self.args(), self.state, self.environment), 2)
+        pending = host.read_json(self.record_path)
+        self.original.rename(self.state / 'saved.vbvm')
+        self.original.mkdir()
+        with self.assertRaisesRegex(host.RunnerError, 'clone source'):
+            host.setup(self.args(), self.state, self.environment)
+        self.assertEqual(host.read_json(self.record_path), pending)
+        self.assertTrue((self.candidate / 'Disk.img').exists())
+        self.clone.assert_called_once()
+        self.idle.assert_not_called()
 
     def test_busy_or_replaced_partial_candidate_is_preserved_with_its_marker(self):
         self.clone_failure = KeyboardInterrupt()

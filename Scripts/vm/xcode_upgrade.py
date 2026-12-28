@@ -172,6 +172,7 @@ def check_retained_candidate(host, state, record, source_vm, build_bytes, baseli
     if not host.matches_source_vm(record, source_vm):
         raise host.RunnerError('The setup candidate belongs to another source VM')
     require_baseline_user(record.get('consoleUser'))
+    host.macos_identity(record.get('macos'))
     account = record
     if 'pendingProvisioning' in record:
         provision, configuration = host.pending_provisioning_package(state, record)
@@ -199,6 +200,7 @@ def check_retained_candidate(host, state, record, source_vm, build_bytes, baseli
         if bundle.is_symlink() or bundle.exists() and not bundle.is_dir():
             raise host.RunnerError('The unfinished candidate path changed type; preserve it before upgrading Xcode')
         require_baseline_user(record.get('constructionConsoleUser'))
+        host.setup_clone_source(state, source_vm, from_baseline=True, pending=record)
     else:
         host.validate_setup_candidate(bundle, build_bytes)
     host.require_guest_account(account)
@@ -253,6 +255,7 @@ def preview(host, args, state):
         host.require_guest_account(record)
         if not host.matches_source_vm(record, args.vm) or not record.get('verifiedAt'):
             raise host.RunnerError('Xcode upgrade requires the existing verified baseline and guest account; run setup first')
+        host.macos_identity(record.get('macos'))
         template = baseline_vm
         if pending_promotion:
             template = candidate_vm if os.path.lexists(candidate_vm) else baseline_vm
@@ -263,6 +266,8 @@ def preview(host, args, state):
         elif candidate:
             check_retained_candidate(host, state, candidate, args.vm, target['buildData']['bytes'], record['consoleUser'])
         host.validate_prepared_vm(template, target)
+        if not candidate or pending_promotion or candidate.get('constructionPending'):
+            host.read_plist_dictionary(template / '.vbdata/Metadata.plist')
         inherited = host.inherited_safari_preparation(state, record, record['consoleUser'])
         return {'consoleUser': record['consoleUser'], 'xcode': record.get('environment', {}).get('xcode'),
                 'safariPreparation': inherited.get('safariPreparation'), 'promotionPending': bool(pending_promotion)}

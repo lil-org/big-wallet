@@ -151,7 +151,7 @@ test("pending approvals defer recovery probes until the unchanged tab queue drai
         assert.equal(harness.queue.presentation.kind, "review");
         assert.equal(permissionQueries, 0);
         assert.equal(harness.tabMessages.length, 0);
-        assert.equal(harness.timers.size, 0);
+        reviewQueueTimer(harness);
         assert.equal(harness.queue.tab.recoveryChecked, false);
 
         const tab = harness.queue.tab.activeTab;
@@ -211,7 +211,7 @@ test("queue invalidation displays pending approvals without waiting for idle rec
         assert.equal(harness.queue.tab.recoveryChecked, false);
         assert.equal(harness.tabMessages.length, stage === "permission" ? 0 : 1);
         assert.equal(harness.model.closed, 0);
-        assert.equal(harness.timers.size, 0);
+        reviewQueueTimer(harness);
     }
 });
 
@@ -428,7 +428,7 @@ test("a late recovery check after draining cannot close a newer pending review",
     assert.deepEqual(harness.visibleSnapshot(), review);
     assert.equal(harness.model.closed, 0);
     assert.equal(harness.queue.tab.recoveryChecked, false);
-    assert.equal(harness.timers.size, 0);
+    reviewQueueTimer(harness);
 });
 
 test("an empty queue without a supported tab can refresh its tab identity", async () => {
@@ -1276,7 +1276,14 @@ test("notification bursts coalesce into one scheduled refresh and one necessary 
     assert.equal(harness.workerMessages.some(message => message.subject === "getLatestConfiguration"), false);
 });
 
-test("queue invalidation preserves the active review and its selections until reconciliation", async () => {
+function reviewQueueTimer(harness, delay = 15_000) {
+    const timer = harness.controller.read.timerId;
+    assert.equal(harness.timers.size, 1);
+    assert.equal(harness.timers.get(timer)?.delay, delay);
+    return timer;
+}
+
+test("a queue notification preserves active choices and the next check advances after expiry", async () => {
     const harness = await reviewedPopup(selectionState);
     const controller = harness.controller;
     await harness.get("accounts-list").children[0].click();
@@ -1287,25 +1294,154 @@ test("queue invalidation preserves the active review and its selections until re
     harness.model.requests = [controller.request, next];
 
     harness.notify();
+    const check = reviewQueueTimer(harness, 0);
     harness.notify();
-    await harness.queue.refreshQueue();
-    await flushPopup();
+    assert.equal(reviewQueueTimer(harness, 0), check);
+    await harness.fire(check);
     assert.equal(harness.queue.isFresh, false);
     assert.equal(harness.queue.refresh.kind, "idle");
     assert.equal(harness.controller, controller);
     assert.equal(controller.state, review);
     assert.deepEqual(normalized(controller.presentation.accounts), selected);
     assert.equal(harness.get("accounts-list").children[0], accountRow);
-    assert.equal(harness.nativeMessages.length, 0);
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getPendingRequests"]);
+    const {id, requestToken} = controller.request;
+    assert.deepEqual(harness.nativeMessages[0].payload, {id, requestToken});
 
     harness.model.requests = [next];
-    harness.setState(controller.request, {id: controller.request.id, state: "missing", actions: []});
+    harness.model.completed = [controller.request];
     harness.setState(next, selectionState(next));
-    await controller.readState();
-    await flushPopup();
+    await harness.fire(reviewQueueTimer(harness));
     assert.equal(controller.isActive, false);
     assert.equal(harness.controller.request.requestToken, next.requestToken);
-    assert.equal(harness.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 1);
+    assert.deepEqual(harness.model.completed, []);
+    assert.deepEqual(harness.nativeMessages.filter(message => message.subject === "getApprovalState")
+        .map(message => message.requestToken), [next.requestToken]);
+    reviewQueueTimer(harness);
+});
+
+test("expired message and chain reviews advance without a decision or a notification", async () => {
+    for (const stateFor of [messageState, addChainState]) {
+        const harness = await reviewedPopup(stateFor);
+        const original = harness.controller;
+        const next = pendingRequest(original.request.id, 2);
+        harness.model.requests = [next];
+        harness.setState(next, messageState(next, {title: "Next request"}));
+        await harness.fire(reviewQueueTimer(harness));
+        assert.equal(original.isActive, false);
+        assert.equal(harness.controller.request.requestToken, next.requestToken);
+        assert.equal(harness.get("request-title").textContent, "Next request");
+        assert.deepEqual(approvalMessages(harness), []);
+        harness.model.requests = [];
+        await harness.fire(reviewQueueTimer(harness));
+        assert.equal(harness.model.closed, 1);
+        assert.equal(harness.controller, null);
+        assert.ok([...harness.timers.values()].every(timer => timer.delay !== 15_000));
+    }
+});
+
+test("a failed queue check preserves the review and retries without reloading its contents", async () => {
+    const harness = await reviewedPopup(messageState);
+    const controller = harness.controller;
+    const before = harness.visibleSnapshot();
+    for (const reply of [() => { throw new Error("Transport failure"); }, () => ({status: "unavailable"}),
+        message => nativeAdmissionRejection(message.id), () => ({currentReviewPending: false})]) {
+        harness.handlers.native = reply;
+        harness.notify();
+        await harness.fire(reviewQueueTimer(harness, 0));
+        assert.equal(harness.controller, controller);
+        assert.deepEqual(harness.visibleSnapshot(), before);
+        reviewQueueTimer(harness);
+    }
+    assert.ok(harness.nativeMessages.every(message => message.subject === "getPendingRequests"));
+});
+
+test("notifications during an approval read or page change expedite the next queue check", async () => {
+    for (const paging of [false, true]) {
+        const harness = await reviewedPopup(request => messageState(request, {messagePageCount: 2}));
+        const original = harness.controller.request;
+        const next = pendingRequest(original.id, 2);
+        const delayed = deferred();
+        harness.handlers.native = (message, fallback) => message.subject === "getApprovalState" &&
+            message.requestToken === original.requestToken ? delayed.promise : fallback(message);
+        const reading = paging ? harness.get("message-next").click() : harness.controller.readState();
+        await flushPopup();
+        harness.model.requests = [next];
+        harness.notify();
+        harness.notify();
+        assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getApprovalState"]);
+        delayed.resolve(commandReply(messageState(original, {messagePage: paging ? 1 : 0, messagePageCount: 2})));
+        await reading;
+        await harness.fire(reviewQueueTimer(harness, 0));
+        assert.deepEqual(harness.nativeMessages[1].payload, {id: original.id, requestToken: original.requestToken});
+        assert.equal(harness.controller.request.requestToken, next.requestToken);
+        assert.deepEqual(approvalMessages(harness), []);
+        reviewQueueTimer(harness);
+    }
+});
+
+test("an explicit read that supersedes an expedited check keeps the notification pending", async () => {
+    const harness = await reviewedPopup(selectionState);
+    const first = harness.controller.request;
+    const delayed = deferred();
+    harness.handlers.native = (message, fallback) => message.subject === "getPendingRequests"
+        ? delayed.promise : fallback(message);
+    harness.notify();
+    await harness.fire(reviewQueueTimer(harness, 0));
+    await harness.controller.readState();
+    const retry = harness.controller.read.timerId;
+    delayed.resolve(popupQueueSnapshot());
+    await flushPopup();
+    assert.equal(reviewQueueTimer(harness, 0), retry);
+    harness.handlers.native = null;
+    await harness.fire(retry);
+    assert.equal(harness.controller.request, first);
+    reviewQueueTimer(harness);
+});
+
+test("a notification during a pending review check triggers one fresh check", async () => {
+    const harness = await reviewedPopup();
+    const first = harness.controller.request;
+    const suspended = deferred();
+    harness.handlers.native = () => suspended.promise;
+    await harness.fire(reviewQueueTimer(harness));
+    const next = pendingRequest(9, 3);
+    harness.model.requests = [next];
+    harness.notify();
+    harness.notify();
+    harness.handlers.native = null;
+    suspended.resolve(popupQueueSnapshot([first], [], first));
+    await flushPopup();
+    assert.equal(harness.nativeMessages.length, 1);
+    await harness.fire(reviewQueueTimer(harness, 0));
+    assert.equal(harness.controller.request.requestToken, next.requestToken);
+    reviewQueueTimer(harness);
+});
+
+test("an older queue check cannot interrupt a decision or retire its replacement", async () => {
+    const harness = await reviewedPopup();
+    const original = harness.controller;
+    const read = deferred();
+    const decision = deferred();
+    harness.handlers.native = (message, fallback) => {
+        if (message.subject === "getPendingRequests") { return read.promise; }
+        if (message.subject === "approveRequest") { return decision.promise; }
+        return fallback(message);
+    };
+    await harness.fire(reviewQueueTimer(harness));
+    const approving = original.approveCurrent();
+    await flushPopup();
+    read.resolve(popupQueueSnapshot());
+    await flushPopup();
+    assert.equal(harness.controller, original);
+    assert.equal(original.isSubmitting, true);
+    assert.equal(approvalMessages(harness).length, 1);
+    const replacement = pendingRequest(8, 2);
+    await harness.show([replacement]);
+    decision.resolve(commandReply({id: original.request.id, state: "missing", actions: []}));
+    await approving;
+    assert.equal(harness.controller.request.requestToken, replacement.requestToken);
+    reviewQueueTimer(harness);
 });
 
 test("a failed refresh retains the badge without scheduling automatic retries", async () => {
@@ -1613,6 +1749,15 @@ function messageState(request = pendingRequest(), overrides = {}, envelope = {})
     };
 }
 
+function addChainState(request, currencyDecimals = 18) {
+    return {
+        ...reviewIdentity(request), state: "review", actions: ["approve", "reject"],
+        review: {kind: "addChain", reviewToken: requestToken(101), title: "Add network",
+            chainName: "Custom", rpcURL: "https://rpc.example", chainId: "0x1234",
+            currencySymbol: "<ETH>", currencyDecimals},
+    };
+}
+
 function selectedIdentity(account) {
     const {accountIndex, address, coin} = account;
     return {accountIndex, address, coin};
@@ -1798,6 +1943,31 @@ test("retiring a request clears its rendered data, choices and row listeners bef
         gate.resolve(popupQueueSnapshot());
         await pending;
     }
+});
+
+test("the account picker shows the full address below an unnamed account's short address", async () => {
+    const account = selectionState().review.accounts[0];
+    const harness = await reviewedPopup(request => selectionState(request, {
+        accounts: [{...account, name: account.croppedAddress}],
+    }));
+    const row = harness.get("accounts-list").children[0];
+    const [name, address] = row.children[0].children;
+    assert.equal(name.textContent, account.croppedAddress);
+    assert.equal(address.textContent, account.address);
+    assert.equal(row["aria-label"], `${account.croppedAddress} ${account.address}`);
+});
+
+test("an account named with its full address wraps and announces that address once", async () => {
+    const account = selectionState().review.accounts[0];
+    const harness = await reviewedPopup(request => selectionState(request, {
+        accounts: [{...account, name: account.address}],
+    }));
+    const row = harness.get("accounts-list").children[0];
+    const lines = row.children[0].children;
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].className, "account-address");
+    assert.equal(lines[0].textContent, account.address);
+    assert.equal(row["aria-label"], account.address);
 });
 
 test("refreshed account names preserve the current picker selection", async () => {
@@ -2493,12 +2663,7 @@ test("malformed image metadata never makes invalid approval content actionable",
 
 test("add-chain approval displays exact chain identity and currency settings", async () => {
     for (const currencyDecimals of [0, 24, 255]) {
-        const harness = await reviewedPopup(request => ({
-            ...reviewIdentity(request), state: "review", actions: ["approve", "reject"],
-            review: {kind: "addChain", reviewToken: requestToken(101), title: "Add network",
-                chainName: "Custom", rpcURL: "https://rpc.example", chainId: "0x1234",
-                currencySymbol: "<ETH>", currencyDecimals},
-        }));
+        const harness = await reviewedPopup(request => addChainState(request, currencyDecimals));
         assert.equal(harness.get("chain-id").textContent, "0x1234");
         assert.equal(harness.get("chain-symbol").textContent, "<ETH>");
         assert.equal(harness.get("chain-decimals").textContent, String(currencyDecimals));

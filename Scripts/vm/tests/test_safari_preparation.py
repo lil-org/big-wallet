@@ -48,6 +48,7 @@ class SafariPreparationTests(unittest.TestCase):
         (self.baseline / '.vbdata').mkdir(parents=True)
         (self.baseline / 'Disk.img').write_bytes(b'original-baseline')
         (self.baseline / '.vbdata/Config.plist').write_bytes(plistlib.dumps({'sharedFolders': []}))
+        host.atomic_plist(self.baseline / '.vbdata/Metadata.plist', {'uuid': 'fixture-vm'})
         self.args = host.parser().parse_args(['--vm', str(self.original), 'setup', '--interactive', '--safari-activation'])
         self.environment = host.read_json(host.TOOLS / 'environment.json')
         self.tools = {name: 'a' * 64 for name in ('VMGuestAgent', 'guest_runner', 'guest_bootstrap.mjs')}
@@ -63,7 +64,8 @@ class SafariPreparationTests(unittest.TestCase):
         self.corrupt_receipt = False
         self.exported = True
         self.stack.enter_context(patch('sys.stdout', new=io.StringIO()))
-        for name, value in [('validate_vm', {'sharedFolders': []}), ('check_capacity', None),
+        configuration = {'sharedFolders': [], 'hardware': {'networkDevices': [{}], '_storageDevices': [{}]}}
+        for name, value in [('validate_vm', configuration), ('check_capacity', None),
                             ('ensure_disk_idle', None), ('build_tools', self.state / 'tools'),
                             ('bootstrap_tool_hashes', self.tools), ('verify_setup_sources', None),
                             ('environment_attested', True), ('prepared_guest_hook', None)]:
@@ -755,7 +757,6 @@ class SafariPreparationTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
     def stage_after_bootstrap_change(self):
-        (self.baseline / '.vbdata/Metadata.plist').write_bytes(plistlib.dumps({'uuid': 'fixture-vm'}))
         ordinary = host.parser().parse_args(['--vm', str(self.original), 'setup', '--stage-only'])
         with patch.object(host, 'bootstrap_source_digest', return_value='c' * 64), \
                 patch.object(host, 'configure_build_storage', return_value=False), \

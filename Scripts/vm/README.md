@@ -314,9 +314,24 @@ Restore the verified bundle and its matching record together or run
 `setup` with a fresh `--state-dir`.
 
 Setup checks recorded VM IDs before creating or rebuilding a candidate.
+After resuming any interrupted promotion, setup requires `baseline.vbvm`
+and `baseline.json` together. A fresh setup clones the original source VM
+when both are absent. Before recording the source in `candidate.json`,
+setup checks the VM hardware, requires one network device, verifies the
+registration and size of any existing build disk, and reads
+`.vbdata/Metadata.plist` as a dictionary. If validation fails before the
+first copy, you can restore a valid backup and retry.
+
+After an interruption, setup repeats these checks and verifies the source
+directory identity and, for a baseline, the hash of `baseline.json`
+before removing the partial copy. Restore the recorded source if it changed.
+If the record lacks a source identity, use a fresh `--state-dir`.
+
 Upgrade previews check the VM and guest account identities before proceeding.
-Before changing repository pins, the Xcode upgrade checks the identity and
-hardware of any candidate that setup will reuse. Setup can create a missing
+Before changing repository pins, the Xcode upgrade validates the recorded
+macOS version and build for each VM that setup will reuse. It also checks
+the candidate's identity and hardware and reads the clone source metadata
+when setup may need to copy a VM. Setup can create a missing
 build disk and assign a MAC address to an existing network device. An
 existing build disk must be registered and match the pinned size. Pending
 provisioning may refresh access for the verified baseline's console user.
@@ -1212,8 +1227,8 @@ Preparing runs are visible to `status` and accept `stop`; source snapshot and
 plan creation finish for reporting, and cancellation is checked before cloning
 and VM launch. A clone already being copied finishes before safe cleanup.
 Do not open a runner-owned VM in VirtualBuddy while a headless run owns it.
-An interrupted initial copy is rebuilt on the next setup attempt; prepared
-candidates and interrupted test logs are retained.
+The next setup attempt rebuilds an interrupted copy only from its recorded
+source. Prepared candidates and interrupted test logs are retained.
 An older baseline remains available after successful replacement.
 
 The installed bootstrap consists of `VMGuestAgent`, `guest_runner`, and

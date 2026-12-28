@@ -557,10 +557,13 @@ class SetupReceiptTests(unittest.TestCase):
     def test_baseline_fast_path_requires_the_requested_account(self):
         shutil.rmtree(self.candidate)
         (self.state / 'candidate.json').unlink()
-        (self.state / 'baseline.vbvm').mkdir()
+        baseline = self.state / 'baseline.vbvm'
+        (baseline / '.vbdata').mkdir(parents=True)
+        host.atomic_plist(baseline / '.vbdata/Metadata.plist', {'uuid': self.record['vmId']})
         host.atomic_json(self.state / 'baseline.json', {**self.record, 'bootstrapTools': self.tools, 'verifiedAt': 'fixture',
                         'bootstrapSourceDigest': host.bootstrap_source_digest(), 'verificationSigningMode': 'local', 'macos': {'version': '27.0.1', 'buildVersion': '26A434'}})
-        with patch.object(host, 'validate_vm', return_value={}), patch.object(host, 'check_capacity'), \
+        configuration = {'hardware': {'networkDevices': [{}], '_storageDevices': [{}]}}
+        with patch.object(host, 'validate_vm', return_value=configuration), patch.object(host, 'check_capacity'), \
                 patch.object(host, 'build_tools', return_value=self.state / 'tools'), \
                 patch.object(host, 'bootstrap_tool_hashes', return_value=self.tools), \
                 patch.object(host, 'monitor_vm') as monitor, patch('sys.stdout', new=io.StringIO()):

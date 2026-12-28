@@ -4,6 +4,7 @@
 const TRANSACTION_REFRESH_INTERVAL = 600;
 const TRANSACTION_REFRESH_MAX_INTERVAL = 10000;
 const APPROVAL_POLL_INTERVAL = 400;
+const REVIEW_QUEUE_INTERVAL = 15000;
 const QUEUE_REFRESH_RETRIES = 2;
 const NATIVE_MESSAGE_TIMEOUT = 5000;
 const RESPONSE_DELIVERY_TIMEOUT = NATIVE_MESSAGE_TIMEOUT * 3;
@@ -148,6 +149,7 @@ class PopupQueueController {
     invalidate() {
         this.revision += 1;
         document.getElementById("idle-switch-account").disabled = true;
+        this.currentRequest?.scheduleQueueCheckSoon();
         this.scheduleRefresh();
     }
 
@@ -478,6 +480,7 @@ class PopupRequestController {
         this.interaction = {kind: "viewing"};
         this.command = null;
         this.read = {kind: "idle"};
+        this.checkedQueueRevision = owner.revision;
         this.refreshDelay = TRANSACTION_REFRESH_INTERVAL;
         this.awaitingApprovalFeedback = false;
     }
@@ -499,17 +502,41 @@ class PopupRequestController {
         this.read = {kind: "idle"};
     }
 
+    scheduleQueueCheckSoon() {
+        if (this.read.kind !== "scheduled" || !this.read.canExpedite) { return; }
+        this.stopRead();
+        this.scheduleNextRead();
+    }
+
     scheduleNextRead() {
         if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || this.read.kind !== "idle") { return; }
         const polling = shouldPollApprovalState(this.state);
-        if (!polling && !(this.state?.state === "review" && this.state.review.kind === "sendTransaction")) { return; }
-        const scheduled = {kind: "scheduled", timerId: null};
+        if (!polling && this.state?.state !== "review") { return; }
+        const queueCheck = !polling && this.state.review.kind !== "sendTransaction";
+        const queueDelay = this.checkedQueueRevision === this.owner.revision ? REVIEW_QUEUE_INTERVAL : 0;
+        const delay = queueCheck ? queueDelay : polling ? APPROVAL_POLL_INTERVAL : this.refreshDelay;
+        const scheduled = {kind: "scheduled", timerId: null, canExpedite: queueCheck && delay > 0};
         scheduled.timerId = setTimeout(() => {
             if (this.read !== scheduled) { return; }
             this.read = {kind: "idle"};
-            void this.readState({refresh: !polling});
-        }, polling ? APPROVAL_POLL_INTERVAL : this.refreshDelay);
+            if (queueCheck) { void this.checkPendingReview(); }
+            else { void this.readState({refresh: !polling}); }
+        }, delay);
         this.read = scheduled;
+    }
+
+    async checkPendingReview() {
+        const flight = {kind: "checkingQueue", revision: this.owner.revision};
+        this.read = flight;
+        const queue = await readPendingQueue(this.request);
+        if (!this.isActive || this.read !== flight) { return; }
+        this.read = {kind: "idle"};
+        this.checkedQueueRevision = flight.revision;
+        if (queue?.currentReviewPending === false) {
+            await this.reconcile();
+            return;
+        }
+        this.scheduleNextRead();
     }
 
     async sendCommand({subject, payload, reviewToken}) {
@@ -846,12 +873,9 @@ class PopupRequestController {
         const pageAccounts = review.accounts || [];
         const offPageSelections = (this.presentation.accounts ?? [])
             .filter(selected => !pageAccounts.some(account => sameAccount(selected, account)))
-            .map(selected => ({...selected,
-                name: selected.coin === "ethereum" ? "Ethereum" : "Solana",
-                croppedAddress: selected.address,
-            }));
+            .map(selected => ({...selected, name: selected.coin === "ethereum" ? "Ethereum" : "Solana"}));
         this.renderCheckedList("accounts-list", [...offPageSelections, ...pageAccounts], "account-row",
-                          (row, account) => { fillAccountRow(row, account, true); },
+                          fillAccountRow,
                           account => this.isSelectedAccount(account),
                           account => this.toggleAccount(account),
                           BigWalletPopupWire.accountIdentityKey);
@@ -967,9 +991,6 @@ class PopupRequestController {
             row.id = `${containerId}-${index}`;
             const key = itemKey(item);
             row.dataset.selectionKey = key;
-            if (containerId === "accounts-list") {
-                row.setAttribute("aria-label", `${item.name} ${item.address}`);
-            }
             row.className = rowClass;
             row.setAttribute("aria-pressed", selected ? "true" : "false");
             fillRow(row, item);
@@ -1602,19 +1623,20 @@ function requestBadgeRefresh() {
     } catch {}
 }
 
-// A failed native round trip is not an empty queue: the stored requests are still out there,
-// so callers get null and leave the badge — the only remaining cue on platforms where the
-// popup cannot open itself — exactly as it was.
+async function readPendingQueue(tracked, captureTab) {
+    const payload = tracked && {id: tracked.id, requestToken: tracked.requestToken};
+    const outcome = await settleExtensionMessage(Promise.resolve().then(() =>
+        nativeMessage("getPendingRequests", genId(), payload, undefined, undefined, captureTab)));
+    if (outcome.status !== "response") { return null; }
+    return BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response) ||
+        BigWalletPopupWire.decodeQueue(outcome.response);
+}
+
 async function fetchPendingResponse(captureTab, tracked) {
     const attempts = new Map();
-    const payload = tracked && {id: tracked.id, requestToken: tracked.requestToken};
     while (true) {
-        const outcome = await settleExtensionMessage(Promise.resolve().then(() =>
-            nativeMessage("getPendingRequests", genId(), payload, undefined, undefined, captureTab)));
-        if (outcome.status !== "response") { return null; }
-        const rejection = BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response);
-        if (rejection) { return rejection; }
-        const response = BigWalletPopupWire.decodeQueue(outcome.response);
+        const response = await readPendingQueue(tracked, captureTab);
+        if (response?.nativeAdmissionRejected) { return response; }
         if (!response || (response.currentReviewPending && !tracked)) { return null; }
         applyStrings(response.strings);
         applyLayoutDirection(response.layoutDirection);
@@ -1704,10 +1726,10 @@ function shouldRefreshAccountSelection(state) {
 }
 
 function renderAccountRow(elementId, account) {
-    fillAccountRow(document.getElementById(elementId), account, false);
+    fillAccountRow(document.getElementById(elementId), account);
 }
 
-function fillAccountRow(container, account, alwaysShowAddress) {
+function fillAccountRow(container, account) {
     container.innerHTML = "";
     if (!account) { return; }
     if (account.icon) {
@@ -1720,14 +1742,19 @@ function fillAccountRow(container, account, alwaysShowAddress) {
     }
     const text = document.createElement("span");
     text.className = "account-text";
+    const nameIsAddress = account.name === account.address;
+    if (account.address) {
+        container.setAttribute("aria-label", nameIsAddress ? account.address : `${account.name} ${account.address}`);
+    }
     const name = document.createElement("span");
-    name.className = "account-name";
+    name.className = nameIsAddress ? "account-address" : "account-name";
     name.textContent = account.name;
     text.appendChild(name);
-    if (alwaysShowAddress || (account.croppedAddress && account.croppedAddress !== account.name)) {
+    const addressText = account.address ?? account.croppedAddress;
+    if (addressText && addressText !== account.name) {
         const address = document.createElement("span");
         address.className = "account-address";
-        address.textContent = account.croppedAddress;
+        address.textContent = addressText;
         text.appendChild(address);
     }
     container.appendChild(text);

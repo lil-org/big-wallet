@@ -144,6 +144,15 @@ still owns a pending review, the reply sets `currentReviewPending` and omits
 identity for the next review. Only `selectedAccounts` carries account selections.
 Network and cluster selection flags are independent.
 
+While showing an account, message or network-addition review, the popup checks
+the current ID and token against the queue every 15 seconds and when a new
+request arrives. Notifications received during a review read or page change
+trigger one immediate check when the review resumes. A pending or
+inconclusive reply preserves the visible review
+and its selections. When the request leaves the queue, the popup collects
+completed responses and advances to the next request. Transaction reviews
+use their existing state refresh loop.
+
 The generator checks that `WORKFLOW_POLICY.approvalFields` covers every
 provider method. The isolated script and native code use that same field
 list before transport and fingerprinting. `solanaSendOptionKeys` limits
@@ -253,7 +262,7 @@ decision independently of a held Space or an unfinished pointer press.
 
 Catalog-backed review reads await the metadata service's background name refresh before returning the review. Concurrent requests share the pending read; wallet changes and name notifications arriving during that read queue one more pass. A failed read preserves cached names and can be retried by the next request. Ordinary name reads do not scan Keychain or clean up deleted-wallet names. Account selection and message reviews need no extra name-refresh request. Transaction reviews use their existing refresh loop.
 
-The popup pages accounts and networks independently, with at most 32 accounts and 64 networks per response. Network labels are limited to 256 Unicode scalars for display; stored names remain unchanged. It preserves account and network choices while paging within the same review. A network-catalog revision invalidates off-page choices when the catalog changes. A replacement review token clears account choices and requires a new account selection. When an empty selection is allowed, the primary button explicitly offers Disconnect, including when no accounts remain available.
+The popup pages accounts and networks independently, with at most 32 accounts and 64 networks per response. The account picker shows the full address on a line that wraps. When the label matches the full address, the picker displays and announces it once. Network labels are limited to 256 Unicode scalars for display. Stored names remain unchanged. The popup preserves account and network choices while paging within the same review. A network-catalog revision invalidates off-page choices when the catalog changes. A replacement review token clears account choices and requires a new account selection. When an empty selection is allowed, the primary button explicitly offers Disconnect, including when no accounts remain available.
 
 Each document loads a native snapshot before exposing accounts, then serves account and chain reads from memory. Explicit connection and signing requests still consult native authority. Cross-tab notifications contain only invalidation hints, and receiving documents fetch their own snapshots. Old browser connection storage is ignored; upgrading requires sites to reconnect but does not remove wallets or custom networks.
 

@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -69,6 +70,7 @@ class XcodeUpgradeTests(unittest.TestCase):
     def ready(self, pending=False, prepared=True):
         record = {'vmId': 'fixture', 'sourceVM': str(self.args.vm), 'verifiedAt': 'verified',
                   'consoleUser': 'wallet-test', 'environment': self.environment,
+                  'macos': {'version': '27.0.1', 'buildVersion': '26A434'},
                   'guestAccessID': '11111111-2222-4333-8444-555555555555',
                   'safariPreparation': {'preparationRunID': 'prepared', 'receiptSHA256': 'a' * 64},
                   'safariPreparationResult': str(self.state / 'results/prepared/artifacts/result.json')}
@@ -76,7 +78,8 @@ class XcodeUpgradeTests(unittest.TestCase):
             record.pop('safariPreparation')
             record.pop('safariPreparationResult')
         template = self.state / ('candidate.vbvm' if pending else 'baseline.vbvm')
-        template.mkdir()
+        (template / '.vbdata').mkdir(parents=True)
+        host.atomic_plist(template / '.vbdata/Metadata.plist', {'uuid': record['vmId']})
         if pending:
             metadata = template.lstat()
             record['promotionPending'] = {'backup': 'previous-baseline-' + 'a' * 32 + '.vbvm',
@@ -238,8 +241,44 @@ class XcodeUpgradeTests(unittest.TestCase):
         self.assertEqual(self.validate_prepared.call_args.args[0], self.state / 'baseline.vbvm')
         self.assertFalse((self.state / 'baseline.json').exists())
 
+    def test_pending_promotion_requires_macos_identity_before_pin_adoption(self):
+        self.ready(pending=True)
+        path = self.state / 'candidate.json'
+        record = host.read_json(path)
+        del record['macos']
+        host.atomic_json(path, record)
+        self.assert_blocked_before_pin_adoption('macOS version/build')
+
+    def test_invalid_clone_metadata_blocks_pin_adoption(self):
+        self.ready()
+        metadata = self.state / 'baseline.vbvm/.vbdata/Metadata.plist'
+        metadata.unlink()
+        self.assert_blocked_before_pin_adoption('Metadata.plist')
+        host.atomic_plist(metadata, [])
+        self.assert_blocked_before_pin_adoption('Expected a property list dictionary')
+
+    def test_fifo_clone_metadata_is_rejected_without_waiting_for_a_writer(self):
+        self.ready()
+        metadata = self.state / 'baseline.vbvm/.vbdata/Metadata.plist'
+        metadata.unlink()
+        os.mkfifo(metadata)
+        original_open = os.open
+
+        def guarded_open(path, flags, *args, **kwargs):
+            if Path(path) == metadata:
+                self.assertTrue(flags & os.O_NONBLOCK)
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, 'open', guarded_open):
+            self.assert_blocked_before_pin_adoption('Expected a regular file')
+
+    def test_pending_promotion_checks_the_incoming_clone_metadata_before_pin_adoption(self):
+        self.ready(pending=True)
+        (self.state / 'candidate.vbvm/.vbdata/Metadata.plist').write_bytes(b'invalid')
+        self.assert_blocked_before_pin_adoption('Cannot decode property list')
+
     def make_candidate_hardware(self, candidate):
-        (candidate / '.vbdata').mkdir(parents=True)
+        (candidate / '.vbdata').mkdir(parents=True, exist_ok=True)
         for name in ('Disk.img', 'AuxiliaryStorage', 'HardwareModel', 'MachineIdentifier'):
             (candidate / name).write_bytes(b'fixture')
         devices = [{'isBootVolume': True, 'backing': {'managedImage': {'_0': {'filename': 'Disk', 'format': 0}}}}]
@@ -308,6 +347,7 @@ class XcodeUpgradeTests(unittest.TestCase):
                                ({'vmId': 7}, 'VM identity'), ({'vmId': '_fixture'}, 'VM identity'),
                                ({'promotionPending': {}}, 'promotionPending in baseline.json'),
                                ({'promotionPending': None}, 'promotionPending in baseline.json'),
+                               ({'macos': {'version': 'invalid', 'buildVersion': '26A434'}}, 'macOS version/build'),
                                ({'consoleUser': 7}, 'guest account'), ({'guestAccessID': 'invalid'}, 'guest account')]:
             with self.subTest(changes=changes):
                 host.atomic_json(baseline, {**record, **changes})
@@ -322,6 +362,7 @@ class XcodeUpgradeTests(unittest.TestCase):
                                ({'sourceVM': str(self.directory / 'other.vbvm')}, 'another source VM'),
                                ({'consoleUser': 'bad/user'}, 'guest account'),
                                ({'consoleUser': 'other-user'}, 'verified baseline guest account'),
+                               ({'macos': {'version': '27.0.1', 'buildVersion': 'invalid'}}, 'macOS version/build'),
                                ({'guestAccessID': 'invalid'}, 'guest account'),
                                ({'guestAccessID': None}, 'guest account')]:
             with self.subTest(changes=changes):
@@ -380,13 +421,16 @@ class XcodeUpgradeTests(unittest.TestCase):
         host.atomic_json(self.state / 'candidate.json', record)
         host.validate_vm.side_effect = lambda vm: validate_vm(vm) if vm == candidate else {'hardware': {'cpuCount': 5}}
         self.assert_blocked_before_pin_adoption('VM metadata')
-        record.update(constructionPending=True, constructionConsoleUser=record['consoleUser'])
+        source = {'kind': 'baseline', **host.baseline_clone_identity(self.state)}
+        record.update(constructionPending=True, constructionConsoleUser=record['consoleUser'], constructionSource=source)
         host.atomic_json(self.state / 'candidate.json', record)
         self.args.check = True
         self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
         self.assertTrue(candidate.is_dir())
         for changes, issue in [({'constructionConsoleUser': None}, 'guest account'),
                                ({'constructionConsoleUser': 'different-user'}, 'guest account'),
+                               ({'constructionSource': None}, 'clone source'),
+                               ({'constructionSource': {**source, 'recordSHA256': '0' * 64}}, 'clone source'),
                                ({'guestAccessID': None}, 'guest account'),
                                ({'sourceVM': str(self.directory / 'other.vbvm')}, 'another source VM')]:
             with self.subTest(changes=changes):
@@ -500,7 +544,7 @@ class XcodeUpgradeTests(unittest.TestCase):
         run_id, exchange = host.new_exchange(self.state, 'setup-safari-preparation')
         archived = exchange / 'artifacts/result.json'
         host.atomic_json(archived, {'status': 'failed', 'runId': run_id, 'vmId': baseline['vmId'], 'finishedAt': 'fixture'})
-        record = {**baseline, 'safariActivationSource': host.safari_activation_source(self.state),
+        record = {**baseline, 'safariActivationSource': host.baseline_clone_identity(self.state),
                   'safariActivationFileID': [info.st_dev, info.st_ino],
                   'safariActivationAttempt': {'runId': run_id, 'result': str(archived), 'artifactsExported': True,
                                               'resultSHA256': host.hash_regular_file(archived)}}

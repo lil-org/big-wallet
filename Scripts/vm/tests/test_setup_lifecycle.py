@@ -375,6 +375,69 @@ class SetupPreparationTests(unittest.TestCase):
                     self.assertEqual(host.read_json(path), saved)
                     self.assertFalse((fixture.state / 'candidate.json').exists())
 
+    @staticmethod
+    def invalid_clone_sources():
+        def invalid_network(vm):
+            path = vm / '.vbdata/Config.plist'
+            config = plistlib.loads(path.read_bytes())
+            config['hardware']['networkDevices'] = []
+            path.write_bytes(plistlib.dumps(config))
+
+        metadata = '.vbdata/Metadata.plist'
+        return [
+            ('missing boot disk', lambda vm: (vm / 'Disk.img').unlink(), FileNotFoundError, 'Disk.img'),
+            ('missing metadata', lambda vm: (vm / metadata).unlink(), FileNotFoundError, 'Metadata.plist'),
+            ('malformed metadata', lambda vm: (vm / metadata).write_bytes(b'invalid'),
+             host.RunnerError, 'Cannot decode property list'),
+            ('non-dictionary metadata', lambda vm: (vm / metadata).write_bytes(plistlib.dumps([])),
+             host.RunnerError, 'Expected a property list dictionary'),
+            ('invalid network', invalid_network, host.RunnerError, 'network device'),
+            ('unregistered disk', lambda vm: (vm / 'BuildData.img').touch(), host.RunnerError, 'Unregistered'),
+            ('wrong disk size', lambda vm: host.configure_build_storage(vm, 512), host.RunnerError, 'build disk size'),
+        ]
+
+    def test_invalid_clone_source_does_not_bind_setup_to_a_damaged_baseline(self):
+        for label, damage, error, message in self.invalid_clone_sources():
+            with self.subTest(source=label), SetupFixture(self, baseline=True) as fixture:
+                backup = fixture.state / 'backup.vbvm'
+                shutil.copytree(fixture.baseline, backup)
+                damage(fixture.baseline)
+                with self.assertRaisesRegex(error, message):
+                    fixture.run()
+                host.clone_vm.assert_not_called()
+                self.assertFalse((fixture.state / 'candidate.json').exists())
+                self.assertFalse(fixture.candidate.exists())
+                fixture.baseline.rename(fixture.state / 'damaged.vbvm')
+                backup.rename(fixture.baseline)
+                self.assertEqual(fixture.run(), 0)
+                host.clone_vm.assert_called_once_with(fixture.baseline, fixture.candidate)
+
+    def test_invalid_clone_source_preserves_an_interrupted_copy_until_repaired(self):
+        def interrupt_copy(source, destination):
+            destination.mkdir()
+            (destination / 'Disk.img').write_bytes(b'partial')
+            raise host.RunnerError('interrupted copy')
+
+        for label, damage, error, message in self.invalid_clone_sources():
+            with self.subTest(source=label), SetupFixture(self, baseline=True) as fixture:
+                with patch.object(host, 'clone_vm', side_effect=interrupt_copy):
+                    with self.assertRaisesRegex(host.RunnerError, 'interrupted copy'):
+                        fixture.run()
+                record = fixture.state / 'candidate.json'
+                pending = record.read_bytes()
+                backup = fixture.state / 'backup.vbvm'
+                shutil.copytree(fixture.baseline, backup)
+                damage(fixture.baseline)
+                with self.assertRaisesRegex(error, message):
+                    fixture.run()
+                host.clone_vm.assert_not_called()
+                self.assertEqual(record.read_bytes(), pending)
+                self.assertEqual((fixture.candidate / 'Disk.img').read_bytes(), b'partial')
+                (fixture.baseline / 'BuildData.img').unlink(missing_ok=True)
+                shutil.copytree(backup, fixture.baseline, dirs_exist_ok=True)
+                self.assertEqual(fixture.run(), 0)
+                host.clone_vm.assert_called_once_with(fixture.baseline, fixture.candidate)
+
     def test_unchanged_setup_checks_the_prepared_disk_and_network_before_reuse(self):
         with SetupFixture(self) as fixture:
             self.assertEqual(fixture.run(), 0)

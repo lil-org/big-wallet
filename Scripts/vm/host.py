@@ -72,7 +72,7 @@ def read_json(path):
 
 
 def read_plist_dictionary(path):
-    with open_regular(path) as file:
+    with open_regular(path, nonblocking=True) as file:
         try:
             value = plistlib.load(file)
         except (ExpatError, ValueError, TypeError, LookupError, AttributeError, OverflowError, RecursionError) as error:
@@ -2627,9 +2627,23 @@ def require_pending_setup_validation(state, record):
         raise RunnerError('Pending promotion requires a passing setup validation report for this VM and guest account')
 
 
-def safari_activation_source(state):
+def baseline_clone_identity(state):
     info = (state / 'baseline.vbvm').lstat()
     return {'recordSHA256': hash_regular_file(state / 'baseline.json'), 'fileID': [info.st_dev, info.st_ino]}
+
+
+def setup_clone_source(state, original, *, from_baseline, pending=None):
+    if from_baseline:
+        source = state / 'baseline.vbvm'
+        identity = {'kind': 'baseline', **baseline_clone_identity(state)}
+    else:
+        source = original
+        info = source.lstat()
+        identity = {'kind': 'original', 'fileID': [info.st_dev, info.st_ino]}
+    if pending is not None and pending.get('constructionSource') != identity:
+        raise RunnerError('Cannot verify the clone source for the unfinished candidate. Preserve the partial copy. '
+                          'Restore the recorded source if available or use a new --state-dir.')
+    return source, identity
 
 
 def require_safari_construction(record, bundle):
@@ -2669,7 +2683,7 @@ def safari_candidate_backup(state, record, source_vm):
     baseline = read_json(state / 'baseline.json')
     validate_vm(state / 'baseline.vbvm')
     if (record.get('promotionPending') or not baseline.get('verifiedAt') or
-            record.get('safariActivationSource') != safari_activation_source(state) or
+            record.get('safariActivationSource') != baseline_clone_identity(state) or
             not matches_source_vm(baseline, source_vm) or not matches_source_vm(record, source_vm) or
             any(record.get(key) != baseline.get(key) for key in
                 ('vmId', 'consoleUser', 'environment', 'bootstrapSourceDigest', 'bootstrapTools'))):
@@ -2727,7 +2741,7 @@ def prepare_safari_activation(args, state, environment, operation):
     check_capacity(state, HOST_RESERVE_BYTES)
     validate_prepared_vm(baseline, environment)
     ensure_disk_idle(baseline)
-    baseline_identity = safari_activation_source(state)
+    baseline_identity = baseline_clone_identity(state)
     binaries = build_tools(state, args.xcode)
     bootstrap_tools = bootstrap_tool_hashes(binaries)
     require_current_bootstrap_sources(source_digest)
@@ -2917,13 +2931,16 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     existing_baseline = state / 'baseline.vbvm'
     baseline_path = state / 'baseline.json'
     existing_record = {}
-    if baseline_path.exists():
+    if os.path.lexists(baseline_path):
         existing_record = read_json(baseline_path)
         if not matches_source_vm(existing_record, args.vm):
             raise RunnerError('Baseline belongs to another source VM; use a different --state-dir')
         baseline_id = require_baseline_identity(existing_record)
         if record is not None and record.get('vmId') != baseline_id:
             raise RunnerError('Baseline belongs to another source VM; use a different --state-dir')
+        if existing_baseline.is_symlink() or not existing_baseline.is_dir():
+            raise RunnerError('Missing or invalid baseline.vbvm for baseline.json. Restore the matching baseline '
+                              'bundle and record or run setup with a new --state-dir.')
     elif existing_baseline.exists() or existing_baseline.is_symlink():
         raise RunnerError('Unrecorded baseline exists; preserve it and use another --state-dir')
     source_digest = bootstrap_source_digest()
@@ -2948,6 +2965,10 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     retired = [old for old in map(runtime_pin, existing_record.get('environment', {}).get('runtimes', []))
                if any(pin['platform'] == old['platform'] and runtime_pin(pin) != old for pin in requested)]
     if record is None or record.get('constructionPending'):
+        clone_source, clone_identity = setup_clone_source(
+            state, args.vm, from_baseline=bool(existing_record), pending=record)
+        validate_setup_candidate(clone_source, environment['buildData']['bytes'])
+        read_plist_dictionary(clone_source / '.vbdata/Metadata.plist')
         inheritance_user = selected_console_user(args, record or existing_record)
         if record and record.get('constructionPending') and args.guest_user is None and args.provision_config is None:
             inheritance_user = record['constructionConsoleUser']
@@ -2979,7 +3000,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             raise RunnerError('Unrecorded candidate exists; preserve it and use another --state-dir')
         record = {'version': 1, 'vmId': existing_record['vmId'] if existing_record else str(uuid.uuid4()),
                   'sourceVM': str(args.vm), 'environment': environment,
-                  'constructionPending': True,
+                  'constructionPending': True, 'constructionSource': clone_identity,
                   'constructionConsoleUser': selected_console_user(args, existing_record)}
         if existing_record.get('consoleUser'):
             record['consoleUser'] = existing_record['consoleUser']
@@ -2997,7 +3018,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     if record.get('constructionPending'):
         check_setup_stop(operation)
         with clone_cancellation_signals():
-            clone_vm(existing_baseline if existing_baseline.exists() else args.vm, candidate)
+            clone_vm(clone_source, candidate)
             created_build_data = configure_build_storage(candidate, environment['buildData']['bytes'])
             metadata_path = candidate / '.vbdata/Metadata.plist'
             metadata = read_plist_dictionary(metadata_path)
@@ -3005,6 +3026,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             atomic_plist(metadata_path, metadata)
             record.update({'environment': environment, 'buildDataInitializationAllowed': created_build_data})
             record.pop('constructionPending')
+            record.pop('constructionSource')
             record.pop('constructionConsoleUser')
             atomic_json(record_path, record)
     check_setup_stop(operation)
@@ -3334,6 +3356,7 @@ def host_services():
         private_directory=private_directory,
         publish_stop=publish_stop,
         read_json=read_json,
+        read_plist_dictionary=read_plist_dictionary,
         reconcile_interrupted_operation=reconcile_interrupted_operation,
         register_operation=register_operation,
         require_baseline_identity=require_baseline_identity,
@@ -3343,6 +3366,7 @@ def host_services():
         run_archive_identity=run_archive_identity,
         run_tests=run_tests,
         setup=setup,
+        setup_clone_source=setup_clone_source,
         setup_viewer_binary=setup_viewer_binary,
         snapshot_source=snapshot_source,
         stop_owned_process=stop_owned_process,
