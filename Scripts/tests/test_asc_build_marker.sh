@@ -34,11 +34,12 @@ fixture="$test_root/repository"
 for relative_file in \
     Scripts/asc/common.sh \
     Scripts/asc/bump.sh \
+    Scripts/xcode_project.mjs \
     Scripts/check_wire_protocol.sh \
     Scripts/generate_wire_protocol.mjs \
     Scripts/inpage_provider_toolchain.sh \
     Scripts/alchemy_jwt_request_proof_key_common.sh \
-    Wallet.xcodeproj/project.pbxproj \
+    Wallet.xcodeproj/project.xcproj \
     "App iOS/Info.plist" \
     "App macOS/Info.plist" \
     "Big Wallet Ambient/Info.plist" \
@@ -78,6 +79,7 @@ result="$test_root/result"
 
     version="$(current_local_version)"
     build="$(current_local_build_number)"
+    [[ "$(VERSION= target_version)" == "$version" ]]
     validate_local_version_sources "$version" "$build"
     validate_generated_web_extension_build_version "$version" "$build"
 
@@ -110,6 +112,65 @@ result="$test_root/result"
 ' marker-test "$fixture" "$result" "$build_script"
 read -r expected_version expected_build < "$result"
 expected_marker="$expected_version+$expected_build"
+
+/bin/ln -s "$fixture" "$test_root/linked checkout"
+/bin/bash -c '
+    . "$1/Scripts/asc/common.sh"
+    validate_local_version_sources "$2" "$3"
+' marker-test "$test_root/linked checkout" "$expected_version" "$expected_build" \
+    || fail "version reads failed through a symlinked checkout"
+
+project_file="$fixture/Wallet.xcodeproj/project.xcproj"
+/bin/cp -p "$project_file" "$test_root/project.xcproj"
+/bin/bash -c '
+    . "$1/Scripts/asc/common.sh"
+    for version in 1 1.2 1.2.3; do
+        set_project_versions "$version" 42
+        [[ "$(current_local_version)" == "$version" && "$(current_local_build_number)" == 42 ]]
+    done
+' marker-test "$fixture"
+
+assert_project_edit_rejected() {
+    /bin/cp "$project_file" "$test_root/before-edit.xcproj"
+    if /bin/bash -c '
+        . "$1/Scripts/asc/common.sh"
+        set_project_versions "$2" "$3" || exit 1
+    ' marker-test "$fixture" "$1" "$2" >/dev/null 2>&1; then
+        fail "version writer accepted $3"
+    fi
+    /usr/bin/cmp "$project_file" "$test_root/before-edit.xcproj" || fail "version writer modified the project for $3"
+}
+assert_project_edit_rejected '1.2.$(CURRENT_PROJECT_VERSION)' 46 "a version containing a build setting"
+assert_project_edit_rejected 1.2.3 '46.1' "a non-integer build number"
+
+for duplicate in \
+    '"CURRENT_PROJECT_VERSION": "0"' \
+    "'MARKETING_VERSION': '0.0.1'" \
+    'CURRENT_PROJECT_VERSION: "0"' \
+    '"SWIFT_\u0056ERSION": "5.0"'
+do
+    DUPLICATE="$duplicate" /usr/bin/perl -0pe '
+        s/"CURRENT_PROJECT_VERSION":/$ENV{DUPLICATE}, "CURRENT_PROJECT_VERSION":/ or die "missing build number\n";
+    ' "$test_root/project.xcproj" > "$project_file"
+    assert_project_edit_rejected 1.2.3 46 "a duplicate project key: $duplicate"
+done
+
+for mutation in \
+    'del(.["build-settings"].MARKETING_VERSION)' \
+    '.["build-settings"].MARKETING_VERSION = "1.2.$(CURRENT_PROJECT_VERSION)"' \
+    '.["build-settings"].CURRENT_PROJECT_VERSION = "46.1"' \
+    '.targets[0]["build-settings"].MARKETING_VERSION = .["build-settings"].MARKETING_VERSION' \
+    '.["build-settings"]["CURRENT_PROJECT_VERSION[config=Debug]"] = "9999"'
+do
+    /usr/bin/plutil -convert json -o - "$test_root/project.xcproj" | jq "$mutation" > "$project_file"
+    if /bin/bash -c '
+        . "$1/Scripts/asc/common.sh"
+        read_versioned_project
+    ' marker-test "$fixture" >/dev/null 2>&1; then
+        fail "invalid project version settings passed validation: $mutation"
+    fi
+done
+/bin/mv "$test_root/project.xcproj" "$project_file"
 
 marker_file="$fixture/Safari Shared/Resources/bridge_wire.js"
 count=$(/usr/bin/grep -F -c \
@@ -192,24 +253,6 @@ case "$1 $2" in
         printf '%s\n' "next-build-number" >> "$ASC_TEST_LOG"
         printf '%s\n' '{"nextBuildNumber":46}'
         ;;
-    "xcode version")
-        [ "$3" = edit ] || exit 1
-        shift 3
-        project= version= build=
-        while [ "$#" -gt 0 ]; do
-            case "$1" in
-                --project) project=$2 ;;
-                --version) version=$2 ;;
-                --build-number) build=$2 ;;
-                --output) [ "$2" = json ] || exit 1 ;;
-                *) exit 1 ;;
-            esac
-            shift 2
-        done
-        [ "$project" = Wallet.xcodeproj ] && [ -n "$version" ] && [ -n "$build" ] || exit 1
-        printf 'edit %s %s\n' "$version" "$build" >> "$ASC_TEST_LOG"
-        printf '%s\n' '{}'
-        ;;
     *) printf 'Unexpected ASC command: %s\n' "$*" >&2; exit 1 ;;
 esac
 ASC
@@ -242,12 +285,13 @@ prepare_bump_fixture() {
     for relative_file in \
         Scripts/asc/common.sh \
         Scripts/asc/bump.sh \
+        Scripts/xcode_project.mjs \
         Scripts/check_wire_protocol.sh \
         Scripts/generate_wire_protocol.mjs \
         Scripts/alchemy_jwt_request_proof_key_common.sh \
         Scripts/build_inpage_provider.sh \
         Scripts/inpage_provider_toolchain.sh \
-        Wallet.xcodeproj/project.pbxproj \
+        Wallet.xcodeproj/project.xcproj \
         "App iOS/Info.plist" \
         "App macOS/Info.plist" \
         "Big Wallet Ambient/Info.plist" \
@@ -295,7 +339,7 @@ prepare_bump_fixture() {
 run_bump() {
     (
         cd "$test_root/outside"
-        fixture_env /usr/bin/env PROJECT_DIR="$decoy" \
+        fixture_env /usr/bin/env PROJECT_DIR="$decoy" VERSION="${2:-}" \
             /bin/bash "$fixture/Scripts/asc/bump.sh" "$1"
     ) > "$case_root/bump.log" 2>&1
 }
@@ -313,7 +357,7 @@ assert_bump_contents() {
         "$(fixture_env /usr/bin/git --git-dir="$origin" rev-parse refs/heads/main)" ] || fail "bump commit was not published"
     fixture_git diff-tree --no-commit-id --name-only -r HEAD | /usr/bin/sort > "$case_root/changed-paths"
     {
-        printf '%s\n' Wallet.xcodeproj/project.pbxproj \
+        printf '%s\n' Wallet.xcodeproj/project.xcproj \
             'Safari Shared/Resources/bridge_wire.js' \
             'Safari Shared/Resources/inpage.js'
         if [ "$expected_version" = 1.2.4 ]; then
@@ -329,7 +373,15 @@ assert_bump_contents() {
         validate_local_version_sources "$2" 46
         validate_generated_web_extension_build_version "$2" 46
     ' committed-check "$committed" "$expected_version" || fail "committed version artifacts are inconsistent"
-    /usr/bin/grep -Fx "edit $expected_version 46" "$case_root/asc.log" > /dev/null || fail "ASC received incorrect version arguments"
+    fixture_git show "$seed_head:Wallet.xcodeproj/project.xcproj" |
+        /usr/bin/plutil -convert json -o - - |
+        jq -S --arg version "$expected_version" '
+            .["build-settings"].MARKETING_VERSION = $version
+            | .["build-settings"].CURRENT_PROJECT_VERSION = "46"
+        ' > "$case_root/expected-project"
+    /usr/bin/plutil -convert json -o - "$committed/Wallet.xcodeproj/project.xcproj" |
+        jq -S . > "$case_root/committed-project"
+    /usr/bin/cmp "$case_root/expected-project" "$case_root/committed-project" || fail "bump changed unexpected Xcode settings"
     [ "$(/bin/ls -A "$decoy")" = sentinel ] && \
         [ "$(cat "$decoy/sentinel")" = unchanged ] || fail "inherited PROJECT_DIR changed the decoy"
 }
@@ -350,6 +402,13 @@ fixture_git diff "$seed_head" HEAD -- 'Safari Shared/Resources/manifest.json' 'S
 [ ! -s "$case_root/manifest-diff" ] || fail "build-only bump changed manifests"
 
 prepare_bump_fixture version
+for invalid in '1.2.$(CURRENT_PROJECT_VERSION)' '1.${CURRENT_PROJECT_VERSION}' 1..2 1.2.3.4; do
+    if run_bump version "$invalid"; then fail "invalid VERSION was accepted: $invalid"; fi
+    /usr/bin/grep -Fq 'MARKETING_VERSION' "$case_root/bump.log" || fail "invalid VERSION missed the version guard"
+    [ ! -s "$case_root/asc.log" ] || fail "invalid VERSION reached ASC"
+    [ -z "$(fixture_git status --porcelain)" ] || fail "invalid VERSION modified the checkout"
+    assert_no_bump_commit
+done
 run_bump version || fail "version bump failed; see $case_root/bump.log"
 assert_bump_contents 1.2.4
 
@@ -395,7 +454,8 @@ seed_head=$(fixture_git rev-parse HEAD)
 if run_bump build; then fail "invalid post-bump generated marker was committed"; fi
 assert_no_bump_commit
 fixture_git diff --cached --quiet || fail "failed post-bump validation staged files"
-/usr/bin/grep -Fx 'edit 1.2.3 46' "$case_root/asc.log" > /dev/null || fail "post-bump fixture failed before editing"
+/usr/bin/plutil -convert json -o - "$fixture/Wallet.xcodeproj/project.xcproj" |
+    jq -e '.["build-settings"].CURRENT_PROJECT_VERSION == "46"' >/dev/null || fail "post-bump fixture failed before editing"
 /usr/bin/grep -Fq 'stale-after-bump' "$fixture/Safari Shared/Resources/inpage.js" || \
     fail "post-bump fixture did not inject the invalid marker"
 /usr/bin/grep -Fq 'inpage.js must embed BUILD_VERSION=1.2.3+46 exactly once' "$case_root/bump.log" || \

@@ -4,7 +4,6 @@ set -eu
 
 tests_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository_directory=$(CDPATH= cd -- "$tests_directory/../.." && pwd)
-project_file="$repository_directory/Wallet.xcodeproj/project.pbxproj"
 publish_script="$repository_directory/Scripts/asc/publish.sh"
 
 test_root=$(
@@ -1716,166 +1715,10 @@ assert_count() {
         /usr/bin/grep -F -c -- "$needle" "$file" || true
     )
     [ "$actual_count" -eq "$expected_count" ] ||
-        fail "unexpected project occurrence count for $needle"
+        fail "unexpected publish script occurrence count for $needle"
 }
 
-assert_bundle_phase_after_cleanup() {
-    target_id=$1
-    cleanup_id=$2
-    bundle_id=$3
-    description=$4
-
-    /usr/bin/awk \
-        -v target_id="$target_id" \
-        -v cleanup_id="$cleanup_id" \
-        -v bundle_id="$bundle_id" '
-        !active && $1 == target_id && index($0, " = {") {
-            active = 1
-        }
-        active && /^[[:space:]]*buildPhases = \(/ {
-            in_phases = 1
-            next
-        }
-        in_phases && $1 == cleanup_id {
-            cleanup_line = NR
-            cleanup_count += 1
-        }
-        in_phases && $1 == bundle_id {
-            bundle_line = NR
-            bundle_count += 1
-        }
-        in_phases && /^[[:space:]]*\);/ {
-            finished = 1
-            exit
-        }
-        active && /^\t\t};/ {
-            exit
-        }
-        END {
-            if (!finished ||
-                cleanup_count != 1 ||
-                bundle_count != 1 ||
-                bundle_line != cleanup_line + 1) {
-                exit 1
-            }
-        }
-    ' "$project_file" ||
-        fail "$description request-proof phase is misplaced"
-}
-
-assert_count \
-    7 \
-    "/* Bundle Alchemy JWT Request Proof Key */ = {" \
-    "$project_file"
-assert_count \
-    7 \
-    'name = "Bundle Alchemy JWT Request Proof Key";' \
-    "$project_file"
-assert_count \
-    0 \
-    'ALCHEMY_JWT_REQUEST_PROOF_KEY_FILE' \
-    "$project_file"
-assert_count \
-    7 \
-    '"$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",' \
-    "$project_file"
-assert_count \
-    7 \
-    '"$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",' \
-    "$project_file"
-assert_count \
-    7 \
-    '"$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",' \
-    "$project_file"
-assert_count \
-    7 \
-    '"$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",' \
-    "$project_file"
-assert_count \
-    7 \
-    '"$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",' \
-    "$project_file"
-assert_count \
-    7 \
-    '"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",' \
-    "$project_file"
-assert_count \
-    7 \
-    'shellScript = "set -e\n/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"\n";' \
-    "$project_file"
-
-for phase_id in \
-    2FA6A0010000000000000001 \
-    2FA6A0010000000000000002 \
-    2FA6A0010000000000000003 \
-    2FA6A0010000000000000004 \
-    2FA6A0010000000000000005 \
-    2FA6A0010000000000000006 \
-    2FA6A0010000000000000007
-do
-    /usr/bin/awk -v phase_id="$phase_id" '
-        index($0, phase_id " /*") && index($0, " = {") {
-            active = 1
-        }
-        active &&
-            index($0, "ALCHEMY_JWT_REQUEST_PROOF_KEY_FILE") {
-            legacy_key_input = 1
-        }
-        active && /alwaysOutOfDate = 1;/ {
-            always_out_of_date += 1
-        }
-        active && /showEnvVarsInLog = 0;/ {
-            hidden_environment = 1
-        }
-        active && /^		};/ {
-            exit
-        }
-        END {
-            if (!hidden_environment ||
-                always_out_of_date != 1 ||
-                legacy_key_input) {
-                exit 1
-            }
-        }
-    ' "$project_file" ||
-        fail "$phase_id does not safely declare the dynamic key input"
-done
-
-assert_bundle_phase_after_cleanup \
-    2C09CB9E273979C1009AD39B \
-    516B2583C21E4F89B3F786DA \
-    2FA6A0010000000000000001 \
-    "Safari macOS"
-assert_bundle_phase_after_cleanup \
-    2C17BDC92D3D007E0015C58B \
-    AB014F43D7D74AA2A57639E3 \
-    2FA6A0010000000000000002 \
-    "Big Wallet visionOS"
-assert_bundle_phase_after_cleanup \
-    2C19953B2674C4B900A8E370 \
-    E912C196422D43E2A14A6C26 \
-    2FA6A0010000000000000003 \
-    "Big Wallet macOS"
-assert_bundle_phase_after_cleanup \
-    2C5FF96E26C84F7B00B32ACC \
-    4EC946B2766C4F89AE45F6A5 \
-    2FA6A0010000000000000004 \
-    "Big Wallet iOS"
-assert_bundle_phase_after_cleanup \
-    2C60546E2D529A9A00779570 \
-    A0FB2A7A814343849A35549C \
-    2FA6A0010000000000000005 \
-    "Safari visionOS"
-assert_bundle_phase_after_cleanup \
-    2CB9B54E2FA23F0600F094FB \
-    D8E7DDB615794095B0AE5890 \
-    2FA6A0010000000000000006 \
-    "Big Wallet Ambient"
-assert_bundle_phase_after_cleanup \
-    2CCEB82C27594E2A00768473 \
-    0F74DBBAAD154CE0816A24C8 \
-    2FA6A0010000000000000007 \
-    "Safari iOS"
+node "$tests_directory/check_alchemy_build_phases.mjs"
 
 assert_count \
     0 \

@@ -32,7 +32,8 @@ cd "$REPO_ROOT"
 
 APP_ID="${APP_ID:-6478607925}"
 PROJECT="${PROJECT:-Wallet.xcodeproj}"
-VERSION_TARGET="${VERSION_TARGET:-Big Wallet}"
+PROJECT_FILE="$PROJECT/project.xcproj"
+MARKETING_VERSION_PATTERN='[0-9]+([.][0-9]+){0,2}'
 IOS_SCHEME="${IOS_SCHEME:-Wallet iOS}"
 MACOS_SCHEME="${MACOS_SCHEME:-Wallet}"
 VISIONOS_SCHEME="${VISIONOS_SCHEME:-Wallet visionOS}"
@@ -540,87 +541,59 @@ plist_value() {
   /usr/libexec/PlistBuddy -c "Print :$key" "$file" 2>/dev/null
 }
 
-current_xcode_version_json() {
-  asc xcode version view \
-    --project "$PROJECT" \
-    --target "$VERSION_TARGET" \
-    --output json
+require_project_versions() {
+  [[ "$1" =~ ^${MARKETING_VERSION_PATTERN}$ ]] \
+    || die "MARKETING_VERSION must contain one to three numeric components"
+  [[ "$2" =~ ^[0-9]+$ ]] || die "CURRENT_PROJECT_VERSION must be numeric"
 }
 
-current_version() {
-  current_xcode_version_json | jq -r '.version'
-}
+read_versioned_project() {
+  local file="${1:-$PROJECT_FILE}"
+  if ! declare -F inpage_provider_run_node >/dev/null; then
+    . "$REPO_ROOT/Scripts/inpage_provider_toolchain.sh"
+    inpage_provider_prepare_tool_path "$REPO_ROOT" node-only
+  fi
 
-current_build_number() {
-  current_xcode_version_json | jq -r '.buildNumber'
-}
-
-project_pbxproj_file() {
-  printf '%s/project.pbxproj\n' "$PROJECT"
-}
-
-project_build_setting_values() {
-  local key="$1"
-  local file
-  file="$(project_pbxproj_file)"
-
-  [[ -f "$file" ]] || die "missing Xcode project file: $file"
-
-  awk -v key="$key" '
-    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
-      line = $0
-      sub("^[[:space:]]*" key "[[:space:]]*=[[:space:]]*", "", line)
-      sub(";[[:space:]]*$", "", line)
-      sub(/^"/, "", line)
-      sub(/"$/, "", line)
-      print line
-    }
-  ' "$file" | sort -u
-}
-
-current_project_build_setting() {
-  local key="$1"
-  local values=()
-  local value
-
-  while IFS= read -r value; do
-    [[ -n "$value" ]] && values+=("$value")
-  done < <(project_build_setting_values "$key")
-
-  case "${#values[@]}" in
-    0)
-      die "project has no $key build setting"
-      ;;
-    1)
-      printf '%s\n' "${values[0]}"
-      ;;
-    *)
-      die "project has multiple $key build settings: ${values[*]}"
-      ;;
-  esac
+  inpage_provider_run_node "$REPO_ROOT/Scripts/xcode_project.mjs" "$file" | jq -ce --arg version "$MARKETING_VERSION_PATTERN" '
+    def version_keys:
+      keys | map(select(test("^(CURRENT_PROJECT_VERSION|MARKETING_VERSION)(\\[|$)")));
+    select((.["build-settings"] | version_keys) == ["CURRENT_PROJECT_VERSION", "MARKETING_VERSION"])
+    | select(all(.targets[]; (.["build-settings"] // {} | version_keys) == []))
+    | select(.["build-settings"].MARKETING_VERSION | strings | test("\\A" + $version + "\\z"))
+    | select(.["build-settings"].CURRENT_PROJECT_VERSION | strings | test("\\A[0-9]+\\z"))
+  ' || die "$file must set numeric MARKETING_VERSION and CURRENT_PROJECT_VERSION once at project level without overrides"
 }
 
 current_local_version() {
-  current_project_build_setting MARKETING_VERSION
+  read_versioned_project | jq -er '.["build-settings"].MARKETING_VERSION'
 }
 
 current_local_build_number() {
-  current_project_build_setting CURRENT_PROJECT_VERSION
+  read_versioned_project | jq -er '.["build-settings"].CURRENT_PROJECT_VERSION'
 }
 
-set_project_build_setting() {
-  local key="$1"
-  local value="$2"
-  local file
-  file="$(project_pbxproj_file)"
+set_project_versions() {
+  local version="$1"
+  local build_number="$2"
+  local formatter updated tmp
 
-  [[ -f "$file" ]] || die "missing Xcode project file: $file"
+  require_project_versions "$version" "$build_number"
+  formatter="$(/usr/bin/xcrun --find xcprojformatter 2>/dev/null)" \
+    || formatter=/Applications/Xcode.app/Contents/Developer/usr/bin/xcprojformatter
+  [[ -x "$formatter" ]] || die "version bumps require xcprojformatter from Xcode 27.2 or later"
 
-  KEY="$key" VALUE="$value" /usr/bin/perl -0pi -e '
-    my $key = $ENV{KEY};
-    my $value = $ENV{VALUE};
-    s/(\b\Q$key\E\s*=\s*)[^;\n]+;/${1}$value;/g;
-  ' "$file"
+  updated="$(read_versioned_project | jq -cS --arg version "$version" --arg build "$build_number" '
+    .["build-settings"].MARKETING_VERSION = $version
+    | .["build-settings"].CURRENT_PROJECT_VERSION = $build
+  ')" || die "could not read $PROJECT_FILE to update versions"
+  tmp="$(mktemp "$PROJECT_FILE.XXXXXX")"
+  if ! "$formatter" <<<"$updated" >"$tmp" ||
+     [[ "$(read_versioned_project "$tmp" | jq -cS .)" != "$updated" ]] ||
+     ! chmod "$(/usr/bin/stat -f '%Lp' "$PROJECT_FILE")" "$tmp"; then
+    rm -f -- "$tmp"
+    die "could not update $PROJECT_FILE without changing other project settings"
+  fi
+  mv -f -- "$tmp" "$PROJECT_FILE"
 }
 
 set_versioned_info_plist_placeholders() {
@@ -683,30 +656,12 @@ sync_local_version_sources() {
   local build_number="$2"
   local mode="${3:-version}"
 
-  set_project_build_setting MARKETING_VERSION "$version"
-  set_project_build_setting CURRENT_PROJECT_VERSION "$build_number"
+  set_project_versions "$version" "$build_number"
   set_versioned_info_plist_placeholders
   set_web_extension_build_version "$version" "$build_number"
 
   if [[ "$mode" == "version" ]]; then
     set_web_extension_manifest_versions "$version"
-  fi
-}
-
-require_single_project_build_setting() {
-  local key="$1"
-  local expected="$2"
-  local values=()
-  local value
-
-  while IFS= read -r value; do
-    [[ -n "$value" ]] && values+=("$value")
-  done < <(project_build_setting_values "$key")
-
-  [[ "${#values[@]}" -gt 0 ]] || die "project has no $key build setting"
-
-  if [[ "${#values[@]}" -ne 1 || "${values[0]}" != "$expected" ]]; then
-    die "project must set $key=$expected for every target; found: ${values[*]}"
   fi
 }
 
@@ -719,8 +674,10 @@ validate_local_version_sources() {
   local marker
   local expected_marker
 
-  require_single_project_build_setting MARKETING_VERSION "$version"
-  require_single_project_build_setting CURRENT_PROJECT_VERSION "$build_number"
+  [[ "$(current_local_version)" == "$version" ]] \
+    || die "$PROJECT_FILE must set MARKETING_VERSION=$version"
+  [[ "$(current_local_build_number)" == "$build_number" ]] \
+    || die "$PROJECT_FILE must set CURRENT_PROJECT_VERSION=$build_number"
 
   for plist in "${VERSIONED_INFO_PLISTS[@]}"; do
     require_plist_value "$plist" CFBundleShortVersionString '$(MARKETING_VERSION)'
@@ -750,7 +707,7 @@ target_version() {
   if [[ -n "${VERSION:-}" ]]; then
     printf '%s\n' "$VERSION"
   else
-    current_version
+    current_local_version
   fi
 }
 
@@ -771,7 +728,7 @@ patch_bump_version() {
   done
   last_index=$(( ${#parts[@]} - 1 ))
 
-  parts[$last_index]=$(( parts[$last_index] + 1 ))
+  parts[$last_index]=$(( 10#${parts[$last_index]} + 1 ))
 
   printf '%s\n' "${parts[*]}"
 }

@@ -295,25 +295,21 @@ final class AlchemyJWTProductionContractTests: XCTestCase {
         XCTAssertEqual(nonceSource.requestCount, 2)
     }
 
+    private static let productionTargets = [
+        "Big Wallet iOS",
+        "Safari iOS",
+        "Big Wallet visionOS",
+        "Safari visionOS",
+        "Big Wallet",
+        "Safari macOS",
+        "Big Wallet Ambient",
+    ]
+    private static let proofPhaseName = "Bundle Alchemy JWT Request Proof Key"
+    private static let proofOutput = "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey"
+
     func testProductionTargetsOwnExactlySevenFingerprintPinnedBundlePhases()
         throws {
-        let project = try Self.repositoryText(
-            at: "Wallet.xcodeproj/project.pbxproj"
-        )
-        let nativeTargets = try Self.projectSection(
-            named: "PBXNativeTarget",
-            in: project
-        )
-        let productionTargets = [
-            "Big Wallet iOS",
-            "Safari iOS",
-            "Big Wallet visionOS",
-            "Safari visionOS",
-            "Big Wallet",
-            "Safari macOS",
-            "Big Wallet Ambient",
-        ]
-        let phaseComment = "Bundle Alchemy JWT Request Proof Key"
+        let (project, text) = try Self.readProject()
         let requiredInputPaths = [
             "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
             "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
@@ -321,202 +317,95 @@ final class AlchemyJWTProductionContractTests: XCTestCase {
             "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
             "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
         ]
-        var phaseIDs = Set<String>()
 
         XCTAssertFalse(
-            project.contains("ALCHEMY_JWT_REQUEST_PROOF_KEY_FILE"),
+            text.contains("ALCHEMY_JWT_REQUEST_PROOF_KEY_FILE"),
             "The project must not retain the legacy proof-key file setting"
         )
+        XCTAssertEqual(
+            project.targets.flatMap { $0.phases(named: Self.proofPhaseName) }.count,
+            7
+        )
 
-        for targetName in productionTargets {
-            let target = try Self.projectObject(
-                commented: targetName,
-                in: nativeTargets
-            )
-            let targetPhaseIDs = Self.objectReferenceIDs(
-                commented: phaseComment,
-                in: target
-            )
-            XCTAssertEqual(
-                targetPhaseIDs.count,
-                1,
+        for targetName in Self.productionTargets {
+            let target = try project.target(named: targetName)
+            let phase = try XCTUnwrap(
+                target.phases(named: Self.proofPhaseName).only,
                 "\(targetName) must own exactly one proof-key bundle phase"
             )
-            let phaseID = try XCTUnwrap(targetPhaseIDs.first)
+            XCTAssertEqual(phase.kind, "script")
             XCTAssertTrue(
-                phaseIDs.insert(phaseID).inserted,
-                "Production targets must not share a bundle phase"
-            )
-
-            let phase = try Self.projectObject(
-                id: phaseID,
-                commented: phaseComment,
-                in: project
+                phase.script.contains("Scripts/bundle_alchemy_jwt_request_proof_key.sh"),
+                "\(targetName) must run the proof-key bundling script"
             )
             for inputPath in requiredInputPaths {
                 XCTAssertEqual(
-                    Self.occurrenceCount(of: inputPath, in: phase),
+                    phase.inputPaths.filter { $0 == inputPath }.count,
                     1,
                     "\(targetName) must automatically depend on \(inputPath)"
                 )
             }
-            XCTAssertEqual(
-                Self.occurrenceCount(
-                    of: "alwaysOutOfDate = 1;",
-                    in: phase
-                ),
-                1,
+            XCTAssertTrue(
+                phase.runOnEveryBuild,
                 "\(targetName) must rebundle credentials on every build"
             )
-            XCTAssertEqual(
-                Self.occurrenceCount(
-                    of: "showEnvVarsInLog = 0;",
-                    in: phase
-                ),
-                1,
+            XCTAssertFalse(
+                phase.logEnvironmentVariables,
                 "\(targetName) must hide the build-phase environment"
             )
             XCTAssertEqual(
-                Self.occurrenceCount(
-                    of: "AlchemyJWTRequestProofKey",
-                    in: phase
-                ),
-                1,
+                phase.outputPaths,
+                [Self.proofOutput],
                 "\(targetName) must produce exactly one proof-key resource"
             )
-            XCTAssertFalse(
-                phase.contains("ALCHEMY_JWT_REQUEST_PROOF_KEY_FILE"),
-                "\(targetName) must not depend on a proof-key file path"
-            )
         }
-
-        XCTAssertEqual(phaseIDs.count, 7)
-        XCTAssertEqual(
-            Self.occurrenceCount(
-                of: "/* \(phaseComment) */ = {",
-                in: project
-            ),
-            7
-        )
     }
 
     func testTestTargetsCannotReceiveRequestProofResource() throws {
-        let project = try Self.repositoryText(
-            at: "Wallet.xcodeproj/project.pbxproj"
-        )
-        let nativeTargets = try Self.projectSection(
-            named: "PBXNativeTarget",
-            in: project
-        )
-        let phaseComment = "Bundle Alchemy JWT Request Proof Key"
-        let productionTargets = [
-            "Big Wallet iOS",
-            "Safari iOS",
-            "Big Wallet visionOS",
-            "Safari visionOS",
-            "Big Wallet",
-            "Safari macOS",
-            "Big Wallet Ambient",
-        ]
-        var projectOutsideProofPhases = project
-
-        for targetName in productionTargets {
-            let target = try Self.projectObject(
-                commented: targetName,
-                in: nativeTargets
-            )
-            let phaseID = try XCTUnwrap(
-                Self.objectReferenceIDs(
-                    commented: phaseComment,
-                    in: target
-                ).only
-            )
-            let phase = try Self.projectObject(
-                id: phaseID,
-                commented: phaseComment,
-                in: project
-            )
-            projectOutsideProofPhases = projectOutsideProofPhases
-                .replacingOccurrences(of: phase, with: "")
-        }
-
+        let (project, text) = try Self.readProject()
         for targetName in [
             "Tests iOS",
             "Tests visionOS",
             "Tests macOS",
+            "Safari UI Tests iOS",
+            "Safari UI Tests macOS",
         ] {
-            let target = try Self.projectObject(
-                commented: targetName,
-                in: nativeTargets
-            )
+            let target = try project.target(named: targetName)
             XCTAssertTrue(
-                Self.objectReferenceIDs(
-                    commented: phaseComment,
-                    in: target
-                ).isEmpty,
+                target.phases(named: Self.proofPhaseName).isEmpty,
                 "\(targetName) must not run the proof-key bundle phase"
             )
-
-            let resourcesPhase = try Self.resourceBuildPhase(in: target, project: project)
             XCTAssertFalse(
-                resourcesPhase.contains("AlchemyJWTRequestProofKey"),
-                "\(targetName) must not copy the production proof key"
+                target.phases.contains { $0.script.contains("bundle_alchemy_jwt_request_proof_key.sh") },
+                "\(targetName) must not bundle the production proof key"
             )
+            XCTAssertEqual(target.phases.filter { $0.kind == "resources" }.count, 1)
         }
 
-        XCTAssertFalse(
-            projectOutsideProofPhases.contains("AlchemyJWTRequestProofKey"),
+        for targetName in Self.productionTargets {
+            let target = try project.target(named: targetName)
+            XCTAssertEqual(target.phases(named: Self.proofPhaseName).only?.outputPaths, [Self.proofOutput])
+        }
+        XCTAssertEqual(
+            text.components(separatedBy: "AlchemyJWTRequestProofKey").count - 1,
+            Self.productionTargets.count,
             "The proof resource must exist only as seven production outputs"
         )
     }
 
     func testAmbientHelperBuildPhasesAreAssignedToExpectedTargets() throws {
-        let project = try Self.repositoryText(
-            at: "Wallet.xcodeproj/project.pbxproj"
-        )
-        let phase = try Self.projectObject(
-            commented: "Copy Embedded Ambient Agent",
-            in: project
-        )
-        let nativeTargets = try Self.projectSection(
-            named: "PBXNativeTarget",
-            in: project
-        )
-        let extensionTarget = try Self.projectObject(
-            commented: "Safari macOS",
-            in: nativeTargets
-        )
-        let appTarget = try Self.projectObject(
-            commented: "Big Wallet",
-            in: nativeTargets
-        )
-        XCTAssertEqual(
-            Self.objectReferenceIDs(
-                commented: "Copy Embedded Ambient Agent",
-                in: extensionTarget
-            ).count,
-            1
-        )
-        XCTAssertTrue(Self.objectReferenceIDs(
-            commented: "Copy Embedded Ambient Agent",
-            in: appTarget
-        ).isEmpty)
-        let cleanupPhase = try Self.projectObject(
-            commented: "Clean Legacy Ambient Helpers",
-            in: project
-        )
-        XCTAssertTrue(cleanupPhase.contains("cleanup-legacy"))
-        XCTAssertEqual(Self.objectReferenceIDs(
-            commented: "Clean Legacy Ambient Helpers",
-            in: appTarget
-        ).count, 1)
-        XCTAssertEqual(
-            Self.occurrenceCount(
-                of: "/bin/sh \\\"$PROJECT_DIR/Scripts/embed_ambient_helper.sh\\\"\\n",
-                in: phase
-            ),
-            1
-        )
+        let (project, _) = try Self.readProject()
+        let extensionTarget = try project.target(named: "Safari macOS")
+        let appTarget = try project.target(named: "Big Wallet")
+        let copyName = "Copy Embedded Ambient Agent"
+        let phase = try XCTUnwrap(extensionTarget.phases(named: copyName).only)
+        XCTAssertEqual(phase.kind, "script")
+        XCTAssertEqual(phase.script, "/bin/sh \"$PROJECT_DIR/Scripts/embed_ambient_helper.sh\"\n")
+        XCTAssertTrue(appTarget.phases(named: copyName).isEmpty)
+
+        let cleanup = try XCTUnwrap(appTarget.phases(named: "Clean Legacy Ambient Helpers").only)
+        XCTAssertEqual(cleanup.kind, "script")
+        XCTAssertTrue(cleanup.script.contains("cleanup-legacy"))
     }
 
     func testCommittedProofKeyFingerprintIsCanonical() throws {
@@ -701,93 +590,73 @@ final class AlchemyJWTProductionContractTests: XCTestCase {
         )
     }
 
-    private static func projectSection(
-        named sectionName: String,
-        in project: String
-    ) throws -> String {
-        let startMarker = "/* Begin \(sectionName) section */"
-        let endMarker = "/* End \(sectionName) section */"
-        let start = try XCTUnwrap(project.range(of: startMarker))
-        let end = try XCTUnwrap(
-            project.range(
-                of: endMarker,
-                range: start.upperBound..<project.endIndex
-            )
-        )
-        return String(project[start.lowerBound..<end.upperBound])
+    private static func readProject() throws -> (Project, String) {
+        let text = try repositoryText(at: "Wallet.xcodeproj/project.xcproj")
+        let decoder = JSONDecoder()
+        decoder.allowsJSON5 = true
+        return try (decoder.decode(Project.self, from: Data(text.utf8)), text)
     }
 
-    private static func projectObject(
-        id: String? = nil,
-        commented comment: String,
-        in project: String
-    ) throws -> String {
-        let prefix = id.map { "\($0) " } ?? ""
-        let marker = "\(prefix)/* \(comment) */ = {"
-        let start = try XCTUnwrap(project.range(of: marker))
-        let end = try XCTUnwrap(
-            project.range(
-                of: "\n\t\t};",
-                range: start.upperBound..<project.endIndex
-            )
-        )
-        return String(project[start.lowerBound..<end.upperBound])
-    }
+    private struct Project: Decodable {
+        let targets: [Target]
 
-    private static func resourceBuildPhase(in target: String, project: String) throws -> String {
-        let start = try XCTUnwrap(target.range(of: "buildPhases = ("))
-        let end = try XCTUnwrap(target.range(of: ");", range: start.upperBound..<target.endIndex))
-        let references = String(target[start.upperBound..<end.lowerBound])
-        let expression = try NSRegularExpression(pattern: #"([A-F0-9]{24})\s*/\*\s*([^*]+?)\s*\*/"#)
-        let matches = expression.matches(in: references, range: NSRange(references.startIndex..., in: references))
-        var resources = [String]()
-        for match in matches {
-            let identifier = String(references[Range(match.range(at: 1), in: references)!])
-            let marker = try NSRegularExpression(pattern: "(?m)^[\\t ]*" + identifier + #"\s*(?:/\*[^*]*\*/\s*)?=\s*\{"#)
-            let object = try XCTUnwrap(marker.firstMatch(in: project, range: NSRange(project.startIndex..., in: project)))
-            let objectRange = try XCTUnwrap(Range(object.range, in: project))
-            let objectEnd = try XCTUnwrap(project.range(of: "\n\t\t};", range: objectRange.upperBound..<project.endIndex))
-            let phase = String(project[objectRange.lowerBound..<objectEnd.upperBound])
-            if phase.contains("isa = PBXResourcesBuildPhase;") { resources.append(phase) }
+        func target(named name: String) throws -> Target {
+            try XCTUnwrap(targets.filter { $0.name == name }.only, "Expected one target named \(name)")
         }
-        return try XCTUnwrap(resources.only)
-    }
 
-    private static func objectReferenceIDs(
-        commented comment: String,
-        in object: String
-    ) -> [String] {
-        let marker = "/* \(comment) */"
-        return object.split(separator: "\n").compactMap { line in
-            guard line.contains(marker), !line.contains("= {") else {
-                return nil
+        struct Target: Decodable {
+            let name: String
+            let phases: [Phase]
+
+            enum CodingKeys: String, CodingKey {
+                case name
+                case phases = "build-phases"
             }
-            let candidate = line.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            ).split(separator: " ", maxSplits: 1).first
-            guard
-                let candidate,
-                candidate.utf8.count == 24,
-                candidate.utf8.allSatisfy({
-                    (0x30...0x39).contains($0) || (0x41...0x46).contains($0)
-                })
-            else {
-                return nil
+
+            func phases(named name: String) -> [Phase] {
+                phases.filter { $0.name == name }
             }
-            return String(candidate)
+        }
+
+        struct Phase: Decodable {
+            let kind: String
+            var name: String?
+            var inputPaths: [String] = []
+            var outputPaths: [String] = []
+            var runOnEveryBuild = false
+            var logEnvironmentVariables = false
+            var script = ""
+
+            enum CodingKeys: String, CodingKey {
+                case kind, name, script
+                case inputPaths = "input-paths"
+                case outputPaths = "output-paths"
+                case runOnEveryBuild = "run-on-every-build"
+                case logEnvironmentVariables = "log-environment-variables"
+            }
+
+            init(from decoder: Decoder) throws {
+                if let kind = try? decoder.singleValueContainer().decode(String.self) {
+                    self.kind = kind
+                    return
+                }
+
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                kind = try values.decode(String.self, forKey: .kind)
+                name = try values.decodeIfPresent(String.self, forKey: .name)
+                guard kind == "script" else { return }
+                inputPaths = try values.decodeIfPresent([String].self, forKey: .inputPaths) ?? []
+                outputPaths = try values.decodeIfPresent([String].self, forKey: .outputPaths) ?? []
+                runOnEveryBuild = try values.decodeIfPresent(Bool.self, forKey: .runOnEveryBuild) ?? false
+                logEnvironmentVariables = try values.decodeIfPresent(Bool.self, forKey: .logEnvironmentVariables) ?? false
+                if let lines = try? values.decode([String].self, forKey: .script) {
+                    script = lines.joined(separator: "\n")
+                } else {
+                    script = try values.decode(String.self, forKey: .script)
+                }
+            }
         }
     }
-
-    private static func occurrenceCount(
-        of needle: String,
-        in haystack: String
-    ) -> Int {
-        guard !needle.isEmpty else {
-            return 0
-        }
-        return haystack.components(separatedBy: needle).count - 1
-    }
-
 }
 
 private extension Collection {

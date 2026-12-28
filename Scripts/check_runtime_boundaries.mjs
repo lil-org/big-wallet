@@ -4,6 +4,8 @@ import {dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {inspectSwiftPackage, namedInventory} from "./harness_package.mjs";
 import {runtimeLibraries as libraries, runtimeTargets as productionTargets, validateRuntimeProducts, validateRuntimeTarget, validateTargetSources} from "./runtime_policy.mjs";
+import {configurationNames, filesInPhase, productType, readProject} from "./xcode_project.mjs";
+
 const applicationRoots = ["App iOS", "App macOS", "App visionOS", "Big Wallet Ambient", "Safari Shared", "Safari macOS", "Safari iOS", "Safari visionOS", "Shared"];
 const applicationOnlySources = new Set([
     "Shared/Services/ApplicationServices.swift", "Shared/Services/SafariVMApplicationServices.swift",
@@ -14,6 +16,8 @@ export const vmFixtureSources = new Set([
     "Safari Shared/SafariVMExtensionServices.swift",
 ]);
 const fixtureFileNames = [...vmFixtureSources].map(path => path.slice(path.lastIndexOf("/") + 1));
+const fixtureTargetName = /Harness|CrashWorker|UpgradeConsumer|ShippedWalletProducer|TestSupport/;
+const protectedSettings = new Set(["BW_VM_FIXTURE_EXCLUDED_SOURCES", "EXCLUDED_SOURCE_FILE_NAMES", "APPLICATION_EXTENSION_API_ONLY"]);
 
 function maskNonCode(source, {strings = true} = {}) {
     let result = "", index = 0;
@@ -122,81 +126,73 @@ export function validateRuntimeSource(path, source, {module, application = false
     return true;
 }
 
-function decodePlist(source) {
-    return JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"], {
-        input: source, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
-    }));
-}
-
-function rejectDuplicateProjectKeys(source) {
-    const dictionaries = [new Set()];
-    let expectingKey = true;
-    const tokens = /\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[\w$/:.\-]+|[{};]/g;
-    for (const [token] of source.matchAll(tokens)) {
-        if (token.startsWith("//") || token.startsWith("/*")) { continue; }
-        if (token === "{") { dictionaries.push(new Set()); expectingKey = true; continue; }
-        if (token === "}") { dictionaries.pop(); expectingKey = false; continue; }
-        if (token === ";") { expectingKey = true; continue; }
-        if (!expectingKey || !dictionaries.length) { continue; }
-        const keys = dictionaries.at(-1);
-        let key = token;
-        if (token[0] === '"' || token[0] === "'") {
-            key = token.includes("\\") ? decodePlist("(" + token + ")")[0] : token.slice(1, -1);
+function validateSettingConditions(owner, configurations) {
+    const settings = owner["build-settings"] ?? {};
+    for (const key of Object.keys(settings)) {
+        const name = key.split("[", 1)[0].trim();
+        if (!protectedSettings.has(name) || key === name) { continue; }
+        if (!configurations.some(configuration => key === `${name}[config=${configuration}]`)) {
+            throw new Error(`${owner.name ?? "Project"} has an unsupported build setting condition: ${key}`);
         }
-        if (keys.has(key)) { throw new Error("Duplicate Xcode project key: " + key); }
-        keys.add(key);
-        expectingKey = false;
+        if (Object.hasOwn(settings, name)) {
+            throw new Error(`${owner.name ?? "Project"} mixes unconditional and configuration-specific values for ${name}`);
+        }
     }
 }
 
-export function readProject(path) {
-    const source = readFileSync(path, "utf8");
-    rejectDuplicateProjectKeys(source);
-    return decodePlist(source);
+function effectiveSetting(project, target, configuration, name) {
+    const key = `${name}[config=${configuration}]`;
+    const value = settings => settings?.[key] ?? settings?.[name];
+    const words = setting => (Array.isArray(setting) ? setting : [setting ?? ""]).flatMap(word => word.split(/\s+/)).filter(Boolean);
+    const inherited = words(value(project["build-settings"]));
+    const override = value(target["build-settings"]);
+    return override === undefined ? inherited : words(override).flatMap(word => word === "$(inherited)" ? inherited : [word]);
 }
 
-export function projectFilePaths(project, root) {
-    const objects = project.objects;
-    if (!objects || !project.rootObject || objects[project.rootObject]?.isa !== "PBXProject") { throw new Error("Invalid Xcode project inventory"); }
-    const paths = new Map;
-    const walk = (id, parent) => {
-        const value = objects[id];
-        if (!value) { throw new Error(`Missing project object ${id}`); }
-        const base = value.sourceTree === "SOURCE_ROOT" ? root : parent;
-        const path = value.path ? resolve(base, value.path) : base;
-        paths.set(id, path);
-        for (const child of value.children ?? []) { walk(child, path); }
-    };
-    walk(objects[project.rootObject].mainGroup, root);
-    return paths;
+function isTestTarget(target) {
+    return /test/i.test(productType(target)) || /Tests/.test(target.name);
+}
+
+function validateTargetDependencies(project, target) {
+    const {dependencies = []} = target;
+    if (!Array.isArray(dependencies)) { throw new Error(`${target.name} has invalid target dependencies`); }
+    for (const dependency of dependencies) {
+        const name = typeof dependency === "string" ? dependency : dependency?.target;
+        const platforms = dependency?.platforms;
+        if (typeof name !== "string" || !name.trim() || (platforms !== undefined &&
+            (!Array.isArray(platforms) || platforms.some(value => typeof value !== "string" || !value.trim())))) {
+            throw new Error(`${target.name} has an invalid target dependency`);
+        }
+        const matches = project.targets.filter(candidate => candidate.name === name);
+        if (matches.length !== 1) { throw new Error(`${target.name} cannot resolve target dependency: ${name}`); }
+        if (isTestTarget(matches[0]) || fixtureTargetName.test(name)) {
+            throw new Error(`${target.name} depends on a fixture/test target: ${name}`);
+        }
+    }
 }
 
 export function validateProjectMembership(project, {root, sourceExists = existsSync, validateSource = () => {}} = {}) {
-    const objects = project.objects;
-    const paths = projectFilePaths(project, root);
-    const projectConfigurations = objects[objects[project.rootObject].buildConfigurationList]?.buildConfigurations ?? [];
-    const projectSettings = new Map(projectConfigurations.map(id => [objects[id].name, objects[id].buildSettings ?? {}]));
-    const words = value => (Array.isArray(value) ? value : [value ?? ""]).flatMap(value => value.split(/\s+/)).filter(Boolean);
-    for (const target of Object.values(objects).filter(value => value.isa === "PBXNativeTarget")) {
-        if (/test/i.test(target.productType ?? "") || /Tests/.test(target.name ?? "")) { continue; }
-        const nativeExtension = target.productType === "com.apple.product-type.app-extension";
-        if (/Harness|CrashWorker|UpgradeConsumer|ShippedWalletProducer|TestSupport/.test(target.name ?? "")) { throw new Error(`Xcode production graph contains fixture target ${target.name}`); }
-        for (const dependencyID of target.packageProductDependencies ?? []) {
-            const name = objects[dependencyID]?.productName;
-            if (!name || /Harness|UpgradeConsumer|ShippedWalletProducer|Tests|TestSupport|WalletStorageSupport|CWalletCrypto/.test(name)) { throw new Error(`${target.name} links a private/test product: ${name}`); }
+    const configurations = configurationNames(project);
+    validateSettingConditions(project, configurations);
+    for (const target of project.targets) {
+        const products = new Set();
+        const isTest = isTestTarget(target);
+        for (const member of target["package-product-members"] ?? []) {
+            const name = member["product-name"];
+            const key = `${member.package}/${name}`;
+            if (products.has(key)) { throw new Error(`${target.name} links a duplicate package product: ${key}`); }
+            products.add(key);
+            if (!isTest && (!name || /Harness|UpgradeConsumer|ShippedWalletProducer|Tests|TestSupport|WalletStorageSupport|CWalletCrypto/.test(key))) {
+                throw new Error(`${target.name} links a private/test product: ${key}`);
+            }
         }
-        for (const dependencyID of target.dependencies ?? []) {
-            const reference = objects[dependencyID];
-            const dependency = objects[reference?.target];
-            const dependencyName = dependency?.name ?? objects[reference?.targetProxy]?.remoteInfo ?? "";
-            if (/Harness|CrashWorker|UpgradeConsumer|ShippedWalletProducer|Tests|TestSupport/.test(dependencyName)) { throw new Error(`${target.name} depends on a fixture/test target`); }
-        }
-        for (const configurationID of objects[target.buildConfigurationList]?.buildConfigurations ?? []) {
-            const configuration = objects[configurationID];
-            const settings = configuration.buildSettings ?? {};
-            const inherited = projectSettings.get(configuration.name) ?? {};
-            const effective = name => settings[name] === undefined ? words(inherited[name])
-                : words(settings[name]).flatMap(value => value === "$(inherited)" ? words(inherited[name]) : [value]);
+        if (isTest) { continue; }
+        const nativeExtension = productType(target) === "app-extension";
+        if (fixtureTargetName.test(target.name)) { throw new Error(`Xcode production graph contains fixture target ${target.name}`); }
+        validateTargetDependencies(project, target);
+        validateSettingConditions(target, configurations);
+        for (const configuration of configurations) {
+            const effective = name => effectiveSetting(project, target, configuration, name);
             if (fixtureFileNames.some(name => !effective("BW_VM_FIXTURE_EXCLUDED_SOURCES").includes(name)) ||
                 !effective("EXCLUDED_SOURCE_FILE_NAMES").includes("$(BW_VM_FIXTURE_EXCLUDED_SOURCES)")) {
                 throw new Error(`${target.name} must exclude VM fixture sources in ordinary builds`);
@@ -204,41 +200,26 @@ export function validateProjectMembership(project, {root, sourceExists = existsS
             if (nativeExtension && effective("APPLICATION_EXTENSION_API_ONLY").join(" ") !== "YES") {
                 throw new Error(`${target.name} must enforce application-extension API availability`);
             }
-            if (/CWalletCrypto|WalletStorageSupport|WalletRuntimeHarness|WalletUpgradeHarness|WalletUpgradeConsumer|ShippedWalletProducer|wallet_upgrade|ShippedMain|WalletRuntimeTestSupport/.test(JSON.stringify(settings))) {
-                throw new Error(`${target.name} manually links private runtime/test implementation`);
+        }
+        const settings = [project["build-settings"], target["build-settings"]];
+        if (/CWalletCrypto|WalletStorageSupport|WalletRuntimeHarness|WalletUpgradeHarness|WalletUpgradeConsumer|ShippedWalletProducer|wallet_upgrade|ShippedMain|WalletRuntimeTestSupport/.test(JSON.stringify(settings))) {
+            throw new Error(`${target.name} manually links private runtime/test implementation`);
+        }
+        for (const path of filesInPhase(project, root, target.name, "resources")) {
+            if (/(?:^|\/)(?:ShippedMain|wallet_upgrade|WalletUpgradeHarness)(?:\/|$)/.test(path.split(sep).join("/"))) {
+                throw new Error(`${target.name} packages an upgrade test artifact`);
             }
         }
-        for (const phaseID of target.buildPhases ?? []) {
-            const phase = objects[phaseID];
-            if (phase?.isa === "PBXFrameworksBuildPhase") {
-                for (const buildID of phase.files ?? []) {
-                    const product = objects[objects[buildID]?.productRef]?.productName;
-                    if (product && /Harness|UpgradeConsumer|ShippedWalletProducer|Tests|TestSupport|WalletStorageSupport|CWalletCrypto/.test(product)) {
-                        throw new Error(`${target.name} links a private/test framework: ${product}`);
-                    }
-                }
+        for (const path of filesInPhase(project, root, target.name, "compile-sources")) {
+            if (!sourceExists(path)) { throw new Error(`${target.name} compiles a missing source: ${path}`); }
+            const local = relative(root, path).split(sep).join("/");
+            if (local === ".." || local.startsWith("../") || /^Packages\/WalletRuntime\/Sources\/|^Packages\/Wallet(?:Runtime|Upgrade)Harness\/|^Scripts\/wallet_upgrade\/|(?:^|\/)Tests\//.test(local) || /big_wallet_.*\.(c|h)$|secp256k1\//.test(local)) {
+                throw new Error(`${target.name} directly compiles private runtime/test source: ${local}`);
             }
-            if (phase?.isa === "PBXResourcesBuildPhase") {
-                for (const buildID of phase.files ?? []) {
-                    const path = paths.get(objects[buildID]?.fileRef);
-                    if (path && /(?:^|\/)(?:ShippedMain|wallet_upgrade|WalletUpgradeHarness)(?:\/|$)/.test(path.split(sep).join("/"))) {
-                        throw new Error(`${target.name} packages an upgrade test artifact`);
-                    }
-                }
+            if (nativeExtension && applicationOnlySources.has(local)) {
+                throw new Error(`${target.name} compiles application or native-helper composition: ${local}`);
             }
-            if (phase?.isa !== "PBXSourcesBuildPhase") { continue; }
-            for (const buildID of phase.files ?? []) {
-                const path = paths.get(objects[buildID]?.fileRef);
-                if (!path || !sourceExists(path)) { throw new Error(`${target.name} compiles a missing source: ${path ?? buildID}`); }
-                const local = relative(root, path).split(sep).join("/");
-                if (local === ".." || local.startsWith("../") || /^Packages\/WalletRuntime\/Sources\/|^Packages\/Wallet(?:Runtime|Upgrade)Harness\/|^Scripts\/wallet_upgrade\/|(?:^|\/)Tests\//.test(local) || /big_wallet_.*\.(c|h)$|secp256k1\//.test(local)) {
-                    throw new Error(`${target.name} directly compiles private runtime/test source: ${local}`);
-                }
-                if (nativeExtension && applicationOnlySources.has(local)) {
-                    throw new Error(`${target.name} compiles application or native-helper composition: ${local}`);
-                }
-                validateSource(path, {nativeExtension});
-            }
+            validateSource(path, {nativeExtension});
         }
     }
     return true;
@@ -282,7 +263,7 @@ export function checkRuntimeBoundaries(root) {
             count += 1;
         }
     }
-    validateProjectMembership(readProject(join(root, "Wallet.xcodeproj/project.pbxproj")), {root,
+    validateProjectMembership(readProject(join(root, "Wallet.xcodeproj/project.xcproj")), {root,
         validateSource: (path, {nativeExtension}) => {
             const source = readFileSync(path, "utf8");
             if (path.endsWith(".swift")) { validateRuntimeSource(relative(root, path), source, {application: true}); }

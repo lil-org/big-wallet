@@ -19,7 +19,7 @@ validate_wire_protocol_sources
 
 mode="${1:-version}"
 xcode_version_files=(
-  "$(project_pbxproj_file)"
+  "$PROJECT_FILE"
   "${VERSIONED_INFO_PLISTS[@]}"
 )
 
@@ -53,6 +53,7 @@ case "$mode" in
     ;;
 esac
 
+require_project_versions "$new_version" "$old_build"
 if ! git diff --quiet -- "${version_files[@]}" || ! git diff --cached --quiet -- "${version_files[@]}"; then
   die "version files have existing changes; commit or stash them before bumping"
 fi
@@ -65,8 +66,7 @@ if ! git diff --quiet -- "$WEB_EXTENSION_GENERATED_FILE" ||
   die "the generated inpage bundle was out of date; review and commit it before bumping"
 fi
 
-[[ "$old_build" =~ ^[0-9]+$ ]] || die "current build number is not numeric: $old_build"
-local_next=$((old_build + 1))
+local_next=$((10#$old_build + 1))
 next_build="$local_next"
 
 read_next_build_number() {
@@ -102,12 +102,6 @@ for value in "${remote_values[@]}"; do
 done
 
 log "updating version $old_version -> $new_version, build $old_build -> $next_build"
-
-asc xcode version edit \
-  --project "$PROJECT" \
-  --version "$new_version" \
-  --build-number "$next_build" \
-  --output json >/dev/null
 
 sync_local_version_sources "$new_version" "$next_build" "$mode"
 PROJECT_DIR="$REPO_ROOT" \

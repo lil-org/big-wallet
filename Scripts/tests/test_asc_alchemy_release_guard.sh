@@ -631,6 +631,7 @@ for relative_file in \
   Scripts/asc/common.sh \
   Scripts/asc/ensure_version.sh \
   Scripts/asc/submit_review.sh \
+  Scripts/xcode_project.mjs \
   Scripts/inpage_provider_toolchain.sh \
   Scripts/validate_alchemy_jwt_request_proof_key.sh \
   Scripts/alchemy_jwt_request_proof_key_common.sh \
@@ -638,7 +639,7 @@ for relative_file in \
   Scripts/assert_no_bundled_alchemy_key.sh \
   Scripts/assert_bundled_alchemy_jwt_request_proof_key.sh \
   Scripts/release_bundle_validation.sh \
-  Wallet.xcodeproj/project.pbxproj \
+  Wallet.xcodeproj/project.xcproj \
   "App iOS/Info.plist" \
   "App macOS/Info.plist" \
   "Big Wallet Ambient/Info.plist" \
@@ -712,12 +713,14 @@ grep -F "missing validated Alchemy release receipt" "$missing_receipt_stderr" >/
 [[ ! -e "$mock_asc_log" ]] \
   || fail "review submission invoked asc before validating its release receipt"
 
+actual_node="$(command -v node)"
 printf '%s\n' \
   '#!/bin/sh' \
   'if [ "${1:-}" = "--version" ]; then' \
   '  printf "%s\n" v24.18.0' \
   '  exit 0' \
   'fi' \
+  "if [ \"\${1:-}\" = \"$submit_fixture/Scripts/xcode_project.mjs\" ]; then exec \"$actual_node\" \"\$@\"; fi" \
   'exit 64' \
   >"$mock_bin/node"
 printf '%s\n' \

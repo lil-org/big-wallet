@@ -14,6 +14,16 @@ If your saved account names appear as shortened addresses in Safari after updati
 Use Xcode 27 or newer with Swift 6.4. Native targets use Swift 6 language mode.
 Minimum supported versions are iOS 26, macOS 26, and visionOS 26.
 
+Open `Wallet.xcodeproj` in Xcode. Its JSON configuration lives in
+`Wallet.xcodeproj/project.xcproj`. After editing it by hand, run
+`xcrun xcprojformatter --update Wallet.xcodeproj` with Xcode 27.2 or newer.
+The release scripts use the same formatter when updating the project-wide
+version and build number.
+
+Use Xcode groups and assign files to targets explicitly. The source and
+resource checks reject synchronized folders because Xcode infers target
+membership for their contents.
+
 Builds and tests run in the dedicated headless macOS VM. From the repository root:
 
 ```sh

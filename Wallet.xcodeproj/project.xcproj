@@ -1,0 +1,2594 @@
+{
+  "default-configuration": "Release",
+  "configurations": [
+    "Debug",
+    "Release",
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+      "ar",
+      "bn",
+      "ca",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "es",
+      "es-419",
+      "fi",
+      "fr",
+      "gu",
+      "he",
+      "hi",
+      "hr",
+      "hu",
+      "id",
+      "it",
+      "ja",
+      "kn",
+      "ko",
+      "ml",
+      "mr",
+      "ms",
+      "nb",
+      "nl",
+      "or",
+      "pa",
+      "pl",
+      "pt-BR",
+      "pt-PT",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "sv",
+      "ta",
+      "te",
+      "th",
+      "tr",
+      "uk",
+      "ur",
+      "vi",
+      "zh-Hans",
+      "zh-Hant",
+    ],
+  },
+  "packages": [
+    {
+      "kind": "local",
+      "path": "Packages/WalletRuntime",
+    },
+  ],
+  "files": [
+    {
+      "kind": "group",
+      "path": "Shared",
+      "children": [
+        {
+          "kind": "group",
+          "path": "Ethereum",
+          "children": [
+            {
+              "path": "NetworkCatalog.json",
+              "target-membership": [
+                "Big Wallet/resources",
+                "Big Wallet Ambient/resources",
+                "Big Wallet iOS/resources",
+                "Big Wallet visionOS/resources",
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "Networks.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "TransactionPresentation.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Services",
+          "children": [
+            {
+              "path": "SafariVMFixtures.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+              ],
+            }, {
+              "path": "SecretPresentationSession.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "SecretClipboard.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "ReviewRequester.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "RuntimeResources.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "PopupPresentation.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "SafariVMApplicationServices.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletAccessController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "ApplicationServices.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "ApprovalBackgroundActivity.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Extensions",
+          "children": [
+            {
+              "path": "WalletCoin.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "Image.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "URL.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "Notification.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "NSEvent.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Wallets",
+          "children": [
+            {
+              "path": "AccountPreviewState.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "Account.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "AccountNames.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Views",
+          "children": [
+            {
+              "path": "EditTransactionView.swift",
+              "index": true,
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "NetworksListView.swift",
+              "index": true,
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Models",
+          "children": [
+            {
+              "path": "ApprovalSubject.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "PlatformSpecificImage.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "AuthenticationReason.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "PeerMeta.swift",
+              "index": true,
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "ApprovalPresentation.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Utilities",
+          "children": [
+            {
+              "path": "Blockies.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Supporting Files",
+          "children": [
+            {
+              "path": "PrivacyInfo.xcprivacy",
+              "target-membership": [
+                "Big Wallet/resources",
+                "Big Wallet Ambient/resources",
+                "Big Wallet iOS/resources",
+                "Big Wallet visionOS/resources",
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "Strings.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+                "Safari macOS/compile-sources",
+                "Safari iOS/compile-sources",
+                "Safari visionOS/compile-sources",
+              ],
+            }, {
+              "path": "Localizable.xcstrings",
+              "target-membership": [
+                "Big Wallet/resources",
+                "Big Wallet Ambient/resources",
+                "Big Wallet iOS/resources",
+                "Big Wallet visionOS/resources",
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "SharedAssets.xcassets",
+              "target-membership": [
+                "Big Wallet/resources",
+                "Big Wallet Ambient/resources",
+                "Big Wallet iOS/resources",
+                "Big Wallet visionOS/resources",
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "AppIcon.icon",
+              "target-membership": [
+                "Big Wallet/resources",
+                "Big Wallet Ambient/resources",
+                "Big Wallet iOS/resources",
+              ],
+            },
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "path": "App macOS",
+      "children": [
+        {
+          "kind": "variant-group",
+          "name": "AccountsListView.xib",
+          "target-membership": [
+            "Big Wallet/resources",
+            "Big Wallet Ambient/resources",
+          ],
+          "children": [
+            {
+              "path": "Base.lproj/AccountsListView.xib",
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Library",
+          "children": [
+            {
+              "path": "NativeSecretAlertPresentation.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        },
+        { "path": "AppDelegate.swift", "target-membership": [ "Big Wallet/compile-sources" ] },
+        {
+          "path": "Agent.swift",
+          "target-membership": [
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
+          ],
+        }, {
+          "path": "Window.swift",
+          "target-membership": [
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
+          ],
+        }, {
+          "path": "Identifiers.swift",
+          "target-membership": [
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
+          ],
+        }, {
+          "kind": "group",
+          "path": "Models",
+          "children": [
+            {
+              "path": "Browser.swift",
+              "index": true,
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Extensions",
+          "children": [
+            {
+              "path": "NSViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "NSImage.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "NSPasteboard.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "NSAttributedString.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "NSTableView.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Screens",
+          "children": [
+            {
+              "path": "NativeAccountSelectionViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "NativeAccountSelectionSession.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "ImportViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "WelcomeViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "PasswordViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "AccountsListViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "EditAccountsViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "ApproveTransactionViewController.swift",
+              "index": true,
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "ApproveViewController.swift",
+              "index": true,
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "WaitingViewController.swift",
+              "index": true,
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Views",
+          "children": [
+            {
+              "path": "AccountsListView.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "AccountCellView.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "PreviewAccountCellView.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "AccountsHeaderRowView.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "AddAccountOptionCellView.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            }, {
+              "path": "RightClickTableView.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        },
+        { "path": "Assets.xcassets", "target-membership": [ "Big Wallet/resources" ] },
+        {
+          "kind": "group",
+          "path": "Content",
+          "children": [
+            {
+              "path": "Images.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "variant-group",
+          "name": "Main.storyboard",
+          "target-membership": [
+            "Big Wallet/resources",
+            "Big Wallet Ambient/resources",
+          ],
+          "children": [
+            {
+              "path": "Base.lproj/Main.storyboard",
+            },
+          ],
+        },
+        { "path": "Info.plist" },
+        {
+          "kind": "group",
+          "path": "Supporting Files",
+          "children": [
+            { "path": "Wallet macOS.entitlements" },
+          ],
+        }, {
+          "path": "StartupCredentialCoordinator.swift",
+          "target-membership": [
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
+          ],
+        }, {
+          "path": "WindowAuthenticationSession.swift",
+          "target-membership": [
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
+          ],
+        }, {
+          "path": "AmbientPseudoLocalizationLaunchMode.swift",
+          "target-membership": [
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "path": "App iOS",
+      "children": [
+        { "path": "Wallet iOS.entitlements" },
+        { "path": "AppDelegate.swift", "target-membership": [ "Big Wallet iOS/compile-sources" ] },
+        { "path": "SceneDelegate.swift", "target-membership": [ "Big Wallet iOS/compile-sources" ] },
+        {
+          "kind": "group",
+          "path": "Library",
+          "children": [
+            {
+              "path": "SecretAlertPresentation.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "DataStateView.swift",
+              "encoding": "utf8",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "KeyboardObserver.swift",
+              "encoding": "utf8",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "ButtonWithExtendedArea.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "LocalAuthentication.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "MobileWalletAccess.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Extensions",
+          "children": [
+            {
+              "path": "UIViewController.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "UIApplication.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "CGFloat.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "UITableView.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Screens",
+          "children": [
+            {
+              "kind": "group",
+              "path": "Accounts",
+              "children": [
+                {
+                  "path": "AccountsListViewController.swift",
+                  "target-membership": [
+                    "Big Wallet iOS/compile-sources",
+                    "Big Wallet visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "EditAccountsViewController.swift",
+                  "target-membership": [
+                    "Big Wallet iOS/compile-sources",
+                    "Big Wallet visionOS/compile-sources",
+                  ],
+                }, {
+                  "kind": "group",
+                  "path": "Views",
+                  "children": [
+                    {
+                      "path": "AccountsHeaderView.swift",
+                      "encoding": "utf8",
+                      "target-membership": [
+                        "Big Wallet iOS/compile-sources",
+                        "Big Wallet visionOS/compile-sources",
+                      ],
+                    }, {
+                      "path": "PreviewAccountTableViewCell.swift",
+                      "encoding": "utf8",
+                      "target-membership": [
+                        "Big Wallet iOS/compile-sources",
+                        "Big Wallet visionOS/compile-sources",
+                      ],
+                    }, {
+                      "path": "AccountTableViewCell.swift",
+                      "target-membership": [
+                        "Big Wallet iOS/compile-sources",
+                        "Big Wallet visionOS/compile-sources",
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }, {
+              "path": "PasswordViewController.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "ImportViewController.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "variant-group",
+          "name": "Main.storyboard",
+          "target-membership": [
+            "Big Wallet iOS/resources",
+            "Big Wallet visionOS/resources",
+          ],
+          "children": [
+            {
+              "path": "Base.lproj/Main.storyboard",
+            },
+          ],
+        },
+        { "path": "Assets.xcassets", "target-membership": [ "Big Wallet iOS/resources" ] },
+        {
+          "kind": "group",
+          "path": "Content",
+          "children": [
+            {
+              "path": "Images.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "Storyboard.swift",
+              "target-membership": [
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "variant-group",
+          "name": "LaunchScreen.storyboard",
+          "target-membership": [
+            "Big Wallet iOS/resources",
+          ],
+          "children": [
+            {
+              "path": "Base.lproj/LaunchScreen.storyboard",
+            },
+          ],
+        },
+        { "path": "Info.plist" },
+      ],
+    }, {
+      "kind": "group",
+      "path": "App visionOS",
+      "children": [
+        { "path": "Assets.xcassets", "target-membership": [ "Big Wallet visionOS/resources" ] },
+        { "path": "Big_Wallet_visionOSApp.swift", "target-membership": [ "Big Wallet visionOS/compile-sources" ] },
+        { "path": "Big Wallet visionOS.entitlements" },
+        { "path": "Info.plist" },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Safari Shared",
+      "children": [
+        {
+          "kind": "group",
+          "path": "Protocol",
+          "children": [
+            { "path": "wire-protocol.json" },
+            { "path": "README.md" },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Inpage Provider",
+          "children": [
+            { "path": "base58.js" },
+            { "path": "error.js" },
+            { "path": "ethereum.js" },
+            { "path": "index.js" },
+            { "path": "intrinsics.js" },
+            { "path": "operation_runtime.js" },
+            { "path": "outbound_snapshot.js" },
+            { "path": "package-lock.json" },
+            { "path": "package.json" },
+            { "path": "solana.js" },
+            { "path": "stable_facades.js" },
+            { "path": "utils.js" },
+            { "path": "wallet_standard.js" },
+          ],
+        }, {
+          "path": "NativeAgentRuntime.swift",
+          "target-membership": [
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
+            "Safari macOS/compile-sources",
+          ],
+        }, {
+          "path": "SafariWebExtensionHandler.swift",
+          "target-membership": [
+            "Safari macOS/compile-sources",
+            "Safari iOS/compile-sources",
+            "Safari visionOS/compile-sources",
+          ],
+        }, {
+          "kind": "group",
+          "path": "Resources",
+          "children": [
+            {
+              "path": "protocol.generated.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "_locales",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "images",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "inpage.js",
+              "encoding": "utf8",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "manifest.json",
+              "target-membership": [
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "service_worker.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "content.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "popup.html",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "popup.css",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "popup.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "popup_wire.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
+              "path": "bridge_wire.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            },
+          ],
+        }, {
+          "path": "SafariExtensionServices.swift",
+          "target-membership": [
+            "Safari macOS/compile-sources",
+            "Safari iOS/compile-sources",
+            "Safari visionOS/compile-sources",
+          ],
+        }, {
+          "path": "SafariVMExtensionServices.swift",
+          "target-membership": [
+            "Safari macOS/compile-sources",
+            "Safari iOS/compile-sources",
+            "Safari visionOS/compile-sources",
+          ],
+        },
+        { "path": "NativeAgentComposition.swift", "target-membership": [ "Safari macOS/compile-sources" ] },
+        {
+          "path": "ExtensionRequestResponder.swift",
+          "target-membership": [
+            "Safari macOS/compile-sources",
+            "Safari iOS/compile-sources",
+            "Safari visionOS/compile-sources",
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Safari macOS",
+      "children": [
+        { "path": "Safari.entitlements" },
+        { "path": "Info.plist" },
+        {
+          "kind": "group",
+          "path": "Resources",
+          "children": [
+            { "path": "manifest.json", "target-membership": [ "Safari macOS/resources" ] },
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Safari iOS",
+      "children": [
+        { "path": "Safari iOS.entitlements" },
+        { "path": "Info.plist" },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Safari visionOS",
+      "children": [
+        { "path": "Safari visionOS.entitlements" },
+        { "path": "Info.plist" },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Tests",
+      "children": [
+        { "path": "MacSecretLifetimeTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        {
+          "path": "MobileSecretLifetimeTests.swift",
+          "target-membership": [
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "kind": "group",
+          "path": "SafariUI",
+          "children": [
+            {
+              "path": "SafariLifecycleTests.swift",
+              "target-membership": [
+                "Safari UI Tests iOS/compile-sources",
+                "Safari UI Tests macOS/compile-sources",
+              ],
+            },
+            { "path": "BWSafariSynchronization.h" },
+            {
+              "path": "BWSafariSynchronization.m",
+              "target-membership": [
+                "Safari UI Tests iOS/compile-sources",
+                "Tests iOS/compile-sources",
+              ],
+            },
+            { "path": "BWSafariSynchronizationInternal.h" },
+            { "path": "BWSafariSynchronizationTests.m", "target-membership": [ "Tests iOS/compile-sources" ] },
+            { "path": "BWSafariSynchronizationPin.generated.h" },
+            { "path": "Info.plist" },
+          ],
+        }, {
+          "path": "AccountPreviewStateTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "EditAccountsViewControllerTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "NativeMessageDispatcherTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        },
+        { "path": "OnboardingCancellationTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        { "path": "WindowAuthenticationSessionTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        {
+          "path": "PasswordStorageTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        },
+        { "path": "NativeSecretAlertPresentationTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        {
+          "path": "SecretAlertPresentationTests.swift",
+          "target-membership": [
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "SecretHandlingTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "NetworkCatalogTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "CustomNetworkStorageTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "NativeAuthorityTransportTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupStringsTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupRequestSessionsTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "TransactionApprovalCoordinatorTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        },
+        { "path": "NativeApprovalCoordinatorTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        { "path": "NativeAccountSelectionViewControllerTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        { "path": "AccountsListViewControllerTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        { "path": "AccountListTestSupport.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        {
+          "path": "MobileWalletAccessTests.swift",
+          "target-membership": [
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "WalletAccessControllerTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "TransactionFeePresentationTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "SolanaRPCPresentationTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        },
+        { "path": "NativeAgentRuntimeTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        {
+          "kind": "group",
+          "path": "<PROJECT>/Packages/WalletRuntime/Tests",
+          "name": "WalletRuntime Tests",
+          "children": [
+            {
+              "kind": "group",
+              "path": "Support",
+              "children": [
+                {
+                  "path": "AsyncTestSupport.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "CrossProcessLockTestFixture.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "NetworkCatalogTestFixtures.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "RuntimeTestCatalog.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "SolanaTestFixtures.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                },
+              ],
+            }, {
+              "kind": "group",
+              "path": "WalletAuthorityTests",
+              "children": [
+                {
+                  "path": "ApprovalStoreTestFixture.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "AuthorityTestDefaults.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                },
+                { "path": "NativeApprovalCoordinatorTestFixture.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+                {
+                  "path": "NativeApprovalServiceTestFixture.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "PasswordKeychainFixture.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "SecretTestSupport.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                },
+                { "path": "TransactionApprovalTestFixture.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+                {
+                  "path": "WalletCoreProxyTestVectors.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                }, {
+                  "path": "WalletRepositoryTestFixture.swift",
+                  "target-membership": [
+                    "Tests macOS/compile-sources",
+                    "Tests iOS/compile-sources",
+                    "Tests visionOS/compile-sources",
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Big Wallet Ambient",
+      "children": [
+        { "path": "AppDelegate.swift", "target-membership": [ "Big Wallet Ambient/compile-sources" ] },
+        { "path": "Assets.xcassets", "target-membership": [ "Big Wallet Ambient/resources" ] },
+        { "path": "Big Wallet Ambient.entitlements" },
+        { "path": "Info.plist" },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/Safari UI Tests iOS.xctest", "id": "098EF24E66D70871FB0679A6", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/Safari UI Tests macOS.xctest", "id": "BEB260680600F016819B58C4", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/Big Wallet.app", "id": "2C19953C2674C4B900A8E370", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/Big Wallet.app", "id": "2C5FF96F26C84F7B00B32ACC", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/Safari macOS.appex", "id": "2C09CB9F273979C1009AD39B", "type": "wrapper.app-extension", "index": false, "target-membership": [ "Big Wallet/copy/Embed Foundation Extensions" ] },
+        { "path": "<PRODUCTS>/Safari iOS.appex", "id": "2CCEB82D27594E2A00768473", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Big Wallet iOS/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/Tests iOS.xctest", "id": "2C8612512B76BDDC00B22794", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/Tests macOS.xctest", "id": "2CE02C7A2BAA0F6700381D70", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/Big Wallet.app", "id": "2C17BDCA2D3D007E0015C58B", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/Tests visionOS.xctest", "id": "2CF9B1092D526F4D00B5CE82", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/Safari visionOS.appex", "id": "2C60546F2D529A9A00779570", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Big Wallet visionOS/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/Big Wallet Helper.app", "id": "2CB9B54F2FA23F0600F094FB", "type": "wrapper.application", "index": false },
+      ],
+    },
+    { "path": "README.md" },
+    { "path": ".gitignore" },
+  ],
+  "targets": [
+    {
+      "name": "Safari UI Tests iOS",
+      "id": "A701BC0DFEA495AAAD14361C",
+      "product": "Products/Safari UI Tests iOS.xctest",
+      "product-type": "bundle.ui-testing",
+      "test-host-target": "Big Wallet iOS",
+      "dependencies": [
+        "Big Wallet iOS",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Bundle Safari VM Configuration",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/safari/bundle_configuration.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SafariVMRun.json",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$SRCROOT/Scripts/safari/bundle_configuration.sh\"\n",
+        },
+      ],
+      "build-settings": {
+        "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Tests/SafariUI/Info.plist",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.safari-ui-tests.ios",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "iphoneos",
+        "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+        "SWIFT_OBJC_BRIDGING_HEADER": "Tests/SafariUI/BWSafariSynchronization.h",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+        "TEST_TARGET_NAME": "Big Wallet iOS",
+      },
+    }, {
+      "name": "Safari UI Tests macOS",
+      "id": "F1C27FC3CD560C81123408E1",
+      "product": "Products/Safari UI Tests macOS.xctest",
+      "product-type": "bundle.ui-testing",
+      "test-host-target": "Big Wallet",
+      "dependencies": [
+        "Big Wallet",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Bundle Safari VM Configuration",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/safari/bundle_configuration.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SafariVMRun.json",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$SRCROOT/Scripts/safari/bundle_configuration.sh\"\n",
+        },
+      ],
+      "build-settings": {
+        "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Tests/SafariUI/Info.plist",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.safari-ui-tests.macos",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+        "TEST_TARGET_NAME": "Big Wallet",
+      },
+    }, {
+      "name": "Big Wallet",
+      "id": "2C19953B2674C4B900A8E370",
+      "product": "id:2C19953C2674C4B900A8E370",
+      "product-type": "application",
+      "dependencies": [
+        "Safari macOS",
+      ],
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Check Wire Protocol",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/check_wire_protocol.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+            "$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
+            "$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
+            "$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
+            "$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/check_wire_protocol.sh\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Remove Legacy Alchemy API Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",
+            "$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"",
+            "/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Alchemy JWT Request Proof Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
+            "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
+            "$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",
+            "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Safari VM Configuration",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/safari/bundle_configuration.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SafariVMRun.json",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$SRCROOT/Scripts/safari/bundle_configuration.sh\"\n",
+        }, {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        }, {
+          "kind": "script",
+          "name": "Clean Legacy Ambient Helpers",
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/embed_ambient_helper.sh\" cleanup-legacy\n",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CODE_SIGN_ENTITLEMENTS": "App macOS/Supporting Files/Wallet macOS.entitlements",
+        "CODE_SIGN_IDENTITY": "Apple Development",
+        "COMBINE_HIDPI_IMAGES": "YES",
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "INFOPLIST_FILE": "App macOS/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Big Wallet",
+        "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet",
+        "PRODUCT_NAME": "Big Wallet",
+        "PROVISIONING_PROFILE_SPECIFIER": "",
+        "REGISTER_APP_GROUPS": "YES",
+      },
+    }, {
+      "name": "Big Wallet Ambient",
+      "id": "2CB9B54E2FA23F0600F094FB",
+      "product": "Products/Big Wallet Helper.app",
+      "product-type": "application",
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Check Wire Protocol",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/check_wire_protocol.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+            "$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
+            "$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
+            "$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
+            "$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/check_wire_protocol.sh\"\n",
+        }, {
+          "kind": "script",
+          "name": "Terminate Ambient Agents",
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/terminate_ambient_agents.sh\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Remove Legacy Alchemy API Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",
+            "$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"",
+            "/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Alchemy JWT Request Proof Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
+            "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
+            "$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",
+            "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Safari VM Configuration",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/safari/bundle_configuration.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SafariVMRun.json",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$SRCROOT/Scripts/safari/bundle_configuration.sh\"\n",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++20",
+        "CODE_SIGN_ENTITLEMENTS": "Big Wallet Ambient/Big Wallet Ambient.entitlements",
+        "COMBINE_HIDPI_IMAGES": "YES",
+        "ENABLE_APP_SANDBOX": "YES",
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "ENABLE_INCOMING_NETWORK_CONNECTIONS": "NO",
+        "ENABLE_OUTGOING_NETWORK_CONNECTIONS": "YES",
+        "ENABLE_RESOURCE_ACCESS_AUDIO_INPUT": "NO",
+        "ENABLE_RESOURCE_ACCESS_BLUETOOTH": "NO",
+        "ENABLE_RESOURCE_ACCESS_CALENDARS": "NO",
+        "ENABLE_RESOURCE_ACCESS_CAMERA": "NO",
+        "ENABLE_RESOURCE_ACCESS_CONTACTS": "NO",
+        "ENABLE_RESOURCE_ACCESS_LOCATION": "NO",
+        "ENABLE_RESOURCE_ACCESS_PRINTING": "NO",
+        "ENABLE_RESOURCE_ACCESS_USB": "NO",
+        "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+        "EXECUTABLE_NAME": "Big Wallet",
+        "GCC_C_LANGUAGE_STANDARD": "gnu17",
+        "GENERATE_INFOPLIST_FILE": "NO",
+        "INFOPLIST_FILE": "Big Wallet Ambient/Info.plist",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+        ],
+        "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.ambient",
+        "PRODUCT_NAME": "Big Wallet Helper",
+        "REGISTER_APP_GROUPS": "YES",
+        "SKIP_INSTALL": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+      },
+    }, {
+      "name": "Big Wallet iOS",
+      "id": "2C5FF96E26C84F7B00B32ACC",
+      "product": "id:2C5FF96F26C84F7B00B32ACC",
+      "product-type": "application",
+      "dependencies": [
+        "Safari iOS",
+      ],
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Check Wire Protocol",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/check_wire_protocol.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+            "$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
+            "$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
+            "$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
+            "$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/check_wire_protocol.sh\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Remove Legacy Alchemy API Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",
+            "$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"",
+            "/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Alchemy JWT Request Proof Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
+            "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
+            "$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",
+            "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Safari VM Configuration",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/safari/bundle_configuration.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SafariVMRun.json",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$SRCROOT/Scripts/safari/bundle_configuration.sh\"\n",
+        }, {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CODE_SIGN_ENTITLEMENTS": "App iOS/Wallet iOS.entitlements",
+        "INFOPLIST_FILE": "App iOS/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Big Wallet",
+        "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+        ],
+        "LOCALIZED_STRING_MACRO_NAMES": [
+          "NSLocalizedString",
+          "CFCopyLocalizedString",
+          "loc",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet",
+        "PRODUCT_NAME": "Big Wallet",
+        "SDKROOT": "iphoneos",
+        "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+        "SUPPORTS_MACCATALYST": "NO",
+        "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO",
+        "SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD": "NO",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+      },
+    }, {
+      "name": "Big Wallet visionOS",
+      "id": "2C17BDC92D3D007E0015C58B",
+      "product": "id:2C17BDCA2D3D007E0015C58B",
+      "product-type": "application",
+      "dependencies": [
+        "Safari visionOS",
+      ],
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Check Wire Protocol",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/check_wire_protocol.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+            "$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
+            "$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
+            "$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
+            "$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/check_wire_protocol.sh\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Remove Legacy Alchemy API Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",
+            "$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"",
+            "/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Alchemy JWT Request Proof Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
+            "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
+            "$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",
+            "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"",
+            "",
+          ],
+        }, {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++20",
+        "CODE_SIGN_ENTITLEMENTS": "App visionOS/Big Wallet visionOS.entitlements",
+        "ENABLE_PREVIEWS": "YES",
+        "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+        "GCC_C_LANGUAGE_STANDARD": "gnu17",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "App visionOS/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Big Wallet",
+        "INFOPLIST_KEY_NSFaceIDUsageDescription": "Enter app and confirm requests",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+        ],
+        "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet",
+        "PRODUCT_NAME": "Big Wallet",
+        "SDKROOT": "xros",
+        "SUPPORTED_PLATFORMS": "xros xrsimulator",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "TARGETED_DEVICE_FAMILY": "7",
+      },
+    }, {
+      "name": "Safari macOS",
+      "id": "2C09CB9E273979C1009AD39B",
+      "product": "Products/Safari macOS.appex",
+      "product-type": "app-extension",
+      "dependencies": [
+        "Big Wallet Ambient",
+      ],
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Check Wire Protocol",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/check_wire_protocol.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+            "$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
+            "$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
+            "$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
+            "$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/check_wire_protocol.sh\"\n",
+        }, {
+          "kind": "script",
+          "name": "Build Inpage Provider",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/build_inpage_provider.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/build_inpage_provider.sh\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Remove Legacy Alchemy API Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",
+            "$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"",
+            "/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Alchemy JWT Request Proof Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
+            "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
+            "$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",
+            "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Safari VM Configuration",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/safari/bundle_configuration.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SafariVMRun.json",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$SRCROOT/Scripts/safari/bundle_configuration.sh\"\n",
+        }, {
+          "kind": "script",
+          "name": "Copy Embedded Ambient Agent",
+          "input-paths": [
+            "$(BUILT_PRODUCTS_DIR)/Big Wallet Helper.app",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/Big Wallet.app",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/embed_ambient_helper.sh\"\n",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "APPLICATION_EXTENSION_API_ONLY": "YES",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++17",
+        "CODE_SIGN_ENTITLEMENTS": "Safari macOS/Safari.entitlements",
+        "CODE_SIGN_IDENTITY": "Apple Development",
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Safari macOS/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Big Wallet for Desktop Safari",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+          "@executable_path/../../../../Frameworks",
+        ],
+        "OTHER_LDFLAGS": [
+          "-framework",
+          "SafariServices",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.Safari",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "PROVISIONING_PROFILE_SPECIFIER": "",
+        "REGISTER_APP_GROUPS": "YES",
+        "SKIP_INSTALL": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+      },
+    }, {
+      "name": "Safari iOS",
+      "id": "2CCEB82C27594E2A00768473",
+      "product": "Products/Safari iOS.appex",
+      "product-type": "app-extension",
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Check Wire Protocol",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/check_wire_protocol.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+            "$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
+            "$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
+            "$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
+            "$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/check_wire_protocol.sh\"\n",
+        }, {
+          "kind": "script",
+          "name": "Build Inpage Provider",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/build_inpage_provider.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/build_inpage_provider.sh\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Remove Legacy Alchemy API Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",
+            "$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"",
+            "/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Alchemy JWT Request Proof Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
+            "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
+            "$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",
+            "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Safari VM Configuration",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/safari/bundle_configuration.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SafariVMRun.json",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$SRCROOT/Scripts/safari/bundle_configuration.sh\"\n",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "APPLICATION_EXTENSION_API_ONLY": "YES",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++17",
+        "CODE_SIGN_ENTITLEMENTS": "Safari iOS/Safari iOS.entitlements",
+        "CODE_SIGN_IDENTITY[config=Release]": "Apple Development",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Safari iOS/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Big Wallet for Mobile Safari",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+          "@executable_path/../../Frameworks",
+        ],
+        "OTHER_LDFLAGS": [
+          "-framework",
+          "SafariServices",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.Safari",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "PROVISIONING_PROFILE_SPECIFIER[config=Release]": "",
+        "SDKROOT": "iphoneos",
+        "SKIP_INSTALL": "YES",
+        "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+        "SUPPORTS_MACCATALYST": "NO",
+        "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO",
+        "SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD": "NO",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+      },
+    }, {
+      "name": "Safari visionOS",
+      "id": "2C60546E2D529A9A00779570",
+      "product": "Products/Safari visionOS.appex",
+      "product-type": "app-extension",
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Check Wire Protocol",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/check_wire_protocol.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+            "$(SRCROOT)/Scripts/generate_wire_protocol.mjs",
+            "$(SRCROOT)/Safari Shared/Protocol/wire-protocol.json",
+            "$(SRCROOT)/Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift",
+            "$(SRCROOT)/Safari Shared/Resources/protocol.generated.js",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/check_wire_protocol.sh\"\n",
+        }, {
+          "kind": "script",
+          "name": "Build Inpage Provider",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/build_inpage_provider.sh",
+            "$(SRCROOT)/Scripts/inpage_provider_toolchain.sh",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "/bin/sh \"$PROJECT_DIR/Scripts/build_inpage_provider.sh\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Remove Legacy Alchemy API Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",
+            "$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"",
+            "/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
+          "name": "Bundle Alchemy JWT Request Proof Key",
+          "input-paths": [
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key.sha256",
+            "$(SRCROOT)/Scripts/alchemy_jwt_request_proof_key_common.sh",
+            "$(SRCROOT)/Scripts/alchemy_login_keychain_supervisor.pl",
+            "$(SRCROOT)/Scripts/bundle_alchemy_jwt_request_proof_key.sh",
+            "$(SRCROOT)/Scripts/validate_alchemy_jwt_request_proof_key.sh",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyJWTRequestProofKey",
+          ],
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -e",
+            "/bin/sh \"$SRCROOT/Scripts/bundle_alchemy_jwt_request_proof_key.sh\"",
+            "",
+          ],
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "APPLICATION_EXTENSION_API_ONLY": "YES",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++20",
+        "CODE_SIGN_ENTITLEMENTS": "Safari visionOS/Safari visionOS.entitlements",
+        "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+        "GCC_C_LANGUAGE_STANDARD": "gnu17",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Safari visionOS/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Big Wallet for Safari",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+          "@executable_path/../../Frameworks",
+        ],
+        "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
+        "OTHER_LDFLAGS": [
+          "-framework",
+          "SafariServices",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.Safari",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "xros",
+        "SKIP_INSTALL": "YES",
+        "SUPPORTED_PLATFORMS": "xros xrsimulator",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "TARGETED_DEVICE_FAMILY": "7",
+      },
+    }, {
+      "name": "Tests macOS",
+      "id": "2CE02C792BAA0F6700381D70",
+      "product": "Products/Tests macOS.xctest",
+      "product-type": "bundle.unit-test",
+      "test-host-target": "Big Wallet",
+      "dependencies": [
+        "Big Wallet",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++20",
+        "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
+        "GCC_C_LANGUAGE_STANDARD": "gnu17",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.Tests-macOS",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/Big Wallet.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Big Wallet",
+      },
+    }, {
+      "name": "Tests iOS",
+      "id": "2C8612502B76BDDC00B22794",
+      "product": "Products/Tests iOS.xctest",
+      "product-type": "bundle.unit-test",
+      "test-host-target": "Big Wallet iOS",
+      "dependencies": [
+        "Big Wallet iOS",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++20",
+        "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
+        "GCC_C_LANGUAGE_STANDARD": "gnu17",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.wallet.Tests-iOS",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "auto",
+        "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+        "SUPPORTS_MACCATALYST": "NO",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/Big Wallet.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Big Wallet",
+      },
+    }, {
+      "name": "Tests visionOS",
+      "id": "2CF9B1082D526F4D00B5CE82",
+      "product": "Products/Tests visionOS.xctest",
+      "product-type": "bundle.unit-test",
+      "test-host-target": "Big Wallet visionOS",
+      "dependencies": [
+        "Big Wallet visionOS",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "WalletRuntime",
+          "product-name": "WalletAuthority",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletDomain",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletFlows",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "WalletRuntime",
+          "product-name": "WalletNetworking",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "CLANG_CXX_LANGUAGE_STANDARD": "gnu++20",
+        "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
+        "GCC_C_LANGUAGE_STANDARD": "gnu17",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.lil.Tests-visionOS",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "xros",
+        "SUPPORTED_PLATFORMS": "xros xrsimulator",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+        "TARGETED_DEVICE_FAMILY": "7",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/Big Wallet.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Big Wallet",
+      },
+    },
+  ],
+  "build-settings": {
+    "ALWAYS_SEARCH_USER_PATHS": "NO",
+    "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS": "YES",
+    "BW_VM_FIXTURE_EXCLUDED_SOURCES": "SafariVMFixtures.swift SafariVMApplicationServices.swift SafariVMExtensionServices.swift",
+    "CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED": "YES",
+    "CLANG_ANALYZER_NONNULL": "YES",
+    "CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION": "YES_AGGRESSIVE",
+    "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+    "CLANG_ENABLE_MODULES": "YES",
+    "CLANG_ENABLE_OBJC_ARC": "YES",
+    "CLANG_ENABLE_OBJC_WEAK": "YES",
+    "CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING": "YES",
+    "CLANG_WARN_BOOL_CONVERSION": "YES",
+    "CLANG_WARN_COMMA": "YES",
+    "CLANG_WARN_CONSTANT_CONVERSION": "YES",
+    "CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS": "YES",
+    "CLANG_WARN_DIRECT_OBJC_ISA_USAGE": "YES_ERROR",
+    "CLANG_WARN_DOCUMENTATION_COMMENTS": "YES",
+    "CLANG_WARN_EMPTY_BODY": "YES",
+    "CLANG_WARN_ENUM_CONVERSION": "YES",
+    "CLANG_WARN_INFINITE_RECURSION": "YES",
+    "CLANG_WARN_INT_CONVERSION": "YES",
+    "CLANG_WARN_NON_LITERAL_NULL_CONVERSION": "YES",
+    "CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF": "YES",
+    "CLANG_WARN_OBJC_LITERAL_CONVERSION": "YES",
+    "CLANG_WARN_OBJC_ROOT_CLASS": "YES_ERROR",
+    "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "YES",
+    "CLANG_WARN_RANGE_LOOP_ANALYSIS": "YES",
+    "CLANG_WARN_STRICT_PROTOTYPES": "YES",
+    "CLANG_WARN_SUSPICIOUS_MOVE": "YES",
+    "CLANG_WARN_UNGUARDED_AVAILABILITY": "YES_AGGRESSIVE",
+    "CLANG_WARN_UNREACHABLE_CODE": "YES",
+    "CLANG_WARN__DUPLICATE_METHOD_MATCH": "YES",
+    "CODE_SIGN_STYLE": "Automatic",
+    "COPY_PHASE_STRIP": "NO",
+    "CURRENT_PROJECT_VERSION": "148",
+    "DEAD_CODE_STRIPPING": "YES",
+    "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
+    "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",
+    "DEVELOPMENT_TEAM": "8DXC3N7E7P",
+    "ENABLE_NS_ASSERTIONS[config=Release]": "NO",
+    "ENABLE_STRICT_OBJC_MSGSEND": "YES",
+    "ENABLE_TESTABILITY[config=Debug]": "YES",
+    "EXCLUDED_SOURCE_FILE_NAMES": [
+      "$(inherited)",
+      "$(BW_VM_FIXTURE_EXCLUDED_SOURCES)",
+    ],
+    "GCC_C_LANGUAGE_STANDARD": "gnu11",
+    "GCC_DYNAMIC_NO_PIC[config=Debug]": "NO",
+    "GCC_NO_COMMON_BLOCKS": "YES",
+    "GCC_OPTIMIZATION_LEVEL[config=Debug]": "0",
+    "GCC_PREPROCESSOR_DEFINITIONS[config=Debug]": [
+      "DEBUG=1",
+      "$(inherited)",
+    ],
+    "GCC_WARN_64_TO_32_BIT_CONVERSION": "YES",
+    "GCC_WARN_ABOUT_RETURN_TYPE": "YES_ERROR",
+    "GCC_WARN_UNDECLARED_SELECTOR": "YES",
+    "GCC_WARN_UNINITIALIZED_AUTOS": "YES_AGGRESSIVE",
+    "GCC_WARN_UNUSED_FUNCTION": "YES",
+    "GCC_WARN_UNUSED_VARIABLE": "YES",
+    "IPHONEOS_DEPLOYMENT_TARGET": "26.0",
+    "MACOSX_DEPLOYMENT_TARGET": "26.0",
+    "MARKETING_VERSION": "1.0.99",
+    "MTL_ENABLE_DEBUG_INFO[config=Debug]": "INCLUDE_SOURCE",
+    "MTL_ENABLE_DEBUG_INFO[config=Release]": "NO",
+    "MTL_FAST_MATH": "YES",
+    "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
+    "SDKROOT": "macosx",
+    "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG",
+    "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
+    "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Release]": "-O",
+    "SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES": "YES",
+    "SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT": "YES",
+    "SWIFT_VERSION": "6.0",
+    "VALIDATE_PRODUCT": "YES",
+    "XROS_DEPLOYMENT_TARGET": "26.0",
+  },
+  "last-upgrade": "27.3",
+  "last-swift-update": "27.3",
+}

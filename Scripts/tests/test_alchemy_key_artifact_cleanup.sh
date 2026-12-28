@@ -6,7 +6,6 @@ tests_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository_directory=$(CDPATH= cd -- "$tests_directory/../.." && pwd)
 cleanup_script="$repository_directory/Scripts/remove_legacy_alchemy_api_key.sh"
 scanner_script="$repository_directory/Scripts/assert_no_bundled_alchemy_key.sh"
-project_file="$repository_directory/Wallet.xcodeproj/project.pbxproj"
 publish_script="$repository_directory/Scripts/asc/publish.sh"
 
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/alchemy-key-artifact-tests.XXXXXX")
@@ -338,106 +337,37 @@ then
     fail "a synthetic key sentinel leaked into command output"
 fi
 
-assert_count() {
-    expected_count=$1
-    needle=$2
-    file=$3
-    actual_count=$(grep -F -c "$needle" "$file" || true)
-    [ "$actual_count" -eq "$expected_count" ] ||
-        fail "unexpected project occurrence count for $needle"
-}
-
-assert_target_phase_order() {
-    target_id=$1
-    resources_id=$2
-    cleanup_id=$3
-    description=$4
-
-    awk \
-        -v target_id="$target_id" \
-        -v resources_id="$resources_id" \
-        -v cleanup_id="$cleanup_id" '
-        !active && $1 == target_id && index($0, " = {") {
-            active = 1
-        }
-        active && /^[[:space:]]*buildPhases = \(/ {
-            in_phases = 1
-            next
-        }
-        in_phases && $1 == resources_id {
-            resources_line = NR
-            resources_count += 1
-        }
-        in_phases && $1 == cleanup_id {
-            cleanup_line = NR
-            cleanup_count += 1
-        }
-        in_phases && /^[[:space:]]*\);/ {
-            finished = 1
-            exit
-        }
-        active && /^\t\t};/ {
-            exit
-        }
-        END {
-            if (!finished ||
-                resources_count != 1 ||
-                cleanup_count != 1 ||
-                cleanup_line != resources_line + 1) {
-                exit 1
-            }
-        }
-    ' "$project_file" || fail "$description cleanup phase is misplaced"
-}
-
-assert_count 7 "/* Remove Legacy Alchemy API Key */ = {" "$project_file"
-assert_count 7 'name = "Remove Legacy Alchemy API Key";' "$project_file"
-assert_count 7 '"$(SRCROOT)/Scripts/assert_no_bundled_alchemy_key.sh",' "$project_file"
-assert_count 7 '"$(SRCROOT)/Scripts/remove_legacy_alchemy_api_key.sh",' "$project_file"
-assert_count 7 '"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AlchemyAPIKey",' "$project_file"
-assert_count 7 'shellScript = "set -e\n/bin/sh \"$SRCROOT/Scripts/remove_legacy_alchemy_api_key.sh\"\n/bin/sh \"$SRCROOT/Scripts/assert_no_bundled_alchemy_key.sh\" \"$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME\"\n";' "$project_file"
-
-if grep -F "Bundle Alchemy API Key" "$project_file" >/dev/null ||
-    grep -F "bundle_alchemy_api_key.sh" "$project_file" >/dev/null
-then
-    fail "the project still references the key-bundling phase"
+phase_check="$tests_directory/check_alchemy_build_phases.mjs"
+node "$phase_check"
+phase_fixture="$test_root/resource-phase.xcproj"
+/usr/bin/plutil -convert json -o - "$repository_directory/Wallet.xcodeproj/project.xcproj" |
+    jq '(.targets[] | select(.name == "Big Wallet") | .["build-phases"][] |
+        select((.kind? // .) == "resources")) = {kind: "resources", id: "ABCDEF001234567890ABCDEF"}' > "$phase_fixture"
+node "$phase_check" "$phase_fixture"
+jq '(.targets[] | select(.name == "Big Wallet") | .["build-phases"]) |= reverse' \
+    "$phase_fixture" > "$test_root/reordered.xcproj"
+if node "$phase_check" "$test_root/reordered.xcproj" >/dev/null 2>&1; then
+    fail "the build phase check accepted reversed resource and packaging phases"
 fi
-
-assert_target_phase_order \
-    2C09CB9E273979C1009AD39B \
-    2C09CB9D273979C1009AD39B \
-    516B2583C21E4F89B3F786DA \
-    "Safari macOS"
-assert_target_phase_order \
-    2C17BDC92D3D007E0015C58B \
-    2C17BDC82D3D007E0015C58B \
-    AB014F43D7D74AA2A57639E3 \
-    "Big Wallet visionOS"
-assert_target_phase_order \
-    2C19953B2674C4B900A8E370 \
-    2C19953A2674C4B900A8E370 \
-    E912C196422D43E2A14A6C26 \
-    "Big Wallet macOS"
-assert_target_phase_order \
-    2C5FF96E26C84F7B00B32ACC \
-    2C5FF96D26C84F7B00B32ACC \
-    4EC946B2766C4F89AE45F6A5 \
-    "Big Wallet iOS"
-assert_target_phase_order \
-    2C60546E2D529A9A00779570 \
-    2C60546D2D529A9A00779570 \
-    A0FB2A7A814343849A35549C \
-    "Safari visionOS"
-assert_target_phase_order \
-    2CB9B54E2FA23F0600F094FB \
-    2CB9B54D2FA23F0600F094FB \
-    D8E7DDB615794095B0AE5890 \
-    "Big Wallet Ambient"
-assert_target_phase_order \
-    2CCEB82C27594E2A00768473 \
-    2CCEB82B27594E2A00768473 \
-    0F74DBBAAD154CE0816A24C8 \
-    "Safari iOS"
+for variant in cleanup proof-script input output; do
+    jq -e --arg variant "$variant" '
+        (.targets[] | select(.name == "Big Wallet") | .["build-phases"][] |
+            select(.name? == (if $variant == "cleanup" then "Remove Legacy Alchemy API Key"
+                else "Bundle Alchemy JWT Request Proof Key" end))) as $phase |
+        (.targets[] | select(.name == "Tests iOS") | .["build-phases"]) += [
+            $phase | .name = "Extra Script" |
+            if $variant == "cleanup" then .
+            elif $variant == "proof-script" then del(.["input-paths"], .["output-paths"]) |
+                .script |= (if type == "array" then join("\n") else . end)
+            elif $variant == "input" then del(.["output-paths"]) | .script = "true"
+            else del(.["input-paths"]) | .script = "true" end
+        ]' "$phase_fixture" > "$test_root/duplicate.xcproj"
+    if node "$phase_check" "$test_root/duplicate.xcproj" >"$test_root/duplicate.log" 2>&1; then
+        fail "the build phase check accepted duplicate $variant in Tests iOS"
+    fi
+    grep -Fq "Tests iOS / Extra Script" "$test_root/duplicate.log" ||
+        fail "the build phase check failed for a reason unrelated to the duplicate $variant"
+done
 
 awk '
     index($0, "returned_archive_path=\"$(jq -r") {
@@ -510,6 +440,7 @@ mkdir -p \
 for fixture_script in \
     Scripts/asc/publish.sh \
     Scripts/asc/common.sh \
+    Scripts/xcode_project.mjs \
     Scripts/check_wire_protocol.sh \
     Scripts/generate_wire_protocol.mjs \
     Scripts/inpage_provider_toolchain.sh \
@@ -538,8 +469,8 @@ done
         or die "missing mobile signature validation fixture hook\n";
 ' "$publish_fixture_root/Scripts/release_bundle_validation.sh"
 cp \
-    "$repository_directory/Wallet.xcodeproj/project.pbxproj" \
-    "$publish_fixture_root/Wallet.xcodeproj/project.pbxproj"
+    "$repository_directory/Wallet.xcodeproj/project.xcproj" \
+    "$publish_fixture_root/Wallet.xcodeproj/project.xcproj"
 cp \
     "$repository_directory/App iOS/Info.plist" \
     "$publish_fixture_root/App iOS/Info.plist"

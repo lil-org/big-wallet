@@ -2,7 +2,7 @@ import {execFileSync} from "node:child_process";
 import {readFileSync, readdirSync} from "node:fs";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
-import {readProject, projectFilePaths} from "../check_runtime_boundaries.mjs";
+import {filesInPhase, readProject} from "../xcode_project.mjs";
 import {APP_TEST_CLASS_PLATFORMS, APP_TEST_TARGETS, RUNTIME_TEST_TARGETS} from "./test_policy.mjs";
 
 export function validatePackageTestMembership(description, {root, listSources, readSource}) {
@@ -28,15 +28,8 @@ export function validatePackageTestMembership(description, {root, listSources, r
 }
 
 export function validateAppTestMembership(project, root) {
-    const objects = project.objects;
-    const paths = projectFilePaths(project, root);
     for (const [platform, name] of Object.entries(APP_TEST_TARGETS)) {
-        const matches = Object.values(objects).filter(value => value.isa === "PBXNativeTarget" && value.name === name);
-        if (matches.length !== 1) { throw new Error(`Missing or duplicate app test target: ${name}`); }
-        const sources = matches[0].buildPhases.flatMap(id => {
-            const phase = objects[id];
-            return phase?.isa === "PBXSourcesBuildPhase" ? phase.files.map(id => paths.get(objects[id]?.fileRef)) : [];
-        });
+        const sources = filesInPhase(project, root, name, "compile-sources", platform);
         for (const [suite, platforms] of Object.entries(APP_TEST_CLASS_PLATFORMS)) {
             if (platforms.includes(platform) && sources.filter(path => path === join(root, "Tests", `${suite}.swift`)).length !== 1) {
                 throw new Error(`${name} must compile the critical suite ${suite}`);
@@ -59,6 +52,6 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const description = JSON.parse(execFileSync("swift", ["package", "--package-path", "Packages/WalletRuntime", "describe", "--type", "json"],
         {cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024}));
     validatePackageTestMembership(description, {root, listSources: sources, readSource: path => readFileSync(path, "utf8")});
-    validateAppTestMembership(readProject(join(root, "Wallet.xcodeproj/project.pbxproj")), root);
+    validateAppTestMembership(readProject(join(root, "Wallet.xcodeproj/project.xcproj")), root);
     process.stdout.write("Package and critical app test sources are included in their required targets.\n");
 }

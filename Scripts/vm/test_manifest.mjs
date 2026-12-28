@@ -249,7 +249,10 @@ export function createManifest(job) {
         });
     }
     for (const file of SHELL_TESTS) {
-        add(`scripts.${file.slice(5, -3)}`, "repository", file.includes("asc_alchemy") ? "/bin/bash" : "/bin/sh", [`Scripts/tests/${file}`], {dependencies: ["provider.install"], requirements: ["node", "jq"]});
+        const requirements = ["node", "jq"];
+        if (file === "test_asc_build_marker.sh") { requirements.push("xcode"); }
+        add(`scripts.${file.slice(5, -3)}`, "repository", file.includes("asc_alchemy") ? "/bin/bash" : "/bin/sh",
+            [`Scripts/tests/${file}`], {dependencies: ["provider.install"], requirements});
     }
     add("metadata.localizations", "repository", "/bin/bash", ["Scripts/asc/validate_localizations.sh"], {requirements: ["jq"]});
     add("scripts.approval-worker-target", "repository", "node", ["--test", "Scripts/tests/approval_worker_target.test.mjs"]);

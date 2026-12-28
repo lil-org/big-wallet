@@ -2,7 +2,6 @@
   "env": {
     "APP_ID": "6478607925",
     "PROJECT": "Wallet.xcodeproj",
-    "VERSION_TARGET": "Big Wallet",
     "IOS_SCHEME": "Wallet iOS",
     "MACOS_SCHEME": "Wallet",
     "VISIONOS_SCHEME": "Wallet visionOS",

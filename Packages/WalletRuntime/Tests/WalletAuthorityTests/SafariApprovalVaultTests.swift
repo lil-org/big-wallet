@@ -8968,7 +8968,7 @@ final class SafariApprovalVaultTests: XCTestCase {
 
     func testEverySafariTargetExcludesSourceWalletKeychain() throws {
         var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("Wallet.xcodeproj/project.pbxproj").path) {
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("Wallet.xcodeproj/project.xcproj").path) {
             let parent = root.deletingLastPathComponent()
             guard parent.path != root.path else { throw CocoaError(.fileNoSuchFile) }
             root = parent

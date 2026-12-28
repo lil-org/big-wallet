@@ -1,13 +1,13 @@
 // ∅ 2026 lil org
 
 import assert from "node:assert/strict";
-import {execFile} from "node:child_process";
 import {webcrypto} from "node:crypto";
 import {readFile} from "node:fs/promises";
+import {basename, join, relative} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {promisify} from "node:util";
 import vm from "node:vm";
+import {filesInPhase, readProject} from "../../Scripts/xcode_project.mjs";
 import {nativeResult, nativeError, nativeAdmissionRejection, normalized} from "./test_helpers.mjs";
 
 const resourceURL = name => new URL(`../Resources/${name}`, import.meta.url);
@@ -28,7 +28,6 @@ const token = "123e4567-e89b-12d3-a456-426614174000";
 const documentSession = "0123456789abcdef0123456789abcdef";
 const attempt = "00000001000000020000000300000004";
 const solanaPublicKey = "11111111111111111111111111111111";
-const execFileAsync = promisify(execFile);
 
 test("native site context requires a valid isolated document session", () => {
     const request = {subject: "getLatestConfiguration"};
@@ -213,44 +212,6 @@ test("combined page snapshots survive later Solana validator builtin changes", (
         assert.deepEqual(JSON.parse(JSON.stringify(decoded)), local.input, method);
     }
 });
-
-const manifestPathForTarget = (project, targetName) => {
-    const objects = project.objects;
-    const targets = Object.values(objects).filter(object =>
-        object.isa === "PBXNativeTarget" && object.name === targetName
-    );
-    assert.equal(targets.length, 1, `missing Xcode target ${targetName}`);
-    const resourcePhaseIDs = targets[0].buildPhases.filter(id =>
-        objects[id]?.isa === "PBXResourcesBuildPhase"
-    );
-    assert.equal(resourcePhaseIDs.length, 1,
-        `${targetName} must have exactly one resource phase`);
-    const manifestReferenceIDs = objects[resourcePhaseIDs[0]].files
-        .map(buildFileID => objects[buildFileID]?.fileRef)
-        .filter(fileReferenceID => objects[fileReferenceID]?.path === "manifest.json");
-    assert.equal(manifestReferenceIDs.length, 1,
-        `${targetName} must contain exactly one manifest.json`);
-    const segments = [];
-    let childID = manifestReferenceIDs[0];
-    const visited = new Set();
-    while (!visited.has(childID)) {
-        visited.add(childID);
-        const parents = Object.entries(objects).filter(([, object]) =>
-            object.isa === "PBXGroup" && object.children?.includes(childID)
-        );
-        assert.ok(parents.length <= 1, `ambiguous Xcode group for ${childID}`);
-        if (parents.length === 0) {
-            break;
-        }
-        const [parentID, parent] = parents[0];
-        const segment = parent.path ?? parent.name;
-        if (segment) {
-            segments.unshift(segment);
-        }
-        childID = parentID;
-    }
-    return [...segments, "manifest.json"].join("/");
-};
 
 test("publishes the small immutable workflow v4 contract", () => {
     assert.equal(Object.isFrozen(wire), true);
@@ -806,18 +767,19 @@ test("flat native transport preserves the full domain nesting budget", async () 
 });
 
 test("keeps the real platform manifests on their intended MV3 routes", async () => {
-    const projectPath = fileURLToPath(
-        new URL("../../Wallet.xcodeproj/project.pbxproj", import.meta.url)
-    );
-    const [sharedManifest, macManifest, projectResult] = await Promise.all([
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const project = readProject(join(root, "Wallet.xcodeproj/project.xcproj"));
+    const manifestPathForTarget = (targetName, platform) => {
+        const manifests = filesInPhase(project, root, targetName, "resources", platform)
+            .filter(path => basename(path) === "manifest.json");
+        assert.equal(manifests.length, 1, `${targetName} must contain exactly one manifest.json`);
+        return relative(root, manifests[0]);
+    };
+    const [sharedManifest, macManifest] = await Promise.all([
         readFile(resourceURL("manifest.json"), "utf8").then(JSON.parse),
         readFile(new URL("../../Safari macOS/Resources/manifest.json", import.meta.url), "utf8")
             .then(JSON.parse),
-        execFileAsync("/usr/bin/plutil", ["-convert", "json", "-o", "-", projectPath], {
-            encoding: "utf8",
-        }),
     ]);
-    const project = JSON.parse(projectResult.stdout);
     for (const manifest of [sharedManifest, macManifest]) {
         assert.equal(manifest.manifest_version, 3);
         assert.deepEqual(manifest.content_security_policy, {
@@ -838,11 +800,11 @@ test("keeps the real platform manifests on their intended MV3 routes", async () 
     }
     assert.equal(sharedManifest.action.default_popup, "popup.html");
     assert.equal(Object.hasOwn(macManifest.action, "default_popup"), false);
-    assert.equal(manifestPathForTarget(project, "Safari macOS"),
+    assert.equal(manifestPathForTarget("Safari macOS", "macos"),
         "Safari macOS/Resources/manifest.json");
-    assert.equal(manifestPathForTarget(project, "Safari iOS"),
+    assert.equal(manifestPathForTarget("Safari iOS", "ios"),
         "Safari Shared/Resources/manifest.json");
-    assert.equal(manifestPathForTarget(project, "Safari visionOS"),
+    assert.equal(manifestPathForTarget("Safari visionOS", "visionos"),
         "Safari Shared/Resources/manifest.json");
 });
 
