@@ -50,10 +50,13 @@ class SetupConstructionTests(unittest.TestCase):
         (bundle / '.vbdata').mkdir(parents=True)
         host.atomic_plist(bundle / '.vbdata/Metadata.plist', {'uuid': 'original-identity'})
 
-    def copy_candidate(self, source, destination):
-        self.assertFalse(destination.exists())
+    def copy_candidate(self, source, destination, *, construction_record):
+        self.assertEqual(list(destination.iterdir()), [])
         record = host.read_json(self.record_path)
         self.assertIs(record['constructionPending'], True)
+        self.assertEqual(record, construction_record)
+        info = destination.lstat()
+        self.assertEqual(record['constructionFileID'], [info.st_dev, info.st_ino])
         self.clones.append((source, record['vmId']))
         (destination / '.vbdata').mkdir(parents=True)
         (destination / 'Disk.img').write_bytes(b'copied fixture disk')
@@ -90,6 +93,7 @@ class SetupConstructionTests(unittest.TestCase):
                 self.assertEqual(completed['vmId'], pending['vmId'])
                 self.assertNotIn('constructionPending', completed)
                 self.assertNotIn('constructionSource', completed)
+                self.assertNotIn('constructionFileID', completed)
                 self.assertNotIn('constructionConsoleUser', completed)
                 self.assertEqual(self.selected_users[-1], 'selected-user')
                 with host.open_regular(self.candidate / '.vbdata/Metadata.plist') as file:
@@ -117,11 +121,13 @@ class SetupConstructionTests(unittest.TestCase):
 
     def test_next_invocation_recovers_durable_ownership_after_abrupt_process_loss(self):
         info = self.original.lstat()
+        self.candidate.mkdir()
+        candidate = self.candidate.lstat()
         host.atomic_json(self.record_path, {'version': 1, 'vmId': 'retained-vm', 'sourceVM': str(self.original),
             'environment': self.environment, 'constructionPending': True, 'constructionConsoleUser': 'retained-user',
             'constructionSource': {'kind': 'original', 'fileID': [info.st_dev, info.st_ino]},
+            'constructionFileID': [candidate.st_dev, candidate.st_ino],
             'consoleUser': 'baseline-user'})
-        self.candidate.mkdir()
         (self.candidate / 'Disk.img').write_bytes(b'incomplete copy')
         self.assertEqual(host.setup(self.args(), self.state, self.environment), 2)
         self.assertEqual(self.clones, [(self.original, 'retained-vm')])
@@ -356,6 +362,32 @@ class SetupConstructionTests(unittest.TestCase):
             host.setup(self.args(), self.state, self.environment)
         self.assertTrue(outside.exists())
         self.assertEqual(host.read_json(self.record_path), pending)
+
+    def test_retry_preserves_a_replacement_directory_before_and_during_the_idle_check(self):
+        self.clone_failure = KeyboardInterrupt()
+        self.assertEqual(host.setup(self.args(), self.state, self.environment), 2)
+        pending = host.read_json(self.record_path)
+        partial = self.state / 'partial.vbvm'
+        sentinel = self.candidate / 'Disk.img'
+
+        def replace_candidate(bundle):
+            bundle.rename(partial)
+            bundle.mkdir()
+            sentinel.write_bytes(b'unrelated disk')
+
+        replace_candidate(self.candidate)
+        with self.assertRaisesRegex(host.RunnerError, 'identity of the unfinished candidate'):
+            host.setup(self.args(), self.state, self.environment)
+        self.idle.assert_not_called()
+        self.assertEqual(sentinel.read_bytes(), b'unrelated disk')
+        self.candidate.rename(self.state / 'unrelated.vbvm')
+        partial.rename(self.candidate)
+        self.idle.side_effect = replace_candidate
+        with self.assertRaisesRegex(host.RunnerError, 'identity of the unfinished candidate'):
+            host.setup(self.args(), self.state, self.environment)
+        self.assertEqual(sentinel.read_bytes(), b'unrelated disk')
+        self.assertEqual(host.read_json(self.record_path), pending)
+        self.clone.assert_called_once()
 
 
 if __name__ == '__main__':

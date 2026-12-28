@@ -81,6 +81,7 @@ class XcodeUpgradeTests(unittest.TestCase):
         (template / '.vbdata').mkdir(parents=True)
         host.atomic_plist(template / '.vbdata/Metadata.plist', {'uuid': record['vmId']})
         if pending:
+            self.stack.enter_context(patch.object(host, 'ensure_disk_idle'))
             metadata = template.lstat()
             record['promotionPending'] = {'backup': 'previous-baseline-' + 'a' * 32 + '.vbvm',
                                           'candidateFileID': [metadata.st_dev, metadata.st_ino]}
@@ -339,6 +340,99 @@ class XcodeUpgradeTests(unittest.TestCase):
                 host.atomic_json(self.state / 'baseline.json', previous)
                 self.assert_blocked_before_pin_adoption(issue)
 
+    def test_pending_promotion_rejects_invalid_or_unrecorded_backup_before_pin_adoption(self):
+        self.ready(pending=True)
+        path = self.state / 'candidate.json'
+        record = host.read_json(path)
+        pending = record['promotionPending']
+        backup = self.state / pending['backup']
+        for invalid in (None, {}, 'invalid', {**pending, 'backup': '../' + backup.name}):
+            with self.subTest(invalid=invalid):
+                host.atomic_json(path, {**record, 'promotionPending': invalid})
+                self.assert_blocked_before_pin_adoption('invalid backup path')
+        host.atomic_json(path, record)
+        backup.mkdir()
+        self.assert_blocked_before_pin_adoption('unrecorded VM backup')
+        backup.rmdir()
+        backup_record = backup.with_suffix('.json')
+        backup_record.mkdir()
+        self.assert_blocked_before_pin_adoption('regular file')
+        backup_record.rmdir()
+        backup_record.write_bytes(b'conflict')
+        self.assert_blocked_before_pin_adoption('metadata without a previous baseline')
+        (self.state / 'baseline.vbvm').mkdir()
+        host.atomic_json(self.state / 'baseline.json', {'vmId': record['vmId']})
+        self.assert_blocked_before_pin_adoption('already contains another record')
+        self.assertEqual(backup_record.read_bytes(), b'conflict')
+        self.assertEqual(host.read_json(path), record)
+
+    def test_pending_promotion_check_does_not_stage_a_backup_or_update_the_journal(self):
+        self.ready(pending=True)
+        record = host.read_json(self.state / 'candidate.json')
+        baseline = self.state / 'baseline.vbvm'
+        baseline.mkdir()
+        original = self.state / 'baseline.json'
+        host.atomic_json(original, {'vmId': record['vmId']})
+        backup = self.state / record['promotionPending']['backup']
+        self.args.check = True
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    shutil.copyfile(original, backup.with_suffix('.json'))
+                with patch.object(host, 'atomic_output', side_effect=AssertionError('No backup writes')), \
+                        patch.object(host, 'atomic_json', side_effect=AssertionError('No journal writes')):
+                    self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+                self.assertFalse(backup.exists())
+                self.assertEqual(backup.with_suffix('.json').exists(), existing)
+                self.assertEqual(host.read_json(self.state / 'candidate.json'), record)
+                self.assertTrue(baseline.is_dir())
+                self.assertTrue((self.state / 'candidate.vbvm').is_dir())
+
+    def test_pending_promotion_validates_recorded_backup_through_both_moves_before_pin_adoption(self):
+        self.ready(pending=True)
+        candidate = self.state / 'candidate.vbvm'
+        baseline = self.state / 'baseline.vbvm'
+        baseline.mkdir()
+        path = self.state / 'candidate.json'
+        record = host.read_json(path)
+        original = self.state / 'baseline.json'
+        host.atomic_json(original, {'vmId': record['vmId']})
+        backup = self.state / record['promotionPending']['backup']
+        backup_record = backup.with_suffix('.json')
+        host.preserve_previous_baseline_record(self.state, record, candidate, backup)
+        saved = backup_record.read_bytes()
+        for field in ('backupRecordSHA256', 'backupFileID'):
+            with self.subTest(missing=field):
+                pending = dict(record['promotionPending'])
+                del pending[field]
+                host.atomic_json(path, {**record, 'promotionPending': pending})
+                self.assert_blocked_before_pin_adoption('metadata backup changed')
+        host.atomic_json(path, record)
+        original.write_bytes(saved + b' ')
+        self.assert_blocked_before_pin_adoption('metadata changed before promotion')
+        original.write_bytes(saved)
+        self.args.check = True
+        for phase in ('before-swap', 'previous-moved', 'candidate-moved'):
+            with self.subTest(phase=phase):
+                if phase == 'previous-moved':
+                    baseline.rename(backup)
+                elif phase == 'candidate-moved':
+                    candidate.rename(baseline)
+                backup_record.unlink()
+                self.assert_blocked_before_pin_adoption(backup_record.name)
+                backup_record.write_bytes(saved + b' ')
+                self.assert_blocked_before_pin_adoption('metadata backup changed')
+                backup_record.write_bytes(saved)
+                previous = baseline if phase == 'before-swap' else backup
+                preserved = self.state / 'preserved.vbvm'
+                previous.rename(preserved)
+                previous.mkdir()
+                self.assert_blocked_before_pin_adoption('no longer matches its metadata')
+                previous.rmdir()
+                preserved.rename(previous)
+                self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+                self.assertEqual(host.read_json(path), record)
+
     def test_invalid_baseline_identity_blocks_upgrade_before_pin_adoption(self):
         self.ready()
         baseline = self.state / 'baseline.json'
@@ -422,7 +516,9 @@ class XcodeUpgradeTests(unittest.TestCase):
         host.validate_vm.side_effect = lambda vm: validate_vm(vm) if vm == candidate else {'hardware': {'cpuCount': 5}}
         self.assert_blocked_before_pin_adoption('VM metadata')
         source = {'kind': 'baseline', **host.baseline_clone_identity(self.state)}
-        record.update(constructionPending=True, constructionConsoleUser=record['consoleUser'], constructionSource=source)
+        info = candidate.lstat()
+        record.update(constructionPending=True, constructionConsoleUser=record['consoleUser'], constructionSource=source,
+                      constructionFileID=[info.st_dev, info.st_ino])
         host.atomic_json(self.state / 'candidate.json', record)
         self.args.check = True
         self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
@@ -431,6 +527,8 @@ class XcodeUpgradeTests(unittest.TestCase):
                                ({'constructionConsoleUser': 'different-user'}, 'guest account'),
                                ({'constructionSource': None}, 'clone source'),
                                ({'constructionSource': {**source, 'recordSHA256': '0' * 64}}, 'clone source'),
+                               ({'constructionFileID': None}, 'identity of the unfinished candidate'),
+                               ({'constructionFileID': source['fileID']}, 'identity of the unfinished candidate'),
                                ({'guestAccessID': None}, 'guest account'),
                                ({'sourceVM': str(self.directory / 'other.vbvm')}, 'another source VM')]:
             with self.subTest(changes=changes):

@@ -322,10 +322,12 @@ registration and size of any existing build disk, and reads
 `.vbdata/Metadata.plist` as a dictionary. If validation fails before the
 first copy, you can restore a valid backup and retry.
 
-After an interruption, setup repeats these checks and verifies the source
-directory identity and, for a baseline, the hash of `baseline.json`
-before removing the partial copy. Restore the recorded source if it changed.
-If the record lacks a source identity, use a fresh `--state-dir`.
+Setup records the destination directory's file identity before copying any
+VM data into it. After an interruption, setup repeats the source checks and
+verifies both directory identities and, for a baseline, the hash of
+`baseline.json` before removing the partial copy. Restore the recorded
+source if it changed. If the partial copy has been replaced or its identity
+cannot be verified, preserve it and use a fresh `--state-dir`.
 
 Upgrade previews check the VM and guest account identities before proceeding.
 Before changing repository pins, the Xcode upgrade validates the recorded
@@ -341,6 +343,9 @@ names a password file, the preview checks that it is a regular file of 1 to
 build disk must match both the recorded candidate size and the target size,
 even if the candidate has already replaced the baseline. If both bundles
 are still in place, the upgrade also requires the previous baseline's metadata.
+Once setup records a backup, the preview checks the previous bundle's file
+identity and the digest of its metadata before changing any pins. The preview
+leaves the backup and the promotion record unchanged.
 
 If an existing record has a missing or invalid VM ID, preserve that state
 directory and use a separate `--state-dir` for a fresh setup.

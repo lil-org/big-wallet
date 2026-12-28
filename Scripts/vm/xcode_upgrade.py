@@ -240,7 +240,7 @@ def preview(host, args, state):
                 candidate = {}
         elif os.path.lexists(candidate_vm):
             raise host.RunnerError('Unrecorded candidate exists; preserve it before upgrading Xcode')
-        pending_promotion = candidate.get('promotionPending')
+        pending_promotion = 'promotionPending' in candidate
         record = candidate
         before_swap = os.path.lexists(candidate_vm) and os.path.lexists(baseline_vm)
         if not pending_promotion or before_swap or os.path.lexists(baseline_path):
@@ -248,8 +248,6 @@ def preview(host, args, state):
             baseline_id = host.require_baseline_identity(baseline_record)
             if candidate and candidate['vmId'] != baseline_id:
                 raise host.RunnerError('The setup candidate and baseline have different VM identities')
-            if pending_promotion and before_swap:
-                host.validate_vm(baseline_vm)
             if not pending_promotion:
                 record = baseline_record
         host.require_guest_account(record)
@@ -258,11 +256,7 @@ def preview(host, args, state):
         host.macos_identity(record.get('macos'))
         template = baseline_vm
         if pending_promotion:
-            template = candidate_vm if os.path.lexists(candidate_vm) else baseline_vm
-            metadata = template.lstat()
-            if [metadata.st_dev, metadata.st_ino] != pending_promotion.get('candidateFileID'):
-                raise host.RunnerError('Pending baseline promotion no longer owns its candidate')
-            host.validate_prepared_vm(template, record.get('environment'))
+            template, _ = host.prepare_baseline_promotion(state, record, check_only=True)
         elif candidate:
             check_retained_candidate(host, state, candidate, args.vm, target['buildData']['bytes'], record['consoleUser'])
         host.validate_prepared_vm(template, target)
@@ -270,7 +264,7 @@ def preview(host, args, state):
             host.read_plist_dictionary(template / '.vbdata/Metadata.plist')
         inherited = host.inherited_safari_preparation(state, record, record['consoleUser'])
         return {'consoleUser': record['consoleUser'], 'xcode': record.get('environment', {}).get('xcode'),
-                'safariPreparation': inherited.get('safariPreparation'), 'promotionPending': bool(pending_promotion)}
+                'safariPreparation': inherited.get('safariPreparation'), 'promotionPending': pending_promotion}
     check('baseline', baseline)
     report = {'version': 1, 'status': 'ready' if all(item['status'] == 'passed' for item in prerequisites) else 'blocked',
               'xcodePath': str(args.xcode), 'pinned': {'xcode': environment['xcode'],

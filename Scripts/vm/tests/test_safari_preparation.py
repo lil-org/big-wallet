@@ -70,7 +70,7 @@ class SafariPreparationTests(unittest.TestCase):
                             ('bootstrap_tool_hashes', self.tools), ('verify_setup_sources', None),
                             ('environment_attested', True), ('prepared_guest_hook', None)]:
             self.stack.enter_context(patch.object(host, name, return_value=value))
-        self.stack.enter_context(patch.object(host, 'clone_vm', side_effect=shutil.copytree))
+        self.stack.enter_context(patch.object(host, 'clone_vm', side_effect=self.clone))
         self.stack.enter_context(patch.object(host, 'snapshot_source', side_effect=self.snapshot))
         self.stack.enter_context(patch.object(host, 'verify_run_result', side_effect=self.verify))
         self.real_monitor = host.monitor_vm
@@ -78,6 +78,9 @@ class SafariPreparationTests(unittest.TestCase):
         self.stack.enter_context(patch.object(host, 'stage_provisioning', side_effect=AssertionError('No installer staging')))
         self.stack.enter_context(patch.object(host, 'cached_xcode_archive', side_effect=AssertionError('No Xcode archive')))
         self.stack.enter_context(patch.object(host, 'guest_access_module', side_effect=AssertionError('No host guest access in tests')))
+
+    def clone(self, source, destination, *, construction_record=None):
+        shutil.copytree(source, destination, dirs_exist_ok=construction_record is not None)
 
     def snapshot(self, repository, exchange, state_directory):
         paths = []

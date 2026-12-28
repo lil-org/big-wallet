@@ -246,6 +246,7 @@ export function createPopupHarness(options = {}) {
         }},
         document,
         navigator: {maxTouchPoints: 5},
+        performance: {now: () => 0},
         setTimeout(callback, delay) {
             const timer = {callback, delay, id: ++nextTimer};
             timers.set(timer.id, timer);

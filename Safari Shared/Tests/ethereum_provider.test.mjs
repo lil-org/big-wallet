@@ -1477,6 +1477,22 @@ test("Ethereum string send forwards signing parameters through the approval path
     assert.equal(await pending, "0xsignature");
 });
 
+test("Ethereum request and string send preserve the empty personal_sign payload", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness, firstEthereumAddress);
+    for (const adapter of ["request", "send"]) {
+        const params = ["0x", firstEthereumAddress];
+        const pending = adapter === "request"
+            ? harness.provider.request({method: "personal_sign", params})
+            : harness.provider.send("personal_sign", params);
+        const request = harness.requests.at(-1);
+        assert.equal(request.name, "signPersonalMessage");
+        assert.deepEqual(normalized(request.data), {data: "0x"});
+        harness.applyDecodedEnvelope({id: request.id, kind: "result", name: request.name, result: "0xsignature"});
+        assert.equal(await pending, "0xsignature");
+    }
+});
+
 test("Ethereum string send ignores inherited parameters", async () => {
     const harness = ethereumHarness();
     applyEthereumConfiguration(harness);

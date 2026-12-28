@@ -577,7 +577,7 @@ function dispatchOperation(provider, record) {
                 state,
                 record,
                 "signPersonalMessage",
-                {data: buffer.length === 0 ? Utils.bufferToHex(message) : message}
+                {data: buffer.length === 0 && message !== "0x" ? Utils.bufferToHex(message) : message}
             );
         }
         case "personal_ecRecover":

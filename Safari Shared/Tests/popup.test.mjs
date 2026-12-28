@@ -1291,6 +1291,8 @@ test("a queue notification preserves active choices and the next check advances 
     const accountRow = harness.get("accounts-list").children[0];
     const review = controller.state;
     const next = pendingRequest(63, 63);
+    const indicator = harness.get("queue-indicator");
+    assert.equal(indicator.classList.contains("hidden"), true);
     harness.model.requests = [controller.request, next];
 
     harness.notify();
@@ -1298,6 +1300,8 @@ test("a queue notification preserves active choices and the next check advances 
     harness.notify();
     assert.equal(reviewQueueTimer(harness, 0), check);
     await harness.fire(check);
+    assert.equal(indicator.classList.contains("hidden"), false);
+    assert.equal(indicator.textContent, "1 of 2");
     assert.equal(harness.queue.isFresh, false);
     assert.equal(harness.queue.refresh.kind, "idle");
     assert.equal(harness.controller, controller);
@@ -1307,6 +1311,13 @@ test("a queue notification preserves active choices and the next check advances 
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getPendingRequests"]);
     const {id, requestToken} = controller.request;
     assert.deepEqual(harness.nativeMessages[0].payload, {id, requestToken});
+
+    harness.model.requests = [controller.request];
+    await harness.fire(reviewQueueTimer(harness));
+    assert.equal(indicator.classList.contains("hidden"), true);
+    assert.equal(indicator.textContent, "");
+    assert.equal(harness.get("accounts-list").children[0], accountRow);
+    assert.deepEqual(normalized(controller.presentation.accounts), selected);
 
     harness.model.requests = [next];
     harness.model.completed = [controller.request];
@@ -1318,6 +1329,76 @@ test("a queue notification preserves active choices and the next check advances 
     assert.deepEqual(harness.nativeMessages.filter(message => message.subject === "getApprovalState")
         .map(message => message.requestToken), [next.requestToken]);
     reviewQueueTimer(harness);
+});
+
+test("transaction refreshes keep the queue count current without resetting fee refresh backoff", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const controller = harness.controller;
+    const indicator = harness.get("queue-indicator");
+    let now = 600;
+    harness.context.performance.now = () => now;
+    await harness.fire(harness.followUpTimerId());
+    assert.equal(harness.timers.get(harness.followUpTimerId()).delay, 1200);
+    harness.model.requests.push(pendingRequest(63, 63));
+    now = 1500;
+    harness.notify();
+    await harness.fire(reviewQueueTimer(harness, 0));
+    assert.equal(indicator.textContent, "1 of 2");
+    assert.equal(harness.timers.get(controller.read.timerId).delay, 300);
+    now = 1700;
+    harness.notify();
+    await harness.fire(reviewQueueTimer(harness, 0));
+    assert.equal(harness.timers.get(controller.read.timerId).delay, 100);
+    now = 1800;
+    await harness.fire(controller.read.timerId);
+    assert.equal(harness.nativeMessages.at(-1).subject, "getApprovalState");
+    assert.equal(harness.timers.get(harness.followUpTimerId()).delay, 2400);
+
+    harness.model.requests = [controller.request];
+    now = 16_700;
+    await harness.fire(harness.followUpTimerId());
+    await harness.fire(reviewQueueTimer(harness, 0));
+    assert.equal(indicator.classList.contains("hidden"), true);
+    assert.equal(harness.controller, controller);
+    assert.equal(harness.timers.get(harness.followUpTimerId()).delay, 4800);
+});
+
+test("a delayed queue timer yields to a transaction refresh that is now due", async () => {
+    const harness = await reviewedPopup(transactionState);
+    harness.context.performance.now = () => 599;
+    harness.notify();
+    const timer = reviewQueueTimer(harness, 0);
+    harness.context.performance.now = () => 600;
+    await harness.fire(timer);
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getApprovalState"]);
+    await harness.fire(reviewQueueTimer(harness, 0));
+    assert.equal(harness.nativeMessages.at(-1).subject, "getPendingRequests");
+});
+
+test("an overdue transaction refresh runs before notifications received during a queue check", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const gate = deferred();
+    let now = 550;
+    harness.context.performance.now = () => now;
+    harness.handlers.native = async (message, fallback) => {
+        if (message.subject === "getPendingRequests") { await gate.promise; }
+        return fallback(message);
+    };
+    harness.notify();
+    await harness.fire(reviewQueueTimer(harness, 0));
+    now = 650;
+    harness.notify();
+    gate.resolve();
+    await flushPopup();
+    const refresh = harness.controller.read.timerId;
+    assert.equal(harness.timers.get(refresh).delay, 0);
+    harness.notify();
+    assert.equal(harness.controller.read.timerId, refresh);
+    await harness.fire(refresh);
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getPendingRequests", "getApprovalState"]);
+    await harness.fire(reviewQueueTimer(harness, 0));
+    assert.equal(harness.nativeMessages.at(-1).subject, "getPendingRequests");
+    assert.equal(harness.timers.get(harness.followUpTimerId()).delay, 1200);
 });
 
 test("expired message and chain reviews advance without a decision or a notification", async () => {
@@ -1889,11 +1970,9 @@ function popupHarness(options = {}) {
             await flushPopup();
             return this.controller;
         },
-        followUpTimerId(excludedIds = []) {
+        followUpTimerId() {
             const delays = [400, 600, 1200, 2400, 4800, 9600, 10000];
-            const matches = [...timers.values()].filter(timer =>
-                delays.includes(timer.delay) && !excludedIds.includes(timer.id)
-            );
+            const matches = [...timers.values()].filter(timer => delays.includes(timer.delay));
             assert.ok(matches.length <= 1, "Expected at most one follow-up timer");
             return matches[0]?.id ?? null;
         },
@@ -5043,6 +5122,8 @@ test("late idle switch replies preserve preparing and working requests", async (
             const succeeds = outcome === "acknowledged";
             const intent = deferred();
             const harness = popupHarness({tab: () => intent.promise});
+            let now = 0;
+            harness.context.performance.now = () => now;
             await harness.boot();
             const switching = harness.queue.switchAccountFromIdle();
             await flushPopup();
@@ -5059,9 +5140,12 @@ test("late idle switch replies preserve preparing and working requests", async (
             harness.notify();
             await harness.fire(harness.queue.refresh.timer);
             const controller = harness.controller;
-            const timer = harness.followUpTimerId([switchTimeout.id]);
+            const originalTimer = controller.read.timerId;
+            assert.equal(harness.timers.get(originalTimer).delay, busy ? 400 : 600);
             const title = harness.get("request-title").textContent;
             const connection = harness.get("idle-connection").textContent;
+            harness.clearMessages();
+            now = 250;
             if (succeeds) {
                 intent.resolve(manualSwitchAcknowledgement());
             } else if (outcome === "terminal error") {
@@ -5071,21 +5155,36 @@ test("late idle switch replies preserve preparing and working requests", async (
             }
             await switching;
             await flushPopup();
+            assert.equal(harness.timers.has(switchTimeout.id), false);
+            if (busy) {
+                assert.equal(controller.read.timerId, originalTimer);
+            } else {
+                assert.equal(harness.timers.has(originalTimer), false);
+                await harness.fire(reviewQueueTimer(harness, 0));
+                assert.equal(harness.timers.get(controller.read.timerId).delay, 350);
+            }
             assert.equal(harness.controller, controller);
-            assert.notEqual(harness.followUpTimerId(), null);
             assert.equal(harness.get("request-title").textContent, title);
             assert.equal(harness.get("idle-connection").textContent, connection);
             assert.equal(harness.get("screen-loading").classList.contains("hidden"), true);
             assert.equal(harness.get("button-approve").disabled, true);
 
             harness.setState(request, transactionState(request));
-            await harness.fire(timer);
+            now = busy ? 400 : 600;
+            await harness.fire(controller.read.timerId);
+            if (busy) { await harness.fire(reviewQueueTimer(harness, 0)); }
+            assert.deepEqual(harness.nativeMessages.map(message => message.subject), busy
+                ? ["getApprovalState", "getPendingRequests"]
+                : ["getPendingRequests", "getApprovalState"]);
+            assert.equal(harness.controller, controller);
             assert.equal(harness.get("button-approve").disabled, false);
+            assert.equal(harness.timers.get(controller.read.timerId).delay, 600);
             const next = pendingRequest(8, 2);
             harness.model.requests = succeeds ? [next] : [];
             harness.setState(next, selectionState(next));
             harness.setState(request, {id: request.id, state: "missing", actions: []});
-            await harness.fire(harness.followUpTimerId());
+            now += 600;
+            await harness.fire(controller.read.timerId);
             assert.equal(controller.isActive, false);
             if (succeeds) {
                 assert.equal(harness.controller.request.requestToken, next.requestToken);

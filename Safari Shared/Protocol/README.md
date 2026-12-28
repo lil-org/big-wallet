@@ -147,11 +147,14 @@ Network and cluster selection flags are independent.
 While showing an account, message or network-addition review, the popup checks
 the current ID and token against the queue every 15 seconds and when a new
 request arrives. Notifications received during a review read or page change
-trigger one immediate check when the review resumes. A pending or
-inconclusive reply preserves the visible review
-and its selections. When the request leaves the queue, the popup collects
-completed responses and advances to the next request. Transaction reviews
-use their existing state refresh loop.
+trigger one immediate check when the review resumes. Transaction reviews
+check the queue on notifications and after 15 seconds at the next state
+refresh. Queue checks preserve the next transaction refresh deadline. If
+that deadline passes during a check, the popup refreshes the transaction
+before handling further queue notifications. A pending reply updates the
+queue count without replacing the review or its selections. An inconclusive
+reply leaves them unchanged. When the request leaves the queue, the popup
+collects completed responses and advances to the next request.
 
 The generator checks that `WORKFLOW_POLICY.approvalFields` covers every
 provider method. The isolated script and native code use that same field

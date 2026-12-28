@@ -363,6 +363,10 @@ struct WalletStoredKey {
         return storage.exportJSON()
     }
 
+    func replaceAccounts(_ accounts: [WalletAccount]) {
+        storage.accounts = accounts.map(WalletRawAccountRecord.init(account:))
+    }
+
     func removeAccountForCoinDerivationPath(coin: WalletCoin, derivationPath: String) {
         storage.accounts.removeAll { $0.coinRawValue == coin.rawValue && $0.derivationPath == derivationPath }
     }

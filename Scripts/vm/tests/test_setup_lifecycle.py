@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 
 spec = importlib.util.spec_from_file_location('setup_lifecycle_host', Path(__file__).resolve().parents[1] / 'host.py')
@@ -84,8 +84,9 @@ class SetupFixture:
         self.stop('tools')
         return self.state / 'tools'
 
-    def clone(self, source, destination):
-        shutil.copytree(source, destination)
+    def clone(self, source, destination, *, construction_record):
+        host.validate_setup_construction(destination, construction_record)
+        shutil.copytree(source, destination, dirs_exist_ok=True)
         (destination / 'Disk.img').write_bytes(b'verified-candidate')
         self.stop('clone')
 
@@ -410,11 +411,11 @@ class SetupPreparationTests(unittest.TestCase):
                 fixture.baseline.rename(fixture.state / 'damaged.vbvm')
                 backup.rename(fixture.baseline)
                 self.assertEqual(fixture.run(), 0)
-                host.clone_vm.assert_called_once_with(fixture.baseline, fixture.candidate)
+                host.clone_vm.assert_called_once_with(fixture.baseline, fixture.candidate, construction_record=ANY)
 
     def test_invalid_clone_source_preserves_an_interrupted_copy_until_repaired(self):
-        def interrupt_copy(source, destination):
-            destination.mkdir()
+        def interrupt_copy(source, destination, *, construction_record):
+            host.validate_setup_construction(destination, construction_record)
             (destination / 'Disk.img').write_bytes(b'partial')
             raise host.RunnerError('interrupted copy')
 
@@ -436,7 +437,7 @@ class SetupPreparationTests(unittest.TestCase):
                 (fixture.baseline / 'BuildData.img').unlink(missing_ok=True)
                 shutil.copytree(backup, fixture.baseline, dirs_exist_ok=True)
                 self.assertEqual(fixture.run(), 0)
-                host.clone_vm.assert_called_once_with(fixture.baseline, fixture.candidate)
+                host.clone_vm.assert_called_once_with(fixture.baseline, fixture.candidate, construction_record=ANY)
 
     def test_unchanged_setup_checks_the_prepared_disk_and_network_before_reuse(self):
         with SetupFixture(self) as fixture:

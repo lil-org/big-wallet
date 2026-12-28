@@ -1357,14 +1357,7 @@ actor WalletRepository {
             try wallet.validateAccountSource(original)
             let replacement = try accounts(current, data)
             guard !replacement.isEmpty else { throw WalletsManager.Error.invalidInput }
-            for account in original.accounts {
-                current.key.removeAccountForCoinDerivationPath(coin: account.coin, derivationPath: account.derivationPath)
-            }
-            for account in replacement {
-                current.key.addAccountDerivation(address: account.address, coin: account.coin,
-                    derivation: account.derivation, derivationPath: account.derivationPath,
-                    publicKey: account.publicKey, extendedPublicKey: account.extendedPublicKey)
-            }
+            current.key.replaceAccounts(replacement)
             guard let data = current.key.exportJSON() else { throw WalletKeyStoreError.invalidPassword }
             let save = try prepareSave(current, data: data)
             let retained = Set(replacement.map { WalletAccountDescriptor(walletID: wallet.id, account: $0) })

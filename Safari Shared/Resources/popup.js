@@ -233,10 +233,7 @@ class PopupQueueController {
         }
         const controller = new PopupRequestController(this, currentRequest);
         this.replacePresentation({kind: "review", controller});
-        setHidden("queue-indicator", pendingCount <= 1);
-        if (pendingCount > 1) {
-            setText("queue-indicator", formatted(localized("queuePosition", "%1$@ of %2$@"), "1", String(pendingCount)));
-        }
+        renderQueueIndicator(pendingCount);
         hide("screen-idle");
         setText("idle-host", "");
         setText("idle-connection", "");
@@ -481,6 +478,7 @@ class PopupRequestController {
         this.command = null;
         this.read = {kind: "idle"};
         this.checkedQueueRevision = owner.revision;
+        this.nextQueueCheck = performance.now() + REVIEW_QUEUE_INTERVAL;
         this.refreshDelay = TRANSACTION_REFRESH_INTERVAL;
         this.awaitingApprovalFeedback = false;
     }
@@ -504,39 +502,53 @@ class PopupRequestController {
 
     scheduleQueueCheckSoon() {
         if (this.read.kind !== "scheduled" || !this.read.canExpedite) { return; }
+        const {refreshDeadline} = this.read;
         this.stopRead();
-        this.scheduleNextRead();
+        this.scheduleNextRead(refreshDeadline);
     }
 
-    scheduleNextRead() {
+    scheduleNextRead(refreshDeadline) {
         if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || this.read.kind !== "idle") { return; }
         const polling = shouldPollApprovalState(this.state);
         if (!polling && this.state?.state !== "review") { return; }
-        const queueCheck = !polling && this.state.review.kind !== "sendTransaction";
-        const queueDelay = this.checkedQueueRevision === this.owner.revision ? REVIEW_QUEUE_INTERVAL : 0;
-        const delay = queueCheck ? queueDelay : polling ? APPROVAL_POLL_INTERVAL : this.refreshDelay;
-        const scheduled = {kind: "scheduled", timerId: null, canExpedite: queueCheck && delay > 0};
+        const now = performance.now();
+        const transaction = this.state.review?.kind === "sendTransaction";
+        if (transaction) { refreshDeadline ??= now + this.refreshDelay; }
+        const queueDue = this.checkedQueueRevision !== this.owner.revision || now >= this.nextQueueCheck;
+        const queueCheck = !polling && (!transaction || queueDue);
+        let delay;
+        if (polling) { delay = APPROVAL_POLL_INTERVAL; }
+        else if (queueCheck) { delay = queueDue ? 0 : REVIEW_QUEUE_INTERVAL; }
+        else { delay = Math.max(0, refreshDeadline - now); }
+        const scheduled = {kind: "scheduled", timerId: null, refreshDeadline, canExpedite: !polling && delay > 0};
         scheduled.timerId = setTimeout(() => {
             if (this.read !== scheduled) { return; }
             this.read = {kind: "idle"};
-            if (queueCheck) { void this.checkPendingReview(); }
-            else { void this.readState({refresh: !polling}); }
+            if (queueCheck && (!transaction || performance.now() < refreshDeadline)) {
+                void this.checkPendingReview(refreshDeadline);
+            } else {
+                void this.readState({refresh: !polling});
+            }
         }, delay);
         this.read = scheduled;
     }
 
-    async checkPendingReview() {
+    async checkPendingReview(refreshDeadline) {
         const flight = {kind: "checkingQueue", revision: this.owner.revision};
         this.read = flight;
         const queue = await readPendingQueue(this.request);
         if (!this.isActive || this.read !== flight) { return; }
         this.read = {kind: "idle"};
         this.checkedQueueRevision = flight.revision;
+        this.nextQueueCheck = performance.now() + REVIEW_QUEUE_INTERVAL;
         if (queue?.currentReviewPending === false) {
             await this.reconcile();
             return;
         }
-        this.scheduleNextRead();
+        if (queue?.currentReviewPending && flight.revision === this.owner.revision) {
+            renderQueueIndicator(queue.pendingCount);
+        }
+        this.scheduleNextRead(refreshDeadline);
     }
 
     async sendCommand({subject, payload, reviewToken}) {
@@ -1723,6 +1735,11 @@ function shouldRefreshAccountSelection(state) {
     return state.review?.kind === "accountSelection" &&
         Array.isArray(state.review?.accounts) && state.review?.accounts.length === 0 &&
         state.review?.allowsEmptySelection === false;
+}
+
+function renderQueueIndicator(pendingCount) {
+    setOptionalText("queue-indicator", "queue-indicator", pendingCount > 1
+        ? formatted(localized("queuePosition", "%1$@ of %2$@"), "1", String(pendingCount)) : "");
 }
 
 function renderAccountRow(elementId, account) {

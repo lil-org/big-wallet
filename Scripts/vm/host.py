@@ -426,12 +426,17 @@ def clone_cow(source, destination):
         raise RunnerError(f'{source.name} requires a copy-on-write clone: {os.strerror(ctypes.get_errno())}')
 
 
-def clone_vm(source, destination, *, clone_only=False):
+def clone_vm(source, destination, *, clone_only=False, construction_record=None):
     validate_vm(source)
     ensure_disk_idle(source)
-    if destination.exists():
+    if construction_record is not None:
+        validate_setup_construction(destination, construction_record)
+        if any(destination.iterdir()):
+            raise RunnerError('The setup clone destination is no longer empty; preserving it for inspection')
+        checked(['/bin/cp', '-cR', str(source) + '/', destination])
+    elif os.path.lexists(destination):
         raise RunnerError(f'Clone destination already exists: {destination}')
-    if clone_only:
+    elif clone_only:
         clone_cow(source, destination)
     else:
         checked(['/bin/cp', '-cR', source, destination])
@@ -2048,10 +2053,12 @@ def setup_runtimes_attested(preflight, retired, requested):
     return True
 
 
-def preserve_previous_baseline_record(state, record, promoted, backup):
+def check_previous_baseline_record(state, record, promoted, backup):
     pending = record['promotionPending']
     baseline = state / 'baseline.vbvm'
     backup_record = backup.with_suffix('.json')
+    if os.path.lexists(backup_record) and not stat.S_ISREG(backup_record.lstat().st_mode):
+        raise RunnerError(f'Expected a regular file for the previous baseline metadata backup: {backup_record}')
     expected_hash = pending.get('backupRecordSHA256')
     expected_identity = pending.get('backupFileID')
     if expected_hash is None and expected_identity is None:
@@ -2069,19 +2076,11 @@ def preserve_previous_baseline_record(state, record, promoted, backup):
             if backup_record.exists() or backup_record.is_symlink():
                 if hash_regular_file(backup_record) != original_hash:
                     raise RunnerError('The previous baseline metadata backup already contains another record')
-            else:
-                with atomic_output(backup_record) as file:
-                    file.write(original)
             metadata = baseline.lstat()
-            pending.update({'backupRecordSHA256': original_hash,
-                            'backupFileID': [metadata.st_dev, metadata.st_ino]})
-            atomic_json(state / 'candidate.json', record)
-        elif backup_record.exists() or backup_record.is_symlink():
+            return original, original_hash, [metadata.st_dev, metadata.st_ino]
+        if backup_record.exists() or backup_record.is_symlink():
             raise RunnerError('Pending promotion has metadata without a previous baseline')
-        else:
-            return
-    expected_hash = pending.get('backupRecordSHA256')
-    expected_identity = pending.get('backupFileID')
+        return
     if (not isinstance(expected_hash, str) or re.fullmatch(r'[a-f0-9]{64}', expected_hash) is None or
             not isinstance(expected_identity, list) or len(expected_identity) != 2 or
             any(type(value) is not int for value in expected_identity) or
@@ -2096,6 +2095,20 @@ def preserve_previous_baseline_record(state, record, promoted, backup):
         raise RunnerError('The previous baseline backup no longer matches its metadata; preserving all VM bundles')
 
 
+def preserve_previous_baseline_record(state, record, promoted, backup):
+    previous = check_previous_baseline_record(state, record, promoted, backup)
+    if previous is None:
+        return
+    original, original_hash, identity = previous
+    backup_record = backup.with_suffix('.json')
+    if not os.path.lexists(backup_record):
+        with atomic_output(backup_record) as file:
+            file.write(original)
+    record['promotionPending'].update({'backupRecordSHA256': original_hash, 'backupFileID': identity})
+    atomic_json(state / 'candidate.json', record)
+    check_previous_baseline_record(state, record, promoted, backup)
+
+
 def completed_baseline_record(record):
     pending = record['promotionPending']
     completed = dict(record)
@@ -2107,11 +2120,11 @@ def completed_baseline_record(record):
     return completed
 
 
-def finish_baseline_promotion(state, record, *, before_swap=None):
+def prepare_baseline_promotion(state, record, *, check_only):
     require_vm_id(record)
     require_guest_account(record)
     pending = record['promotionPending']
-    backup_name = pending.get('backup')
+    backup_name = pending.get('backup') if isinstance(pending, dict) else None
     if not isinstance(backup_name, str) or re.fullmatch(r'previous-baseline-[0-9a-f]{32}\.vbvm', backup_name) is None:
         raise RunnerError('Pending baseline promotion has an invalid backup path')
     candidate = state / 'candidate.vbvm'
@@ -2123,13 +2136,25 @@ def finish_baseline_promotion(state, record, *, before_swap=None):
         raise RunnerError('Pending promotion no longer owns the candidate; preserving all VM bundles')
     validate_prepared_vm(promoted, record.get('environment'))
     ensure_disk_idle(promoted)
-    preserve_previous_baseline_record(state, record, promoted, backup)
+    if check_only:
+        check_previous_baseline_record(state, record, promoted, backup)
+    else:
+        preserve_previous_baseline_record(state, record, promoted, backup)
+    if promoted != candidate or not os.path.lexists(baseline):
+        return promoted, None
+    if os.path.lexists(backup):
+        raise RunnerError('Pending promotion backup already exists; preserving both baselines')
+    validate_vm(baseline)
+    ensure_disk_idle(baseline)
+    return promoted, backup
+
+
+def finish_baseline_promotion(state, record, *, before_swap=None):
+    promoted, backup = prepare_baseline_promotion(state, record, check_only=False)
+    candidate = state / 'candidate.vbvm'
+    baseline = state / 'baseline.vbvm'
     if promoted == candidate:
-        if baseline.exists() or baseline.is_symlink():
-            if backup.exists() or backup.is_symlink():
-                raise RunnerError('Pending promotion backup already exists; preserving both baselines')
-            validate_vm(baseline)
-            ensure_disk_idle(baseline)
+        if backup is not None:
             if before_swap is not None:
                 before_swap()
             baseline.rename(backup)
@@ -2643,7 +2668,17 @@ def setup_clone_source(state, original, *, from_baseline, pending=None):
     if pending is not None and pending.get('constructionSource') != identity:
         raise RunnerError('Cannot verify the clone source for the unfinished candidate. Preserve the partial copy. '
                           'Restore the recorded source if available or use a new --state-dir.')
+    if pending is not None and os.path.lexists(state / 'candidate.vbvm'):
+        validate_setup_construction(state / 'candidate.vbvm', pending)
     return source, identity
+
+
+def validate_setup_construction(bundle, record):
+    info = bundle.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise RunnerError('The unfinished candidate path changed type; preserving it for inspection')
+    if info.st_uid != os.getuid() or record.get('constructionFileID') != [info.st_dev, info.st_ino]:
+        raise RunnerError('Cannot verify the identity of the unfinished candidate. Preserve it and use a new --state-dir.')
 
 
 def require_safari_construction(record, bundle):
@@ -2980,10 +3015,9 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             raise RunnerError('Candidate belongs to another source VM; use a different --state-dir')
         inherited_safari_preparation(state, record, selected_console_user(args, record))
         if record.get('constructionPending'):
-            if candidate.is_symlink() or candidate.exists() and not candidate.is_dir():
-                raise RunnerError('The unfinished candidate path changed type; preserving it for inspection')
-            if candidate.exists():
+            if os.path.lexists(candidate):
                 ensure_disk_idle(candidate)
+                validate_setup_construction(candidate, record)
                 shutil.rmtree(candidate)
             if args.guest_user is None and args.provision_config is None:
                 args.guest_user = record['constructionConsoleUser']
@@ -3014,11 +3048,19 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
                 raise RunnerError('The baseline macOS upgrade identity is invalid; preserve it before continuing')
             record['macosUpgradeID'] = upgrade_id
         record.update(inherited_preparation)
-        atomic_json(record_path, record)
     if record.get('constructionPending'):
         check_setup_stop(operation)
         with clone_cancellation_signals():
-            clone_vm(clone_source, candidate)
+            staging = exchange / 'candidate.vbvm'
+            staging.mkdir(mode=0o700)
+            info = staging.lstat()
+            record['constructionFileID'] = [info.st_dev, info.st_ino]
+            atomic_json(record_path, record)
+            if os.path.lexists(candidate):
+                raise RunnerError('A candidate appeared during setup; preserving it for inspection')
+            staging.rename(candidate)
+            clone_vm(clone_source, candidate, construction_record=record)
+            validate_setup_construction(candidate, record)
             created_build_data = configure_build_storage(candidate, environment['buildData']['bytes'])
             metadata_path = candidate / '.vbdata/Metadata.plist'
             metadata = read_plist_dictionary(metadata_path)
@@ -3027,6 +3069,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             record.update({'environment': environment, 'buildDataInitializationAllowed': created_build_data})
             record.pop('constructionPending')
             record.pop('constructionSource')
+            record.pop('constructionFileID')
             record.pop('constructionConsoleUser')
             atomic_json(record_path, record)
     check_setup_stop(operation)
@@ -3352,6 +3395,7 @@ def host_services():
         operation_stop_requested=operation_stop_requested,
         parser=parser,
         pending_provisioning_package=pending_provisioning_package,
+        prepare_baseline_promotion=prepare_baseline_promotion,
         print_failure_replays=print_failure_replays,
         private_directory=private_directory,
         publish_stop=publish_stop,

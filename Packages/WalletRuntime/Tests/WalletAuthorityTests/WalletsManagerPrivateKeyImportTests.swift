@@ -1531,12 +1531,14 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             XCTAssertEqual(removedAccounts.withLock { $0 }, [WalletAccountDescriptor(walletID: wallet.id, account: removed)])
             XCTAssertEqual(fixture.keychain.events, ["cleanup", "update"])
             let persisted = try fixture.persistedWallet()
-            XCTAssertEqual(Set(persisted.accounts.map(\.previewAccountKey)), [retained.previewAccountKey, concurrent.previewAccountKey])
+            XCTAssertTrue(persisted.hasSameAccountSource(as: wallet))
+            XCTAssertEqual(persisted.accounts, [retained, concurrent])
             let current = try XCTUnwrap(manager.wallets.first { $0.id == wallet.id })
             XCTAssertEqual(current.accounts, persisted.accounts)
             XCTAssertEqual(fixture.metadata.getWalletName(wallet: wallet), "Kept wallet")
             XCTAssertEqual(fixture.metadata.getAccountName(walletId: wallet.id, account: removed), "Removed")
             try await manager.update(wallet: persisted, enabledAccounts: persisted.accounts + [removed], access: manager.accessForTesting())
+            XCTAssertEqual(try fixture.persistedWallet().accounts, [retained, concurrent, removed])
             XCTAssertEqual(fixture.metadata.getAccountName(walletId: wallet.id, account: removed), "Removed")
             XCTAssertEqual(fixture.metadata.getAccountName(walletId: wallet.id, account: retained), "Retained")
             XCTAssertEqual(fixture.metadata.getAccountName(walletId: wallet.id, account: concurrent), "Concurrent")
@@ -1902,6 +1904,26 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         XCTAssertNil(manager.reviewCatalog())
     }
 #endif
+
+    func testRemovalFromLargeWalletPreservesAccountOrderAndRevokesOnlyTheRemovedAccount() async throws {
+        let fixture = try makeRemovalFixture()
+        fixture.keychain.walletData[fixture.walletID] = try fixture.walletData(accountCount: 4_096)
+        let wallet = try fixture.persistedWallet()
+        var retained = wallet.accounts
+        let removed = retained.remove(at: retained.count / 2)
+        let revoked = Mutex(Set<WalletAccountDescriptor>())
+        let manager = fixture.manager { removal in
+            guard case .accounts(let accounts) = removal else { return XCTFail("Expected account-scoped revocation") }
+            revoked.withLock { $0.formUnion(accounts) }
+        }
+
+        let updated = try await manager.repository.update(wallet: wallet, removeAccounts: [removed],
+            willMutateSource: {}, validateAccess: {})
+
+        XCTAssertEqual(updated.accounts, retained)
+        XCTAssertEqual(try fixture.persistedWallet().accounts, retained)
+        XCTAssertEqual(revoked.withLock { $0 }, [WalletAccountDescriptor(walletID: wallet.id, account: removed)])
+    }
 
     func testOversizedStoredCatalogAllowsExportAndRemovalButNotAdditions() async throws {
         for useEnabledAccounts in [false, true] {
