@@ -157,10 +157,25 @@ struct USDCBridge: Equatable {
         config.urlCache = nil
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: request(), delegate: NoRedirect())
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              data.count <= 65536 else { throw URLError(.badServerResponse) }
+        let (bytes, response) = try await session.bytes(for: request(), delegate: NoRedirect())
+        defer { bytes.task.cancel() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        let data = try await Self.readBody(bytes, expectedLength: response.expectedContentLength)
         return try preview(data)
+    }
+
+    static func readBody<S: AsyncSequence>(_ bytes: S, expectedLength: Int64) async throws -> Data
+    where S.Element == UInt8 {
+        let limit = 65_536
+        guard expectedLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
+        var body = Data()
+        for try await byte in bytes {
+            guard body.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            body.append(byte)
+        }
+        return body
     }
 }
 

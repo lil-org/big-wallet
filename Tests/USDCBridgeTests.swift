@@ -87,4 +87,30 @@ final class USDCBridgeTests: XCTestCase {
         let other = try XCTUnwrap(USDCBridge(fromSolana: false, evm: .ethereum, amount: "100"))
         XCTAssertThrowsError(try other.preview(response(), now: now))
     }
+
+    func testReadBodyAcceptsExactlyTheLimit() async throws {
+        let bytes = AsyncStream<UInt8> { continuation in
+            for _ in 0..<65_536 { continuation.yield(42) }
+            continuation.finish()
+        }
+        let data = try await USDCBridge.readBody(bytes, expectedLength: 65_536)
+        XCTAssertEqual(data, Data(repeating: 42, count: 65_536))
+    }
+
+    func testReadBodyRejectsOversizedResponses() async throws {
+        for length: Int64 in [65_537, -1, 100] {
+            let bytes = AsyncStream<UInt8> { continuation in
+                if length <= 65_536 {
+                    for _ in 0..<65_537 { continuation.yield(42) }
+                }
+                continuation.finish()
+            }
+            do {
+                _ = try await USDCBridge.readBody(bytes, expectedLength: length)
+                XCTFail("Accepted an oversized response")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .dataLengthExceedsMaximum)
+            }
+        }
+    }
 }
