@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shlex
 import shutil
 import tempfile
 from types import SimpleNamespace
@@ -69,7 +70,8 @@ class MacOSUpgradeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(host, 'checked', side_effect=self.checked))
         self.stack.enter_context(patch.object(host, 'snapshot_source', return_value=self.source))
         self.stack.enter_context(patch('sys.stdout', new=io.StringIO()))
-        self.result = {'version': 1, 'upgradeID': self.identifier, 'target': self.target, 'status': 'running',
+        self.result = {'version': 1, 'upgradeID': self.identifier, 'launchToken': 'a' * 32,
+            'target': self.target, 'status': 'running',
             'phase': 'cloning', 'repository': str(self.repository), 'stateDirectory': str(self.state),
             'stagingDirectory': str(self.staged), 'sourceVM': str(self.source_vm), 'xcodePath': str(self.xcode),
             'environment': copy.deepcopy(self.environment), 'vmId': 'fixture-vm', 'interactive': False,
@@ -176,7 +178,7 @@ class MacOSUpgradeTests(unittest.TestCase):
             self.accepted_runs[directory.parent] = (copy.deepcopy(report), {'stages': stages, 'artifacts': artifacts})
         return path, report
 
-    def setup(self, args, state, environment, *, result_callback, force_verification=False):
+    def setup(self, args, state, environment, *, result_callback, force_verification=False, propagate_cancellation=False):
         self.assertEqual(state, self.staged)
         self.assertEqual(args.snapshot_state_root, self.state)
         self.assertTrue(force_verification)
@@ -412,6 +414,23 @@ class MacOSUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(host.RunnerError, 'before full-suite'):
             upgrade.promote(host, self.state, self.directory, self.result, self.save)
 
+    def test_cancelled_promotion_preserves_guest_success_and_stops_the_upgrade(self):
+        self.stage()
+        path, report = self.report(full=False)
+        def cancel(args, state, environment, *, result_callback, force_verification, propagate_cancellation):
+            result_callback(path, report)
+            self.assertTrue(propagate_cancellation)
+            raise KeyboardInterrupt
+
+        with patch.object(host, 'setup', side_effect=cancel), self.assertRaisesRegex(InterruptedError, 'was cancelled'):
+            upgrade.validation_step(host, self.result, self.directory, 'setup', ['setup'], self.save, setup=True)
+        step = host.read_json(self.directory / 'result.json')['steps'][-1]
+        self.assertEqual(step['status'], 'cancelled')
+        self.assertEqual(step['guestStatus'], 'passed')
+        self.assertEqual(step['result'], str(path))
+        self.assertEqual(host.read_json(path), report)
+        self.assert_parent_unchanged()
+
     def test_cancelled_roundtrip_propagates_to_the_upgrade(self):
         def cancel(args, state, environment, *, result_callback):
             result_callback(*self.report(state, status='cancelled'))
@@ -437,6 +456,41 @@ class MacOSUpgradeTests(unittest.TestCase):
         self.assertTrue((self.staged / 'baseline.vbvm').exists())
         self.assertFalse((self.state / 'candidate.vbvm').exists())
         self.assertFalse(self.result['fullSuiteVerified'])
+
+    def test_foreground_upgrade_prints_only_the_current_staged_approval_replay(self):
+        self.stage()
+        path, report = self.report(status='failed', full=False)
+        host.atomic_json(path.with_name('planned-result.json'), {
+            'origin': 'host-plan', 'runId': report['runId'], 'selection': {},
+            'jobSHA256': host.hash_regular_file(path.parent.parent / 'job.json'),
+            'runTarget': {'sourceVM': str(self.source_vm), 'xcode': str(self.xcode), 'candidate': False},
+        })
+        replay = path.parent / 'failures/approval.release/popup case/replay.json'
+        replay.parent.mkdir(parents=True)
+        host.atomic_json(replay, {'scenario': {}})
+
+        def fail(args, state, environment, *, result_callback):
+            result_callback(path, report)
+            return 1
+
+        with patch.object(host, 'run_tests', side_effect=fail), self.assertRaisesRegex(host.RunnerError, 'full-suite did not pass'):
+            upgrade.validation_step(host, self.result, self.directory, 'full-suite', ['run', 'all'], self.save)
+        self.result.update(status='blocked', reason='full-suite did not pass')
+        self.save()
+        for process in (Mock(), None):
+            with self.subTest(attached=process is None), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(upgrade.wait_for_worker(host.host_services(), self.state, self.identifier, process), 2)
+                line, = [line for line in output.getvalue().splitlines() if line.startswith('Replay: ')]
+                parsed = host.parser().parse_args(shlex.split(line)[2:])
+                self.assertEqual(parsed.state_dir, self.staged)
+                self.assertEqual(parsed.configuration, 'Release')
+                self.assertEqual(parsed.approval_arg, ['--replay', str(replay)])
+
+        self.result['launchToken'] = 'b' * 32
+        self.save()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(upgrade.wait_for_worker(host.host_services(), self.state, self.identifier), 2)
+        self.assertNotIn('Replay: ', output.getvalue())
 
     def test_replacing_disk_inside_same_bundle_during_full_suite_blocks_promotion(self):
         def replace_disk(args, state, environment, *, result_callback):
@@ -642,7 +696,7 @@ class MacOSUpgradeTests(unittest.TestCase):
         self.assertFalse((self.state / 'candidate.vbvm').exists())
         self.assertTrue((self.directory / 'promotion-handoff.vbvm').exists())
 
-    def test_interrupted_staged_setup_promotion_recovers_before_validation_resumes(self):
+    def staged_setup_candidate(self):
         self.stage()
         baseline = self.staged / 'baseline.vbvm'
         record = host.read_json(self.staged / 'baseline.json')
@@ -651,12 +705,71 @@ class MacOSUpgradeTests(unittest.TestCase):
         self.result['stagingRecordSHA256'] = host.hash_regular_file(self.staged / 'baseline.json')
         candidate = self.staged / 'candidate.vbvm'
         shutil.copytree(baseline, candidate)
-        path, _ = self.report()
+        run_id, exchange = host.new_exchange(self.staged, 'setup-validation')
+        path = exchange / 'artifacts/result.json'
+        _, report = self.report(full=False)
+        report.update(runId=run_id, identity={'vmId': record['vmId'], 'consoleUser': record['consoleUser']})
+        host.atomic_json(path, report)
         info = candidate.stat()
         record.update({'verifiedAt': 'verified-target', 'validationResult': str(path),
             'promotionPending': {'backup': 'previous-baseline-' + 'e' * 32 + '.vbvm',
                                  'candidateFileID': [info.st_dev, info.st_ino]}})
         host.atomic_json(self.staged / 'candidate.json', record)
+        self.result.update({'phase': 'setup', 'installationVerified': True,
+                            'installation': {'status': 'complete', 'actual': self.target}})
+        self.save()
+        return record, path, report
+
+    def assert_staged_promotion_refused(self):
+        baseline = self.staged / 'baseline.vbvm'
+        candidate = self.staged / 'candidate.vbvm'
+        baseline_record = (self.staged / 'baseline.json').read_bytes()
+        pending = (self.staged / 'candidate.json').read_bytes()
+        baseline_id, candidate_id = baseline.stat().st_ino, candidate.stat().st_ino
+        backup = self.staged / json.loads(pending)['promotionPending']['backup']
+        with self.assertRaisesRegex(host.RunnerError, 'staged baseline or its record changed'):
+            upgrade.initialize_staging(host, self.state, self.directory, self.result, self.save)
+        self.assertEqual((baseline.stat().st_ino, candidate.stat().st_ino), (baseline_id, candidate_id))
+        self.assertEqual((self.staged / 'baseline.json').read_bytes(), baseline_record)
+        self.assertEqual((self.staged / 'candidate.json').read_bytes(), pending)
+        self.assertFalse(backup.exists())
+        self.assertFalse(backup.with_suffix('.json').exists())
+        self.assert_parent_unchanged()
+
+    def test_staged_resume_rejects_changed_baseline_bytes_before_backup(self):
+        record, _, _ = self.staged_setup_candidate()
+        path = self.staged / 'baseline.json'
+        original = path.read_bytes()
+        path.write_bytes(original + b'\n')
+        self.assert_staged_promotion_refused()
+        path.write_bytes(original)
+        upgrade.initialize_staging(host, self.state, self.directory, self.result, self.save)
+        self.assertEqual(self.result['stagingFileID'], record['promotionPending']['candidateFileID'])
+
+    def test_staged_resume_rejects_replaced_baseline_bundle_before_backup(self):
+        record, _, _ = self.staged_setup_candidate()
+        baseline = self.staged / 'baseline.vbvm'
+        original = baseline.rename(self.staged / 'original.vbvm')
+        shutil.copytree(original, baseline)
+        self.assert_staged_promotion_refused()
+        baseline.rename(self.staged / 'replacement.vbvm')
+        original.rename(baseline)
+        upgrade.initialize_staging(host, self.state, self.directory, self.result, self.save)
+        self.assertEqual(self.result['stagingFileID'], record['promotionPending']['candidateFileID'])
+
+    def test_staged_resume_rejects_partial_backup_identity(self):
+        record, _, _ = self.staged_setup_candidate()
+        for field, value in [('backupFileID', self.result['stagingFileID']),
+                             ('backupRecordSHA256', self.result['stagingRecordSHA256'])]:
+            with self.subTest(field=field):
+                pending = {**record['promotionPending'], field: value}
+                host.atomic_json(self.staged / 'candidate.json', {**record, 'promotionPending': pending})
+                self.assert_staged_promotion_refused()
+
+    def test_interrupted_staged_setup_promotion_recovers_before_validation_resumes(self):
+        record, path, report = self.staged_setup_candidate()
+        baseline = self.staged / 'baseline.vbvm'
+        candidate = self.staged / 'candidate.vbvm'
         rename = Path.rename
         def interrupt_candidate(path, destination):
             if path == candidate and destination == baseline:
@@ -665,14 +778,112 @@ class MacOSUpgradeTests(unittest.TestCase):
         with patch.object(Path, 'rename', new=interrupt_candidate), self.assertRaises(OSError):
             host.finish_baseline_promotion(self.staged, record)
         self.assertFalse(baseline.exists())
-        self.result.update({'phase': 'setup', 'installationVerified': True,
-                            'installation': {'status': 'complete', 'actual': self.target}})
-        self.save()
+        host.atomic_json(path, {**report, 'identity': {**report['identity'], 'vmId': 'other-vm'}})
+        with self.assertRaisesRegex(host.RunnerError, 'passing setup validation'):
+            upgrade.initialize_staging(host, self.state, self.directory, self.result, self.save)
+        self.assertFalse(baseline.exists())
+        self.assertTrue(candidate.exists())
+        host.atomic_json(path, report)
         stack, installer = self.execution_fixture()
         with stack:
             upgrade.execute(host, self.state, self.directory, self.result, self.save)
         installer.assert_not_called()
         self.assertEqual(self.result['status'], 'passed')
+
+    def test_stop_during_staged_setup_promotion_releases_parent(self):
+        self.assert_stop_during_staged_promotion(safari=False)
+
+    def test_stop_during_staged_safari_promotion_releases_parent(self):
+        self.assert_stop_during_staged_promotion(safari=True)
+
+    def assert_stop_during_staged_promotion(self, *, safari):
+        record, path, report = self.staged_setup_candidate()
+        previous_id = self.result['stagingFileID']
+        name, command = 'setup', ['setup']
+        if safari:
+            name, command = 'safari-preparation', ['setup', '--interactive', '--safari-activation']
+            run_id, exchange = host.new_exchange(self.staged, 'setup-safari-preparation')
+            path = exchange / 'artifacts/result.json'
+            report = {**report, 'runId': run_id}
+            host.atomic_json(path, report)
+            record.update(safariPreparationResult=str(path), safariPreparation={'preparationRunID': run_id})
+            host.atomic_json(self.staged / 'candidate.json', record)
+
+        def prepare(args, state, environment, operation, *, force_verification):
+            exchange = path.parent.parent
+            host.handoff_setup_operation(state, state / 'candidate.vbvm', operation, report['runId'], exchange)
+            active = host.read_json(state / 'active.json')
+            active['acceptedResultSHA256'] = host.hash_regular_file(path)
+            host.atomic_json(state / 'active.json', active)
+            host.finish_baseline_promotion(state, record, before_swap=lambda: host.publish_stop(
+                exchange, report['runId'], requested=True))
+            return 0
+
+        with patch.object(host, 'prepare_setup', side_effect=prepare), \
+                patch.object(host, 'inherited_safari_preparation', return_value=record.get('safariPreparation')), \
+                self.assertRaisesRegex(InterruptedError, 'was cancelled'):
+            upgrade.validation_step(host.host_services(), self.result, self.directory, name, command, self.save, setup=True)
+        self.result = host.read_json(self.directory / 'result.json')
+        step = self.result['steps'][-1]
+        self.assertEqual((step['status'], step['guestStatus'], step['result']), ('cancelled', 'passed', str(path)))
+        self.assertEqual(host.read_json(path), report)
+        promoted = upgrade.identity(host, self.staged / 'baseline.vbvm', self.staged / 'baseline.json')
+        self.assertNotEqual(promoted['fileID'], previous_id)
+        self.assertEqual(self.result['stagingFileID'], promoted['fileID'])
+        self.assertEqual(self.result['stagingRecordSHA256'], promoted['recordSHA256'])
+        self.result['status'] = 'cancelled'
+        self.save()
+        pointer = self.state / 'macos-upgrade-active.json'
+        host.atomic_json(pointer, {'version': 1, 'upgradeID': self.identifier})
+        with host.execution_lock(self.state):
+            upgrade.ensure_no_supervisor(host, self.state)
+        self.assertFalse(pointer.exists())
+        self.assert_parent_unchanged()
+        self.args.resume = self.identifier
+        self.assertEqual(upgrade.preview(host, self.args, self.state)['status'], 'ready')
+
+    def test_cancel_before_staged_setup_cleanup_keeps_the_previous_identity_for_resume(self):
+        record, path, report = self.staged_setup_candidate()
+        previous_id = self.result['stagingFileID']
+        previous_hash = self.result['stagingRecordSHA256']
+
+        def cancel(args, state, environment, *, result_callback, **kwargs):
+            result_callback(path, report)
+            with patch.object(host, 'clear_applied_provisioning_packages', side_effect=KeyboardInterrupt):
+                host.finish_baseline_promotion(state, record)
+
+        with patch.object(host, 'setup', side_effect=cancel), self.assertRaises(InterruptedError):
+            upgrade.validation_step(host, self.result, self.directory, 'setup', ['setup'], self.save, setup=True)
+        self.assertTrue((self.staged / 'candidate.json').exists())
+        self.assertEqual(self.result['stagingFileID'], previous_id)
+        self.assertEqual(self.result['stagingRecordSHA256'], previous_hash)
+        upgrade.initialize_staging(host, self.state, self.directory, self.result, self.save)
+        self.assertFalse((self.staged / 'candidate.json').exists())
+        self.assertEqual(self.result['stagingFileID'], record['promotionPending']['candidateFileID'])
+        self.assert_parent_unchanged()
+
+    def test_staged_promotion_rejects_an_unrelated_source_record(self):
+        record, path, report = self.staged_setup_candidate()
+        original_id = self.result['stagingFileID']
+        original_hash = self.result['stagingRecordSHA256']
+
+        def cancel(args, state, environment, *, result_callback, **kwargs):
+            host.finish_baseline_promotion(state, record)
+            baseline = host.read_json(state / 'baseline.json')
+            baseline['macosUpgradePromotion']['sourceRecordSHA256'] = '0' * 64
+            host.atomic_json(state / 'baseline.json', baseline)
+            result_callback(path, report)
+            raise KeyboardInterrupt
+
+        with patch.object(host, 'setup', side_effect=cancel), self.assertRaises(InterruptedError):
+            upgrade.validation_step(host, self.result, self.directory, 'setup', ['setup'], self.save, setup=True)
+        step = self.result['steps'][-1]
+        self.assertEqual(step['status'], 'cancelled')
+        self.assertIn('outside its verified setup promotion', step['reconciliationError'])
+        with self.assertRaisesRegex(host.RunnerError, 'outside its verified setup promotion'):
+            upgrade.initialize_staging(host, self.state, self.directory, self.result, self.save)
+        self.assertEqual(self.result['stagingFileID'], original_id)
+        self.assertEqual(self.result['stagingRecordSHA256'], original_hash)
 
     def test_success_orders_fresh_setup_roundtrips_full_suite_promotion_and_default_verification(self):
         stack, installer = self.execution_fixture()

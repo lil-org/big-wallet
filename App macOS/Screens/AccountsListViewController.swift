@@ -27,6 +27,7 @@ final class WalletWindowEdits {
     private var pending = [UUID: (edit: Edit, task: Task<Void, Never>)]()
     var isEmpty: Bool { pending.isEmpty }
     var isSavingName: Bool { pending.values.contains { $0.edit == .rename } }
+    var hasPendingRemoval: Bool { pending.values.contains { $0.edit != .rename } }
 
     func start(_ edit: Edit, in window: NSWindow, access: NativeWalletAccess,
                operation: @escaping @MainActor (WalletAccessSession) async throws -> Void) {
@@ -331,8 +332,13 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         return item
     }
 
+    private var canRepairCustomNetworks: Bool {
+        hasCurrentPresentation && customNetworkRecoveryID == nil && walletCreation == nil &&
+            windowEdits?.hasPendingRemoval == false
+    }
+
     @objc func repairCustomNetworks() {
-        guard customNetworkRecoveryID == nil, walletCreation == nil, windowEdits?.isEmpty == true,
+        guard canRepairCustomNetworks,
               validateManagementActions(), walletAccess.beginAction(), let window = viewIfLoaded?.window,
               window.contentViewController === self, Window.isVisibleContentWindow(window), window.attachedSheet == nil,
               let session = walletAccess.controller.session else { return }
@@ -1149,7 +1155,10 @@ extension AccountsListViewController {
 
 }
 
-extension AccountsListViewController: NSMenuDelegate {
+extension AccountsListViewController: NSMenuDelegate, NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(repairCustomNetworks) || canRepairCustomNetworks
+    }
     
     func menuDidClose(_ menu: NSMenu) {
         if menu === addButton.menu {

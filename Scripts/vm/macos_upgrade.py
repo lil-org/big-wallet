@@ -485,6 +485,51 @@ def copy_xcode_cache(host, state, staged, environment):
             copy_file(host, directory / name, staged / 'tools' / directory.name / name)
 
 
+def reconcile_staged_baseline(host, staged, result, *, observed_report=None):
+    vm = canonical(host, staged / 'baseline.vbvm', directory=True)
+    host.validate_vm(vm)
+    path = canonical(host, staged / 'baseline.json')
+    record = host.read_json(path)
+    if (not isinstance(record, dict) or record.get('macosUpgradeID') != result['upgradeID'] or
+            record.get('vmId') != result['vmId'] or
+            record.get('environment') != result['environment'] or record.get('sourceVM') != result['sourceVM']):
+        raise host.RunnerError('The staging baseline no longer belongs to this upgrade')
+    info = vm.stat()
+    file_id = [info.st_dev, info.st_ino]
+    if file_id == result['stagingFileID']:
+        return False
+    promotion = record.get('macosUpgradePromotion', {})
+    if (not isinstance(promotion, dict) or result['phase'] not in ('setup', 'safari-preparation') or
+            record.get('macos') != result['target'] or
+            promotion.get('sourceFileID') != result['stagingFileID'] or
+            promotion.get('sourceRecordSHA256') != result['stagingRecordSHA256'] or
+            promotion.get('candidateFileID') != file_id):
+        raise host.RunnerError('The isolated staging VM was replaced outside its verified setup promotion')
+    host.require_pending_setup_validation(staged, record)
+    checked_result(host, result, {'result': record['validationResult']})
+    if observed_report is not None:
+        safari = result['phase'] == 'safari-preparation'
+        if record.get('safariPreparationResult' if safari else 'validationResult') != observed_report:
+            raise host.RunnerError('The staged promotion does not match the completed setup report')
+        if safari and not host.inherited_safari_preparation(staged, record, record['consoleUser']):
+            raise host.RunnerError('The staged Safari promotion has no verified preparation receipt')
+    result.update(stagingFileID=file_id, stagingRecordSHA256=host.hash_regular_file(path))
+    return True
+
+
+def require_staged_promotion_source(host, staged, result, promotion):
+    if 'backupFileID' in promotion or 'backupRecordSHA256' in promotion:
+        file_id = promotion.get('backupFileID')
+        digest = promotion.get('backupRecordSHA256')
+    else:
+        source = identity(host, staged / 'baseline.vbvm', staged / 'baseline.json')
+        file_id = source['fileID']
+        digest = source['recordSHA256']
+    if (not file_id or not digest or file_id != result.get('stagingFileID') or
+            digest != result.get('stagingRecordSHA256')):
+        raise host.RunnerError('The staged baseline or its record changed before setup promotion')
+
+
 def initialize_staging(host, state, directory, result, save):
     staged = host.private_directory(directory / 'state')
     if result.get('stagingReady'):
@@ -493,34 +538,18 @@ def initialize_staging(host, state, directory, result, save):
             pending_record = host.read_json(canonical(host, pending_path))
             promotion = pending_record.get('promotionPending')
             if promotion is not None:
-                if (result['phase'] not in ('setup', 'safari-preparation') or
+                if (not isinstance(promotion, dict) or result['phase'] not in ('setup', 'safari-preparation') or
                         pending_record.get('macosUpgradeID') != result['upgradeID'] or
                         pending_record.get('vmId') != result['vmId'] or pending_record.get('macos') != result['target'] or
                         pending_record.get('environment') != result['environment'] or
-                        promotion.get('backupFileID', result['stagingFileID']) != result['stagingFileID'] or
-                        result.get('stagingRecordSHA256') is not None and
-                        promotion.get('backupRecordSHA256', result['stagingRecordSHA256']) != result['stagingRecordSHA256']):
+                        pending_record.get('sourceVM') != result['sourceVM']):
                     raise host.RunnerError('The isolated setup promotion belongs to another VM or target')
-                checked_result(host, result, {'result': pending_record.get('validationResult')})
+                host.require_pending_setup_validation(staged, pending_record)
+                checked_result(host, result, {'result': pending_record['validationResult']})
                 host.inherited_safari_preparation(staged, pending_record, pending_record['consoleUser'])
+                require_staged_promotion_source(host, staged, result, promotion)
                 host.finish_baseline_promotion(staged, pending_record)
-        host.validate_vm(staged / 'baseline.vbvm')
-        record = host.read_json(staged / 'baseline.json')
-        info = canonical(host, staged / 'baseline.vbvm', directory=True).stat()
-        file_id = [info.st_dev, info.st_ino]
-        if (record.get('macosUpgradeID') != result['upgradeID'] or record.get('vmId') != result['vmId'] or
-                record.get('environment') != result['environment'] or record.get('sourceVM') != result['sourceVM']):
-            raise host.RunnerError('The staging baseline no longer belongs to this upgrade')
-        if file_id != result.get('stagingFileID'):
-            promotion = record.get('macosUpgradePromotion', {})
-            if (result['phase'] not in ('setup', 'safari-preparation') or
-                    promotion.get('sourceFileID') != result.get('stagingFileID') or
-                    promotion.get('candidateFileID') != file_id):
-                raise host.RunnerError('The isolated staging VM was replaced outside its verified setup promotion')
-            step = {'result': record.get('validationResult')}
-            checked_result(host, result, step)
-            result['stagingFileID'] = file_id
-            result['stagingRecordSHA256'] = host.hash_regular_file(staged / 'baseline.json')
+        if reconcile_staged_baseline(host, staged, result):
             save()
         return staged
     if identity(host, state / 'baseline.vbvm', state / 'baseline.json') != result['sourceBaseline']:
@@ -658,6 +687,7 @@ def validation_step(host, result, directory, name, command, save, *, setup=False
     args.cancellation_requested = lambda: stopped(host, directory, result)
     state = args.state_dir
     if name == 'full-suite':
+        step['launchToken'] = result['launchToken']
         step['baseline'] = identity(host, state / 'baseline.vbvm', state / 'baseline.json')
         save()
     if setup and staging:
@@ -667,7 +697,19 @@ def validation_step(host, result, directory, name, command, save, *, setup=False
         step.update({'result': str(path), 'guestStatus': report.get('status'), 'reason': report.get('reason')})
         save()
     if setup:
-        code = host.setup(args, state, result['environment'], result_callback=observed, force_verification=True)
+        try:
+            code = host.setup(args, state, result['environment'], result_callback=observed,
+                              force_verification=True, propagate_cancellation=True)
+        except KeyboardInterrupt:
+            step['status'] = 'cancelled'
+            if (staging and step.get('guestStatus') == 'passed' and
+                    not any(os.path.lexists(state / path) for path in ('candidate.json', 'candidate.vbvm'))):
+                try:
+                    reconcile_staged_baseline(host, state, result, observed_report=step['result'])
+                except (host.RunnerError, OSError, ValueError, KeyError) as error:
+                    step['reconciliationError'] = str(error)
+            save()
+            raise InterruptedError(f'{name} was cancelled') from None
     else:
         code = host.run_tests(args, state, result['environment'], result_callback=observed)
     if code:
@@ -1172,6 +1214,22 @@ def control(host, args, state):
     return 0
 
 
+def print_staged_approval_replays(host, result):
+    steps = result.get('steps')
+    if result.get('phase') != 'full-suite' or not isinstance(steps, list) or not steps:
+        return
+    step = steps[-1]
+    if (not isinstance(step, dict) or step.get('name') != 'full-suite' or
+            not result.get('launchToken') or step.get('launchToken') != result['launchToken'] or
+            step.get('guestStatus') not in ('failed', 'blocked', 'cancelled') or not isinstance(step.get('result'), str)):
+        return
+    staged = Path(result['stagingDirectory'])
+    report = Path(step['result'])
+    run = report.parent.parent
+    if run.parent == staged / 'results' and run.name.startswith('run-') and report == run / 'artifacts/result.json':
+        host.print_approval_replays(staged, run)
+
+
 def wait_for_worker(host, state, identifier, process=None, *, interactive=False):
     last = None
     try:
@@ -1184,6 +1242,8 @@ def wait_for_worker(host, state, identifier, process=None, *, interactive=False)
             if result['status'] in TERMINAL:
                 if result.get('reason'):
                     print(result['reason'], flush=True)
+                if result['status'] != 'passed':
+                    print_staged_approval_replays(host, result)
                 return 0 if result['status'] == 'passed' else 2
             if interactive:
                 check_setup_window(host, result)

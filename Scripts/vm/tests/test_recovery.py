@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -428,7 +429,7 @@ class RecoveryTests(RecoveryFixture, unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 session.command_output(['fixture-only'], timeout=1)
 
-    def run_recovery(self, *, failure=None, shutdown_error=None, close_error=None):
+    def run_recovery(self, *, failure=None, shutdown_error=None, close_error=None, replay=None):
         args = host.parser().parse_args(['recover-artifacts', self.run_id])
         vm = Mock()
         vm.poll.return_value = None
@@ -448,6 +449,8 @@ class RecoveryTests(RecoveryFixture, unittest.TestCase):
                 if failure:
                     raise failure
                 write_json(self.attempt / 'recovered/artifacts/result.json', json.loads(outer.report()))
+                if replay:
+                    write_json(self.attempt / 'recovered/artifacts/failures' / replay, {'scenario': {}})
                 return {'guestReportStatus': 'running', 'guestReportComplete': False}
             def close(self):
                 events.append('close-transport')
@@ -487,6 +490,37 @@ class RecoveryTests(RecoveryFixture, unittest.TestCase):
         self.assertFalse((self.state / 'active.json').exists())
         self.assertEqual(self.original_bytes(), before)
         self.assertEqual(events, ['collect-existing-artifacts', 'close-transport', 'stop-recovery-vm'])
+
+    def test_recovered_approval_replays_with_original_candidate_vm_and_xcode(self):
+        source = self.root / 'Source VM.vbvm'
+        xcode = self.root / "Runner's Xcode.app"
+        write_json(self.original / 'artifacts/planned-result.json', {
+            'origin': 'host-plan', 'runId': self.run_id, 'vmId': self.vm_id, 'jobSHA256': self.job_hash,
+            'selection': {'approvalArgs': ['--no-minimize']},
+            'runTarget': {'sourceVM': str(source), 'xcode': str(xcode), 'candidate': True},
+        })
+        (self.state / 'baseline.json').unlink()
+        replay = 'approval.systematic-release/popup-example/replay.json'
+        code, result, _ = self.run_recovery(replay=replay)
+        self.assertEqual(code, 0)
+        line, = [line for line in self.output.getvalue().splitlines() if line.startswith('Replay: ')]
+        label, runner, *arguments = shlex.split(line)
+        self.assertEqual((label, runner), ('Replay:', 'Scripts/test_vm.sh'))
+        parsed = host.parser().parse_args(arguments)
+        self.assertTrue(parsed.candidate)
+        self.assertEqual(parsed.vm, source)
+        self.assertEqual(parsed.xcode, xcode)
+        self.assertEqual(parsed.state_dir, self.state)
+        self.assertEqual(parsed.configuration, 'Release')
+        recovered = self.state / 'results' / result['runId'] / 'recovered/artifacts/failures' / replay
+        self.assertEqual(parsed.approval_arg, ['--replay', str(recovered), '--no-minimize'])
+
+    def test_invalid_original_plan_never_generates_a_default_baseline_replay(self):
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            code, _, _ = self.run_recovery(replay='approval.debug/popup-example/replay.json')
+        self.assertEqual(code, 0)
+        self.assertNotIn('Replay: ', self.output.getvalue())
+        self.assertIn('Cannot verify the original VM settings', warnings.getvalue())
 
     def test_cancelled_collection_preserves_original_report_stop_files_and_vm(self):
         before = self.original_bytes()

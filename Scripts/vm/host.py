@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -29,6 +30,8 @@ TOOLS = Path(__file__).resolve().parent
 PROVISIONING_SOURCE_NAMES = ('provision_guest.sh', 'provision_guest.mjs', 'runtime_verification.mjs')
 DEFAULT_VM = Path.home() / 'Library/Application Support/VirtualBuddy/tests machine.vbvm'
 DEFAULT_STATE = Path.home() / 'Library/Application Support/Big Wallet Test VM'
+MACOS_UPGRADE_ID_PATTERN = r'macos-upgrade-\d{8}T\d{6}Z-[0-9a-f]{8}'
+SAFARI_CLONE_NAME = 'safari-clone.vbvm'
 STAGES = ('build', 'test', 'performance', 'tsan', 'asan', 'fuzz', 'parser-fuzz', 'mutation', 'approval', 'upgrade', 'safari', 'repository', 'provider-bundle', 'worker', 'runtime')
 EXCLUDED_PARTS = {'.git', '.asc-runtime', 'node_modules', 'DerivedData', 'build', '.build',
                   '.cache', '.vm-testing', '__pycache__', '.venv', 'venv'}
@@ -211,6 +214,17 @@ def validate_state_location(repository, state_directory):
     if physical_path(repository).is_relative_to(state_directory):
         raise RunnerError('VM state directory must not contain the repository')
     return state_directory
+
+
+def snapshot_state_root(args, state, record):
+    if hasattr(args, 'snapshot_state_root'):
+        return args.snapshot_state_root
+    upgrade_id = record.get('macosUpgradeID')
+    if isinstance(upgrade_id, str) and re.fullmatch(MACOS_UPGRADE_ID_PATTERN, upgrade_id):
+        location = physical_path(state)
+        if location.parts[-3:] == ('upgrades', upgrade_id, 'state'):
+            return location.parents[2]
+    return state
 
 
 def snapshot_source(repository, exchange, state_directory):
@@ -650,12 +664,20 @@ def same_runtime_pins(recorded, requested):
     return recorded == requested
 
 
-def require_candidate_runtime_pins(record, environment):
+def require_ordinary_setup_candidate(state, record, environment, source_vm):
+    if any(key in record for key in ('safariActivationSource', 'safariActivationAttempt',
+                                     'safariActivationConstructionPending', 'safariActivationFileID')):
+        try:
+            return safari_candidate_backup(state, record, source_vm)
+        except (RunnerError, OSError, ValueError) as error:
+            raise RunnerError(f'Cannot set aside the unfinished Safari activation: {error}') from error
     recorded_environment = record.get('environment', {})
     if not isinstance(recorded_environment, dict) or not same_runtime_pins(
             recorded_environment.get('runtimes'), environment.get('runtimes')):
         raise RunnerError('Candidate simulator runtime pins differ from the request; preserve the candidate '
                           'and resume it with its recorded pins or use another --state-dir')
+    if record.get('promotionPending'):
+        require_pending_setup_validation(state, record)
 
 
 def verify_setup_sources(exchange, expected, environment, configuration=None, bootstrap_tools=None):
@@ -718,7 +740,7 @@ def verified_manifest_path(exchange, job):
     return manifest_path
 
 
-def stage_planned_result(exchange, job):
+def stage_planned_result(exchange, job, run_args=None):
     manifest_path = verified_manifest_path(exchange, job)
     job_path = exchange / 'job.json'
     node = manifest_node()
@@ -732,6 +754,9 @@ def stage_planned_result(exchange, job):
               'plannedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'source': job['source'], 'jobSHA256': hash_regular_file(job_path), 'stages': stages,
               'selection': job_selection(job)}
+    if run_args is not None:
+        result['runTarget'] = {'sourceVM': str(run_args.vm), 'xcode': str(run_args.xcode),
+                               'candidate': run_args.candidate}
     atomic_json(exchange / 'artifacts/planned-result.json', result)
     return result
 
@@ -1106,6 +1131,7 @@ def register_operation(state, vm, exchange, run_id, phase, previous=None, *, clo
         active = {'version': 1, **identity, 'startedAt': datetime.datetime.now(datetime.timezone.utc).isoformat()}
     active['phase'] = phase
     active.pop('acceptedResultSHA256', None)
+    active.pop('pendingSafariReviewSHA256', None)
     active.pop('artifactsExported', None)
     active.pop('pendingTermination', None)
     if clone_owned:
@@ -1150,18 +1176,22 @@ def accepted_operation_result(active):
         return False
 
 
-def completed_safari_preparation(state, active):
+def completed_setup_result(state, active):
     if active.get('vm') != str(state / 'candidate.vbvm') or not accepted_operation_result(active):
         return False
     result_path = Path(active['exchange']) / 'artifacts/result.json'
-    if read_json(result_path).get('status') != 'passed':
+    result = read_json(result_path)
+    if result.get('status') != 'passed' or result.get('hostTermination'):
         return False
     for path in (state / 'candidate.json', state / 'baseline.json'):
         if not path.exists():
             continue
         record = read_json(path)
-        if (isinstance(record, dict) and (record.get('promotionPending') or record.get('verifiedAt')) and
-                record.get('safariPreparationResult') == str(result_path) and
+        if not isinstance(record, dict) or not (record.get('promotionPending') or record.get('verifiedAt')):
+            continue
+        if record.get('validationResult') == str(result_path):
+            return True
+        if (record.get('safariPreparationResult') == str(result_path) and
                 isinstance(record.get('safariPreparation'), dict) and
                 record.get('safariPreparation', {}).get('preparationRunID') == active['runId']):
             return True
@@ -1203,7 +1233,7 @@ def publish_stop(exchange, run_id, *, requested=False):
         os.close(descriptor)
 
 
-def finalize_interrupted_result(exchange, run_id, reason, guest_failure=None, host_error=None, *, verify_export=False):
+def prepare_interrupted_result(exchange, run_id, reason, guest_failure=None, host_error=None, *, verify_export=False):
     result_path = exchange / 'artifacts/result.json'
     guest_report = result_path.exists()
     planned_path = result_path.with_name('planned-result.json')
@@ -1291,7 +1321,12 @@ def finalize_interrupted_result(exchange, run_id, reason, guest_failure=None, ho
         result['invalidGuestResult'] = invalid_result.name
     if invalid_status.exists():
         result['invalidVMStatus'] = invalid_status.name
-    atomic_json(result_path, result)
+    return result
+
+
+def finalize_interrupted_result(exchange, run_id, reason, guest_failure=None, host_error=None, *, verify_export=False):
+    result = prepare_interrupted_result(exchange, run_id, reason, guest_failure, host_error, verify_export=verify_export)
+    atomic_json(exchange / 'artifacts/result.json', result)
     return result
 
 
@@ -1415,7 +1450,12 @@ def monitor_owned_vm(args, state, vm, exchange, run_id, binaries, environment, t
             return finish('cancelled')
         with open(exchange / 'vm.log', 'ab', buffering=0) as log:
             register_operation(state, vm, exchange, run_id, 'starting')
-            process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
+            try:
+                process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
+            except OSError:
+                if getattr(args, 'safari_activation', False):
+                    register_operation(state, vm, exchange, run_id, 'preparing')
+                raise
             try:
                 while process.poll() is None:
                     reason = interruption_reason()
@@ -1544,6 +1584,77 @@ def new_exchange(state, prefix):
     return run_id, exchange
 
 
+def approval_replay_options(arguments):
+    if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
+        raise RunnerError('Invalid approval arguments')
+    timeout = None
+    for index, argument in enumerate(arguments):
+        if argument == '--timeout-ms':
+            if index + 1 == len(arguments) or not re.fullmatch(r'[0-9]+|0x[0-9a-f]+', arguments[index + 1], re.I):
+                raise RunnerError('Invalid approval timeout')
+            timeout = arguments[index + 1]
+    options = ['--timeout-ms', timeout] if timeout is not None else []
+    if '--no-minimize' in arguments:
+        options.append('--no-minimize')
+    return options
+
+
+def reject_replay_constant(_):
+    raise ValueError('Replay metadata must use JSON number syntax')
+
+
+def approval_replay_bytes(path):
+    contents = bounded_json_bytes(path, 'Replay JSON')
+    try:
+        json.loads(contents.decode('utf-8'), parse_constant=reject_replay_constant)
+    except (ValueError, RecursionError) as error:
+        raise RunnerError('Approval replay must contain valid UTF-8 JSON within decoder limits') from error
+    return contents
+
+
+def print_approval_replays(state, original, *, recovered=None):
+    failures = (recovered or original) / 'artifacts/failures'
+    replays = sorted(failures.glob('approval.*/*/replay.json'))
+    if not replays:
+        return
+    try:
+        plan = read_json(original / 'artifacts/planned-result.json')
+        target = plan.get('runTarget') if isinstance(plan, dict) else None
+        if (not isinstance(target, dict) or plan.get('origin') != 'host-plan' or
+                plan.get('runId') != original.name or plan.get('jobSHA256') != hash_regular_file(original / 'job.json') or
+                not isinstance(plan.get('selection'), dict) or
+                type(target.get('candidate')) is not bool or
+                any(not isinstance(target.get(key), str) or not Path(target[key]).is_absolute()
+                    for key in ('sourceVM', 'xcode'))):
+            raise RunnerError('Invalid approval replay target')
+        options = approval_replay_options(plan['selection'].get('approvalArgs', []))
+    except (OSError, ValueError, RunnerError):
+        print(f'Cannot verify the original VM settings for approval replays in {failures}', file=sys.stderr)
+        return
+    for replay in replays:
+        stage = re.fullmatch(r'approval\.(?:(?:systematic|soak)-)?(debug|release)', replay.parent.parent.name)
+        if not stage:
+            continue
+        try:
+            if not replay.is_file() or replay.resolve() != replay:
+                raise RunnerError('Expected a regular file at its canonical path')
+            approval_replay_bytes(replay)
+        except (OSError, RuntimeError, RunnerError) as error:
+            print(f'Skipping approval replay {replay}: {error}', file=sys.stderr)
+            continue
+        command = ['Scripts/test_vm.sh', '--state-dir', str(state)]
+        if Path(target['sourceVM']) != DEFAULT_VM:
+            command.extend(['--vm', target['sourceVM']])
+        if target['xcode'] != '/Applications/Xcode.app':
+            command.extend(['--xcode', target['xcode']])
+        command.extend(['run', 'all', '--stage', 'approval', '--configuration', stage[1].capitalize()])
+        if target['candidate']:
+            command.append('--candidate')
+        command.extend(['--approval-arg=--replay', f'--approval-arg={replay}'])
+        command.extend(f'--approval-arg={option}' for option in options)
+        print(f'Replay: {shlex.join(command)}')
+
+
 def stage_approval_arguments(arguments, exchange):
     arguments = list(arguments)
     for flag in ('--worker', '--failure-dir', '--scratch-dir'):
@@ -1554,11 +1665,7 @@ def stage_approval_arguments(arguments, exchange):
         if arguments.count('--replay') != 1 or index + 1 >= len(arguments):
             raise RunnerError('Supply exactly one replay JSON path')
         source = Path(arguments[index + 1]).expanduser()
-        contents = bounded_json_bytes(source, 'Replay JSON')
-        try:
-            json.loads(contents)
-        except (ValueError, RecursionError) as error:
-            raise RunnerError('Approval replay must contain valid JSON within decoder limits') from error
+        contents = approval_replay_bytes(source)
         destination = private_directory(exchange / 'inputs') / 'approval-replay.json'
         destination.write_bytes(contents)
         arguments[index + 1] = '/Volumes/BigWalletBuild/Exchange/inputs/approval-replay.json'
@@ -1573,11 +1680,9 @@ def stage_parser_fuzz_replay(path, exchange):
                 raise ValueError('Replay metadata number exceeds its bound')
             return conversion(value)
         return parse
-    def reject_constant(_):
-        raise ValueError('Replay metadata must use JSON number syntax')
     try:
         artifact = json.loads(contents.decode('utf-8'), parse_int=bounded_number(int),
-                              parse_float=bounded_number(float), parse_constant=reject_constant)
+                              parse_float=bounded_number(float), parse_constant=reject_replay_constant)
     except (ValueError, RecursionError) as error:
         raise RunnerError('Native parser replay must contain valid UTF-8 JSON within decoder limits') from error
     if not isinstance(artifact, dict):
@@ -1586,6 +1691,66 @@ def stage_parser_fuzz_replay(path, exchange):
     destination.write_bytes(contents)
     return {'path': '/Volumes/BigWalletBuild/Exchange/inputs/parser-fuzz-replay.json',
             'sha256': hashlib.sha256(contents).hexdigest()}
+
+
+def finish_safari_review(state, active, record):
+    exchange = Path(active['exchange'])
+    report = exchange / 'artifacts/result.json'
+    reviewed = active['pendingSafariReviewSHA256']
+    original = active['acceptedResultSHA256']
+    attempt = record['safariActivationAttempt']
+    if attempt.get('resultSHA256') not in (original, reviewed):
+        raise RunnerError('The Safari attempt no longer matches the reviewed report')
+    if hash_regular_file(report) == original:
+        pending = exchange / 'safari-review.json'
+        if hash_regular_file(pending) != reviewed:
+            raise RunnerError('The pending Safari review changed before publication')
+        pending.replace(report)
+    if not accepted_operation_result({**active, 'acceptedResultSHA256': reviewed}):
+        raise RunnerError('The reviewed Safari report no longer matches its recorded identity')
+    if attempt['resultSHA256'] != reviewed:
+        attempt['resultSHA256'] = reviewed
+        atomic_json(state / 'candidate.json', record)
+    active['acceptedResultSHA256'] = active.pop('pendingSafariReviewSHA256')
+    atomic_json(state / 'active.json', active)
+
+
+def publish_safari_review(state, active, record, result):
+    if not accepted_operation_result(active) or active['runId'] != result['runId']:
+        raise RunnerError('The accepted Safari report changed during validation')
+    pending = Path(active['exchange']) / 'safari-review.json'
+    atomic_json(pending, result)
+    active['pendingSafariReviewSHA256'] = hash_regular_file(pending)
+    atomic_json(state / 'active.json', active)
+    finish_safari_review(state, active, record)
+
+
+def recover_safari_attempt(state, active):
+    candidate = state / 'candidate.vbvm'
+    record_path = state / 'candidate.json'
+    run_id = active['runId']
+    exchange = state / 'results' / run_id
+    if (active.get('vm') != str(candidate) or active.get('exchange') != str(exchange) or
+            active.get('artifactsExported') is not True or not record_path.exists() or
+            not run_id.startswith(('setup-validation-', 'setup-safari-preparation-'))):
+        return False
+    record = read_json(record_path)
+    attempt = record.get('safariActivationAttempt')
+    if (not isinstance(attempt, dict) or attempt.get('runId') != run_id or
+            attempt.get('result') != str(exchange / 'artifacts/result.json') or
+            not candidate.is_dir() or candidate.is_symlink()):
+        return False
+    info = candidate.lstat()
+    if record.get('safariActivationFileID') != [info.st_dev, info.st_ino]:
+        return False
+    if active.get('pendingSafariReviewSHA256'):
+        finish_safari_review(state, active, record)
+    elif not accepted_operation_result(active):
+        return False
+    if 'resultSHA256' not in attempt and attempt.get('artifactsExported') is False:
+        attempt.update(artifactsExported=True, resultSHA256=active['acceptedResultSHA256'])
+        atomic_json(record_path, record)
+    return attempt.get('artifactsExported') is True and attempt.get('resultSHA256') == active['acceptedResultSHA256']
 
 
 def reconcile_interrupted_operation(state):
@@ -1615,6 +1780,10 @@ def reconcile_interrupted_operation(state):
     publish_stop(exchange, active['runId'])
     (exchange / 'vm-stop').touch(exist_ok=True)
     ensure_disk_idle(vm)
+    if active.get('phase') == 'cloning-safari':
+        if vm != state / 'candidate.vbvm' or exchange != state / 'setup' / run_id or exchange.resolve() != exchange:
+            raise RunnerError('The interrupted Safari clone is outside its setup exchange')
+        remove_unpublished_safari_clone(exchange / SAFARI_CLONE_NAME)
     result_path = exchange / 'artifacts/result.json'
     try:
         result = read_json(result_path) if result_path.exists() else {}
@@ -1622,8 +1791,13 @@ def reconcile_interrupted_operation(state):
             result = {}
     except ValueError:
         result = {}
-    if not completed_safari_preparation(state, active) and (
-            active.get('cloneOwned') is not True or not accepted_operation_result(active)):
+    if not (recover_safari_attempt(state, active) or completed_setup_result(state, active) or
+            active.get('cloneOwned') is True and accepted_operation_result(active)):
+        before_launch = (vm == state / 'candidate.vbvm' and active.get('phase') == 'preparing' and
+                         run_id.startswith(('setup-validation-', 'setup-safari-preparation-')) and
+                         not active.get('acceptedResultSHA256'))
+        if vm == state / 'candidate.vbvm':
+            active.pop('artifactsExported', None)
         pending = active.get('pendingTermination')
         if not pending:
             pending = {'reason': 'host_runner_interrupted'}
@@ -1634,7 +1808,11 @@ def reconcile_interrupted_operation(state):
             finalize_interrupted_result(exchange, active['runId'], pending['reason'],
                                         pending.get('guestFailure'), pending.get('hostError'))
         active['acceptedResultSHA256'] = hash_regular_file(result_path)
+        if before_launch:
+            active['artifactsExported'] = True
         atomic_json(path, active)
+        if before_launch:
+            recover_safari_attempt(state, active)
     if clone_identity is not None:
         metadata = vm.lstat()
         if (vm.resolve() != vm or not stat.S_ISDIR(metadata.st_mode) or
@@ -2103,7 +2281,34 @@ def run_setup_doctor(args, state, candidate, environment, operation, record, con
         run_id, exchange = next_setup_exchange(state, candidate, operation, record)
 
 
-def setup(args, state, environment, *, result_callback=None, force_verification=False):
+def cancel_setup(state, operation, *, safari_activation):
+    exchange, run_id = operation['exchange'], operation['runId']
+    active = read_json(state / 'active.json')
+    if (active.get('runId') != run_id or active.get('exchange') != str(exchange) or
+            active.get('ownerPID') != os.getpid()):
+        raise RunnerError('Another operation owns the interrupted VM record')
+    if completed_setup_result(state, active):
+        return
+    candidate_path = state / 'candidate.json'
+    pending_review = active.get('pendingSafariReviewSHA256')
+    if safari_activation and recover_safari_attempt(state, active):
+        if not pending_review:
+            record = read_json(candidate_path)
+            result = prepare_interrupted_result(exchange, run_id, 'cancelled')
+            publish_safari_review(state, active, record, result)
+        return
+    finalize_owned_interruption(state, exchange, run_id, 'cancelled')
+    if safari_activation and candidate_path.exists():
+        record = read_json(candidate_path)
+        attempt = record.get('safariActivationAttempt', {})
+        result_path = exchange / 'artifacts/result.json'
+        if attempt.get('runId') == run_id and attempt.get('result') == str(result_path):
+            attempt.update({'artifactsExported': active.get('phase') == 'preparing',
+                            'resultSHA256': hash_regular_file(result_path)})
+            atomic_json(candidate_path, record)
+
+
+def setup(args, state, environment, *, result_callback=None, force_verification=False, propagate_cancellation=False):
     if getattr(args, 'safari_activation', False) and not args.interactive:
         raise RunnerError('Safari activation setup requires --interactive for the genuine user activation step')
     validate_vm(args.vm)
@@ -2115,38 +2320,25 @@ def setup(args, state, environment, *, result_callback=None, force_verification=
     completed = False
     finalization_pending = False
     result = None
+    cancellation_requested = getattr(args, 'cancellation_requested', lambda: False)
     try:
         with clone_cancellation_signals():
-            if getattr(args, 'cancellation_requested', lambda: False)():
+            if cancellation_requested():
                 raise KeyboardInterrupt
             result = prepare_setup(args, state, environment, operation, force_verification=force_verification)
+            if result == 0:
+                check_setup_stop(operation)
+                if cancellation_requested():
+                    raise KeyboardInterrupt
         completed = True
         return result
     except KeyboardInterrupt:
         finalization_pending = True
-        candidate_path = state / 'candidate.json'
-        result_path = operation['exchange'] / 'artifacts/result.json'
-        record = {}
-        if getattr(args, 'safari_activation', False):
-            record_path = candidate_path if candidate_path.exists() else state / 'baseline.json'
-            if record_path.exists():
-                record = read_json(record_path)
-        active = read_json(state / 'active.json')
-        completed_preparation = (
-            getattr(args, 'safari_activation', False) and
-            active.get('runId') == operation['runId'] and active.get('exchange') == str(operation['exchange']) and
-            active.get('ownerPID') == os.getpid() and completed_safari_preparation(state, active))
-        if not completed_preparation:
-            finalize_owned_interruption(state, operation['exchange'], operation['runId'], 'cancelled')
-        if record and candidate_path.exists():
-            attempt = record.get('safariActivationAttempt', {})
-            if attempt.get('runId') == operation['runId'] and attempt.get('result') == str(result_path):
-                active = read_json(state / 'active.json')
-                attempt.update({'artifactsExported': active.get('artifactsExported') is True or active.get('phase') == 'preparing',
-                                'resultSHA256': hash_regular_file(result_path)})
-                atomic_json(candidate_path, record)
+        cancel_setup(state, operation, safari_activation=getattr(args, 'safari_activation', False))
         completed = True
         print(f'Setup cancelled. Results: {operation["exchange"] / "artifacts/result.json"}')
+        if propagate_cancellation:
+            raise
         return 2
     finally:
         try:
@@ -2166,7 +2358,12 @@ def setup(args, state, environment, *, result_callback=None, force_verification=
                 if active.get('runId') == operation['runId'] and active.get('ownerPID') == os.getpid():
                     if operation['monitorCalled']:
                         ensure_disk_idle(Path(active['vm']))
-                    if completed or not finalization_pending and (accepted_operation_result(active) or not operation['monitorCalled']):
+                    clone_pending = (active.get('phase') == 'cloning-safari' and
+                                     os.path.lexists(operation['exchange'] / SAFARI_CLONE_NAME))
+                    if not clone_pending and (completed or not finalization_pending and
+                                              (accepted_operation_result(active) or not operation['monitorCalled'])):
+                        if not completed and getattr(args, 'safari_activation', False):
+                            recover_safari_attempt(state, active)
                         clear_owned_operation(state, operation['runId'])
 
 
@@ -2259,6 +2456,87 @@ def verify_safari_preparation_result(exchange, result, run_id):
     return reference
 
 
+def require_pending_setup_validation(state, record):
+    path = record.get('validationResult')
+    if not isinstance(path, str):
+        raise RunnerError('Pending promotion has no setup validation report')
+    archived = Path(path)
+    run_id = archived.parent.parent.name
+    if (not run_id.startswith('setup-validation-') or archived.resolve() != archived or
+            archived != state / 'results' / run_id / 'artifacts/result.json'):
+        raise RunnerError('Pending promotion has an invalid setup validation report path')
+    result = read_json(archived)
+    if (not isinstance(result, dict) or result.get('runId') != run_id or result.get('status') != 'passed' or
+            not record.get('vmId') or result.get('vmId') != record['vmId'] or
+            not result.get('finishedAt') or result.get('hostTermination') or
+            not isinstance(result.get('identity'), dict) or
+            setup_provisioning_issue(result, record.get('vmId'), record.get('consoleUser'),
+                                     record.get('pendingProvisioning', {}).get('id'))):
+        raise RunnerError('Pending promotion requires a passing setup validation report for this VM and guest account')
+
+
+def safari_activation_source(state):
+    info = (state / 'baseline.vbvm').lstat()
+    return {'recordSHA256': hash_regular_file(state / 'baseline.json'), 'fileID': [info.st_dev, info.st_ino]}
+
+
+def require_safari_construction(record, bundle):
+    info = bundle.lstat()
+    if not stat.S_ISDIR(info.st_mode) or [info.st_dev, info.st_ino] != record.get('safariActivationFileID'):
+        raise RunnerError('The unfinished Safari candidate changed identity')
+    ensure_disk_idle(bundle)
+
+
+def remove_unpublished_safari_clone(bundle):
+    if os.path.lexists(bundle):
+        check_owned_directory(bundle)
+        ensure_disk_idle(bundle)
+        shutil.rmtree(bundle)
+
+
+def require_safari_attempt(state, record, candidate):
+    validate_vm(candidate)
+    ensure_disk_idle(candidate)
+    metadata = candidate.lstat()
+    attempt = record.get('safariActivationAttempt')
+    if (not isinstance(attempt, dict) or not isinstance(attempt.get('runId'), str) or
+            not re.fullmatch(r'setup-(?:validation|safari-preparation)-[A-Za-z0-9_-]+', attempt['runId'])):
+        raise RunnerError('The Safari candidate has no matching activation attempt')
+    archived = state / 'results' / attempt['runId'] / 'artifacts/result.json'
+    if ([metadata.st_dev, metadata.st_ino] != record.get('safariActivationFileID') or
+            attempt.get('artifactsExported') is not True or attempt.get('result') != str(archived) or
+            archived.resolve() != archived or hash_regular_file(archived) != attempt.get('resultSHA256')):
+        raise RunnerError('The failed Safari candidate has uncollected or unverified diagnostics; preserve it before retrying')
+    previous_result = read_json(archived)
+    if (not isinstance(previous_result, dict) or previous_result.get('runId') != attempt['runId'] or
+            not previous_result.get('finishedAt')):
+        raise RunnerError('The failed Safari candidate has no matching archived final report')
+
+
+def safari_candidate_backup(state, record, source_vm):
+    baseline = read_json(state / 'baseline.json')
+    validate_vm(state / 'baseline.vbvm')
+    if (record.get('promotionPending') or not baseline.get('verifiedAt') or
+            record.get('safariActivationSource') != safari_activation_source(state) or
+            not matches_source_vm(baseline, source_vm) or not matches_source_vm(record, source_vm) or
+            any(record.get(key) != baseline.get(key) for key in
+                ('vmId', 'consoleUser', 'environment', 'bootstrapSourceDigest', 'bootstrapTools'))):
+        raise RunnerError('The candidate does not belong to the recorded baseline and source VM')
+    candidate = state / 'candidate.vbvm'
+    # The record inode stays fixed until the second rename, including across an interrupted backup.
+    record_id = (state / 'candidate.json').lstat().st_ino
+    backup = state / f'retained-safari-{record_id}.vbvm'
+    if os.path.lexists(backup.with_suffix('.json')) or os.path.lexists(backup) and os.path.lexists(candidate):
+        raise RunnerError('The Safari candidate backup already exists')
+    bundle = candidate if os.path.lexists(candidate) else backup
+    if record.get('safariActivationConstructionPending') is True and 'safariActivationAttempt' not in record:
+        if os.path.lexists(bundle):
+            require_safari_construction(record, bundle)
+    else:
+        require_safari_attempt(state, record, bundle)
+    return backup
+
+
 def prepare_safari_activation(args, state, environment, operation):
     if not args.interactive or args.stage_only or args.provision_config or args.proof_key_bundle or args.provision_new_account:
         raise RunnerError('Use setup --interactive --safari-activation with an existing verified baseline and no provisioning inputs')
@@ -2275,6 +2553,7 @@ def prepare_safari_activation(args, state, environment, operation):
             raise RunnerError('Pending Safari preparation promotion does not match the current verified environment')
         if not inherited_safari_preparation(state, pending, pending['consoleUser']):
             raise RunnerError('Pending Safari preparation no longer has its verified archived receipt')
+        require_pending_setup_validation(state, pending)
         check_setup_stop(operation)
         finish_baseline_promotion(state, pending)
         print('The verified Safari preparation was promoted to the baseline.')
@@ -2291,8 +2570,7 @@ def prepare_safari_activation(args, state, environment, operation):
     check_capacity(state, HOST_RESERVE_BYTES)
     validate_vm(baseline)
     ensure_disk_idle(baseline)
-    baseline_info = baseline.lstat()
-    baseline_identity = {'recordSHA256': hash_regular_file(baseline_path), 'fileID': [baseline_info.st_dev, baseline_info.st_ino]}
+    baseline_identity = safari_activation_source(state)
     binaries = build_tools(state, args.xcode)
     bootstrap_tools = bootstrap_tool_hashes(binaries)
     require_current_bootstrap_sources(source_digest)
@@ -2304,29 +2582,13 @@ def prepare_safari_activation(args, state, environment, operation):
         if (record.get('safariActivationSource') != baseline_identity or not matches_source_vm(record, args.vm) or
                 record.get('environment') != environment or record.get('bootstrapSourceDigest') != source_digest):
             raise RunnerError('An unrelated candidate already exists; preserve it and finish its ordinary setup first')
-        if record.get('safariActivationConstructionPending') and (candidate.exists() or candidate.is_symlink()):
-            if candidate.is_symlink() or not candidate.is_dir():
-                raise RunnerError('The unfinished Safari preparation candidate changed type')
-            ensure_disk_idle(candidate)
-            shutil.rmtree(candidate)
-        elif not record.get('safariActivationConstructionPending'):
-            validate_vm(candidate)
-            ensure_disk_idle(candidate)
-            metadata = candidate.lstat()
-            attempt = record.get('safariActivationAttempt', {})
-            archived = Path(attempt.get('result', ''))
-            if ([metadata.st_dev, metadata.st_ino] != record.get('safariActivationFileID') or
-                    attempt.get('artifactsExported') is not True or not archived.is_absolute() or
-                    archived.resolve() != archived or not archived.is_relative_to(state / 'results') or
-                    archived.name != 'result.json' or hash_regular_file(archived) != attempt.get('resultSHA256')):
-                raise RunnerError('The failed Safari candidate has uncollected or unverified diagnostics; preserve it before retrying')
-            previous_result = read_json(archived)
-            if previous_result.get('runId') != attempt.get('runId') or not previous_result.get('finishedAt'):
-                raise RunnerError('The failed Safari candidate has no matching archived final report')
+        if not record.get('safariActivationConstructionPending') or 'safariActivationAttempt' in record:
+            require_safari_attempt(state, record, candidate)
             record['safariActivationConstructionPending'] = True
             record.pop('safariActivationAttempt', None)
-            record.pop('safariActivationFileID', None)
             atomic_json(candidate_path, record)
+        if os.path.lexists(candidate):
+            require_safari_construction(record, candidate)
             shutil.rmtree(candidate)
     else:
         if candidate.exists() or candidate.is_symlink():
@@ -2336,12 +2598,22 @@ def prepare_safari_activation(args, state, environment, operation):
         record.pop('safariPreparationResult', None)
         record.pop('verifiedAt', None)
         atomic_json(candidate_path, record)
-    if record.get('safariActivationConstructionPending'):
+    check_setup_stop(operation)
+    staging = operation['exchange'] / SAFARI_CLONE_NAME
+    if os.path.lexists(staging):
+        raise RunnerError('The Safari clone staging path is already in use')
+    register_operation(state, candidate, operation['exchange'], operation['runId'], 'cloning-safari')
+    try:
+        clone_vm(baseline, staging)
         check_setup_stop(operation)
-        clone_vm(baseline, candidate)
-        metadata = candidate.lstat()
+        metadata = staging.lstat()
         record['safariActivationFileID'] = [metadata.st_dev, metadata.st_ino]
         atomic_json(candidate_path, record)
+        if os.path.lexists(candidate):
+            raise RunnerError('A candidate appeared during Safari preparation; preserving it for inspection')
+        staging.rename(candidate)
+    finally:
+        remove_unpublished_safari_clone(staging)
     validate_vm(candidate)
     ensure_disk_idle(candidate)
     args.guest_user = record['consoleUser']
@@ -2357,7 +2629,7 @@ def prepare_safari_activation(args, state, environment, operation):
     ):
         run_id, exchange = new_exchange(state, prefix)
         handoff_setup_operation(state, candidate, operation, run_id, exchange)
-        source = snapshot_source(ROOT, exchange, getattr(args, 'snapshot_state_root', state))
+        source = snapshot_source(ROOT, exchange, snapshot_state_root(args, state, record))
         verify_setup_sources(exchange, source_digest, environment)
         job = {'version': 1, 'runId': run_id, 'vmId': record['vmId'], 'kind': 'run', 'profile': 'all',
                'payload': payload, 'source': source, 'bootstrapTools': bootstrap_tools}
@@ -2400,23 +2672,20 @@ def prepare_safari_activation(args, state, environment, operation):
                     planned.get('nativeAudit') and (stage.get('nativeAudit') != planned['nativeAudit'] or stage.get('audit', {}).get('ok') is not True)
                     for stage, planned in zip(actual_stages, expected_stages))):
             result.update({'status': 'blocked', 'reason': 'safari_preparation_guest_validation_did_not_match_requested_setup'})
-            atomic_json(exchange / 'artifacts/result.json', result)
+            publish_safari_review(state, active, record, result)
             break
         if payload.get('prepareSafari'):
             try:
                 record['safariPreparation'] = verify_safari_preparation_result(exchange, result, run_id)
             except (RunnerError, OSError, ValueError, TypeError, KeyError) as error:
                 result.update({'status': 'failed', 'reason': 'safari_preparation_receipt_invalid', 'preparationError': str(error)})
-                atomic_json(exchange / 'artifacts/result.json', result)
+                publish_safari_review(state, active, record, result)
                 break
             record['safariPreparationResult'] = str(exchange / 'artifacts/result.json')
         else:
             validation_result = str(exchange / 'artifacts/result.json')
     print(f'Results: {operation["exchange"] / "artifacts/result.json"}', flush=True)
     if result is None or result.get('status') != 'passed' or 'safariPreparation' not in record:
-        if result is not None:
-            record['safariActivationAttempt']['resultSHA256'] = hash_regular_file(operation['exchange'] / 'artifacts/result.json')
-            atomic_json(candidate_path, record)
         print('Safari preparation is incomplete; the existing baseline remains unchanged.')
         return 2
     check_setup_stop(operation)
@@ -2469,8 +2738,15 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     record_path = state / 'candidate.json'
     if record_path.exists():
         pending = read_json(record_path)
-        require_candidate_runtime_pins(pending, environment)
-        if pending.get('promotionPending'):
+        backup = require_ordinary_setup_candidate(state, pending, environment, args.vm)
+        if backup is not None:
+            check_setup_stop(operation)
+            candidate = state / 'candidate.vbvm'
+            if candidate.exists():
+                candidate.rename(backup)
+            record_path.rename(backup.with_suffix('.json'))
+            print(f'Preserved the previous Safari activation at {backup.with_suffix(".json")}', flush=True)
+        elif pending.get('promotionPending'):
             if not matches_source_vm(pending, args.vm):
                 raise RunnerError('Pending promotion belongs to another source VM')
             inherited_safari_preparation(state, pending, pending.get('consoleUser'))
@@ -2549,7 +2825,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             record['macos'] = macos_identity(existing_record['macos'])
         upgrade_id = existing_record.get('macosUpgradeID')
         if upgrade_id is not None:
-            if not isinstance(upgrade_id, str) or re.fullmatch(r'macos-upgrade-\d{8}T\d{6}Z-[0-9a-f]{8}', upgrade_id) is None:
+            if not isinstance(upgrade_id, str) or re.fullmatch(MACOS_UPGRADE_ID_PATTERN, upgrade_id) is None:
                 raise RunnerError('The baseline macOS upgrade identity is invalid; preserve it before continuing')
             record['macosUpgradeID'] = upgrade_id
         record.update(inherited_preparation)
@@ -2590,7 +2866,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
     console_user = configuration['consoleUser']
     ensure_disk_idle(candidate)
     configure_guest_hardware(candidate, record.get('macosUpgradeID') or record['vmId'])
-    source = snapshot_source(ROOT, exchange, getattr(args, 'snapshot_state_root', state))
+    source = snapshot_source(ROOT, exchange, snapshot_state_root(args, state, record))
     verify_setup_sources(exchange, source_digest, environment, configuration, bootstrap_tools)
     check_setup_stop(operation)
     password = None
@@ -2640,7 +2916,7 @@ def prepare_setup(args, state, environment, operation, *, force_verification=Fal
             raise RunnerError('Guest did not attest the current installed bootstrap tools; rerun the guest installer')
         verification_id, verification_exchange = new_exchange(state, 'setup-validation')
         handoff_setup_operation(state, candidate, operation, verification_id, verification_exchange)
-        source = snapshot_source(ROOT, verification_exchange, getattr(args, 'snapshot_state_root', state))
+        source = snapshot_source(ROOT, verification_exchange, snapshot_state_root(args, state, record))
         verify_setup_sources(verification_exchange, source_digest, environment)
         verification_job = {'version': 1, 'runId': verification_id,
                     'vmId': record['vmId'], 'kind': 'run', 'profile': 'all',
@@ -2735,7 +3011,7 @@ def run_tests(args, state, environment, *, result_callback=None):
                 bootstrap_tools = bootstrap_tool_hashes(binaries)
                 if record.get('bootstrapTools') != bootstrap_tools:
                     raise RunnerError('Guest bootstrap tools changed. Re-run setup before testing.')
-                source = snapshot_source(ROOT, exchange, getattr(args, 'snapshot_state_root', state))
+                source = snapshot_source(ROOT, exchange, snapshot_state_root(args, state, record))
                 if bootstrap_source_digest(exchange / 'source/Scripts/vm') != record['bootstrapSourceDigest']:
                     raise RunnerError('The snapshotted guest bootstrap/environment does not match the verified VM. Re-run setup before testing.')
                 job = {'version': 1, 'runId': run_id, 'vmId': record['vmId'], 'kind': 'run',
@@ -2754,12 +3030,12 @@ def run_tests(args, state, environment, *, result_callback=None):
                 if getattr(args, 'parser_fuzz_replay', None):
                     job['payload']['parserFuzzReplay'] = stage_parser_fuzz_replay(args.parser_fuzz_replay, exchange)
                 atomic_json(exchange / 'job.json', job)
-                plan = stage_planned_result(exchange, job)
+                plan = stage_planned_result(exchange, job, args)
                 preparation = prepared_safari_for_job(record, job, plan)
                 if preparation is not None:
                     job['payload']['preparedSafari'] = preparation
                     atomic_json(exchange / 'job.json', job)
-                    stage_planned_result(exchange, job)
+                    stage_planned_result(exchange, job, args)
                 if getattr(args, 'interactive_safari', False):
                     print('Assisted Safari run: use the owned Safari Activation VM window for extension activation checkpoints. '
                           'The same disposable guest and installation remain active through browser restart.', flush=True)
@@ -2806,6 +3082,8 @@ def run_tests(args, state, environment, *, result_callback=None):
             if result is not None:
                 clear_owned_operation(state, run_id)
     print(f'{result["status"].upper()}: {exchange / "artifacts/result.json"}')
+    if result['status'] != 'passed':
+        print_approval_replays(state, exchange)
     return 0 if result['status'] == 'passed' else 1
 
 
@@ -2899,12 +3177,14 @@ def host_services():
         open_regular=open_regular,
         operation_stop_requested=operation_stop_requested,
         parser=parser,
+        print_approval_replays=print_approval_replays,
         private_directory=private_directory,
         publish_stop=publish_stop,
         read_json=read_json,
         reconcile_interrupted_operation=reconcile_interrupted_operation,
         register_operation=register_operation,
-        require_candidate_runtime_pins=require_candidate_runtime_pins,
+        require_ordinary_setup_candidate=require_ordinary_setup_candidate,
+        require_pending_setup_validation=require_pending_setup_validation,
         run_archive_identity=run_archive_identity,
         run_tests=run_tests,
         setup=setup,

@@ -5517,6 +5517,36 @@ test("Cancel supersedes hung reads edits and speed commands without waiting", as
     }
 });
 
+test("a timed-out approval observes the same request until completion without resubmitting", async () => {
+    const harness = await reviewedPopup(transactionState);
+    const {request} = harness.controller;
+    const gate = deferred();
+    harness.handlers.native = (message, fallback) => message.subject === "approveRequest" ? gate.promise : fallback(message);
+    const approving = harness.controller.approveCurrent();
+    await flushPopup();
+    harness.setState(request, {id: request.id, state: "working", actions: []});
+    await harness.fire(harness.timerHistory.at(-1).id);
+    await approving;
+
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["approveRequest", "getApprovalState"]);
+    assert.equal(harness.nativeMessages[1].requestToken, request.requestToken);
+    assert.equal(harness.controller.state.state, "working");
+    assert.equal(harness.get("working-overlay").classList.contains("hidden"), false);
+    assert.equal(harness.get("button-approve").disabled, true);
+    assert.equal(harness.get("button-reject").disabled, true);
+
+    gate.resolve(commandReply(transactionState(request)));
+    await flushPopup();
+    assert.equal(harness.controller.state.state, "working");
+    harness.model.requests = [];
+    harness.model.completed = [request];
+    harness.setState(request, {id: request.id, state: "missing", actions: []});
+    await harness.fire(harness.followUpTimerId());
+    assert.equal(harness.model.closed, 1);
+    assert.deepEqual(harness.model.completed, []);
+    assert.equal(approvalMessages(harness).length, 1);
+});
+
 test("a hung approval disables Cancel without blocking replacement requests", async () => {
     const harness = await reviewedPopup(transactionState);
     const original = harness.controller;

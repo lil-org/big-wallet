@@ -491,7 +491,7 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
     }
 
     func repairCustomNetworks(dismissing preferences: UIAlertController? = nil) {
-        guard customNetworkRecoveryID == nil, !isMutatingWallet, backup?.initial != true, nameSaveTask == nil,
+        guard customNetworkRecoveryID == nil, !isMutatingWallet, backup?.initial != true,
               presentedViewController == nil || presentedViewController === preferences,
               beginWalletAction(), canPresent(in: nil),
               let scene = viewIfLoaded?.window?.windowScene, let session = access.session else { return }
@@ -752,9 +752,10 @@ class AccountsListViewController: WalletAccessViewController, DataStateContainer
         actionSheet.popoverPresentationController?.sourceRect = headerView.editSectionButton.bounds
         
         let editAction = UIAlertAction(title: Strings.editAccounts, style: .default) { [weak self] _ in
-            guard let self, beginStoreAction() else { return }
+            guard let self, beginStoreAction(), let current = walletsManager.currentWallet(id: wallet.id),
+                  current.hasSameAccountSource(as: wallet), walletsManager.canEdit(current) else { return }
             let editAccountsViewController = instantiate(EditAccountsViewController.self, from: .main)
-            editAccountsViewController.wallet = wallet
+            editAccountsViewController.wallet = current
             editAccountsViewController.access = access
             present(editAccountsViewController.inNavigationController, animated: true)
         }

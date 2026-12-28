@@ -93,6 +93,10 @@ class EditAccountsViewController: WalletAccessViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         didAppear = true
+        if isRetired {
+            if validateCurrentAccess() { dismissEditor() }
+            return
+        }
         requestPreviewPaging()
     }
 
@@ -134,12 +138,16 @@ class EditAccountsViewController: WalletAccessViewController {
     }
 
     @objc private func closeEditor() {
-        guard validateCurrentAccess() else { return }
+        guard !isRetired, validateCurrentAccess() else { return }
         isRetired = true
         NotificationCenter.default.removeObserver(self, name: .walletsChanged, object: nil)
         NotificationCenter.default.removeObserver(self, name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.removeObserver(self, name: .walletsLoadStateChanged, object: walletsManager)
         invalidatePreviewAccounts()
+        if didAppear { dismissEditor() }
+    }
+
+    private func dismissEditor() {
         let presenter = navigationController?.presentingViewController ?? presentingViewController
         (presenter ?? self).dismiss(animated: true)
     }

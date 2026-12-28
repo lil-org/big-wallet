@@ -188,9 +188,11 @@ def preview(host, args, state):
     def baseline():
         candidate_path = state / 'candidate.json'
         candidate = {}
-        if candidate_path.exists():
+        if os.path.lexists(candidate_path):
             candidate = host.read_json(candidate_path)
-            host.require_candidate_runtime_pins(candidate, target)
+            host.require_ordinary_setup_candidate(state, candidate, target, args.vm)
+        elif os.path.lexists(state / 'candidate.vbvm'):
+            raise host.RunnerError('Unrecorded candidate exists; preserve it before upgrading Xcode')
         pending_promotion = candidate.get('promotionPending')
         record = candidate if pending_promotion else host.read_json(state / 'baseline.json')
         if not host.matches_source_vm(record, args.vm) or not record.get('verifiedAt') or not record.get('consoleUser'):
@@ -248,7 +250,11 @@ def upgrade(host, args, state):
             step['guestStatus'] = native_result.get('status')
             step['reason'] = native_result.get('reason')
             step['versions'] = native_result.get('preflight', {}).get('versions')
-        code = host.setup(setup_args, state, environment, result_callback=observed)
+        try:
+            code = host.setup(setup_args, state, environment, result_callback=observed, propagate_cancellation=True)
+        except KeyboardInterrupt:
+            step['status'] = result['status'] = 'cancelled'
+            return 2
         step['status'] = 'passed' if code == 0 else step.get('guestStatus', 'blocked')
         if code:
             result['status'] = step['status'] if step['status'] in ('failed', 'cancelled', 'blocked') else 'blocked'

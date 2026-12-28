@@ -5,6 +5,7 @@ import io
 import itertools
 import json
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -183,6 +184,135 @@ class RunSnapshotBindingTests(unittest.TestCase):
         self.clone_vm.assert_not_called()
         self.monitor_vm.assert_not_called()
 
+    def test_approval_replay_uses_exported_host_path_and_failing_configuration(self):
+        self.args.stage = ['approval']
+        self.args.xcode = self.root / "Runner's Xcode.app"
+        self.assertEqual(host.run_tests(self.args, self.state, self.environment), 0)
+        exchange = self.monitor_vm.call_args.args[3]
+        for stage, configuration in [('approval.release', 'Release'), ('approval.soak-debug', 'Debug'),
+                                     ('approval.systematic-release', 'Release')]:
+            with self.subTest(stage=stage):
+                replay = exchange / 'artifacts/failures' / stage / "runner's export/replay.json"
+                replay.parent.mkdir(parents=True)
+                replay.write_text('{"scenario":{}}')
+                with patch('sys.stdout', new=io.StringIO()) as output:
+                    host.print_approval_replays(self.state, exchange)
+                label, runner, *arguments = shlex.split(output.getvalue())
+                self.assertEqual((label, runner), ('Replay:', 'Scripts/test_vm.sh'))
+                parsed = host.parser().parse_args(arguments)
+                self.assertEqual(parsed.vm, self.args.vm)
+                self.assertEqual(parsed.xcode, self.args.xcode)
+                self.assertFalse(parsed.candidate)
+                self.assertEqual(parsed.state_dir, self.state)
+                self.assertEqual(parsed.stage, ['approval'])
+                self.assertEqual(parsed.configuration, configuration)
+                self.assertEqual(parsed.approval_arg, ['--replay', str(replay)])
+                replay.unlink()
+
+    def test_approval_replay_preserves_effective_timeout_and_minimization_options(self):
+        previous = self.root / 'previous.json'
+        previous.write_text('{"scenario":{}}')
+        self.args.stage = ['approval']
+        self.args.approval_arg = ['--replay', str(previous), '--timeout-ms', '8000', '--no-minimize',
+                                  '--seed', '42', '--timeout-ms', '0x1388', '--no-minimize']
+        self.assertEqual(host.run_tests(self.args, self.state, self.environment), 0)
+        original = self.monitor_vm.call_args.args[3]
+        for recovered in (None, self.state / 'results/recovery-example/recovered'):
+            with self.subTest(recovered=recovered):
+                replay = (recovered or original) / 'artifacts/failures/approval.debug/popup-case/replay.json'
+                replay.parent.mkdir(parents=True)
+                replay.write_text('{"scenario":{}}')
+                with patch('sys.stdout', new=io.StringIO()) as output:
+                    host.print_approval_replays(self.state, original, recovered=recovered)
+                parsed = host.parser().parse_args(shlex.split(output.getvalue())[2:])
+                self.assertEqual(parsed.approval_arg, ['--replay', str(replay), '--timeout-ms', '0x1388', '--no-minimize'])
+
+    def test_approval_replay_skips_invalid_artifacts_and_prints_remaining_commands(self):
+        self.args.stage = ['approval']
+        self.assertEqual(host.run_tests(self.args, self.state, self.environment), 0)
+        original = self.monitor_vm.call_args.args[3]
+        example = '{"scenario":{"note":"雪","value":"NaN"}}'
+        invalid = {
+            'incomplete': b'{"scenario":',
+            'utf16': example.encode('utf-16'),
+            'utf32': example.encode('utf-32'),
+            'bom': example.encode('utf-8-sig'),
+            'invalid-utf8': b'{"scenario":{"note":"\xff"}}',
+            'nan': b'{"scenario":{"seed":NaN}}',
+            'infinity': b'{"scenario":{"seed":Infinity}}',
+            'negative-infinity': b'{"scenario":{"seed":-Infinity}}',
+        }
+        for recovered in (None, self.state / 'results/recovery-example/recovered'):
+            with self.subTest(recovered=recovered):
+                failures = (recovered or original) / 'artifacts/failures/approval.debug'
+                for name, data in invalid.items():
+                    path = failures / name / 'replay.json'
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(host.RunnerError, 'valid UTF-8 JSON'):
+                        host.stage_approval_arguments(['--replay', str(path)], self.root)
+                oversized = failures / 'oversized/replay.json'
+                valid = failures / 'valid/replay.json'
+                for path in (oversized, valid):
+                    path.parent.mkdir(parents=True)
+                with oversized.open('wb') as file:
+                    file.truncate(16 * 1024 ** 2 + 1)
+                valid.write_bytes(example.encode('utf-8'))
+                with patch('sys.stdout', new=io.StringIO()) as output, patch('sys.stderr', new=io.StringIO()) as warnings:
+                    host.print_approval_replays(self.state, original, recovered=recovered)
+                line, = output.getvalue().splitlines()
+                parsed = host.parser().parse_args(shlex.split(line)[2:])
+                self.assertEqual(parsed.approval_arg, ['--replay', str(valid)])
+                host.stage_approval_arguments(parsed.approval_arg, self.root)
+                self.assertEqual((self.root / 'inputs/approval-replay.json').read_bytes(), valid.read_bytes())
+                for name in invalid:
+                    self.assertIn(f'{failures}/{name}/replay.json: Approval replay must contain valid UTF-8 JSON', warnings.getvalue())
+                self.assertIn(f'{oversized}: Replay JSON exceeds 16 MiB', warnings.getvalue())
+
+    def test_staged_approval_replays_exclude_the_entire_upgrade_state_from_source(self):
+        outer = self.repository / 'VM state'
+        upgrade_id = 'macos-upgrade-20261227T120000Z-0123abcd'
+        staged = outer / 'upgrades' / upgrade_id / 'state'
+        staged.mkdir(parents=True)
+        record = host.read_json(self.state / 'baseline.json')
+        host.atomic_json(staged / 'baseline.json', {**record, 'macosUpgradeID': upgrade_id})
+        image = outer / 'baseline.vbvm/BuildData.img'
+        image.parent.mkdir()
+        with image.open('wb') as file:
+            file.truncate(host.MAX_SNAPSHOT_BYTES + 1)
+        sibling = self.repository / 'VM state notes.txt'
+        sibling.write_text('keep this source file')
+
+        self.args.stage = ['approval']
+        self.args.state_dir = staged
+        self.args.snapshot_state_root = outer
+        self.assertEqual(host.run_tests(self.args, staged, self.environment), 0)
+        original = self.monitor_vm.call_args.args[3]
+        expected = host.read_json(original / 'snapshot-manifest.json')
+        self.assertIn(sibling.name, {item['path'] for item in expected['files']})
+        for recovered in (None, staged / 'results/recovery-example/recovered'):
+            with self.subTest(recovered=recovered):
+                replay = (recovered or original) / 'artifacts/failures/approval.release/popup-case/replay.json'
+                replay.parent.mkdir(parents=True)
+                replay.write_text('{"scenario":{}}')
+                with patch('sys.stdout', new=io.StringIO()) as output:
+                    host.print_approval_replays(staged, original, recovered=recovered)
+                label, runner, *arguments = shlex.split(output.getvalue())
+                self.assertEqual((label, runner), ('Replay:', 'Scripts/test_vm.sh'))
+                parsed = host.parser().parse_args(arguments)
+                self.assertEqual(parsed.state_dir, staged)
+                self.assertEqual(parsed.approval_arg, ['--replay', str(replay)])
+                self.assertEqual(host.run_tests(parsed, parsed.state_dir, self.environment), 0)
+                exchange = self.monitor_vm.call_args.args[3]
+                self.assertEqual(host.read_json(exchange / 'snapshot-manifest.json'), expected)
+
+    def test_upgrade_id_alone_does_not_expand_snapshot_exclusions(self):
+        record = {'macosUpgradeID': 'macos-upgrade-20261227T120000Z-0123abcd'}
+        other = self.state / 'upgrades/macos-upgrade-20261228T120000Z-0123abcd/state'
+        for state in (self.state, other):
+            with self.subTest(state=state):
+                self.assertEqual(host.snapshot_state_root(self.args, state, record), state)
+
     def test_invalid_approval_replay_reports_failure_and_releases_preparing_record(self):
         replay = self.root / 'approval-replay.json'
         self.args.approval_arg = ['--replay', str(replay)]
@@ -196,7 +326,7 @@ class RunSnapshotBindingTests(unittest.TestCase):
         for path in reports:
             report = host.read_json(path)
             self.assertEqual(report['reason'], 'host_preparation_failed')
-            self.assertIn('Approval replay must contain valid JSON', report['hostTermination']['error'])
+            self.assertIn('Approval replay must contain valid UTF-8 JSON', report['hostTermination']['error'])
         self.clone_vm.assert_not_called()
         self.monitor_vm.assert_not_called()
 
@@ -330,11 +460,11 @@ class RunSnapshotBindingTests(unittest.TestCase):
         stage_plan = host.stage_planned_result
         exchanges = []
 
-        def plan_with_new_option(exchange, job):
+        def plan_with_new_option(exchange, job, run_args):
             job['payload']['fixtureOption'] = True
             host.atomic_json(exchange / 'job.json', job)
             exchanges.append(exchange)
-            return stage_plan(exchange, job)
+            return stage_plan(exchange, job, run_args)
 
         with patch.object(host, 'stage_planned_result', side_effect=plan_with_new_option), \
                 patch.object(host, 'stage_provisioning') as provisioning:

@@ -862,7 +862,9 @@ each network dispatch. An expired lookup still invalidates a credential
 rejected by a 401, even when the body never arrives. That cleanup does
 not retry the request or delay the timeout.
 Submission remains uncertain, and a Solana confirmation failure retains the
-already accepted signature.
+already accepted signature. If the encoded confirmation error exceeds the
+256 KiB storage limit, the wallet replaces the diagnostic text with a localized
+confirmation failure message and keeps the error code and signature.
 
 Solana broadcast reviews offer only clusters with a configured endpoint at
 preparation time. If the site's suggested cluster is unavailable, the user

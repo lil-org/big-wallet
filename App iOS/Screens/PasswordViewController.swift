@@ -13,6 +13,9 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
     
     var credentials = ApplicationServices.shared.credentials
     var access = ApplicationServices.shared.access
+    var waitBeforeLocalAuthentication: @MainActor () async throws -> Void = {
+        try await Task.sleep(for: .milliseconds(100))
+    }
     private var mode = Mode.unavailable
     private var isSaving = false
     private var authenticationAttempt: WalletAccessController.AuthenticationAttempt?
@@ -154,12 +157,13 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
                 if mode != .create && mode != .repeatAfterCreate {
                     clearPasswordDrafts()
                     switchToMode(.create)
+                    navigationController?.setNavigationBarHidden(false, animated: false)
+                    initialOverlayView.isHidden = true
                 }
             }
             dataState = .hasData
             passwordTextField.isEnabled = true
             okButton.isEnabled = true
-            initialOverlayView.isHidden = true
             return true
         } catch {
             showPasswordUnavailable()
@@ -213,8 +217,11 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
     private func askForLocalAuthentication() {
         guard !isRetired else { return }
         let attempt = beginAuthentication()
-        attempt.replaceOperation { [weak self, credentials] operation in
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        attempt.replaceOperation { [weak self, credentials, waitBeforeLocalAuthentication] operation in
+            defer {
+                if operation.isCurrent { attempt.cancel() }
+            }
+            do { try await waitBeforeLocalAuthentication() } catch { return }
             guard self?.canStartAuthentication(operation) == true else { return }
             let challenge = credentials.makeWalletAccessChallenge()
             guard operation.attachChallenge(challenge) else { return }

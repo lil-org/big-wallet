@@ -668,6 +668,7 @@ function invalidateOtherToolbarClicks({windowId, tabId}) {
 
 async function handleToolbarClick(tab) {
     if (hasConfiguredPopup()) { return; }
+    toolbarClicks.delete(tab?.id);
     invalidateOtherToolbarClicks({windowId: tab?.windowId, tabId: tab?.id});
     const privacy = WIRE.privacyForTab(tab, browser.extension?.inIncognitoContext);
     const nativeContext = WIRE.workerNativeContext(privacy === "unknown" ? undefined : privacy === "private");
@@ -678,7 +679,6 @@ async function handleToolbarClick(tab) {
     const identity = WIRE.configurationIdentityForURL(tab?.url || tab?.pendingUrl);
     if (!identity || !Number.isSafeInteger(tab?.id) || tab.id < 0 || nativeContext.privateBrowsing) {
         if (Number.isSafeInteger(tab?.id) && tab.id >= 0) {
-            toolbarClicks.delete(tab.id);
             setToolbarFailure(tab.id, false);
         }
         await openNativeWallet(nativeContext);

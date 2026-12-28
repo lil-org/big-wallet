@@ -298,7 +298,8 @@ class ImportViewController: WalletAccessViewController {
     private func updatePhasePresentation() {
         guard isViewLoaded else { return }
         view.isUserInteractionEnabled = !phase.isWaiting && !isRetired
-        isModalInPresentation = phase.isWaiting
+        let presentedImport: UIViewController = navigationController ?? self
+        presentedImport.isModalInPresentation = phase.isWaiting
         navigationItem.leftBarButtonItem?.isEnabled = phase.allowsCancellation
         okButton?.isEnabled = phase.acceptsInput && inputValidationResult.canSubmit
         validationLabel.text = inputValidationResult == .inputTooLarge ? Strings.importInputTooLarge : nil

@@ -37055,6 +37055,286 @@
         }
       }
     },
+    "Solana transaction was sent, but confirmation failed." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم إرسال معاملة Solana، لكن تعذّر تأكيدها."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana লেনদেন পাঠানো হয়েছে, কিন্তু নিশ্চিতকরণ ব্যর্থ হয়েছে।"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transacció de Solana s’ha enviat, però la confirmació ha fallat."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transakce Solana byla odeslána, ale potvrzení se nezdařilo."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana-transaktionen blev sendt, men bekræftelsen mislykkedes."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Solana-Transaktion wurde gesendet, aber die Bestätigung ist fehlgeschlagen."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Η συναλλαγή Solana στάλθηκε, αλλά η επιβεβαίωση απέτυχε."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana transaction was sent, but confirmation failed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transacción de Solana se envió, pero la confirmación falló."
+          }
+        },
+        "es-419" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transacción de Solana se envió, pero la confirmación falló."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana-tapahtuma lähetettiin, mutta vahvistus epäonnistui."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transaction Solana a été envoyée, mais la confirmation a échoué."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana ટ્રાન્ઝેક્શન મોકલાયું, પણ પુષ્ટિ નિષ્ફળ ગઈ."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "עסקת Solana נשלחה, אך האישור נכשל."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana लेनदेन भेज दिया गया, लेकिन पुष्टि विफल रही।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana transakcija je poslana, ali potvrda nije uspjela."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Solana-tranzakció elküldve, de a megerősítés sikertelen volt."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi Solana telah dikirim, tetapi konfirmasi gagal."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La transazione Solana è stata inviata, ma la conferma non è riuscita."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solanaトランザクションは送信されましたが、確認に失敗しました。"
+          }
+        },
+        "kn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana ವಹಿವಾಟು ಕಳುಹಿಸಲಾಗಿದೆ, ಆದರೆ ದೃಢೀಕರಣ ವಿಫಲವಾಗಿದೆ."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana 트랜잭션이 전송되었지만 확인에 실패했습니다."
+          }
+        },
+        "ml" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana ഇടപാട് അയച്ചു, പക്ഷേ സ്ഥിരീകരണം പരാജയപ്പെട്ടു."
+          }
+        },
+        "mr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana व्यवहार पाठवला गेला, पण पुष्टीकरण अयशस्वी झाले."
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi Solana telah dihantar, tetapi pengesahan gagal."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana-transaksjonen ble sendt, men bekreftelsen mislyktes."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De Solana-transactie is verzonden, maar de bevestiging is mislukt."
+          }
+        },
+        "or" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana ଲେନଦେନ ପଠାଯାଇଛି, କିନ୍ତୁ ନିଶ୍ଚିତକରଣ ବିଫଳ ହୋଇଛି।"
+          }
+        },
+        "pa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana ਲੈਣ-ਦੇਣ ਭੇਜਿਆ ਗਿਆ, ਪਰ ਪੁਸ਼ਟੀ ਅਸਫਲ ਰਹੀ।"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transakcja Solana została wysłana, ale potwierdzenie nie powiodło się."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A transação Solana foi enviada, mas a confirmação falhou."
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A transação Solana foi enviada, mas a confirmação falhou."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tranzacția Solana a fost trimisă, dar confirmarea a eșuat."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Транзакция Solana отправлена, но подтвердить её не удалось."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transakcia Solana bola odoslaná, ale potvrdenie zlyhalo."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transakcija Solana je bila poslana, vendar potrditev ni uspela."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana-transaktionen skickades, men bekräftelsen misslyckades."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana பரிவர்த்தனை அனுப்பப்பட்டது, ஆனால் உறுதிப்படுத்தல் தோல்வியடைந்தது."
+          }
+        },
+        "te" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana లావాదేవీ పంపబడింది, కానీ నిర్ధారణ విఫలమైంది."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ส่งธุรกรรม Solana แล้ว แต่การยืนยันล้มเหลว"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana işlemi gönderildi, ancak onay başarısız oldu."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Транзакцію Solana надіслано, але підтвердити її не вдалося."
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana ٹرانزیکشن بھیج دی گئی، لیکن تصدیق ناکام ہو گئی۔"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giao dịch Solana đã được gửi, nhưng quá trình xác nhận không thành công."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana 交易已发送，但确认失败。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solana 交易已傳送，但確認失敗。"
+          }
+        }
+      }
+    },
     "Solana transaction was sent, but confirmation timed out." : {
       "comment" : "Error message displayed when a Solana transaction is sent but confirmation is not received within a reasonable timeframe.",
       "isCommentAutoGenerated" : true,

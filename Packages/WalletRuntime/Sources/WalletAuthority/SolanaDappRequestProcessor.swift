@@ -378,7 +378,13 @@ struct SolanaDappRequestProcessor {
             default:
                 return recoveryResponse
             }
-            return response(to: request, sendResult: .failure(error))
+            let failure = sendTransactionResponseError(error)
+            return ResponseToExtension(
+                for: request,
+                payload: .error(failure),
+                oversizedErrorFallback: .init(messageKey: .solanaConfirmationFailed,
+                                              code: failure.code, context: failure.context)
+            )
         default:
             return recoveryResponse
         }

@@ -103,6 +103,7 @@ struct Strings {
     static let alchemyRPC = loc("Alchemy RPC")
     static let publicRPC = loc("Public RPC")
     static let solanaBlockhashNotFound = loc("Solana blockhash not found. Check the selected network and try again.")
+    static let solanaConfirmationFailed = loc("Solana transaction was sent, but confirmation failed.")
     static let solanaConfirmationTimedOut = loc("Solana transaction was sent, but confirmation timed out.")
     static let transactionSubmissionStatusUnknown = loc("Transaction submission status is unknown. Check the transaction ID before trying again.")
     static let transactionSubmissionUnknownWithoutID = loc("Transaction submission status is unknown.")

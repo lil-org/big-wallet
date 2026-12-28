@@ -225,6 +225,10 @@ RPC forwarding has separate capacity from approvals and transaction execution. L
 
 ## Account snapshots and response delivery
 
+If the popup times out waiting for `approveRequest`, it reads
+`getApprovalState` with the same request ID and token. A pending approval
+resumes polling. The popup never resends the decision automatically.
+
 If the request, review token, action, or approval choices change while a user
 holds a decision button, the popup ignores the release and waits for a new
 press. This includes switching accounts, disconnecting, and choosing an

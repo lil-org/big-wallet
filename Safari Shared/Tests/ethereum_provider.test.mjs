@@ -1252,6 +1252,22 @@ test("Ethereum completes a notification-only batch without a response payload", 
     assert.equal(result, undefined);
 });
 
+test("Ethereum omits notifications that exceed the approval depth limit", async () => {
+    const harness = ethereumHarness();
+    applyEthereumConfiguration(harness);
+    let extra = 0;
+    for (let level = 0; level < 64; level++) { extra = [extra]; }
+    const transaction = {jsonrpc: "2.0", method: "eth_sendTransaction", params: [{value: "0x1", extra}]};
+    const chain = {jsonrpc: "2.0", method: "wallet_addEthereumChain", params: [{chainId: "0x2", extra}]};
+    const batch = inputs => new Promise((resolve, reject) => harness.provider.sendAsync(inputs,
+        (error, results) => error ? reject(error) : resolve(results)));
+    assert.equal(await batch([transaction, chain]), undefined);
+    assert.deepEqual(normalized(await batch([transaction, {...chain, id: 7}])), [
+        {id: 7, jsonrpc: "2.0", error: {code: -32602, message: "Invalid parameters"}},
+    ]);
+    assert.equal(harness.requests.length, 0);
+});
+
 test("Ethereum batch reads inherited JSON-RPC versions once per item", async () => {
     const harness = ethereumHarness();
     applyEthereumConfiguration(harness);

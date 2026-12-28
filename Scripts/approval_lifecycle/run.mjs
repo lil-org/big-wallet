@@ -31,8 +31,6 @@ const help = `Usage: Scripts/check_approval_lifecycle.sh [options]
   --help               Show this help
 `;
 
-const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-
 function checkedScenario(value) {
     if (value?.sourceIdentity !== undefined) { validateSourceIdentity(value.sourceIdentity); }
     if (value?.systematic) { return validateSystematicScenario(value); }
@@ -267,7 +265,6 @@ export async function main(arguments_ = process.argv.slice(2)) {
             if (error.artifactPath) {
                 process.stderr.write(`Failure artifacts: ${error.artifactPath}\n`);
                 await reduceFailure(error, options);
-                process.stderr.write(`Replay: Scripts/check_approval_lifecycle.sh --replay ${shellQuote(join(error.artifactPath, "replay.json"))}\n`);
             }
             throw error;
         }

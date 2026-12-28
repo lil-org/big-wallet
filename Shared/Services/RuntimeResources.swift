@@ -51,6 +51,7 @@ enum RuntimeResources {
             .secureApprovalSetupRequired: Strings.secureApprovalSetupRequired,
             .sendTransaction: Strings.sendTransaction,
             .solanaBlockhashNotFound: Strings.solanaBlockhashNotFound,
+            .solanaConfirmationFailed: Strings.solanaConfirmationFailed,
             .solanaConfirmationTimedOut: Strings.solanaConfirmationTimedOut,
             .somethingWentWrong: Strings.somethingWentWrong,
             .switchAccount: Strings.switchAccount,

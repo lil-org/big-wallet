@@ -2547,6 +2547,9 @@ for (const [name, invalidate] of [
     ["tab removal", harness => harness.removeTab(3)],
     ["switching away and back", harness => { harness.activateTab(4, 1); harness.activateTab(3, 1); }],
     ["a newer click", harness => harness.read('toolbarClicks.set(3, {url: "https://wallet.example/dapp"})')],
+    ["a same-tab click with unknown privacy", harness => harness.clickToolbar({
+        id: 3, windowId: 1, url: "https://wallet.example/dapp",
+    })],
 ]) {
     test(`toolbar discards a configuration read after ${name}`, async () => {
         let finishConfiguration;

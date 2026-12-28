@@ -133,6 +133,32 @@ final class SolanaAuthorizationRejectionTests: XCTestCase {
         }
     }
 
+    func testOversizedConfirmationFailureKeepsAcceptedSignatureAndErrorCode() throws {
+        let request = try makeRequest()
+        let recovery = recoveryResponse(to: request).markingApprovalCommitted()
+        let recoveryData = try XCTUnwrap(encoder.exactResponseData(recovery))
+        for code: Int? in [nil, -32_002] {
+            for message in ["status failed", String(repeating: "a", count: 300_000), String(repeating: "\u{0000}", count: 50_000)] {
+                let response = SolanaDappRequestProcessor.transactionBroadcastResponse(
+                    to: request, expectedSignature: signature, recoveryResponse: recovery,
+                    result: .confirmationFailed(transactionID: signature, failure: .solana(
+                        .confirmationFailed(signature: signature, message: message, code: code)
+                    ))
+                ).markingApprovalCommitted()
+                let data = try XCTUnwrap(encoder.boundedResponseData(
+                    response, request: request, recoveryResponseData: recoveryData
+                ))
+                let json = try responseJSON(data)
+                let error = try XCTUnwrap(json["error"] as? [String: Any])
+                XCTAssertEqual(json["approvalCommitted"] as? Bool, true)
+                XCTAssertEqual(error["code"] as? Int, code ?? -32_005)
+                XCTAssertEqual((error["data"] as? [String: String])?["signature"], signature)
+                XCTAssertEqual(error["message"] as? String, message == "status failed" ? message :
+                    AuthorityMessages.testingEnglish[.solanaConfirmationFailed])
+            }
+        }
+    }
+
     func testAmbiguousAndDecodedErrorsKeepRecoveryResponse() throws {
         let request = try makeRequest()
         let recovery = recoveryResponse(to: request)

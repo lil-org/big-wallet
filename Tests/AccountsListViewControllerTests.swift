@@ -81,6 +81,33 @@ final class AccountsListViewControllerTests: XCTestCase {
         }
     }
 
+    func testNetworkRepairRemainsAvailableDuringRenameButWaitsForRemovals() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let controller = host.controller
+        let edits = try XCTUnwrap((host.window.windowController as? WalletWindowController)?.walletEdits)
+        let item = NSMenuItem(title: Strings.repairCustomNetworks, action: #selector(controller.repairCustomNetworks), keyEquivalent: "")
+        let pending = TestGate<Void>()
+        defer { pending.resolve(()) }
+        edits.start(.removeAccount, in: host.window, access: controller.walletAccess) { _ in await pending.wait() }
+        XCTAssertFalse(controller.validateMenuItem(item))
+        pending.resolve(())
+        await expectEventually { edits.isEmpty }
+        XCTAssertTrue(controller.validateMenuItem(item))
+
+        let rename = TestGate<Void>()
+        defer { rename.resolve(()) }
+        controller.saveName(for: try XCTUnwrap(host.manager.wallets.first)) { _ in await rename.wait() }
+        XCTAssertTrue(edits.isSavingName)
+        XCTAssertTrue(controller.validateMenuItem(item))
+        controller.prepareCustomNetworkRecovery = { _ in nil }
+        controller.repairCustomNetworks()
+        await expectEventually { host.sheetContains(Strings.customNetworksReady) }
+        XCTAssertTrue(edits.isSavingName)
+        rename.resolve(())
+        await expectEventually { edits.isEmpty }
+    }
+
     func testDeferredRenameFailureWaitsForNetworkRepairToFinish() async throws {
         for needsReset in [false, true] {
             let host = try await WalletOperationRecoveryHost()

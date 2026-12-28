@@ -29,6 +29,7 @@ public struct AuthorityMessages: Sendable {
         case secureApprovalSetupRequired
         case sendTransaction
         case solanaBlockhashNotFound
+        case solanaConfirmationFailed
         case solanaConfirmationTimedOut
         case somethingWentWrong
         case switchAccount
@@ -79,6 +80,7 @@ public struct AuthorityMessages: Sendable {
         .secureApprovalSetupRequired: "Safari approvals require a device passcode. Enable one in Settings if needed, then open Big Wallet and return to Safari to retry.",
         .sendTransaction: "Send Transaction",
         .solanaBlockhashNotFound: "Solana blockhash not found. Check the selected network and try again.",
+        .solanaConfirmationFailed: "Solana transaction was sent, but confirmation failed.",
         .solanaConfirmationTimedOut: "Solana transaction was sent, but confirmation timed out.",
         .somethingWentWrong: "Something went wrong",
         .switchAccount: "Switch Account",

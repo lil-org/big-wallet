@@ -79,6 +79,11 @@ class XcodeUpgradeTests(unittest.TestCase):
         if pending:
             metadata = template.lstat()
             record['promotionPending'] = {'candidateFileID': [metadata.st_dev, metadata.st_ino]}
+            run_id, exchange = host.new_exchange(self.state, 'setup-validation')
+            report = exchange / 'artifacts/result.json'
+            host.atomic_json(report, {'status': 'passed', 'runId': run_id, 'vmId': record['vmId'], 'finishedAt': 'fixture',
+                                      'identity': {'vmId': record['vmId'], 'consoleUser': record['consoleUser']}})
+            record['validationResult'] = str(report)
         host.atomic_json(self.state / ('candidate.json' if pending else 'baseline.json'), record)
         self.stack.enter_context(patch.object(host, 'validate_vm', return_value={'hardware': {'cpuCount': 5}}))
         self.stack.enter_context(patch.object(host, 'check_capacity', return_value={'availableBytes': 123}))
@@ -227,6 +232,45 @@ class XcodeUpgradeTests(unittest.TestCase):
                         self.assertEqual(upgrade.upgrade(host, self.args, self.state), 2)
         self.assertFalse((self.state / 'upgrades').exists())
 
+    def test_unfinished_safari_activation_blocks_upgrade_before_pin_adoption(self):
+        self.ready()
+        record = host.read_json(self.state / 'baseline.json')
+        host.atomic_json(self.state / 'candidate.json', {**record, 'safariActivationConstructionPending': True})
+        with patch.object(upgrade, 'adopt_pins', side_effect=AssertionError('No pin adoption')):
+            self.assertEqual(upgrade.upgrade(host, self.args, self.state), 2)
+        self.assertIn('unfinished Safari activation', self.output.getvalue())
+
+    def test_unrecorded_candidate_blocks_upgrade_before_pin_adoption(self):
+        self.ready()
+        candidate = self.state / 'candidate.vbvm'
+        candidate.mkdir()
+        with patch.object(upgrade, 'adopt_pins', side_effect=AssertionError('No pin adoption')):
+            self.assertEqual(upgrade.upgrade(host, self.args, self.state), 2)
+        self.assertIn('Unrecorded candidate', self.output.getvalue())
+        self.assertTrue(candidate.is_dir())
+
+    def test_preview_accepts_collected_safari_attempt_without_moving_it(self):
+        self.ready(prepared=False)
+        baseline = host.read_json(self.state / 'baseline.json')
+        candidate = self.state / 'candidate.vbvm'
+        candidate.mkdir()
+        info = candidate.stat()
+        run_id, exchange = host.new_exchange(self.state, 'setup-safari-preparation')
+        archived = exchange / 'artifacts/result.json'
+        host.atomic_json(archived, {'status': 'failed', 'runId': run_id, 'vmId': baseline['vmId'], 'finishedAt': 'fixture'})
+        record = {**baseline, 'safariActivationSource': host.safari_activation_source(self.state),
+                  'safariActivationFileID': [info.st_dev, info.st_ino],
+                  'safariActivationAttempt': {'runId': run_id, 'result': str(archived), 'artifactsExported': True,
+                                              'resultSHA256': host.hash_regular_file(archived)}}
+        record.pop('verifiedAt')
+        host.atomic_json(self.state / 'candidate.json', record)
+        self.args.check = True
+        with patch.object(host, 'ensure_disk_idle'):
+            self.assertEqual(upgrade.upgrade(host.host_services(), self.args, self.state), 0)
+        self.assertEqual(candidate.stat().st_ino, info.st_ino)
+        self.assertEqual(host.read_json(self.state / 'candidate.json'), record)
+        self.assertFalse(list(self.state.glob('retained-safari-*')))
+
     def test_invalid_safari_receipt_blocks_before_pin_adoption(self):
         self.ready()
         original = self.paths[0].read_bytes()
@@ -242,7 +286,7 @@ class XcodeUpgradeTests(unittest.TestCase):
         self.assertEqual(self.paths[0].read_bytes(), original)
         self.args.check = False
 
-        def setup(args, state, environment, *, result_callback):
+        def setup(args, state, environment, *, result_callback, propagate_cancellation):
             self.assertEqual(environment['xcode'], self.target_xcode)
             self.assertEqual(host.read_json(self.paths[0])['xcode'], self.target_xcode)
             baseline = host.read_json(state / 'baseline.json')
@@ -265,7 +309,7 @@ class XcodeUpgradeTests(unittest.TestCase):
     def test_driver_runs_required_vm_sequence_and_demands_full_coverage(self):
         self.ready()
         commands = []
-        def setup(args, state, environment, *, result_callback):
+        def setup(args, state, environment, *, result_callback, propagate_cancellation):
             commands.append(('setup', args.command))
             self.assertEqual(args.xcode, self.xcode)
             self.assertEqual(environment['runtimes'], self.environment['runtimes'])
@@ -291,7 +335,7 @@ class XcodeUpgradeTests(unittest.TestCase):
         self.ready()
         for status in ('failed', 'cancelled', 'blocked'):
             with self.subTest(status=status):
-                def setup(args, state, environment, *, result_callback):
+                def setup(args, state, environment, *, result_callback, propagate_cancellation):
                     result_callback(self.state / 'failed-setup.json', {'status': status, 'reason': 'fixture'})
                     return 2
                 with patch.object(host, 'setup', side_effect=setup), patch.object(host, 'run_tests', side_effect=AssertionError('No tests')):
@@ -300,6 +344,46 @@ class XcodeUpgradeTests(unittest.TestCase):
                 self.assertEqual(result['status'], status)
                 self.assertFalse(result['fullSuiteVerified'])
                 self.assertEqual(result['steps'][0]['result'], str(self.state / 'failed-setup.json'))
+
+    def test_cancellation_during_promotion_keeps_the_passing_guest_report(self):
+        self.assert_cancelled_promotion(stop_after_promotion=False)
+
+    def test_stop_after_promotion_prevents_follow_up_vm_runs(self):
+        self.assert_cancelled_promotion(stop_after_promotion=True)
+
+    def assert_cancelled_promotion(self, *, stop_after_promotion):
+        self.ready()
+        run_id, exchange = host.new_exchange(self.state, 'setup-validation')
+        path = exchange / 'artifacts/result.json'
+        report = {'runId': run_id, 'vmId': 'fixture', 'status': 'passed', 'finishedAt': 'fixture',
+                  'identity': {'vmId': 'fixture', 'consoleUser': 'wallet-test'}}
+        host.atomic_json(path, report)
+        accepted = path.read_bytes()
+
+        def prepare(args, state, environment, operation, *, force_verification=False):
+            host.handoff_setup_operation(state, state / 'candidate.vbvm', operation, run_id, exchange)
+            active = host.read_json(state / 'active.json')
+            active['acceptedResultSHA256'] = host.hash_regular_file(path)
+            host.atomic_json(state / 'active.json', active)
+            if stop_after_promotion:
+                baseline = host.read_json(state / 'baseline.json')
+                host.atomic_json(state / 'baseline.json', {**baseline, 'validationResult': str(path)})
+                host.publish_stop(exchange, run_id, requested=True)
+                return 0
+            host.atomic_json(state / 'candidate.json', {**report['identity'], 'validationResult': str(path),
+                'promotionPending': {'candidateFileID': [1, 2]}})
+            raise KeyboardInterrupt
+
+        with patch.object(host, 'prepare_setup', side_effect=prepare), \
+                patch.object(host, 'run_tests', side_effect=AssertionError('No tests after cancellation')):
+            self.assertEqual(upgrade.upgrade(host, self.args, self.state), 2)
+        result = self.report()
+        self.assertEqual(result['status'], 'cancelled')
+        self.assertEqual([step['status'] for step in result['steps']], ['cancelled'])
+        self.assertEqual(result['steps'][0]['guestStatus'], 'passed')
+        self.assertEqual(result['steps'][0]['result'], str(path))
+        self.assertEqual(path.read_bytes(), accepted)
+        self.assertFalse((self.state / 'active.json').exists())
 
     def test_cancelled_run_is_not_reported_as_test_failure(self):
         self.ready()

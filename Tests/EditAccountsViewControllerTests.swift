@@ -242,7 +242,9 @@ final class EditAccountsViewControllerTests: XCTestCase {
             $0.makePreviewSession = { _, _, _ in preview }
         }
         defer { host.close() }
-        host.appear()
+#if os(macOS)
+        host.showWindow()
+#endif
         let state = try XCTUnwrap(host.controller.previewState)
 
         await expectEventually(timeout: 5) { state.accounts.count >= 3 }
@@ -671,6 +673,34 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertEqual(access.scheduler.expirations.count, expirationCount)
     }
 
+    func testWalletRemovedBeforeOrDuringPresentationDismissesEditorAfterAppearance() async throws {
+        for removedBeforeLoading in [true, false] {
+            let fixture = try AccountEditorFixture()
+            addTeardownBlock { try await fixture.tearDown() }
+            await assertWalletReload(fixture.manager)
+            let controller = AccountEditorController()
+            controller.wallet = try XCTUnwrap(fixture.manager.wallets.first)
+            controller.walletsManager = fixture.manager
+            controller.access = fixture.accessFixture.access
+            func beginPresentation() {
+                controller.loadViewIfNeeded()
+                controller.beginAppearanceTransition(true, animated: true)
+            }
+            if !removedBeforeLoading { beginPresentation() }
+            fixture.reader.attributes = []
+            fixture.reader.walletData = [:]
+            await assertWalletReload(fixture.manager)
+            if removedBeforeLoading { beginPresentation() }
+
+            XCTAssertEqual(controller.dismissals, 0)
+            XCTAssertFalse(controller.okButton.isEnabled)
+            controller.endAppearanceTransition()
+
+            XCTAssertEqual(controller.dismissals, 1)
+            XCTAssertFalse(controller.previewState.canEdit)
+        }
+    }
+
     func testWalletDeletionDismissesEditorAndPresentedAlert() async throws {
         let fixture = try AccountEditorFixture()
         addTeardownBlock { try await fixture.tearDown() }
@@ -972,6 +1002,9 @@ private final class AccountEditorHost {
 #if os(macOS)
         windowController.installProtectedContent(controller, access: controller.walletAccess)
         XCTAssertTrue(windowController.contentViewController === controller)
+#else
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
 #endif
     }
 
@@ -979,15 +1012,6 @@ private final class AccountEditorHost {
     func showWindow() { window.orderFront(nil) }
     func closeWindow() { window.close() }
 #endif
-
-    func appear() {
-#if os(macOS)
-        window.orderFront(nil)
-#else
-        controller.beginAppearanceTransition(true, animated: false)
-        controller.endAppearanceTransition()
-#endif
-    }
 
     func close() {
 #if os(macOS)

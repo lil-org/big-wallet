@@ -228,9 +228,26 @@ Preparation records a fresh enabled-state observation from the containing app's
 public Safari API, its nonce and process identity, verified product signatures,
 and successful process cleanup. The guest and host audit the receipt, and the
 host verifies its hashes before promoting the candidate. The previous baseline
-remains unchanged if preparation fails. A retry replaces a failed candidate only
-when its ownership and fully collected diagnostics are verified; uncertain
-diagnostics remain preserved.
+remains unchanged if preparation fails. Retry with
+`setup --interactive --safari-activation` to start again from the baseline.
+The runner copies the VM in the private setup directory and records the clone's
+identity before moving it to `candidate.vbvm`. Recovery removes unfinished
+copies from the interrupted setup directory.
+
+If setup stops before guest launch or the host cannot start the VMHost process,
+the runner records the failure and allows a retry. If the guest may have
+started, replacement requires a verified export. Recovery preserves accepted
+reports and finishes any pending host review of the guest identity or Safari
+receipt. Cancellation after export uses the same recovery mechanism to keep
+the report digest consistent with the candidate and active operation records.
+An interrupted validation alone never promotes a Safari candidate.
+
+If the bootstrap inputs have changed, run ordinary `setup` first. Ordinary
+setup and Xcode upgrades verify the failed candidate against its original
+baseline, preserve the VM and its record as `retained-safari-<id>.vbvm` and
+`retained-safari-<id>.json` in the state directory, then use the baseline for
+setup. The Xcode upgrade preview only checks eligibility. Uncollected or
+unverifiable diagnostics block replacement and leave the candidate in place.
 
 After promotion, normal local macOS Safari runtime jobs automatically bind to
 the baseline's preparation receipt and run headlessly using the stable prepared
@@ -362,6 +379,13 @@ the production RPC proof key do not block this verification. An explicitly
 requested credential import must still succeed before its provisioning request
 is acknowledged.
 
+Once setup records a pending promotion, cancelling setup or losing the host
+process preserves its accepted validation report. Rerunning setup checks the run
+ID, both reported VM IDs and the guest account before finishing promotion.
+An interrupted upgrade records cancellation separately from the guest result.
+If `stop` arrives during promotion, the runner keeps the verified baseline and
+stops the upgrade before it launches the next VM.
+
 If setup's native validation has not passed, a base-verified candidate can run
 with `--candidate`. It never substitutes for the baseline automatically. Selected
 or failed suites remain incomplete; the runner does not waive their checks.
@@ -393,6 +417,14 @@ runner then boots the promoted VM and verifies its OS. Find `result.json` and
 The shared run verifier supplies the required artifact inventory when the upgrade
 accepts its full-suite result. Promotion and resume reuse that inventory and check
 the archive for missing, replaced, or modified files without rebuilding test policy.
+
+If a stop arrives as staged setup or Safari preparation finishes promotion, the
+runner verifies and records the new staged baseline. Once the VMs are idle,
+ordinary runs can use the unchanged parent baseline without resuming the upgrade.
+An incomplete swap still requires resume to finish recovery. Before moving
+either VM, resume checks the staged baseline's file identity and the digest of
+`baseline.json` against the upgrade record. If the backup identity was already
+recorded, resume uses it to verify the original baseline even after it moved.
 
 Ctrl-C detaches the client. Set `upgrade_id` to the printed ID to resume. Add
 `--interactive` for guest login or consent. If setup already started headlessly,
@@ -617,7 +649,24 @@ alternating native and popup approval. `--soak` defaults to 1,000 sequences of
 200 actions; `--seed`, `--sequences`, and `--steps` select a bounded random run
 through `--approval-arg`. If you select specific stages and supply approval
 arguments, include `--stage approval`. The VM retains failure artifacts in the
-printed results directory.
+printed results directory. When the host collects an approval failure, it prints
+a replay command using the exported `replay.json` path and the failing stage's
+Debug or Release configuration. The command preserves the last `--timeout-ms`
+value and includes `--no-minimize` if specified. Run the printed command from
+the repository root.
+
+The host requires UTF-8 JSON without a byte order mark or nonstandard numeric
+constants such as `NaN` and `Infinity`. Printing and staging use the same
+16 MiB limit. The host warns about unreadable, malformed or oversized files
+and continues printing commands for valid replays. Artifact recovery uses the
+original host plan's source VM, Xcode path and candidate or baseline selection,
+even if collection uses different settings.
+
+When the staged macOS upgrade suite fails, the foreground `upgrade-macos`
+command shows available approval replays for the current attempt. This also
+works when attached with `--resume`. Replays use the staged VM and exclude
+the entire outer VM state directory from the source snapshot when the staging
+path matches the VM record's upgrade ID.
 
 The mandatory corpus also runs twelve combined persistence-recovery cases across
 native/popup approval and Ethereum/Solana: a 17-byte partial write followed by

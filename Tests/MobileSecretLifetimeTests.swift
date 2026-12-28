@@ -68,6 +68,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
 
     func testImportSubmissionIsExclusiveAndCancellationTracksCommitPhase() async throws {
         let controller = try makeImportController()
+        let navigation = controller.inNavigationController
         let preparation = TestGate<Bool>()
         let result = TestDeferred<WalletSnapshot>()
         let preparing = expectation(description: "preparing store")
@@ -92,15 +93,18 @@ final class MobileSecretLifetimeTests: XCTestCase {
         XCTAssertFalse(controller.okButton.isEnabled)
         XCTAssertFalse(controller.view.isUserInteractionEnabled)
         XCTAssertTrue(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
+        XCTAssertTrue(navigation.isModalInPresentation)
 
         preparation.resolve(true)
         await fulfillment(of: [importing], timeout: 2)
         XCTAssertFalse(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
+        XCTAssertTrue(navigation.isModalInPresentation)
         controller.okButtonTapped(controller.okButton as Any)
         result.resolve(.failure(Failure.failed))
         await expectEventually { !controller.presentedAlerts.isEmpty }
 
         XCTAssertEqual(imports, 1)
+        XCTAssertFalse(navigation.isModalInPresentation)
         XCTAssertTrue(controller.okButton.isEnabled)
         XCTAssertTrue(controller.view.isUserInteractionEnabled)
         XCTAssertTrue(controller.navigationItem.leftBarButtonItem?.isEnabled == true)

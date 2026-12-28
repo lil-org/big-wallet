@@ -126,7 +126,7 @@ class SetupFixture:
         elif self.stop_phase == 'late-prior-stop':
             self.stop_exchange = exchange
             host.publish_stop(self.doctor_control[0], self.doctor_control[1], requested=True)
-        report = {'version': 1, 'runId': job['runId'], 'status': 'passed', 'finishedAt': 'fixture',
+        report = {'version': 1, 'runId': job['runId'], 'vmId': job['vmId'], 'status': 'passed', 'finishedAt': 'fixture',
                   'identity': {'vmId': job['vmId'], 'consoleUser': 'wallet-test'}, 'source': job['source'],
                   'preflight': {'bootstrap': {'available': True, 'hashes': self.tools},
                     'macos': {'expected': job['payload'].get('expectedMacOS'), 'actual': {'version': '27.0.1', 'buildVersion': '26A434'}, 'available': True},
@@ -541,6 +541,78 @@ class SetupPreparationTests(unittest.TestCase):
 
 
 class BaselinePromotionTests(unittest.TestCase):
+    def test_stop_during_promotion_preserves_the_new_baseline_and_guest_report(self):
+        with SetupFixture(self, stop_phase='promotion', baseline=True) as fixture:
+            def stop_during_cleanup(*args):
+                fixture.stop('promotion')
+
+            with patch.object(host, 'clear_applied_provisioning_packages', side_effect=stop_during_cleanup):
+                self.assertEqual(fixture.run(), 2)
+            archived = fixture.stop_exchange / 'artifacts/result.json'
+            self.assertEqual(host.read_json(fixture.state / 'baseline.json')['validationResult'], str(archived))
+            self.assertEqual(host.read_json(archived)['status'], 'passed')
+            self.assertFalse((fixture.state / 'active.json').exists())
+            self.assertEqual(fixture.run(), 0)
+            self.assertEqual(fixture.launches, ['doctor', 'run'])
+
+    def test_interrupted_setup_preserves_accepted_validation_through_promotion(self):
+        for crash in (False, True):
+            for promoted in (False, True):
+                with self.subTest(crash=crash, promoted=promoted), SetupFixture(self, baseline=True) as fixture:
+                    promote = host.finish_baseline_promotion
+                    archived = accepted = None
+                    def interrupt(state, record):
+                        nonlocal archived, accepted
+                        archived = Path(record['validationResult'])
+                        accepted = archived.read_bytes()
+                        if promoted:
+                            promote(state, record)
+                        if crash:
+                            raise OSError('fixture abrupt exit')
+                        raise KeyboardInterrupt
+
+                    with patch.object(host, 'finish_baseline_promotion', side_effect=interrupt):
+                        if crash:
+                            run_id, exchange = host.new_exchange(fixture.state, 'setup')
+                            operation = {'runId': run_id, 'exchange': exchange, 'previousStops': [], 'monitorCalled': False}
+                            host.register_operation(fixture.state, fixture.candidate, exchange, run_id, 'preparing')
+                            with self.assertRaisesRegex(OSError, 'abrupt exit'):
+                                host.prepare_setup(fixture.args, fixture.state, fixture.environment, operation)
+                            host.reconcile_interrupted_operation(fixture.state)
+                        else:
+                            self.assertEqual(fixture.run(), 2)
+                    self.assertFalse((fixture.state / 'active.json').exists())
+                    self.assertEqual(archived.read_bytes(), accepted)
+                    self.assertEqual(host.read_json(archived)['status'], 'passed')
+                    self.assertEqual(fixture.run(), 0)
+                    self.assertEqual(fixture.launches, ['doctor', 'run'])
+                    self.assertEqual(host.read_json(fixture.state / 'baseline.json')['validationResult'], str(archived))
+
+    def test_pending_promotion_rejects_invalid_setup_validation(self):
+        with SetupFixture(self, baseline=True) as fixture:
+            with patch.object(host, 'finish_baseline_promotion', side_effect=KeyboardInterrupt):
+                self.assertEqual(fixture.run(), 2)
+            pending = host.read_json(fixture.state / 'candidate.json')
+            archived = Path(pending['validationResult'])
+            report = host.read_json(archived)
+            invalid = [
+                {**report, 'status': 'cancelled'}, {**report, 'status': 'failed'},
+                {**report, 'hostTermination': {'reason': 'cancelled'}}, {**report, 'runId': 'unrelated'},
+                {key: value for key, value in report.items() if key != 'vmId'},
+                {**report, 'vmId': 'other-vm'},
+                {**report, 'identity': {'vmId': 'other-vm', 'consoleUser': 'wallet-test'}},
+            ]
+            for edited in invalid:
+                with self.subTest(report=edited):
+                    host.atomic_json(archived, edited)
+                    with self.assertRaisesRegex(host.RunnerError, 'passing setup validation'):
+                        fixture.run()
+                    self.assertEqual((fixture.baseline / 'Disk.img').read_bytes(), b'old-baseline')
+                    self.assertEqual(host.read_json(fixture.state / 'candidate.json'), pending)
+            host.atomic_json(archived, report)
+            self.assertEqual(fixture.run(), 0)
+            self.assertEqual(fixture.launches, ['doctor', 'run'])
+
     def test_failed_promotion_still_reports_archived_validation(self):
         with SetupFixture(self, baseline=True) as fixture:
             observed = []

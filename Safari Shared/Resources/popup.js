@@ -531,7 +531,10 @@ class PopupRequestController {
             )), subject === "approveRequest");
             return BigWalletBridgeWire.decodeNativeAdmissionRejection(response, this.request.id)
                 || BigWalletPopupWire.decodeCommandResult(response, this.request.id);
-        } catch {
+        } catch (error) {
+            if (subject === "approveRequest" && error?.name === "TimeoutError") {
+                return this.sendCommand({subject: "getApprovalState"});
+            }
             return null;
         }
     }

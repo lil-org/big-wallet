@@ -221,6 +221,76 @@ class SafariPreparationTests(unittest.TestCase):
         self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
         self.assertEqual(len(self.calls), 4)
 
+    def test_interrupted_removal_retains_identity_for_ordinary_setup(self):
+        self.failure = 'native'
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        candidate = self.state / 'candidate.vbvm'
+        info = candidate.stat()
+        with patch.object(host.shutil, 'rmtree', side_effect=KeyboardInterrupt):
+            self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        record = host.read_json(self.state / 'candidate.json')
+        self.assertEqual(record['safariActivationFileID'], [info.st_dev, info.st_ino])
+        self.stage_after_bootstrap_change()
+        backup, = self.state.glob('retained-safari-*.vbvm')
+        self.assertEqual(backup.stat().st_ino, info.st_ino)
+
+    def test_partial_safari_copy_never_occupies_the_candidate_path(self):
+        def fail_copy(source, destination):
+            destination.mkdir()
+            (destination / 'partial').touch()
+            self.assertFalse((self.state / 'candidate.vbvm').exists())
+            raise OSError('interrupted copy')
+
+        with patch.object(host, 'clone_vm', side_effect=fail_copy) as clone, self.assertRaisesRegex(OSError, 'interrupted copy'):
+            host.setup(self.args, self.state, self.environment)
+        self.assertFalse(clone.call_args.args[1].exists())
+        self.assertFalse((self.state / 'candidate.vbvm').exists())
+        self.stage_after_bootstrap_change()
+        self.assertFalse((self.state / 'candidate.vbvm/partial').exists())
+
+    def test_reconciliation_retries_cleanup_only_in_the_original_setup_exchange(self):
+        _, other = host.new_exchange(self.state, 'setup')
+        unrelated = other / host.SAFARI_CLONE_NAME
+        unrelated.mkdir()
+
+        def fail_copy(source, destination):
+            destination.mkdir()
+            raise OSError('interrupted copy')
+
+        with patch.object(host, 'clone_vm', side_effect=fail_copy), \
+                patch.object(host.shutil, 'rmtree', side_effect=OSError('cleanup failed')), \
+                self.assertRaisesRegex(OSError, 'cleanup failed'):
+            host.setup(self.args, self.state, self.environment)
+        active = host.read_json(self.state / 'active.json')
+        staging = Path(active['exchange']) / host.SAFARI_CLONE_NAME
+        self.assertTrue(staging.exists())
+        host.reconcile_interrupted_operation(self.state)
+        self.assertFalse(staging.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+
+    def test_safari_clone_identity_is_saved_before_publication_and_replacement_is_refused(self):
+        candidate = self.state / 'candidate.vbvm'
+        rename = Path.rename
+
+        def interrupt(path, destination):
+            if destination == candidate:
+                info = path.stat()
+                record = host.read_json(self.state / 'candidate.json')
+                self.assertEqual(record['safariActivationFileID'], [info.st_dev, info.st_ino])
+                rename(path, destination)
+                raise KeyboardInterrupt
+            return rename(path, destination)
+
+        with patch.object(Path, 'rename', new=interrupt):
+            self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        candidate.rename(self.state / 'original-clone.vbvm')
+        candidate.mkdir()
+        with self.assertRaisesRegex(host.RunnerError, 'changed identity'):
+            host.setup(self.args, self.state, self.environment)
+        self.assertTrue(candidate.is_dir())
+        self.assertEqual(self.calls, [])
+
     def test_cancel_before_first_vm_launch_can_retry(self):
         def snapshot(repository, exchange, state_directory):
             source = self.snapshot(repository, exchange, state_directory)
@@ -255,6 +325,66 @@ class SafariPreparationTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
 
+    def test_viewer_failure_before_guest_launch_can_retry_after_reconciliation(self):
+        def fail_viewer(*args, **kwargs):
+            self.assertEqual(host.read_json(self.state / 'active.json')['phase'], 'preparing')
+            raise host.RunnerError('viewer unavailable')
+
+        def monitor(*args, **kwargs):
+            with patch.object(host, 'setup_viewer_binary', side_effect=fail_viewer), \
+                    patch.object(host.subprocess, 'Popen', side_effect=AssertionError('Unexpected VM launch')):
+                return self.real_monitor(*args, **kwargs)
+
+        with patch.object(host, 'monitor_vm', side_effect=monitor), \
+                self.assertRaisesRegex(host.RunnerError, 'viewer unavailable'):
+            host.setup(self.args, self.state, self.environment)
+        host.reconcile_interrupted_operation(self.state)
+        attempt = host.read_json(self.state / 'candidate.json')['safariActivationAttempt']
+        archived = Path(attempt['result'])
+        self.assertEqual(host.read_json(archived)['runId'], attempt['runId'])
+        self.assertEqual(host.hash_regular_file(archived), attempt['resultSHA256'])
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_vmhost_exec_failure_allows_safari_retry_and_ordinary_setup(self):
+        def monitor(*args, **kwargs):
+            with patch.object(host, 'setup_viewer_binary', return_value=self.state / 'VMHost'), \
+                    patch.object(host.subprocess, 'Popen', side_effect=PermissionError('cannot execute VMHost')) as launch:
+                result = self.real_monitor(*args, **kwargs)
+                launch.assert_called_once()
+                return result
+
+        with patch.object(host, 'prepared_guest_hook', return_value=SimpleNamespace(exchange_complete=False)), \
+                patch.object(host, 'monitor_vm', side_effect=monitor):
+            self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        record = host.read_json(self.state / 'candidate.json')
+        attempt = record['safariActivationAttempt']
+        report = host.read_json(Path(attempt['result']))
+        self.assertEqual((report['status'], report['reason']), ('failed', 'vm_launch_failed'))
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+        self.assertIsNotNone(host.require_ordinary_setup_candidate(self.state, record, self.environment, self.original))
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_interrupted_guest_start_without_an_export_still_blocks_replacement(self):
+        def interrupt(args, state, vm, exchange, run_id, *rest, **kwargs):
+            host.register_operation(state, vm, exchange, run_id, 'starting')
+            raise OSError('fixture abrupt process exit')
+
+        with patch.object(host, 'monitor_vm', side_effect=interrupt), self.assertRaisesRegex(OSError, 'abrupt process exit'):
+            host.setup(self.args, self.state, self.environment)
+        host.reconcile_interrupted_operation(self.state)
+        candidate = self.state / 'candidate.json'
+        pending = candidate.read_bytes()
+        self.assertFalse(json.loads(pending)['safariActivationAttempt']['artifactsExported'])
+        ordinary = host.parser().parse_args(['--vm', str(self.original), 'setup'])
+        for args in (self.args, ordinary):
+            with self.assertRaisesRegex(host.RunnerError, 'uncollected or unverified'):
+                host.setup(args, self.state, self.environment)
+            self.assertEqual(candidate.read_bytes(), pending)
+        self.assertEqual(self.calls, [])
+
     def test_stop_observed_inside_monitor_before_vm_launch_can_retry(self):
         def hook(state, candidate, record, exchange):
             host.publish_stop(exchange, host.read_json(state / 'active.json')['runId'], requested=True)
@@ -275,18 +405,47 @@ class SafariPreparationTests(unittest.TestCase):
         self.assertEqual(host.read_json(Path(attempt['result']))['status'], 'cancelled')
         self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
 
-    def test_cancel_after_export_refreshes_report_hash_and_can_retry(self):
-        def monitor(*args, **kwargs):
-            result = self.monitor(*args, **kwargs)
-            host.publish_stop(args[3], args[4], requested=True)
-            return result
+    def stop_after_monitor(self, *args, **kwargs):
+        result = self.monitor(*args, **kwargs)
+        host.publish_stop(args[3], args[4], requested=True)
+        return result
 
-        with patch.object(host, 'monitor_vm', side_effect=monitor):
+    def test_cancel_after_export_refreshes_report_hash_and_can_retry(self):
+        with patch.object(host, 'monitor_vm', side_effect=self.stop_after_monitor):
             self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
         attempt = host.read_json(self.state / 'candidate.json')['safariActivationAttempt']
         self.assertTrue(attempt['artifactsExported'])
         self.assertEqual(host.read_json(Path(attempt['result']))['status'], 'cancelled')
         self.assertEqual(attempt['resultSHA256'], host.hash_regular_file(Path(attempt['result'])))
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+
+    def test_cancel_after_export_recovers_a_failed_candidate_digest_write(self):
+        candidate = self.state / 'candidate.json'
+        write = host.atomic_json
+
+        def interrupt(path, value):
+            if path == candidate:
+                attempt = value.get('safariActivationAttempt', {})
+                if attempt.get('artifactsExported') and host.read_json(Path(attempt['result']))['status'] == 'cancelled':
+                    raise OSError('interrupted cancellation write')
+            write(path, value)
+
+        with patch.object(host, 'monitor_vm', side_effect=self.stop_after_monitor), \
+                patch.object(host, 'atomic_json', side_effect=interrupt), \
+                self.assertRaisesRegex(OSError, 'interrupted cancellation write'):
+            host.setup(self.args, self.state, self.environment)
+        pending = host.read_json(candidate)['safariActivationAttempt']
+        archived = Path(pending['result'])
+        cancelled = archived.read_bytes()
+        self.assertNotEqual(pending['resultSHA256'], host.hash_regular_file(archived))
+        self.assertEqual(host.read_json(archived.with_name('guest-result-after-stop.json'))['status'], 'passed')
+        host.reconcile_interrupted_operation(self.state)
+        recovered = host.read_json(candidate)['safariActivationAttempt']
+        self.assertEqual(archived.read_bytes(), cancelled)
+        self.assertTrue(recovered['artifactsExported'])
+        self.assertEqual(recovered['resultSHA256'], host.hash_regular_file(archived))
+        self.assertFalse((self.state / 'active.json').exists())
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
         self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
 
     def test_cancel_during_promotion_preserves_completed_preparation_for_retry(self):
@@ -356,6 +515,173 @@ class SafariPreparationTests(unittest.TestCase):
         self.assertEqual(host.setup(ordinary, self.state, self.environment), 0)
         self.assertEqual(len(self.calls), 2)
 
+    def interrupt_activation_export(self, stage, *, before_record=False):
+        return self.interrupt_activation_write(
+            lambda attempt: len(self.calls) == stage and attempt.get('artifactsExported'), before_record=before_record)
+
+    def interrupt_activation_write(self, should_interrupt, *, before_record):
+        run_id, exchange = host.new_exchange(self.state, 'setup')
+        operation = {'runId': run_id, 'exchange': exchange, 'previousStops': [], 'monitorCalled': False}
+        host.register_operation(self.state, self.state / 'candidate.vbvm', exchange, run_id, 'preparing')
+        write = host.atomic_json
+
+        def interrupt(path, value):
+            if path == self.state / 'candidate.json' and should_interrupt(value.get('safariActivationAttempt', {})):
+                if not before_record:
+                    write(path, value)
+                raise OSError('fixture abrupt process exit')
+            write(path, value)
+
+        with patch.object(host, 'atomic_json', side_effect=interrupt), self.assertRaisesRegex(OSError, 'abrupt process exit'):
+            host.prepare_setup(self.args, self.state, self.environment, operation)
+        return operation['exchange'] / 'artifacts/result.json'
+
+    def test_crash_after_failed_safari_export_preserves_diagnostics_for_retry(self):
+        self.failure = 'prepare'
+        archived = self.interrupt_activation_export(2)
+        accepted = archived.read_bytes()
+        host.reconcile_interrupted_operation(self.state)
+        self.assertEqual(archived.read_bytes(), accepted)
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+        self.failure = None
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+        self.assertEqual(len(self.calls), 4)
+
+    def assert_reviewed_failure_survives_interrupted_cleanup(self, status, reason):
+        with patch.object(host, 'clear_owned_operation', side_effect=OSError('interrupted cleanup')), \
+                self.assertRaisesRegex(OSError, 'interrupted cleanup'):
+            host.setup(self.args, self.state, self.environment)
+        attempt = host.read_json(self.state / 'candidate.json')['safariActivationAttempt']
+        archived = Path(attempt['result'])
+        reviewed = archived.read_bytes()
+        report = json.loads(reviewed)
+        self.assertEqual((report['status'], report['reason']), (status, reason))
+        self.assertEqual(attempt['resultSHA256'], host.hash_regular_file(archived))
+        host.reconcile_interrupted_operation(self.state)
+        self.assertEqual(archived.read_bytes(), reviewed)
+        self.assertFalse((self.state / 'active.json').exists())
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+        self.corrupt_receipt = False
+        self.failure = None
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+
+    def test_crash_after_host_rejects_safari_receipt_preserves_the_failure(self):
+        self.corrupt_receipt = True
+        self.assert_reviewed_failure_survives_interrupted_cleanup('failed', 'safari_preparation_receipt_invalid')
+
+    def test_crash_after_host_rejects_guest_identity_preserves_the_failure(self):
+        self.failure = 'identity'
+        self.assert_reviewed_failure_survives_interrupted_cleanup(
+            'blocked', 'safari_preparation_guest_validation_did_not_match_requested_setup')
+
+    def interrupt_before_review_publication(self):
+        self.failure = 'identity'
+        with patch.object(host, 'finish_safari_review', side_effect=OSError('interrupted publication')), \
+                self.assertRaisesRegex(OSError, 'interrupted publication'):
+            host.setup(self.args, self.state, self.environment)
+        active = host.read_json(self.state / 'active.json')
+        exchange = Path(active['exchange'])
+        self.assertEqual(host.hash_regular_file(exchange / 'safari-review.json'), active['pendingSafariReviewSHA256'])
+        self.assertEqual(host.hash_regular_file(exchange / 'artifacts/result.json'), active['acceptedResultSHA256'])
+        return exchange
+
+    def test_reconciliation_publishes_the_pending_host_review(self):
+        exchange = self.interrupt_before_review_publication()
+        reviewed = (exchange / 'safari-review.json').read_bytes()
+        host.reconcile_interrupted_operation(self.state)
+        archived = exchange / 'artifacts/result.json'
+        self.assertEqual(archived.read_bytes(), reviewed)
+        self.assertEqual(host.read_json(archived)['status'], 'blocked')
+        attempt = host.read_json(self.state / 'candidate.json')['safariActivationAttempt']
+        self.assertEqual(attempt['resultSHA256'], host.hash_regular_file(archived))
+        self.failure = None
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+
+    def test_reconciliation_refuses_an_edited_pending_host_review(self):
+        exchange = self.interrupt_before_review_publication()
+        original = (exchange / 'artifacts/result.json').read_bytes()
+        (exchange / 'safari-review.json').write_bytes(b'{}')
+        with self.assertRaisesRegex(host.RunnerError, 'pending Safari review changed'):
+            host.reconcile_interrupted_operation(self.state)
+        self.assertEqual((exchange / 'artifacts/result.json').read_bytes(), original)
+        self.assertTrue((self.state / 'active.json').exists())
+
+    def test_crash_before_candidate_records_host_review_recovers_the_revised_report(self):
+        self.corrupt_receipt = True
+
+        def reviewed(attempt):
+            if not attempt.get('resultSHA256'):
+                return False
+            path = Path(attempt['result'])
+            report = host.read_json(path)
+            return (report.get('status') == 'failed' and report.get('reason') == 'safari_preparation_receipt_invalid' and
+                    host.hash_regular_file(path) == attempt['resultSHA256'])
+
+        archived = self.interrupt_activation_write(reviewed, before_record=True)
+        reviewed_bytes = archived.read_bytes()
+        candidate = self.state / 'candidate.json'
+        self.assertNotEqual(host.read_json(candidate)['safariActivationAttempt'].get('resultSHA256'),
+                            host.hash_regular_file(archived))
+        host.reconcile_interrupted_operation(self.state)
+        self.assertEqual(archived.read_bytes(), reviewed_bytes)
+        self.assertEqual(host.read_json(candidate)['safariActivationAttempt']['resultSHA256'],
+                         host.hash_regular_file(archived))
+        self.corrupt_receipt = False
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+
+    def test_crash_after_native_export_never_promotes_without_safari_preparation(self):
+        archived = self.interrupt_activation_export(1)
+        accepted = archived.read_bytes()
+        host.reconcile_interrupted_operation(self.state)
+        self.assertEqual(archived.read_bytes(), accepted)
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_crash_between_monitor_acceptance_and_attempt_update_recovers_the_export(self):
+        archived = self.interrupt_activation_export(1, before_record=True)
+        accepted = host.hash_regular_file(archived)
+        host.reconcile_interrupted_operation(self.state)
+        attempt = host.read_json(self.state / 'candidate.json')['safariActivationAttempt']
+        self.assertTrue(attempt['artifactsExported'])
+        self.assertEqual(attempt['resultSHA256'], accepted)
+        self.assertEqual(host.hash_regular_file(archived), accepted)
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+
+    def test_failed_attempt_write_retains_active_export_until_reconciliation(self):
+        write = host.atomic_json
+
+        def reject_update(path, value):
+            if path == self.state / 'candidate.json' and value.get('safariActivationAttempt', {}).get('artifactsExported'):
+                raise OSError('fixture write failed')
+            write(path, value)
+
+        with patch.object(host, 'atomic_json', side_effect=reject_update), self.assertRaisesRegex(OSError, 'write failed'):
+            host.setup(self.args, self.state, self.environment)
+        active = host.read_json(self.state / 'active.json')
+        host.reconcile_interrupted_operation(self.state)
+        attempt = host.read_json(self.state / 'candidate.json')['safariActivationAttempt']
+        self.assertEqual(attempt['resultSHA256'], active['acceptedResultSHA256'])
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 0)
+
+    def test_crash_recovery_does_not_accept_an_edited_export(self):
+        archived = self.interrupt_activation_export(1, before_record=True)
+        host.atomic_json(archived, {**host.read_json(archived), 'status': 'failed'})
+        unlink = Path.unlink
+
+        def interrupt_cleanup(path, *args, **kwargs):
+            if path == self.state / 'active.json':
+                raise OSError('interrupted cleanup')
+            unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', new=interrupt_cleanup), self.assertRaisesRegex(OSError, 'interrupted cleanup'):
+            host.reconcile_interrupted_operation(self.state)
+        host.reconcile_interrupted_operation(self.state)
+        attempt = host.read_json(self.state / 'candidate.json')['safariActivationAttempt']
+        self.assertFalse(attempt['artifactsExported'])
+        with self.assertRaisesRegex(host.RunnerError, 'uncollected or unverified'):
+            host.setup(self.args, self.state, self.environment)
+
     def test_crash_reconciliation_preserves_just_promoted_preparation(self):
         archived = self.interrupt_preparation_process(after_promotion=True)
         original = archived.read_bytes()
@@ -398,13 +724,7 @@ class SafariPreparationTests(unittest.TestCase):
 
     def test_cancel_after_uncollected_report_preserves_the_candidate(self):
         self.exported = False
-
-        def monitor(*args, **kwargs):
-            result = self.monitor(*args, **kwargs)
-            host.publish_stop(args[3], args[4], requested=True)
-            return result
-
-        with patch.object(host, 'monitor_vm', side_effect=monitor):
+        with patch.object(host, 'monitor_vm', side_effect=self.stop_after_monitor):
             self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
         with self.assertRaisesRegex(host.RunnerError, 'uncollected or unverified'):
             host.setup(self.args, self.state, self.environment)
@@ -418,6 +738,87 @@ class SafariPreparationTests(unittest.TestCase):
             host.setup(self.args, self.state, self.environment)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+
+    def test_ordinary_setup_cannot_reuse_an_incomplete_safari_candidate(self):
+        self.failure = 'prepare'
+        self.exported = False
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        candidate = self.state / 'candidate.json'
+        pending = candidate.read_bytes()
+        ordinary = host.parser().parse_args(['--vm', str(self.original), 'setup'])
+        with patch.object(host, 'configure_build_storage', side_effect=AssertionError('Candidate was reused')):
+            with self.assertRaisesRegex(host.RunnerError, 'unfinished Safari activation'):
+                host.setup(ordinary, self.state, self.environment)
+        self.assertEqual(candidate.read_bytes(), pending)
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+        self.assertEqual(len(self.calls), 2)
+
+    def stage_after_bootstrap_change(self):
+        (self.baseline / '.vbdata/Metadata.plist').write_bytes(plistlib.dumps({'uuid': 'fixture-vm'}))
+        ordinary = host.parser().parse_args(['--vm', str(self.original), 'setup', '--stage-only'])
+        with patch.object(host, 'bootstrap_source_digest', return_value='c' * 64), \
+                patch.object(host, 'configure_build_storage', return_value=False), \
+                patch.object(host, 'configure_guest_hardware'), \
+                patch.object(host, 'stage_provisioning', return_value={'consoleUser': 'wallet-test'}) as provision:
+            with self.assertRaisesRegex(host.RunnerError, 'ordinary setup first'):
+                host.setup(self.args, self.state, self.environment)
+            self.assertEqual(host.setup(ordinary, self.state, self.environment), 2)
+        provision.assert_called_once()
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+        self.assertEqual((self.state / 'candidate.vbvm/Disk.img').read_bytes(), b'original-baseline')
+        self.assertNotIn('safariActivationSource', host.read_json(self.state / 'candidate.json'))
+
+    def test_changed_bootstrap_preserves_collected_safari_candidate_and_stages_a_clean_clone(self):
+        self.failure = 'prepare'
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        candidate = self.state / 'candidate.vbvm'
+        (candidate / 'failed-attempt-only').touch()
+        pending = (self.state / 'candidate.json').read_bytes()
+        attempt = json.loads(pending)['safariActivationAttempt']
+        self.stage_after_bootstrap_change()
+        backup, = self.state.glob('retained-safari-*.vbvm')
+        self.assertTrue((backup / 'failed-attempt-only').exists())
+        self.assertEqual(backup.with_suffix('.json').read_bytes(), pending)
+        self.assertEqual(host.hash_regular_file(Path(attempt['result'])), attempt['resultSHA256'])
+        self.assertFalse((candidate / 'failed-attempt-only').exists())
+
+    def test_ordinary_setup_resumes_interrupted_safari_backup(self):
+        self.failure = 'native'
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        candidate = self.state / 'candidate.vbvm'
+        original = (self.state / 'candidate.json').read_bytes()
+        ordinary = host.parser().parse_args(['--vm', str(self.original), 'setup'])
+        rename = Path.rename
+
+        def interrupt(path, destination):
+            rename(path, destination)
+            if path == candidate:
+                raise KeyboardInterrupt
+
+        with patch.object(Path, 'rename', new=interrupt):
+            self.assertEqual(host.setup(ordinary, self.state, self.environment), 2)
+        self.assertFalse(candidate.exists())
+        self.assertEqual(host.setup(ordinary, self.state, self.environment), 0)
+        backup, = self.state.glob('retained-safari-*.vbvm')
+        self.assertEqual(backup.with_suffix('.json').read_bytes(), original)
+        self.assertFalse((self.state / 'candidate.json').exists())
+        self.assertEqual((self.state / 'baseline.json').read_bytes(), self.original_record_bytes)
+
+    def test_ordinary_setup_does_not_move_unverified_safari_candidates(self):
+        self.failure = 'prepare'
+        self.assertEqual(host.setup(self.args, self.state, self.environment), 2)
+        path = self.state / 'candidate.json'
+        record = host.read_json(path)
+        ordinary = host.parser().parse_args(['--vm', str(self.original), 'setup'])
+        for change in ({'safariActivationFileID': [0, 0]}, {'safariActivationSource': {}},
+                       {'safariActivationAttempt': {**record['safariActivationAttempt'], 'resultSHA256': '0' * 64}}):
+            with self.subTest(change=change):
+                host.atomic_json(path, {**record, **change})
+                with self.assertRaisesRegex(host.RunnerError, 'unfinished Safari activation'):
+                    host.setup(ordinary, self.state, self.environment)
+                self.assertTrue((self.state / 'candidate.vbvm').is_dir())
+                self.assertEqual(host.read_json(path), {**record, **change})
+                self.assertFalse(list(self.state.glob('retained-safari-*')))
 
     def test_activation_requires_interactive_current_baseline_and_no_provisioning_inputs(self):
         self.args.interactive = False

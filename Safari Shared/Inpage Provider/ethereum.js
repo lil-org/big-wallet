@@ -192,10 +192,7 @@ function normalizeRequestPayload(payload, versionedBatchRequest) {
     if (method === "eth_sign" && !versionedBatchRequest) { return normalized; }
     try {
         const params = payload.params;
-        if (typeof params !== "undefined") {
-            const approval = method === "eth_sendTransaction" || method === "wallet_addEthereumChain";
-            normalized.params = outboundDataSnapshot(params, approval ? BigWalletBridgeWire.maximumApprovalDepth + 1 : undefined);
-        }
+        if (typeof params !== "undefined") { normalized.params = nativeJSONClone(params); }
     } catch {
         throw invalidParameters();
     }
@@ -224,12 +221,18 @@ function requireCurrentProvider(provider, state) {
 
 function registerOperation(provider, state, payload, {originalId, baseline, wrapResult}) {
     requireCurrentProvider(provider, state);
+    const approval = payload.method === "eth_sendTransaction" || payload.method === "wallet_addEthereumChain";
+    try {
+        neutralizeSnapshot(payload.params, approval ? BigWalletBridgeWire.maximumApprovalDepth + 1 : undefined);
+    } catch {
+        throw invalidParameters();
+    }
     if (payload.method === "eth_sign") {
         throw new ProviderRpcError(4200, "Big Wallet does not support eth_sign");
     }
     if (payload.method === "eth_requestAccounts") {
         delete payload.params;
-    } else if (payload.method === "eth_sendTransaction" || payload.method === "wallet_addEthereumChain") {
+    } else if (approval) {
         const name = payload.method === "eth_sendTransaction" ? "signTransaction" : "addEthereumChain";
         const source = isArrayNormally(payload.params) ? requireParameter(payload.params, 0) : null;
         const result = BigWalletBridgeWire.ethereumApprovalParameters(name, source);

@@ -539,7 +539,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
     }
 
     func testAccountPickerFitsLocalizedNetworkActionsAtWindowWidth() throws {
-        let content = AccountsListView.load()
+        let content: AccountsListView = AccountsListView.load()
         let stack = try XCTUnwrap(content.bottomButtonsStackView)
         let scroll = try XCTUnwrap(content.tableView.enclosingScrollView)
         let primary = try XCTUnwrap(content.primaryButton)

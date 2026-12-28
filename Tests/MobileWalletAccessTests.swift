@@ -61,6 +61,32 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual((host.controller.presentedViewController as? UIAlertController)?.message, Strings.customNetworksNoRepairNeeded)
     }
 
+    func testPendingRenameAllowsCustomNetworkInspection() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        let gate = TestGate<Void>()
+        defer { gate.resolve(()); host.close() }
+        let entered = expectation(description: "Name save started")
+        let saved = expectation(description: "Name save completed")
+        let wallet = try XCTUnwrap(host.manager.wallets.first)
+        host.controller.confirmRename(wallet, from: nil, to: "Savings") { _ in
+            entered.fulfill()
+            await gate.wait()
+            try Task.checkCancellation()
+            saved.fulfill()
+        }
+        await fulfillment(of: [entered], timeout: 3)
+        host.controller.prepareCustomNetworkRecovery = { _ in nil }
+
+        host.controller.repairCustomNetworks()
+
+        await expectEventually {
+            (host.controller.presentedViewController as? UIAlertController)?.title == Strings.customNetworksReady
+        }
+        gate.resolve(())
+        await fulfillment(of: [saved], timeout: 3)
+    }
+
     func testCustomNetworkRecoveryCancelsPendingAuthenticationAndBlocksNewExports() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }
@@ -1777,6 +1803,76 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(fixture.access.generation, generation, "SECURITY-MUTATION[mobile.retired-form]")
     }
 
+    func testDisappearingBeforeLocalAuthenticationStartsRestoresPasswordEntryOnReturn() async throws {
+        let fixture = WalletAccessTestFixture()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.windows.first { $0.isKeyWindow }
+        let waiting = expectation(description: "Authentication attempt is waiting to start biometrics")
+        let delay = TestGate<Void>()
+        let controller = instantiate(PasswordViewController.self, from: .main)
+        controller.credentials = WalletCredentials(
+            keychain: fixture.keychain.keychain, messages: .testingEnglish, authorityID: fixture.authorityID,
+            vaultHost: SafariApprovalVaultHost(vault: SafariApprovalVault(fileURL: nil), sourceSnapshot: { nil }),
+            authentication: .init(canUseBiometrics: { true }, attemptBiometrics: { _ in
+                XCTFail("Biometrics started while the password form was covered")
+                return .failed
+            })
+        )
+        controller.access = fixture.access
+        controller.waitBeforeLocalAuthentication = {
+            waiting.fulfill()
+            await delay.wait()
+        }
+        let navigation = controller.inNavigationController
+        let window = UIWindow(windowScene: scene)
+        defer {
+            fixture.access.lock(reason: .background)
+            delay.resolve(())
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        await fulfillment(of: [waiting], timeout: 5)
+        guard controller.viewIfLoaded?.window === window, navigation.visibleViewController === controller else {
+            return XCTFail("Password form did not appear in its source window")
+        }
+        let attemptGeneration = fixture.access.generation
+        XCTAssertFalse(controller.initialOverlayView.isHidden)
+
+        let cover = UIViewController()
+        navigation.pushViewController(cover, animated: false)
+        guard await expectEventually({
+            navigation.visibleViewController === cover && navigation.transitionCoordinator == nil &&
+                cover.viewIfLoaded?.window === window && controller.viewIfLoaded?.window == nil
+        }) else { return }
+        XCTAssertTrue(controller.parent === navigation)
+        XCTAssertEqual(fixture.access.generation, attemptGeneration)
+        delay.resolve(())
+        guard await expectEventually({ fixture.access.generation > attemptGeneration }) else { return }
+        let cancelledGeneration = fixture.access.generation
+        XCTAssertTrue(controller.initialOverlayView.isHidden)
+
+        XCTAssertTrue(navigation.popViewController(animated: false) === cover)
+        guard await expectEventually({
+            navigation.visibleViewController === controller && navigation.transitionCoordinator == nil &&
+                controller.viewIfLoaded?.window === window
+        }) else { return }
+        XCTAssertEqual(fixture.access.generation, cancelledGeneration)
+        XCTAssertTrue(fixture.access.isLocked)
+        XCTAssertTrue(controller.initialOverlayView.isHidden)
+        XCTAssertFalse(navigation.isNavigationBarHidden)
+        XCTAssertTrue(controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(controller.passwordTextField.isEnabled)
+        XCTAssertTrue(controller.okButton.isEnabled)
+        controller.passwordTextField.text = "password"
+        controller.okButtonTapped(controller.okButton as Any)
+        XCTAssertNotNil(fixture.access.session)
+    }
+
     func testWrongPasswordCancellationClearsTheDraftAndRestoresTheForm() async throws {
         let fixture = WalletAccessTestFixture()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1826,6 +1922,9 @@ final class MobileWalletAccessTests: XCTestCase {
               controller.transitionCoordinator == nil, !controller.isBeingPresented else {
             return XCTFail("Password form did not finish attaching to its source window")
         }
+        NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+        XCTAssertFalse(controller.initialOverlayView.isHidden)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         XCTAssertFalse(controller.initialOverlayView.isHidden)
 #if os(iOS)
         XCTAssertTrue(navigation.isNavigationBarHidden)
