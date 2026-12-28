@@ -586,9 +586,7 @@ function clearBadgeWithoutPopup() {
 
 function hasConfiguredPopup() {
     try {
-        const manifest = browser.runtime.getManifest?.();
-        const popup = manifest?.action?.default_popup ||
-            manifest?.browser_action?.default_popup;
+        const popup = browser.runtime.getManifest()?.action?.default_popup;
         return typeof popup === "string" && popup.length > 0;
     } catch {
         return false;

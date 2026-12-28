@@ -238,7 +238,7 @@ class EditAccountsViewController: NSViewController, NativeWalletProtectedContent
         guard let scrollView = tableView.enclosingScrollView else { return }
         originalBottomInset = scrollView.contentInsets.bottom
         previewStatusView.boxType = .custom
-        previewStatusView.borderType = .noBorder
+        previewStatusView.borderWidth = 0
         previewStatusView.fillColor = .windowBackgroundColor
         previewStatusView.contentViewMargins = NSSize(width: 12, height: 8)
         previewStatusView.translatesAutoresizingMaskIntoConstraints = false

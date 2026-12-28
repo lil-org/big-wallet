@@ -22,7 +22,7 @@ const source = buildSync({
     format: "cjs",
     logLevel: "silent",
     platform: "browser",
-    target: "safari15",
+    target: "safari26",
     write: false,
 }).outputFiles[0].text;
 

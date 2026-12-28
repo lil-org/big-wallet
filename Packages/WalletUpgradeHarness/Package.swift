@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "WalletUpgradeHarness",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     products: [.executable(name: "WalletUpgradeConsumer", targets: ["WalletUpgradeConsumer"])],
     dependencies: [.package(path: "../WalletRuntime")],
     targets: [

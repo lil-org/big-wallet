@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "WalletParserFuzzHarness",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     products: [.executable(name: "WalletParserFuzzWorker", targets: ["WalletParserFuzzWorker"])],
     dependencies: [.package(path: "../WalletRuntime")],
     targets: [

@@ -159,14 +159,14 @@ test("auditor recognizes Xcode shell-escaped sanitizer compile flags", async () 
 
 test("auditor reads retained Clang response arguments and rejects sanitizer-free replacements", async () => fixture(async value => {
     value.files["build.log"] = value.files["build.log"].replace(" -fsanitize=address", " @/cache/common.args.resp");
-    value.files["compiler-response-000.rsp"] = '-target arm64-apple-macos15.0 "-fsanitize=address" -O0';
+    value.files["compiler-response-000.rsp"] = '-target arm64-apple-macos26.0 "-fsanitize=address" -O0';
     const descriptor = () => ({path: "common.args.resp", artifact: "compiler-response-000.rsp",
         sha256: sha256(value.files["compiler-response-000.rsp"]), bytes: Buffer.byteLength(value.files["compiler-response-000.rsp"])});
     value.report.build.responseFiles = [descriptor()];
     await value.save();
     let result = await auditParserFuzzEvidence(value.path, value.policy);
     assert.deepEqual(result.issues, []); assert.equal(result.ok, true);
-    value.files["compiler-response-000.rsp"] = '-target arm64-apple-macos15.0 -O0';
+    value.files["compiler-response-000.rsp"] = '-target arm64-apple-macos26.0 -O0';
     value.report.build.responseFiles = [descriptor()];
     await value.save();
     result = await auditParserFuzzEvidence(value.path, value.policy);

@@ -10,7 +10,7 @@ let concurrency: [SwiftSetting] = [
 
 let package = Package(
     name: "WalletRuntime",
-    platforms: [.macOS(.v15), .iOS(.v26), .visionOS(.v2)],
+    platforms: [.macOS(.v26), .iOS(.v26), .visionOS(.v26)],
     products: [
         .library(name: "WalletDomain", targets: ["WalletDomain"]),
         .library(name: "WalletAuthority", targets: ["WalletAuthority"]),

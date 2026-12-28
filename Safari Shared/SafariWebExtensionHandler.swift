@@ -6,8 +6,6 @@ import WalletNetworking
 
 import SafariServices
 
-let SFExtensionMessageKey = "message"
-
 final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private static let ingressGate = NativeIngressGate.shared
     @MainActor

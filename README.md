@@ -12,7 +12,7 @@ If your saved account names appear as shortened addresses in Safari after updati
 ## development
 
 Use Xcode 27 or newer with Swift 6.4. Native targets use Swift 6 language mode.
-Minimum supported versions are iOS 26, macOS 15, and visionOS 2.
+Minimum supported versions are iOS 26, macOS 26, and visionOS 26.
 
 Builds and tests run in the dedicated headless macOS VM. From the repository root:
 

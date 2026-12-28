@@ -19,7 +19,7 @@ test("compiler argument decoding handles Xcode escapes and quoted response paths
 
 test("response expansion proves actual flags rather than an ASan-looking directory name", () => {
     const args = ["@/cache/Objects-normal-asan/common.resp", "-c", source];
-    const responses = new Map([["Objects-normal-asan/common.resp", Buffer.from("-target arm64-apple-macos15.0 -O0")]]);
+    const responses = new Map([["Objects-normal-asan/common.resp", Buffer.from("-target arm64-apple-macos26.0 -O0")]]);
     assert.equal(addressInstrumentationEnabled(expandCompilerArguments(args, "/cache", responses)), false);
     responses.set("Objects-normal-asan/common.resp", Buffer.from(String.raw`-fsanitize\=address -O0`));
     assert.equal(addressInstrumentationEnabled(expandCompilerArguments(args, "/cache", responses)), true);

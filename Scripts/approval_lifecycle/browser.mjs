@@ -15,7 +15,7 @@ const sourceNames = ["protocol.generated.js", "bridge_wire.js", "content.js", "s
 const sources = new Map(await Promise.all(sourceNames.map(async name => [name, await readFile(new URL(name, resources), "utf8")])));
 sources.set("inpage.js", buildSync({
     entryPoints: [fileURLToPath(new URL("../../Safari Shared/Inpage Provider/index.js", import.meta.url))],
-    bundle: true, format: "iife", platform: "browser", target: "safari15", write: false, logLevel: "silent",
+    bundle: true, format: "iife", platform: "browser", target: "safari26", write: false, logLevel: "silent",
 }).outputFiles[0].text);
 const extensionID = "wallet-extension";
 const extensionURL = "safari-web-extension://wallet/";

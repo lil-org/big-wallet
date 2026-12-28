@@ -1,4 +1,5 @@
 import Foundation
+import SafariServices
 import Synchronization
 import WalletFlows
 
@@ -22,7 +23,7 @@ final class ExtensionRequestResponder: Sendable {
             guard let current = context else { return }
             context = nil
             let item = NSExtensionItem()
-            item.userInfo = ["message": response.json]
+            item.userInfo = [SFExtensionMessageKey: response.json]
             current.completeRequest(returningItems: [item], completionHandler: nil)
         }
     }
