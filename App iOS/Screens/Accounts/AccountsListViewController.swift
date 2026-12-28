@@ -662,6 +662,14 @@ class AccountsListViewController: UIViewController, DataStateContainer {
             actionSheet.addAction(explorerAction)
         }
         
+        if selectAccountAction == nil {
+            let fromSolana = account.coin == .solana
+            actionSheet.addAction(UIAlertAction(title: String(localized: "Bridge USDC…"), style: .default) { [weak self] _ in
+                let screen = USDCBridgeView(fromSolana: fromSolana)
+                self?.present(UIHostingController(rootView: screen), animated: true)
+            })
+        }
+
         actionSheet.addAction(copyAddressAction)
         
         let currentName = account.name(walletId: wallet.id)

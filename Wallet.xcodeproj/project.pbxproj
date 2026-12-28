@@ -295,6 +295,10 @@
 		2C8ED8DD2AEADDC400818D74 /* BigUInt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C8ED8DB2AEADDC400818D74 /* BigUInt.swift */; };
 		2C901C472689E6D400D0926A /* ApproveTransactionViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C901C462689E6D400D0926A /* ApproveTransactionViewController.swift */; };
 		2C901C4A2689F01700D0926A /* Strings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C901C492689F01700D0926A /* Strings.swift */; };
+		DE6A204AF56EDF31BFD6506D /* USDCBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC964E41914A8A012B252067 /* USDCBridgeTests.swift */; };
+		6B6326208697432685CEE0FB /* USDCBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC964E41914A8A012B252067 /* USDCBridgeTests.swift */; };
+		4C07D5F26D067C0CF119C11B /* USDCBridgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09C69E8CD5B4E25EB9FB95B7 /* USDCBridgeView.swift */; };
+		AFC2A0F4237F83CF2F996D88 /* USDCBridgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09C69E8CD5B4E25EB9FB95B7 /* USDCBridgeView.swift */; };
 		2C901C4D268A033100D0926A /* GasService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C901C4C268A033100D0926A /* GasService.swift */; };
 		2C90E61D27B2C5C100C8991E /* InternalSafariRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C90E61C27B2C5C100C8991E /* InternalSafariRequest.swift */; };
 		2C90E61E27B2C5C100C8991E /* InternalSafariRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C90E61C27B2C5C100C8991E /* InternalSafariRequest.swift */; };
@@ -752,6 +756,8 @@
 		2C8ED8DB2AEADDC400818D74 /* BigUInt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BigUInt.swift; sourceTree = "<group>"; };
 		2C901C462689E6D400D0926A /* ApproveTransactionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApproveTransactionViewController.swift; sourceTree = "<group>"; };
 		2C901C492689F01700D0926A /* Strings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Strings.swift; sourceTree = "<group>"; };
+		DC964E41914A8A012B252067 /* USDCBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USDCBridgeTests.swift; sourceTree = "<group>"; };
+		09C69E8CD5B4E25EB9FB95B7 /* USDCBridgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USDCBridgeView.swift; sourceTree = "<group>"; };
 		2C901C4C268A033100D0926A /* GasService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GasService.swift; sourceTree = "<group>"; };
 		2C90E61C27B2C5C100C8991E /* InternalSafariRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternalSafariRequest.swift; sourceTree = "<group>"; };
 		2C90E62127B2ED2D00C8991E /* SafariRequest+Helpers.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "SafariRequest+Helpers.swift"; sourceTree = "<group>"; };
@@ -934,6 +940,7 @@
 				2FB200000000000000000001 /* AlchemyJWTProductionContractTests.swift */,
 				2FA400000000000000000001 /* AlchemyJWTProviderTests.swift */,
 				019DDEDE91F4418190B03EFB /* NetworkCatalogTests.swift */,
+				DC964E41914A8A012B252067 /* USDCBridgeTests.swift */,
 				2FA200000000000000000001 /* CustomNetworkStorageTests.swift */,
 				2C0000012FA7000000000001 /* BigUIntTests.swift */,
 				2F2A00000000000000000015 /* DappRequestProcessorTests.swift */,
@@ -1231,6 +1238,7 @@
 			isa = PBXGroup;
 			children = (
 				2CF255B5275A746000AE54B9 /* AccountsListViewController.swift */,
+				09C69E8CD5B4E25EB9FB95B7 /* USDCBridgeView.swift */,
 				2C6F6D5928273FE500D6E8FB /* EditAccountsViewController.swift */,
 				2C6F6D5F2827435B00D6E8FB /* Views */,
 			);
@@ -2413,6 +2421,7 @@
 				2F1A10232E20000100A1A001 /* Solana.swift in Sources */,
 				2C773FEF2D53C17000879A1F /* Keychain.swift in Sources */,
 				2C7740212D53CBF200879A1F /* AccountsListViewController.swift in Sources */,
+				4C07D5F26D067C0CF119C11B /* USDCBridgeView.swift in Sources */,
 				2C7740222D53CBF200879A1F /* EditAccountsViewController.swift in Sources */,
 				2C7740142D53C26D00879A1F /* LocalAuthentication.swift in Sources */,
 				2C7740232D53CC1200879A1F /* PasswordViewController.swift in Sources */,
@@ -2615,6 +2624,7 @@
 				CB63AC31BA2E4767A8C766C2 /* NetworkCatalog.swift in Sources */,
 				2CF255A5275A48BB00AE54B9 /* ReviewRequester.swift in Sources */,
 				2CF255B6275A746000AE54B9 /* AccountsListViewController.swift in Sources */,
+				AFC2A0F4237F83CF2F996D88 /* USDCBridgeView.swift in Sources */,
 				2CF25597275A46D300AE54B9 /* Defaults.swift in Sources */,
 				2CE377CC2D3A749700288FFB /* WalletsMetadataService.swift in Sources */,
 				2CF255A2275A47DD00AE54B9 /* String.swift in Sources */,
@@ -2726,6 +2736,7 @@
 				2FA400000000000000000002 /* AlchemyJWTProviderTests.swift in Sources */,
 				2FA300000000000000000007 /* AlchemyJWTProvider.swift in Sources */,
 				31B7B994991C4E64B5DF44B5 /* NetworkCatalogTests.swift in Sources */,
+				DE6A204AF56EDF31BFD6506D /* USDCBridgeTests.swift in Sources */,
 				2FA100000000000000000009 /* SafariRPCClient.swift in Sources */,
 				2FA200000000000000000002 /* CustomNetworkStorageTests.swift in Sources */,
 				2F4E01012FAC000000000000 /* GasServiceTests.swift in Sources */,
@@ -2910,6 +2921,7 @@
 				2FA400000000000000000004 /* AlchemyJWTProviderTests.swift in Sources */,
 				2FA30000000000000000000B /* AlchemyJWTProvider.swift in Sources */,
 				AAD675E18CDB4174B2B92C3D /* NetworkCatalogTests.swift in Sources */,
+				6B6326208697432685CEE0FB /* USDCBridgeTests.swift in Sources */,
 				2FA10000000000000000000B /* SafariRPCClient.swift in Sources */,
 				2FA200000000000000000004 /* CustomNetworkStorageTests.swift in Sources */,
 				2F4E01032FAC000000000000 /* GasServiceTests.swift in Sources */,
