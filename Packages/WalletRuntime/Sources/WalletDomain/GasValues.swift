@@ -69,6 +69,12 @@ public struct GasEstimate: Equatable, Sendable {
         currentBaseFee != nil || nextBaseFee != nil
     }
 
+    package var baseFeeForPricing: BigUInt? { nextBaseFee ?? currentBaseFee }
+
+    package func matchesChain(of network: EthereumNetwork) -> Bool {
+        network.chainId > 0 && (endpointChainID == nil || endpointChainID == BigUInt(UInt64(network.chainId)))
+    }
+
     package func hasFeeObservation(for transaction: Transaction, on network: EthereumNetwork) -> Bool {
         guard lookupWasTimely, let fee = transaction.preparedFee else { return false }
         switch support {
@@ -100,7 +106,7 @@ public struct GasEstimate: Equatable, Sendable {
 
     public var recommendedEIP1559Fee: PreparedTransactionFee? {
         guard support == .eip1559,
-              let baseFee = nextBaseFee ?? currentBaseFee,
+              let baseFee = baseFeeForPricing,
               let priorityFee = info?.recommendedPriorityFee else {
             return nil
         }
@@ -118,7 +124,7 @@ public struct GasEstimate: Equatable, Sendable {
              (.eip1559, .eip1559):
             return recommendedEIP1559Fee
         case (.eip1559, .legacy):
-            guard let baseFee = nextBaseFee ?? currentBaseFee,
+            guard let baseFee = baseFeeForPricing,
                   let priorityFee = info?.recommendedPriorityFee,
                   let gasPrice = GasFeeMath.suggestedLegacyGasPrice(
                       baseFeePerGas: baseFee,

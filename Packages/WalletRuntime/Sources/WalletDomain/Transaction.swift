@@ -635,14 +635,12 @@ public struct Transaction: Sendable {
         )
     }
 
-    public mutating func replaceFeeProvenance(
-        _ provenance: TransactionFeeProvenance
-    ) {
-        feeState.provenance = provenance
-    }
-
-    public mutating func copyFeeState(from transaction: Transaction) {
-        feeState = transaction.feeState
+    package mutating func applyFeeUpdate(_ update: TransactionFeeUpdate) {
+        if preparedFee == update.preparedFee {
+            feeProvenance = update.provenance
+        } else {
+            replacePreparedFee(update.preparedFee, provenance: update.provenance)
+        }
     }
 
     // EIP-2681 reserves UInt64.max for an account that cannot send another transaction.
@@ -875,22 +873,11 @@ public struct Transaction: Sendable {
             guard feeBasisBaseFeePerGas != nil else { return false }
         }
 
-        switch preparedFee {
-        case .legacy(let gasPrice):
-            guard accessList.isEmpty,
-                  Self.isValidGasPrice(gasPrice, on: chain) else {
-                return false
-            }
-            guard let feeBasisBaseFeePerGas else { return true }
-            return preparedFee.hasSufficientEffectivePriorityFee(
-                baseFeePerGas: feeBasisBaseFeePerGas
-            )
-        case .eip1559:
-            guard let feeBasisBaseFeePerGas else { return true }
-            return preparedFee.hasSufficientEffectivePriorityFee(
-                baseFeePerGas: feeBasisBaseFeePerGas
-            )
+        if case .legacy(let gasPrice) = preparedFee {
+            guard accessList.isEmpty, Self.isValidGasPrice(gasPrice, on: chain) else { return false }
         }
+        guard let feeBasisBaseFeePerGas else { return true }
+        return preparedFee.hasSufficientEffectivePriorityFee(baseFeePerGas: feeBasisBaseFeePerGas)
     }
 
     public static let maximumUInt256 = BigUInt(

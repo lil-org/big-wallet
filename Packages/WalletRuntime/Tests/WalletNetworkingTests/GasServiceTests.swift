@@ -5786,6 +5786,64 @@ final class GasServiceTests: XCTestCase {
         }
     }
 
+    func testPreflightKeepsASafeAutomaticFeeWhenPreparationWouldRefreshIt() async {
+        let network = makeNetwork(chainID: 1)
+        let ethereum = EthereumTransactionPreparation(rpc: makeEIP1559RPCStub(), interpretTransaction: { _ in nil })
+        let reviewed = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+            feeIntent: .automatic, preparedFee: .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 111), currentBaseFeePerGas: 55)
+
+        let prepared = await prepare(reviewed, using: ethereum, network: network, description: "safe automatic fee")
+        XCTAssertEqual(prepared?.preparedFee, .eip1559(maxPriorityFeePerGas: 2, maxFeePerGas: 222))
+        guard case .safe(let estimate, _) = await preflight(reviewed, using: ethereum, network: network) else {
+            return XCTFail("A new recommendation alone must not change a safe reviewed fee")
+        }
+        XCTAssertEqual(estimate.recommendedEIP1559Fee, prepared?.preparedFee)
+    }
+
+    func testPreflightRepricesReviewedLegacyFeeWhenAutomaticPreparationWouldSwitchToEIP1559() async {
+        let network = makeNetwork(chainID: 1)
+        let ethereum = EthereumTransactionPreparation(rpc: makeEIP1559RPCStub(), interpretTransaction: { _ in nil })
+        let reviewed = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+            feeIntent: .automatic, preparedFee: .legacy(gasPrice: 100))
+
+        let prepared = await prepare(reviewed, using: ethereum, network: network, description: "automatic legacy fee")
+        XCTAssertEqual(prepared?.preparedFee, .eip1559(maxPriorityFeePerGas: 2, maxFeePerGas: 222))
+        guard case .walletManagedUpdated(let update, _) = await preflight(reviewed, using: ethereum, network: network) else {
+            return XCTFail("The stale legacy fee requires a new review")
+        }
+        XCTAssertEqual(update, TransactionFeeUpdate(preparedFee: .legacy(gasPrice: 125),
+            provenance: .init(gasPrice: .automatic)))
+    }
+
+    func testPreparationAndPreflightReuseReviewedPrioritiesWithoutAFreshCurve() async {
+        let network = makeNetwork(chainID: 1)
+        let rpc = makeEIP1559RPCStubWithoutFeeSuggestion(chainID: network.chainId)
+        let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
+        let manual = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+            feeIntent: .eip1559(maxPriorityFeePerGas: 3, maxFeePerGas: nil),
+            preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 107),
+            feeProvenance: .init(maxPriorityFeePerGas: .manual, maxFeePerGas: .automatic), currentBaseFeePerGas: 50)
+        let slider = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+            feeIntent: .legacy(gasPrice: nil), preparedFee: .legacy(gasPrice: 107),
+            feeProvenance: .init(gasPrice: .slider), currentBaseFeePerGas: 90, nextBaseFeePerGas: 100)
+        let cases: [(Transaction, PreparedTransactionFee)] = [
+            (manual, .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227)),
+            (slider, .legacy(gasPrice: 117)),
+        ]
+        for (reviewed, expected) in cases {
+            let prepared = await prepare(reviewed, using: ethereum, network: network,
+                description: "reuse \(reviewed.feeSource) priority")
+            XCTAssertEqual(prepared?.preparedFee, expected)
+            XCTAssertEqual(prepared?.feeProvenance, reviewed.feeProvenance)
+            let result = await preflight(reviewed, using: ethereum, network: network)
+            guard case .walletManagedUpdated(let update, let estimate) = result else {
+                return XCTFail("Expected to refresh the fee using the \(reviewed.feeSource) priority")
+            }
+            XCTAssertNil(estimate.info)
+            XCTAssertEqual(update, TransactionFeeUpdate(preparedFee: expected, provenance: reviewed.feeProvenance))
+        }
+    }
+
     func testPreflightReturnsSafeUpdatesWalletFeesAndBlocksManualFees() async {
         let rpc = makeEIP1559RPCStub(chainID: 9_003)
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
@@ -8930,12 +8988,7 @@ final class GasServiceTests: XCTestCase {
         switch event {
         case .nonce(let value): transaction.setSuggestedNonce(value)
         case .gasLimit(let value): transaction.estimatedGasLimit = value
-        case .resolvedFee(let update):
-            if transaction.preparedFee == update.preparedFee {
-                transaction.replaceFeeProvenance(update.provenance)
-            } else {
-                transaction.replacePreparedFee(update.preparedFee, provenance: update.provenance)
-            }
+        case .resolvedFee(let update): transaction.applyFeeUpdate(update)
         case .interpretation(let value): transaction.interpretation = value
         case .feeEstimate, .ready: XCTFail("Expected a prepared field update")
         }

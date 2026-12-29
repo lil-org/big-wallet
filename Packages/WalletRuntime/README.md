@@ -104,6 +104,14 @@ as blob and authorization fields, and stores equivalent `input` and `data` as
 one normalized `data` value. Conflicting values fail validation. The wallet
 selects the initial nonce and ignores the site's suggested nonce.
 
+`EthereumFeePolicy` evaluates one network estimate without making RPC calls.
+Preparation follows the requested fee model and refreshes wallet-managed
+values. Preflight keeps a safe reviewed fee even if the recommendation
+changed. When repricing is necessary, it keeps the reviewed fee model.
+Both paths preserve manual and dapp values per field. A slider keeps its
+chosen priority when the base fee changes. For a legacy slider, the policy
+recovers that priority from the previous gas price and base fee when possible.
+
 Transaction edits are applied to the existing review. Preparation emits nonce,
 gas, fee, estimate, and interpretation updates; Authority keeps the transaction
 payload and validates readiness before approval. Once ready, only late

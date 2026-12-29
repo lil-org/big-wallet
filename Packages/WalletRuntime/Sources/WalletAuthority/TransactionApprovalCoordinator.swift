@@ -604,11 +604,7 @@ public final class TransactionApprovalCoordinator {
                 }
                 state.transaction.estimatedGasLimit = gas
             case .resolvedFee(let update):
-                if state.transaction.preparedFee == update.preparedFee {
-                    state.transaction.replaceFeeProvenance(update.provenance)
-                } else {
-                    state.transaction.replacePreparedFee(update.preparedFee, provenance: update.provenance)
-                }
+                state.transaction.applyFeeUpdate(update)
             case .interpretation, .feeEstimate, .ready:
                 return
             }
@@ -618,8 +614,7 @@ public final class TransactionApprovalCoordinator {
 
     private func receivePreparationEstimate(_ estimate: GasEstimate, token: RequestToken) {
         guard token.kind == .preparation, isCurrent(token) else { return }
-        guard state.network.chainId > 0,
-              estimate.endpointChainID.map({ $0 == BigUInt(UInt64(state.network.chainId)) }) != false else {
+        guard estimate.matchesChain(of: state.network) else {
             rejectPreparation(token)
             return
         }
@@ -801,7 +796,7 @@ public final class TransactionApprovalCoordinator {
             }
             state.transaction.setSuggestedNonce(nonce.toHexString(withPrefix: true))
             state.suggestedNonce = nonce.description
-            if let feeUpdate { state.transaction.replacePreparedFee(feeUpdate.preparedFee, provenance: feeUpdate.provenance) }
+            if let feeUpdate { state.transaction.applyFeeUpdate(feeUpdate) }
             if updateEstimatedGasAfterNonceChange(gas) {
                 guard state.preparation.returnToReview(attemptID: token.attemptID, transactionID: token.transactionID)
                 else { clearActiveRequest(token); return }
@@ -825,7 +820,7 @@ public final class TransactionApprovalCoordinator {
                     attemptID: token.attemptID, transactionID: token.transactionID
                 )
             else { clearActiveRequest(token); return }
-            state.transaction.replacePreparedFee(update.preparedFee, provenance: update.provenance)
+            state.transaction.applyFeeUpdate(update)
             state.notice = .feesUpdated
             outcome = .reviewRequired
         case .userControlledUnsafe:
@@ -873,8 +868,7 @@ public final class TransactionApprovalCoordinator {
             estimate = value
             requiresTimelyEstimate = false
         }
-        guard state.network.chainId > 0,
-              estimate.endpointChainID.map({ $0 == BigUInt(UInt64(state.network.chainId)) }) != false else {
+        guard estimate.matchesChain(of: state.network) else {
             clearFeeEstimate()
             return false
         }
