@@ -246,6 +246,19 @@ RPC forwarding has separate capacity from approvals and transaction execution. L
 
 ## Account snapshots and response delivery
 
+Each popup review has its own [state machine](../Resources/popup_review.js).
+`transition` takes the current model, an event, the monotonic time and the
+queue revision. The model holds one current operation. Timers and replies
+carry the operation that started them, so replacing it makes late events
+inert. [The popup controller](../Resources/popup.js) runs the operation when
+its identity changes and renders the resulting review. The queue controller
+retires the review before displaying another request. See the
+[event sequence tests](../Tests/popup_review.test.mjs) for examples.
+
+The same decision controls the primary button and whether the state machine
+can send `approveRequest`. The state machine builds the payload from the
+current account, network and cluster choices.
+
 If the popup times out waiting for `approveRequest`, it reads
 `getApprovalState` with the same request ID and token. A pending approval
 resumes polling. The popup never resends the decision automatically.

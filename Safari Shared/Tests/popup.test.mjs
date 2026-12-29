@@ -562,10 +562,10 @@ test("approval envelope validates capabilities and requires canonical review con
         assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeApprovalState", state, request.id)), true);
     }
     assert.equal(harness.call("shouldPollApprovalState", error), false);
-    assert.equal(harness.call("canRejectApprovalState", error), false);
-    assert.equal(harness.call("canRejectApprovalState", rejectable), true);
-    assert.equal(harness.call("canRejectApprovalState", recoverable), true);
-    assert.equal(harness.call("canSubmitDecision", "approveRequest", rejectable), false);
+    assert.equal(harness.call("BigWalletPopupReview.canRejectApprovalState", error), false);
+    assert.equal(harness.call("BigWalletPopupReview.canRejectApprovalState", rejectable), true);
+    assert.equal(harness.call("BigWalletPopupReview.canRejectApprovalState", recoverable), true);
+    assert.equal(harness.call("BigWalletPopupReview.canSubmitDecision", "approveRequest", rejectable), false);
     for (const invalid of [
         {...error, actions: undefined}, {...error, actions: ["approve"]},
         {...error, actions: []}, {...error, actions: ["retry", "approve"]},
@@ -1277,7 +1277,7 @@ test("notification bursts coalesce into one scheduled refresh and one necessary 
 });
 
 function reviewQueueTimer(harness, delay = 15_000) {
-    const timer = harness.controller.read.timerId;
+    const timer = harness.controller.timerId;
     assert.equal(harness.timers.size, 1);
     assert.equal(harness.timers.get(timer)?.delay, delay);
     return timer;
@@ -1344,13 +1344,13 @@ test("transaction refreshes keep the queue count current without resetting fee r
     harness.notify();
     await harness.fire(reviewQueueTimer(harness, 0));
     assert.equal(indicator.textContent, "1 of 2");
-    assert.equal(harness.timers.get(controller.read.timerId).delay, 300);
+    assert.equal(harness.timers.get(controller.timerId).delay, 300);
     now = 1700;
     harness.notify();
     await harness.fire(reviewQueueTimer(harness, 0));
-    assert.equal(harness.timers.get(controller.read.timerId).delay, 100);
+    assert.equal(harness.timers.get(controller.timerId).delay, 100);
     now = 1800;
-    await harness.fire(controller.read.timerId);
+    await harness.fire(controller.timerId);
     assert.equal(harness.nativeMessages.at(-1).subject, "getApprovalState");
     assert.equal(harness.timers.get(harness.followUpTimerId()).delay, 2400);
 
@@ -1390,10 +1390,10 @@ test("an overdue transaction refresh runs before notifications received during a
     harness.notify();
     gate.resolve();
     await flushPopup();
-    const refresh = harness.controller.read.timerId;
+    const refresh = harness.controller.timerId;
     assert.equal(harness.timers.get(refresh).delay, 0);
     harness.notify();
-    assert.equal(harness.controller.read.timerId, refresh);
+    assert.equal(harness.controller.timerId, refresh);
     await harness.fire(refresh);
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getPendingRequests", "getApprovalState"]);
     await harness.fire(reviewQueueTimer(harness, 0));
@@ -1470,7 +1470,7 @@ test("an explicit read that supersedes an expedited check keeps the notification
     harness.notify();
     await harness.fire(reviewQueueTimer(harness, 0));
     await harness.controller.readState();
-    const retry = harness.controller.read.timerId;
+    const retry = harness.controller.timerId;
     delayed.resolve(popupQueueSnapshot());
     await flushPopup();
     assert.equal(reviewQueueTimer(harness, 0), retry);
@@ -2750,7 +2750,7 @@ test("add-chain approval displays exact chain identity and currency settings", a
     }
 });
 
-test("controller approval strips caller revisions and passwords at the native boundary", async () => {
+test("controller approval ignores caller-supplied fields", async () => {
     for (const kind of ["signMessage", "addChain"]) {
         const harness = await reviewedPopup(request => kind === "addChain" ? {
             ...reviewIdentity(request),
@@ -2821,7 +2821,7 @@ test("decisions adopt their current reply immediately without rereading or resub
         harness.handlers.native = (message, fallback) => message.subject === "approveRequest"
             ? commandReply(fresh, status) : fallback(message);
 
-        await controller.approve({});
+        await controller.approve();
         await flushPopup();
 
         assert.equal(harness.get("request-title").textContent, "Current review");
@@ -2931,7 +2931,7 @@ test("a completed decision immediately reconciles and acknowledges its durable r
         return commandReply({id: controller.request.id, state: "missing", actions: []});
     };
 
-    await controller.approve({});
+    await controller.approve();
     await flushPopup();
 
     assert.equal(controller.isActive, false);
@@ -2961,7 +2961,7 @@ test("same-origin navigation after approval preserves automatic closure", async 
             return response;
         };
 
-        await controller.approve({});
+        await controller.approve();
         await flushPopup();
 
         assert.deepEqual(harness.model.completed, []);
@@ -3168,7 +3168,7 @@ test("terminal decisions fence an older read and poll only after their native re
         };
         const refresh = controller.readState({refresh: true});
         await flushPopup();
-        const decision = controller[subject === "approveRequest" ? "approve" : "reject"](subject === "approveRequest" ? {} : undefined);
+        const decision = subject === "approveRequest" ? controller.approve() : controller.reject();
         await flushPopup();
         assert.equal(controller.isSubmitting, true);
         assert.equal(harness.followUpTimerId(), null);
@@ -3217,7 +3217,7 @@ test("replacement with the same numeric id retires old reads actions mutations a
             harness.get("tx-editor").emit("toggle");
         }
         const pending = operation === "read" ? first.readState({refresh: true})
-            : operation === "approval" ? first.approve({})
+            : operation === "approval" ? first.approve()
             : operation === "retry" ? first.retry()
             : operation === "transaction retry" ? first.retryTransaction()
             : operation === "speed"
@@ -3417,7 +3417,7 @@ test("keyboard slider input stays local and one terminal command adopts its rota
     assert.equal((controller.interaction.kind === "dragging"), true);
     assert.equal(harness.get("button-approve").disabled, true);
     await controller.approveCurrent();
-    await controller.approve({});
+    await controller.approve();
     assert.deepEqual(harness.nativeMessages, []);
     assert.deepEqual(harness.workerMessages, []);
     slider.emit("change");
@@ -3490,14 +3490,14 @@ test("approval requires a fresh click after the drag result is displayed", async
     slider.value = "160";
     slider.emit("input");
     await harness.get("button-approve").click();
-    await controller.approve({});
+    await controller.approve();
     assert.deepEqual(harness.nativeMessages, []);
     slider.emit("pointerup");
     slider.emit("change");
     await flushPopup();
     assert.equal(harness.get("button-approve").disabled, true);
     await controller.approveCurrent();
-    await controller.approve({});
+    await controller.approve();
     assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["setTransactionSpeed"]);
     assert.deepEqual(harness.workerMessages, []);
 
@@ -3537,7 +3537,7 @@ test("stale or ignored terminal slider commands block approval until a fresh rev
         await flushPopup();
         assert.equal(harness.get("button-approve").disabled, true);
         await controller.approveCurrent();
-        await controller.approve({});
+        await controller.approve();
 
         assert.deepEqual(harness.nativeMessages.map(message => message.subject), stale
             ? ["getApprovalState"] : ["setTransactionSpeed"]);
@@ -3569,7 +3569,7 @@ test("unavailable fee-review state follows transport recovery without approving"
     assert.equal(controller.isSubmitting, false);
     assert.equal(harness.get("request-error").textContent, "Failed to load");
     assert.equal(harness.get("button-approve").textContent, "Refresh");
-    await controller.approve({});
+    await controller.approve();
     assert.deepEqual(harness.workerMessages, []);
 });
 
@@ -5140,7 +5140,7 @@ test("late idle switch replies preserve preparing and working requests", async (
             harness.notify();
             await harness.fire(harness.queue.refresh.timer);
             const controller = harness.controller;
-            const originalTimer = controller.read.timerId;
+            const originalTimer = controller.timerId;
             assert.equal(harness.timers.get(originalTimer).delay, busy ? 400 : 600);
             const title = harness.get("request-title").textContent;
             const connection = harness.get("idle-connection").textContent;
@@ -5157,11 +5157,11 @@ test("late idle switch replies preserve preparing and working requests", async (
             await flushPopup();
             assert.equal(harness.timers.has(switchTimeout.id), false);
             if (busy) {
-                assert.equal(controller.read.timerId, originalTimer);
+                assert.equal(controller.timerId, originalTimer);
             } else {
                 assert.equal(harness.timers.has(originalTimer), false);
                 await harness.fire(reviewQueueTimer(harness, 0));
-                assert.equal(harness.timers.get(controller.read.timerId).delay, 350);
+                assert.equal(harness.timers.get(controller.timerId).delay, 350);
             }
             assert.equal(harness.controller, controller);
             assert.equal(harness.get("request-title").textContent, title);
@@ -5171,20 +5171,20 @@ test("late idle switch replies preserve preparing and working requests", async (
 
             harness.setState(request, transactionState(request));
             now = busy ? 400 : 600;
-            await harness.fire(controller.read.timerId);
+            await harness.fire(controller.timerId);
             if (busy) { await harness.fire(reviewQueueTimer(harness, 0)); }
             assert.deepEqual(harness.nativeMessages.map(message => message.subject), busy
                 ? ["getApprovalState", "getPendingRequests"]
                 : ["getPendingRequests", "getApprovalState"]);
             assert.equal(harness.controller, controller);
             assert.equal(harness.get("button-approve").disabled, false);
-            assert.equal(harness.timers.get(controller.read.timerId).delay, 600);
+            assert.equal(harness.timers.get(controller.timerId).delay, 600);
             const next = pendingRequest(8, 2);
             harness.model.requests = succeeds ? [next] : [];
             harness.setState(next, selectionState(next));
             harness.setState(request, {id: request.id, state: "missing", actions: []});
             now += 600;
-            await harness.fire(controller.read.timerId);
+            await harness.fire(controller.timerId);
             assert.equal(controller.isActive, false);
             if (succeeds) {
                 assert.equal(harness.controller.request.requestToken, next.requestToken);
@@ -5733,7 +5733,7 @@ for (const failure of ["unavailable", "transport"]) {
         assert.equal(harness.get("button-reject").disabled, true);
         assert.equal(harness.followUpTimerId(), null);
         await controller.applyEdits();
-        await controller.approve({});
+        await controller.approve();
         assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["applyTransactionEdits"]);
         assert.deepEqual(harness.workerMessages, []);
 
@@ -5822,7 +5822,8 @@ test("Cancel supersedes hung reads edits and speed commands without waiting", as
         const timer = harness.followUpTimerId();
         const snapshot = harness.visibleSnapshot();
         gate.resolve(commandReply(transactionState(controller.request, {title: "Late mutation", reviewToken: requestToken(999)})));
-        await pending;
+        const result = await pending;
+        if (kind === "speed") { assert.equal(result, false); }
         assert.equal(controller.isSubmitting, false);
         assert.equal(harness.followUpTimerId(), timer);
         assert.deepEqual(harness.visibleSnapshot(), snapshot);
@@ -5871,7 +5872,7 @@ test("a hung approval disables Cancel without blocking replacement requests", as
     assert.equal(harness.get("button-reject").disabled, true);
     await harness.get("button-reject").click();
     assert.equal(harness.nativeMessages.filter(message => message.subject === "rejectRequest").length, 0);
-    assert.equal(original.command.kind, "approveRequest");
+    assert.equal(original.model.operation.name, "approveRequest");
     const replacement = pendingRequest(original.request.id, 2);
     harness.setState(replacement, messageState(replacement, {title: "Next request"}));
     await harness.show([replacement]);
@@ -5897,7 +5898,7 @@ test("clicks during a pending fee update are discarded and failure never approve
         assert.equal(harness.get("button-approve").disabled, true);
         await harness.get("button-approve").click();
         await harness.get("button-approve").click();
-        await controller.approve({});
+        await controller.approve();
         if (success) { gate.resolve(commandReply(transactionState(controller.request, {reviewToken: requestToken(102)}))); }
         else { gate.reject(new Error("Native unavailable")); }
         await flushPopup();
@@ -5909,7 +5910,7 @@ test("clicks during a pending fee update are discarded and failure never approve
             assert.equal(approvalMessages(harness)[0].reviewToken, requestToken(102));
         } else {
             assert.equal((controller.interaction.kind === "failed"), true);
-            await controller.approve({});
+            await controller.approve();
             assert.deepEqual(harness.workerMessages, []);
         }
     }

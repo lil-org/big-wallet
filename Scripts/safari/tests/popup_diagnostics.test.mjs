@@ -13,7 +13,7 @@ const execute = promisify(execFile);
 const instrumenter = fileURLToPath(new URL("../instrument_popup.py", import.meta.url));
 const resources = new URL("../../../Safari Shared/Resources/", import.meta.url);
 const source = await readFile(new URL("popup.js", resources), "utf8");
-const dependencies = await Promise.all(["protocol.generated.js", "bridge_wire.js", "popup_wire.js"].map(async name =>
+const dependencies = await Promise.all(["protocol.generated.js", "bridge_wire.js", "popup_wire.js", "popup_review.js"].map(async name =>
     new vm.Script(await readFile(new URL(name, resources), "utf8"), {filename: name})));
 const normalized = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 

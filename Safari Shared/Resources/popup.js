@@ -1,10 +1,6 @@
 
 // ∅ 2026 lil org
 
-const TRANSACTION_REFRESH_INTERVAL = 600;
-const TRANSACTION_REFRESH_MAX_INTERVAL = 10000;
-const APPROVAL_POLL_INTERVAL = 400;
-const REVIEW_QUEUE_INTERVAL = 15000;
 const QUEUE_REFRESH_RETRIES = 2;
 const NATIVE_MESSAGE_TIMEOUT = 5000;
 const RESPONSE_DELIVERY_TIMEOUT = NATIVE_MESSAGE_TIMEOUT * 3;
@@ -23,8 +19,6 @@ var configurationIdentityForURL = BigWalletBridgeWire.configurationIdentityForUR
 var genId = BigWalletBridgeWire.genId;
 var genPrivateToken = BigWalletBridgeWire.genPrivateToken;
 var decodeWireMessage = BigWalletBridgeWire.decodeMessage;
-var isCanonicalEthereumChainId = BigWalletBridgeWire.isCanonicalEthereumChainId;
-var isRequestToken = BigWalletBridgeWire.isRequestToken;
 var isPendingRequestAvailable = BigWalletBridgeWire.isPendingRequestAvailable;
 var isRecord = BigWalletBridgeWire.isRecord;
 var withTimeout = BigWalletBridgeWire.withTimeout;
@@ -32,24 +26,9 @@ const sendNativeMessage = BigWalletBridgeWire.createTrustedNativeMessageSender({
     sendRawNativeMessage: message => browser.runtime.sendNativeMessage("org.lil.wallet", message),
 });
 
-function samePopupValue(left, right) {
-    if (left === right) { return true; }
-    if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
-        Array.isArray(left) !== Array.isArray(right)) { return false; }
-    const keys = Object.keys(left);
-    return keys.length === Object.keys(right).length && keys.every(key =>
-        Object.hasOwn(right, key) && samePopupValue(left[key], right[key]));
-}
-
-function transactionEditorValues(editor) {
-    return {
-        nonce: editor.nonce ?? "",
-        ...(editor.usesEIP1559 ? {
-            maxPriorityFeePerGasGwei: editor.maxPriorityFeePerGasGwei ?? "",
-            maxFeePerGasGwei: editor.maxFeePerGasGwei ?? "",
-        } : {gasPriceGwei: editor.gasPriceGwei ?? ""}),
-    };
-}
+const {
+    samePopupValue, sameAccount, transactionEditorValues, hasApprovalAction, shouldPollApprovalState,
+} = BigWalletPopupReview;
 
 function admissionRejectionMessage(rejection) {
     return rejection.reason === "busy"
@@ -149,7 +128,7 @@ class PopupQueueController {
     invalidate() {
         this.revision += 1;
         document.getElementById("idle-switch-account").disabled = true;
-        this.currentRequest?.scheduleQueueCheckSoon();
+        this.currentRequest?.dispatch({type: "queueChanged"});
         this.scheduleRefresh();
     }
 
@@ -465,327 +444,158 @@ class PopupRequestController {
     constructor(owner, request) {
         this.owner = owner;
         this.request = request;
-        this.presentation = {
-            accounts: null, accountReviewToken: null,
-            chainId: null, hasDisplayedNetwork: false, networks: null, cluster: null,
-            selectedNetwork: null, selectedNetworkPage: null, networkCatalogRevision: null,
-            messageReviewToken: null, messagePage: null,
-            displayedSliderValue: null,
-        };
-        this.nativeState = null;
+        this.model = BigWalletPopupReview.initial(this.context());
+        this.timerId = null;
+        this.readPromise = null;
+        this.rendered = {};
         this.presentedDecision = null;
-        this.interaction = {kind: "viewing"};
-        this.command = null;
-        this.read = {kind: "idle"};
-        this.checkedQueueRevision = owner.revision;
-        this.nextQueueCheck = performance.now() + REVIEW_QUEUE_INTERVAL;
-        this.refreshDelay = TRANSACTION_REFRESH_INTERVAL;
         this.awaitingApprovalFeedback = false;
     }
 
     get isActive() { return this.owner.isReviewing(this); }
-    get state() { return this.nativeState; }
-    get isSubmitting() { return this.command !== null; }
-    get editorDraft() {
-        return this.interaction.kind === "editing" ? this.interaction.draft : null;
-    }
+    get state() { return this.model.approval; }
+    get interaction() { return this.model.interaction; }
+    get presentation() { return this.model.presentation; }
+    get isSubmitting() { return this.model.operation.kind === "command"; }
+    get editorDraft() { return this.interaction.draft ?? null; }
 
-    allows(action) {
-        return this.isActive && this.interaction.kind !== "failed" &&
-            hasApprovalAction(this.state, action);
-    }
+    context() { return {now: performance.now(), revision: this.owner.revision}; }
 
-    stopRead() {
-        if (this.read.kind === "scheduled") { clearTimeout(this.read.timerId); }
-        this.read = {kind: "idle"};
-    }
-
-    scheduleQueueCheckSoon() {
-        if (this.read.kind !== "scheduled" || !this.read.canExpedite) { return; }
-        const {refreshDeadline} = this.read;
-        this.stopRead();
-        this.scheduleNextRead(refreshDeadline);
-    }
-
-    scheduleNextRead(refreshDeadline) {
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || this.read.kind !== "idle") { return; }
-        const polling = shouldPollApprovalState(this.state);
-        if (!polling && this.state?.state !== "review") { return; }
-        const now = performance.now();
-        const transaction = this.state.review?.kind === "sendTransaction";
-        if (transaction) { refreshDeadline ??= now + this.refreshDelay; }
-        const queueDue = this.checkedQueueRevision !== this.owner.revision || now >= this.nextQueueCheck;
-        const queueCheck = !polling && (!transaction || queueDue);
-        let delay;
-        if (polling) { delay = APPROVAL_POLL_INTERVAL; }
-        else if (queueCheck) { delay = queueDue ? 0 : REVIEW_QUEUE_INTERVAL; }
-        else { delay = Math.max(0, refreshDeadline - now); }
-        const scheduled = {kind: "scheduled", timerId: null, refreshDeadline, canExpedite: !polling && delay > 0};
-        scheduled.timerId = setTimeout(() => {
-            if (this.read !== scheduled) { return; }
-            this.read = {kind: "idle"};
-            if (queueCheck && (!transaction || performance.now() < refreshDeadline)) {
-                void this.checkPendingReview(refreshDeadline);
-            } else {
-                void this.readState({refresh: !polling});
-            }
-        }, delay);
-        this.read = scheduled;
-    }
-
-    async checkPendingReview(refreshDeadline) {
-        const flight = {kind: "checkingQueue", revision: this.owner.revision};
-        this.read = flight;
-        const queue = await readPendingQueue(this.request);
-        if (!this.isActive || this.read !== flight) { return; }
-        this.read = {kind: "idle"};
-        this.checkedQueueRevision = flight.revision;
-        this.nextQueueCheck = performance.now() + REVIEW_QUEUE_INTERVAL;
-        if (queue?.currentReviewPending === false) {
-            await this.reconcile();
-            return;
+    dispatch(event) {
+        if (!this.isActive && event.type !== "release") { return; }
+        const previous = this.model;
+        const next = BigWalletPopupReview.transition(previous, event, this.context());
+        if (previous === next) { return; }
+        this.model = next;
+        this.renderTransition(previous, event);
+        if (next.operation !== previous.operation && this.model.operation === next.operation) {
+            return this.runOperation(next.operation);
         }
-        if (queue?.currentReviewPending && flight.revision === this.owner.revision) {
-            renderQueueIndicator(queue.pendingCount);
-        }
-        this.scheduleNextRead(refreshDeadline);
     }
 
-    async sendCommand({subject, payload, reviewToken}) {
-        if (!this.isActive) { return null; }
-        const review = this.state?.review;
-        if (subject === "getApprovalState" && review?.kind === "signMessage" &&
-            review.messagePageCount > 1) {
-            if (payload === undefined) { payload = {accountPage: 0, messagePage: review.messagePage}; }
-            reviewToken ??= review.reviewToken;
+    runOperation(operation) {
+        if (this.timerId !== null) { clearTimeout(this.timerId); }
+        this.timerId = null;
+        this.readPromise = null;
+        switch (operation.kind) {
+        case "scheduled":
+            this.timerId = setTimeout(() => {
+                this.dispatch({type: "timer", operation});
+            }, operation.delay);
+            break;
+        case "checkingQueue":
+            return readPendingQueue(this.request).then(queue => this.dispatch({type: "queueReply", operation, queue}));
+        case "reading":
+            this.readPromise = this.performCommand(operation);
+            return this.readPromise;
+        case "command":
+            return this.performCommand(operation);
+        case "reconciling":
+            return this.reconcile();
         }
-        if (subject === "getApprovalState" && payload === undefined &&
-            (review?.accountPage > 0 || review?.networkPage > 0)) {
-            payload = {accountPage: review.accountPage, networkPage: review.networkPage};
-        }
+    }
+
+    async performCommand(operation) {
+        const {subject, payload, reviewToken} = operation.message;
+        let reply;
         try {
             const response = await settleNativeMessage(Promise.resolve(nativeMessage(
-                subject, this.request.id, payload, this.request.requestToken,
-                reviewToken
+                subject, this.request.id, payload, this.request.requestToken, reviewToken
             )), subject === "approveRequest");
-            return BigWalletBridgeWire.decodeNativeAdmissionRejection(response, this.request.id)
+            reply = BigWalletBridgeWire.decodeNativeAdmissionRejection(response, this.request.id)
                 || BigWalletPopupWire.decodeCommandResult(response, this.request.id);
         } catch (error) {
             if (subject === "approveRequest" && error?.name === "TimeoutError") {
-                return this.sendCommand({subject: "getApprovalState"});
+                return this.dispatch({type: "approvalTimeout", operation});
             }
-            return null;
+            reply = null;
+        }
+        const current = this.model.operation === operation;
+        this.dispatch({type: "reply", operation, reply});
+        if (operation.name === "speed") {
+            return current && subject === "setTransactionSpeed" && reply?.status === "ok" &&
+                Boolean(reply.approval) && this.isActive;
         }
     }
 
-    async readState({refresh = false} = {}) {
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing") { return null; }
-        if (this.read.kind === "reading") { return this.read.promise; }
-        this.stopRead();
-        const flight = {kind: "reading", promise: null};
-        this.read = flight;
-        flight.promise = (async () => {
-            const outcome = await this.sendCommand({subject: "getApprovalState"});
-            if (!this.isActive || this.read !== flight) { return null; }
-            this.read = {kind: "idle"};
-            const state = this.acceptReply(outcome)?.approval;
-            if (state) { this.adoptState(state, {refresh}); }
-            return state;
-        })();
-        return flight.promise;
+    renderTransition(previous, event) {
+        if (previous.interaction.kind === "dragging" && this.interaction.kind !== "dragging" && event.type !== "endDrag") {
+            ignoreSliderUntilRelease = true;
+        }
+        if (event.type === "release") {
+            this.rendered = {};
+            this.presentedDecision = null;
+            this.awaitingApprovalFeedback = false;
+            clearReview();
+            return;
+        }
+        if (this.model.operation.kind === "reconciling" || event.type === "approvalTimeout") { return; }
+        if (event.type === "queueReply") {
+            if (previous.pendingCount !== this.model.pendingCount) { renderQueueIndicator(this.model.pendingCount); }
+            return;
+        }
+        if (this.isSubmitting) {
+            if (this.model.operation.name === "approveRequest") {
+                setText("approval-announcement", "");
+                document.getElementById("request-error").setAttribute("aria-hidden", "false");
+            }
+            if (event.type === "resetNonce" && document.activeElement === document.getElementById("tx-reset-nonce")) {
+                document.getElementById("tx-destination").focus();
+            }
+            hide("working-overlay");
+        } else if (event.type === "reply" || event.type === "adopt") {
+            this.renderReply(previous, event.reply);
+        } else if (event.type === "network") {
+            this.renderNetworkSelection(this.state.review);
+        } else if (this.presentation !== previous.presentation) {
+            this.renderState(this.state);
+        } else if (this.interaction.kind !== previous.interaction.kind) {
+            if (this.editorDraft) { this.populateEditor(this.state); }
+        } else {
+            return;
+        }
+        this.updateInteractionControls();
     }
 
-    acceptReply(reply) {
-        if (reply?.nativeAdmissionRejected) { this.failAdmission(reply); return null; }
-        if (!reply?.approval) { this.failTransport(reply?.status === "unavailable"); return null; }
-        if (reply.approval.state === "missing") { void this.reconcile(); return null; }
-        return reply;
+    renderReply(previous, reply) {
+        if (this.interaction.kind === "failed") {
+            this.renderTransportFailure();
+            if (this.interaction.storageUnavailable) { this.owner.invalidate(); }
+        } else if (this.interaction.kind === "admissionRejected") {
+            this.renderState({
+                id: this.request.id, state: "error", actions: [],
+                error: admissionRejectionMessage(this.interaction.rejection),
+            });
+        } else {
+            if (previous.operation.name === "approveRequest") { this.awaitingApprovalFeedback = reply.status === "ok"; }
+            if (!previous.operation.refresh || this.state !== previous.approval) { this.renderState(this.state); }
+            const review = this.state.review;
+            if (review?.kind === "sendTransaction" && review.notice && review.reviewToken !== previous.approval?.review?.reviewToken) {
+                document.getElementById("tx-notice").scrollIntoView({block: "nearest"});
+            }
+        }
     }
 
     reconcile() { return this.owner.reconcile(this); }
 
-    setInteraction(next) {
-        if (this.interaction.kind === "dragging" && next !== this.interaction) {
-            ignoreSliderUntilRelease = true;
-        }
-        this.interaction = next;
+    readState({refresh = false} = {}) {
+        return this.readPromise ?? this.dispatch({type: "read", refresh});
     }
 
-    changeInteraction(next) {
-        if (!this.isActive || this.isSubmitting) { return; }
-        this.stopRead();
-        this.setInteraction(next);
-        if (next.kind === "editing") { this.populateEditor(this.state); }
-        this.updateInteractionControls();
-        this.scheduleNextRead();
-    }
-
-    adoptState(state, {refresh = false, interaction = this.interaction} = {}) {
-        if (!this.isActive) { return; }
-        this.stopRead();
-        if (interaction.kind === "editing" && !hasApprovalAction(state, "editTransaction") ||
-            interaction.kind === "dragging" && !state.review) {
-            interaction = {kind: "viewing"};
-        }
-        if (interaction.kind === "viewing" && interaction.draftNonce !== undefined) {
-            if (state.review?.kind !== "sendTransaction") {
-                interaction = {kind: "viewing"};
-            } else if (hasApprovalAction(state, "editTransaction")) {
-                interaction = this.editingInteraction(state, interaction.draftNonce);
-            }
-        }
-        this.setInteraction(interaction);
-        const unchanged = refresh && samePopupValue(state, this.nativeState);
-        const revealNotice = state.review?.kind === "sendTransaction" && state.review.notice &&
-            state.review.reviewToken !== this.state?.review?.reviewToken;
-        this.nativeState = state;
-        this.refreshDelay = refresh && unchanged && state.review?.canBackOffRefresh === true
-            ? Math.min(this.refreshDelay * 2, TRANSACTION_REFRESH_MAX_INTERVAL)
-            : TRANSACTION_REFRESH_INTERVAL;
-        if (interaction.kind === "failed") { this.renderTransportFailure(); }
-        else if (!refresh || !unchanged) { this.renderState(state); }
-        if (revealNotice) { document.getElementById("tx-notice").scrollIntoView({block: "nearest"}); }
-        this.updateInteractionControls();
-        this.scheduleNextRead();
-    }
-
-    failTransport(storageUnavailable = false) {
-        if (!this.isActive) { return; }
-        this.stopRead();
-        this.command = null;
-        this.setInteraction({kind: "failed", storageUnavailable});
-        this.renderTransportFailure();
-        this.updateInteractionControls();
-        if (storageUnavailable) { this.owner.invalidate(); }
-    }
-
-    failAdmission(rejection) {
-        if (!this.isActive) { return; }
-        this.stopRead();
-        this.command = null;
-        this.setInteraction({kind: "admissionRejected", rejection});
-        this.renderState({
-            id: this.request.id, state: "error", actions: [],
-            error: admissionRejectionMessage(rejection),
-        });
-        this.updateInteractionControls();
-    }
-
-    async observeAfterRejection() {
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "admissionRejected") { return; }
-        const operation = this.beginCommand("observe");
-        const outcome = await this.sendCommand({subject: "getApprovalState"});
-        this.completeCommand(operation, outcome);
-    }
-
-    beginCommand(kind) {
-        this.stopRead();
-        if (kind === "rejectRequest") { this.setInteraction({kind: "viewing"}); }
-        if (kind === "approveRequest") {
-            setText("approval-announcement", "");
-            document.getElementById("request-error").setAttribute("aria-hidden", "false");
-        }
-        const command = {kind};
-        this.command = command;
-        hide("working-overlay");
-        this.updateInteractionControls();
-        return command;
-    }
-
-    ownsCommand(command) {
-        return this.isActive && this.command === command;
-    }
-
-    finishCommand(command, state, next = {kind: "viewing"}) {
-        if (!this.ownsCommand(command)) { return; }
-        this.command = null;
-        this.adoptState(state, {interaction: next});
-    }
-
-    completeCommand(command, outcome) {
-        if (!this.ownsCommand(command)) { return; }
-        const reply = this.acceptReply(outcome);
-        if (!reply) { return; }
-        if (command.kind === "approveRequest") { this.awaitingApprovalFeedback = reply.status === "ok"; }
-        this.finishCommand(command, reply.approval);
-    }
-
-    async retry() {
-        if (!this.isActive || this.isSubmitting ||
-            this.interaction.kind !== "failed" && !this.allows("retry")) { return; }
-        const operation = this.beginCommand("retry");
-        const outcome = await this.sendCommand({subject: "retryApproval"});
-        this.completeCommand(operation, outcome);
-    }
-
-    approve(payload) { return this.decide("approveRequest", payload); }
-    reject() { return this.decide("rejectRequest"); }
-
-    async decide(subject, payload) {
-        if (!this.isActive || !canSubmitDecision(subject, this.state)) { return; }
-        if (subject === "approveRequest") {
-            if (this.isSubmitting || this.interaction.kind !== "viewing") { return; }
-        } else {
-            if (this.isSubmitting && ["approveRequest", "rejectRequest"].includes(this.command.kind)) { return; }
-        }
-        const reviewToken = subject === "approveRequest" ? this.state.review.reviewToken : undefined;
-        const operation = this.beginCommand(subject);
-        const decisionPayload = subject === "approveRequest" ? {...(isRecord(payload) ? payload : {})} : undefined;
-        if (decisionPayload) { delete decisionPayload.password; delete decisionPayload.revisions; delete decisionPayload.executionDeadline; }
-        const outcome = await this.sendCommand({subject, payload: decisionPayload, reviewToken});
-        this.completeCommand(operation, outcome);
-    }
-
-    async retryTransaction() {
-        const reviewToken = this.state?.review?.reviewToken;
-        if (this.isSubmitting || this.interaction.kind !== "viewing" ||
-            !this.allows("retryTransaction") || !isRequestToken(reviewToken)) { return; }
-        const command = this.beginCommand("retryTransaction");
-        const outcome = await this.sendCommand({subject: "retryTransaction", reviewToken});
-        this.completeCommand(command, outcome);
-    }
-
-    get canResetNonce() {
-        return !this.isSubmitting && this.interaction.kind === "viewing" && this.allows("editTransaction") &&
-            this.state?.review?.editor?.canResetNonce === true;
-    }
-
-    async resetNonce() {
-        if (!this.canResetNonce) { return; }
-        const reviewToken = this.state.review.reviewToken;
-        if (document.activeElement === document.getElementById("tx-reset-nonce")) {
-            document.getElementById("tx-destination").focus();
-        }
-        const command = this.beginCommand("resetNonce");
-        const outcome = await this.sendCommand({subject: "applyTransactionEdits", payload: {mode: "resetNonce"}, reviewToken});
-        this.completeCommand(command, outcome);
-    }
-
-    get canSetSpeed() {
-        return !this.isSubmitting && this.allows("setTransactionSpeed") &&
-            ["viewing", "dragging"].includes(this.interaction.kind) && this.interaction.draftNonce === undefined;
-    }
-
-    async setSpeed(payload, reviewToken) {
-        if (!this.canSetSpeed || !isRequestToken(reviewToken)) { return null; }
-        const operation = this.beginCommand("speed");
-        const staleReview = this.state?.review?.reviewToken !== reviewToken;
-        const outcome = await this.sendCommand(staleReview
-            ? {subject: "getApprovalState"}
-            : {subject: "setTransactionSpeed", payload, reviewToken});
-        if (!this.ownsCommand(operation)) { return false; }
-        const reply = this.acceptReply(outcome);
-        if (reply) { this.finishCommand(operation, reply.approval); }
-        return !staleReview && reply?.status === "ok" && this.isActive;
-    }
+    adoptState(approval) { this.dispatch({type: "adopt", approval}); }
+    approve() { return this.dispatch({type: "approve"}); }
+    reject() { return this.dispatch({type: "reject"}); }
+    retry() { return this.dispatch({type: "retry"}); }
+    retryTransaction() { return this.dispatch({type: "retryTransaction"}); }
+    setSpeed(payload, reviewToken) { return this.dispatch({type: "speed", payload, reviewToken}); }
 
     updateInteractionControls() {
         if (!this.isActive) { return; }
         const busy = this.isSubmitting;
-        document.getElementById("tx-slider").disabled = !this.canSetSpeed;
-        document.getElementById("tx-reset-nonce").disabled = !this.canResetNonce;
-        document.getElementById("editor-apply").disabled = busy || !this.allows("editTransaction");
-        document.getElementById("editor-suggested").disabled = busy || !this.allows("editTransaction");
+        document.getElementById("tx-slider").disabled = !BigWalletPopupReview.canSetSpeed(this.model);
+        document.getElementById("tx-reset-nonce").disabled = !BigWalletPopupReview.canResetNonce(this.model);
+        document.getElementById("editor-apply").disabled = busy || !BigWalletPopupReview.allows(this.model, "editTransaction");
+        document.getElementById("editor-suggested").disabled = busy || !BigWalletPopupReview.allows(this.model, "editTransaction");
         for (const field of Object.values(TRANSACTION_EDITOR_FIELDS)) {
             document.getElementById(field).disabled = busy;
         }
@@ -819,16 +629,7 @@ class PopupRequestController {
         return this.readState();
     }
 
-    release() {
-        this.stopRead();
-        this.command = null;
-        this.setInteraction({kind: "retired"});
-        this.nativeState = null;
-        this.presentedDecision = null;
-        this.presentation = {};
-        this.awaitingApprovalFeedback = false;
-        clearReview();
-    }
+    release() { this.dispatch({type: "release"}); }
 
     renderState(state) {
         if (!this.isActive) { return; }
@@ -874,7 +675,6 @@ class PopupRequestController {
 
     renderAccountSelection(state) {
         const review = state.review;
-        this.reconcileAccountSelection(state);
         this.renderNetworkSelection(review);
 
         const hint = this.presentation.accounts === null
@@ -888,8 +688,8 @@ class PopupRequestController {
             .map(selected => ({...selected, name: selected.coin === "ethereum" ? "Ethereum" : "Solana"}));
         this.renderCheckedList("accounts-list", [...offPageSelections, ...pageAccounts], "account-row",
                           fillAccountRow,
-                          account => this.isSelectedAccount(account),
-                          account => this.toggleAccount(account),
+                          account => this.presentation.accounts?.some(selected => sameAccount(selected, account)) ?? false,
+                          account => this.dispatch({type: "account", account}),
                           BigWalletPopupWire.accountIdentityKey);
         setHidden("accounts-pages", review.accountPageCount <= 1);
         setText("accounts-page", formatted(localized("queuePosition", "%1$@ of %2$@"),
@@ -903,8 +703,8 @@ class PopupRequestController {
             const selected = this.presentation.selectedNetwork;
             const networks = selected && !review.networks.some(network => network.chainId === selected.chainId)
                 ? [selected, ...review.networks] : review.networks;
-            if (!samePopupValue(networks, this.presentation.networks)) {
-                this.presentation.networks = networks;
+            if (!samePopupValue(networks, this.rendered.networks)) {
+                this.rendered.networks = networks;
                 select.innerHTML = "";
                 const placeholder = document.createElement("option");
                 placeholder.value = "";
@@ -932,66 +732,7 @@ class PopupRequestController {
         }
     }
 
-    async changeAccountPage(offset) {
-        const review = this.state?.review;
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || review?.kind !== "accountSelection") { return; }
-        const accountPage = review.accountPage + offset;
-        if (accountPage < 0 || accountPage >= review.accountPageCount) { return; }
-        const operation = this.beginCommand("accountPage");
-        const outcome = await this.sendCommand({subject: "getApprovalState", payload: {accountPage, networkPage: review.networkPage}});
-        this.completeCommand(operation, outcome);
-    }
-
-    async changeNetworkPage(offset) {
-        const review = this.state?.review;
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || review?.kind !== "accountSelection" ||
-            !review.canSelectNetwork) { return; }
-        const networkPage = review.networkPage + offset;
-        if (networkPage < 0 || networkPage >= review.networkPageCount) { return; }
-        const operation = this.beginCommand("networkPage");
-        const outcome = await this.sendCommand({subject: "getApprovalState", payload: {accountPage: review.accountPage, networkPage}});
-        this.completeCommand(operation, outcome);
-    }
-
-    async changeMessagePage(offset) {
-        const review = this.state?.review;
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "viewing" || review?.kind !== "signMessage") { return; }
-        const messagePage = review.messagePage + offset;
-        if (messagePage < 0 || messagePage >= review.messagePageCount) { return; }
-        const operation = this.beginCommand("messagePage");
-        const outcome = await this.sendCommand({subject: "getApprovalState",
-            payload: {accountPage: 0, messagePage}, reviewToken: review.reviewToken});
-        this.completeCommand(operation, outcome);
-    }
-
-    reconcileAccountSelection(state) {
-        const review = state.review;
-        const reviewChanged = this.presentation.accountReviewToken !== review.reviewToken;
-        const networksChanged = this.presentation.networkCatalogRevision !== review.networkCatalogRevision;
-        if (reviewChanged) {
-            this.presentation.accounts = this.presentation.accountReviewToken === null
-                ? review.selectedAccounts.map(accountIdentity) : null;
-            this.presentation.accountReviewToken = review.reviewToken;
-        }
-
-        const networks = review.canSelectNetwork ? review.networks ?? [] : [];
-        const selected = this.presentation.hasDisplayedNetwork
-            ? networks.find(network => network.chainId === this.presentation.chainId)
-            : networks.find(network => network.isSelected);
-        if (networks.length > 0) { this.presentation.hasDisplayedNetwork = true; }
-        if (selected) {
-            this.presentation.chainId = selected.chainId;
-            this.presentation.selectedNetwork = selected;
-            this.presentation.selectedNetworkPage = review.networkPage;
-        } else if (reviewChanged || networksChanged || !review.canSelectNetwork ||
-            review.networkPage === this.presentation.selectedNetworkPage ||
-            review.networkPageCount <= this.presentation.selectedNetworkPage) {
-            this.presentation.chainId = null;
-            this.presentation.selectedNetwork = null;
-            this.presentation.selectedNetworkPage = null;
-        }
-        this.presentation.networkCatalogRevision = review.networkCatalogRevision;
-    }
+    changePage(field, offset) { return this.dispatch({type: "page", field, offset}); }
 
     renderCheckedList(containerId, items, rowClass, fillRow, isSelected, select, itemKey) {
         const container = document.getElementById(containerId);
@@ -1014,8 +755,6 @@ class PopupRequestController {
             const rowClicked = () => {
                 if (!row.isConnected || !this.isActive || this.isSubmitting || this.interaction.kind !== "viewing") { return; }
                 select(item);
-                this.renderState(this.state);
-                this.updateInteractionControls();
                 const rows = [...document.getElementById(containerId).children];
                 const replacement = rows.find(row => row.dataset.selectionKey === key)
                     ?? rows[Math.min(index, rows.length - 1)];
@@ -1029,75 +768,29 @@ class PopupRequestController {
         }
     }
 
-    isSelectedAccount(account) {
-        return this.presentation.accounts?.some(selected => sameAccount(selected, account)) ?? false;
-    }
-
-    toggleAccount(account) {
-        if (this.isSelectedAccount(account)) {
-            this.presentation.accounts = this.presentation.accounts.filter(selected => !sameAccount(selected, account));
-        } else {
-            this.presentation.accounts = (this.presentation.accounts ?? []).filter(selected => selected.coin !== account.coin);
-            this.presentation.accounts.push(accountIdentity(account));
+    decisionTitle(kind) {
+        switch (kind) {
+        case "observe":
+        case "retryApproval":
+        case "refresh": return localized("refresh", "Refresh");
+        case "retryTransaction": return localized("tryAgain", "Try again");
+        case "edit": return localized("editFees", "Edit fees");
+        default: {
+            const review = this.state?.review;
+            const disconnect = review?.kind === "accountSelection" && review.allowsEmptySelection &&
+                !this.presentation.accounts?.length;
+            return disconnect ? localized("disconnect", "Disconnect") : review?.primaryTitle || localized("ok", "OK");
         }
-    }
-
-    approvalPayload(review) {
-        if (review?.kind === "accountSelection") {
-            const accounts = this.presentation.accounts ?? [];
-            if (!accounts.length && !review.allowsEmptySelection) { return null; }
-            const selectedAccounts = accounts.map(account => account.accountIndex);
-            if (!accounts.some(account => account.coin === "ethereum")) { return {selectedAccounts}; }
-            const {chainId} = this.presentation;
-            return isCanonicalEthereumChainId(chainId) ? {selectedAccounts, chainId} : null;
         }
-        if (review?.kind === "signMessage") {
-            const {cluster} = this.presentation;
-            if (cluster) { return {cluster}; }
-            if (review.requiresClusterSelection) { return null; }
-        }
-        return {};
-    }
-
-    primaryAction(state) {
-        if (this.interaction.kind === "admissionRejected") {
-            return {kind: "observe", title: localized("refresh", "Refresh")};
-        }
-        if (this.interaction.kind === "failed" || hasApprovalAction(state, "retry")) {
-            return {kind: "retryApproval", title: localized("refresh", "Refresh")};
-        }
-        if (shouldRefreshAccountSelection(state)) {
-            return {kind: "refresh", title: localized("refresh", "Refresh")};
-        }
-        const disconnect = state?.review?.kind === "accountSelection" && state.review.allowsEmptySelection &&
-            !this.presentation.accounts?.length;
-        const approve = {kind: "approve", title: disconnect
-            ? localized("disconnect", "Disconnect") : state?.review?.primaryTitle || localized("ok", "OK")};
-        if (hasApprovalAction(state, "approve")) { return approve; }
-        if (hasApprovalAction(state, "retryTransaction")) {
-            return {kind: "retryTransaction", title: localized("tryAgain", "Try again")};
-        }
-        if (state?.review?.kind === "sendTransaction" && hasApprovalAction(state, "editTransaction")) {
-            return {kind: "edit", title: localized("editFees", "Edit fees")};
-        }
-        return approve;
     }
 
     updateDecisionButtons() {
-        const {kind, title} = this.primaryAction(this.state);
-        const review = this.state?.review;
-        const payload = kind === "approve" ? this.approvalPayload(review) : null;
-        const canAct = ["viewing", "failed", "admissionRejected"].includes(this.interaction.kind);
-        const primaryEnabled = !this.isSubmitting && canAct &&
-            (kind !== "approve" || hasApprovalAction(this.state, "approve") && payload !== null);
-        const rejectEnabled = this.allows("reject") && this.command?.kind !== "approveRequest";
-        const reviewToken = review?.reviewToken;
-        const {accounts, chainId, cluster} = this.presentation;
-        const identity = {kind, reviewToken, primaryEnabled, rejectEnabled, accounts, chainId, cluster};
+        const identity = BigWalletPopupReview.decision(this.model);
         if (!samePopupValue(identity, this.presentedDecision?.identity)) {
-            this.presentedDecision = {identity, kind, reviewToken, payload, primaryEnabled, press: Symbol()};
+            this.presentedDecision = {identity, press: Symbol()};
         }
-
+        const {kind, primaryEnabled, rejectEnabled} = identity;
+        const title = this.decisionTitle(kind);
         const approve = document.getElementById("button-approve");
         if (approve.textContent !== title) { approve.textContent = title; }
         approve.disabled = !primaryEnabled;
@@ -1108,22 +801,17 @@ class PopupRequestController {
         const review = state.review;
         renderAccountRow("signing-account", review.account);
         setText("message-meta", review.meta || "");
-        if (this.presentation.messageReviewToken !== review.reviewToken || this.presentation.messagePage !== review.messagePage) {
+        if (this.rendered.messageReviewToken !== review.reviewToken || this.rendered.messagePage !== review.messagePage) {
             document.getElementById("message-meta").scrollTop = 0;
         }
-        this.presentation.messageReviewToken = review.reviewToken;
-        this.presentation.messagePage = review.messagePage;
+        this.rendered.messageReviewToken = review.reviewToken;
+        this.rendered.messagePage = review.messagePage;
         setHidden("message-pages", review.messagePageCount <= 1);
         setText("message-page", formatted(localized("queuePosition", "%1$@ of %2$@"),
             String(review.messagePage + 1), String(review.messagePageCount)));
         const clusters = review.clusters || [];
         setHidden("clusters", !(clusters.length > 0));
         if (clusters.length > 0) {
-            const current = clusters.find(cluster => cluster.value === this.presentation.cluster);
-            if (!current) {
-                const selected = clusters.find(c => c.isSelected);
-                this.presentation.cluster = selected ? selected.value : null;
-            }
             this.renderCheckedList("clusters", clusters, "cluster-row",
                               (row, cluster) => {
                                   const label = document.createElement("span");
@@ -1131,10 +819,8 @@ class PopupRequestController {
                                   row.appendChild(label);
                               },
                               cluster => cluster.value === this.presentation.cluster,
-                              cluster => { this.presentation.cluster = cluster.value; },
+                              cluster => this.dispatch({type: "cluster", value: cluster.value}),
                               cluster => cluster.value);
-        } else {
-            this.presentation.cluster = null;
         }
     }
 
@@ -1167,7 +853,7 @@ class PopupRequestController {
                 slider.value = this.interaction.gesture.value;
             } else {
                 slider.value = sliderState.position ?? 100;
-                this.presentation.displayedSliderValue = Number(slider.value);
+                this.rendered.displayedSliderValue = Number(slider.value);
             }
             slider.setAttribute("aria-valuetext", firstFeeLine);
         }
@@ -1216,10 +902,10 @@ class PopupRequestController {
     }
 
     async approveCurrent() {
-        const action = this.presentedDecision;
+        const action = this.presentedDecision?.identity;
         if (!this.isActive || !action?.primaryEnabled || action.reviewToken !== this.state?.review?.reviewToken) { return; }
         if (action.kind === "observe") {
-            await this.observeAfterRejection();
+            await this.dispatch({type: "observe"});
             return;
         }
         if (action.kind === "retryApproval") {
@@ -1243,7 +929,7 @@ class PopupRequestController {
             await this.readState();
             return;
         }
-        if (action.kind === "approve") { await this.approve(action.payload); }
+        if (action.kind === "approve") { await this.approve(); }
     }
 
     async rejectCurrent() {
@@ -1251,106 +937,42 @@ class PopupRequestController {
     }
 
     openEditor() {
-        if (this.isSubmitting || this.interaction.kind !== "viewing" || !this.allows("editTransaction")) {
-            this.syncEditor();
-            return;
-        }
-        this.changeInteraction(this.editingInteraction(this.state));
-    }
-
-    editingInteraction(state, draftNonce) {
-        const editor = state.review.editor;
-        const values = transactionEditorValues(editor);
-        if (draftNonce !== undefined) { values.nonce = draftNonce; }
-        return {kind: "editing", draft: {
-            reviewToken: state.review.reviewToken,
-            usesEIP1559: editor.usesEIP1559,
-            values,
-            editedFields: new Set(draftNonce === undefined ? [] : ["nonce"]),
-            error: null,
-        }};
+        this.dispatch({type: "openEditor"});
+        if (!this.editorDraft) { this.syncEditor(); }
     }
 
     editorToggled() {
         if (!this.isActive) { return; }
         const wantsOpen = document.getElementById("tx-editor").open;
-        if (this.isSubmitting) {
+        if (this.isSubmitting || wantsOpen === Boolean(this.editorDraft)) {
             this.syncEditor();
         } else if (wantsOpen) {
             this.openEditor();
-        } else if (this.interaction.kind === "editing") {
-            this.changeInteraction({kind: "viewing"});
         } else {
-            this.syncEditor();
+            this.dispatch({type: "closeEditor"});
         }
     }
 
-    editField(name, value) {
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "editing" ||
-            !Object.hasOwn(this.interaction.draft.values, name)) { return; }
-        this.interaction.draft.values[name] = value;
-        this.interaction.draft.editedFields.add(name);
-    }
+    editField(name, value) { this.dispatch({type: "editField", name, value}); }
+    applyEdits() { return this.dispatch({type: "applyEdits"}); }
+    applySuggested() { return this.dispatch({type: "applySuggested"}); }
 
     beginSliderInteraction() {
-        const reviewToken = this.state?.review?.reviewToken;
-        if (!this.canSetSpeed || this.interaction.kind !== "viewing" || !isRequestToken(reviewToken)) { return false; }
+        const before = this.interaction;
+        this.dispatch({type: "beginDrag", value: Number(document.getElementById("tx-slider").value)});
+        if (before === this.interaction) { return false; }
         ignoreSliderUntilRelease = false;
-        this.changeInteraction({kind: "dragging", gesture: {
-            reviewToken, value: Number(document.getElementById("tx-slider").value),
-        }});
         return true;
     }
 
     updateSliderValue() {
-        if (this.isActive && !this.isSubmitting && this.interaction.kind === "dragging") {
-            this.interaction.gesture.value = Number(document.getElementById("tx-slider").value);
-        }
+        this.dispatch({type: "drag", value: Number(document.getElementById("tx-slider").value)});
     }
 
     finishSliderInteraction(interaction) {
-        if (!this.isActive || this.isSubmitting || this.interaction.kind !== "dragging") { return null; }
-        this.updateSliderValue();
-        const gesture = this.interaction.gesture;
-        this.interaction = {kind: "viewing"};
-        if (interaction === "ended" && gesture.reviewToken === this.state?.review?.reviewToken &&
-            gesture.value === this.presentation.displayedSliderValue) {
-            this.updateInteractionControls();
-            this.scheduleNextRead();
-            return null;
-        }
-        return this.setSpeed({interaction, value: gesture.value}, gesture.reviewToken);
-    }
-
-    async applyEdits() { await this.applyEditor(false); }
-    async applySuggested() { await this.applyEditor(true); }
-
-    async applyEditor(suggested) {
-        if (this.isSubmitting || !this.allows("editTransaction") || this.interaction.kind !== "editing") { return; }
-        const draft = this.interaction.draft;
-        const payload = suggested ? {mode: "suggested"} : {mode: "custom", ...draft.values};
-        if (!draft.editedFields.has("nonce")) { delete payload.nonce; }
-        const operation = this.beginCommand("edits");
-        const outcome = await this.sendCommand({subject: "applyTransactionEdits", payload, reviewToken: draft.reviewToken});
-        if (!this.ownsCommand(operation)) { return; }
-        const reply = this.acceptReply(outcome);
-        if (!reply) { return; }
-        const state = reply.approval;
-        const preservesDraft = state.review?.kind === "sendTransaction" &&
-            hasApprovalAction(state, "editTransaction") &&
-            state.review.editor.usesEIP1559 === draft.usesEIP1559;
-        let next = {kind: "viewing"};
-        if (preservesDraft && (reply.status === "ignored" || reply.editsError)) {
-            draft.reviewToken = state.review.reviewToken;
-            for (const [name, value] of Object.entries(transactionEditorValues(state.review.editor))) {
-                if (!draft.editedFields.has(name)) { draft.values[name] = value; }
-            }
-            draft.error = reply.status === "ignored" ? "reviewChanged" : "invalidValues";
-            next = {kind: "editing", draft};
-        } else if (suggested && draft.editedFields.has("nonce") && reply.status === "ok" && !reply.editsError) {
-            next.draftNonce = draft.values.nonce;
-        }
-        this.finishCommand(operation, state, next);
+        return this.dispatch({type: "endDrag", interaction,
+            value: Number(document.getElementById("tx-slider").value),
+            displayedValue: this.rendered.displayedSliderValue});
     }
 
     renderTransportFailure() {
@@ -1679,22 +1301,6 @@ async function fetchPendingResponse(captureTab, tracked) {
     }
 }
 
-function hasApprovalAction(state, action) {
-    return state?.actions?.includes(action) === true;
-}
-
-function shouldPollApprovalState(state) {
-    return state?.state === "authenticating" || state?.state === "working";
-}
-
-function canRejectApprovalState(state) {
-    return hasApprovalAction(state, "reject");
-}
-
-function accountIdentity({accountIndex, coin, address}) {
-    return {accountIndex, coin, address};
-}
-
 const rowListeners = new WeakMap();
 
 function clearChoiceRows(container) {
@@ -1727,16 +1333,6 @@ function clearReview() {
     document.getElementById("tx-editor").open = false;
     document.getElementById("button-approve").disabled = true;
     document.getElementById("button-reject").disabled = true;
-}
-
-function sameAccount(left, right) {
-    return BigWalletPopupWire.accountIdentityKey(left) === BigWalletPopupWire.accountIdentityKey(right);
-}
-
-function shouldRefreshAccountSelection(state) {
-    return state.review?.kind === "accountSelection" &&
-        Array.isArray(state.review?.accounts) && state.review?.accounts.length === 0 &&
-        state.review?.allowsEmptySelection === false;
 }
 
 function renderQueueIndicator(pendingCount) {
@@ -1785,12 +1381,6 @@ function renderAddChain(state) {
     setText("chain-symbol", state.review.currencySymbol);
     setText("chain-decimals", String(state.review.currencyDecimals));
     setText("chain-rpc", state.review?.rpcURL || "");
-}
-
-function canSubmitDecision(subject, state) {
-    return subject === "rejectRequest"
-        ? canRejectApprovalState(state)
-        : hasApprovalAction(state, "approve") && isRequestToken(state.review?.reviewToken);
 }
 
 async function applyCompletedResponse(request) {
@@ -1892,29 +1482,20 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     bindDecisionButton("button-approve", controller => controller.approveCurrent());
     bindDecisionButton("button-reject", controller => controller.rejectCurrent());
-    document.getElementById("accounts-previous").addEventListener("click", () => popupQueue.currentRequest?.changeAccountPage(-1));
-    document.getElementById("accounts-next").addEventListener("click", () => popupQueue.currentRequest?.changeAccountPage(1));
-    document.getElementById("networks-previous").addEventListener("click", () => popupQueue.currentRequest?.changeNetworkPage(-1));
-    document.getElementById("networks-next").addEventListener("click", () => popupQueue.currentRequest?.changeNetworkPage(1));
-    document.getElementById("message-previous").addEventListener("click", () => popupQueue.currentRequest?.changeMessagePage(-1));
-    document.getElementById("message-next").addEventListener("click", () => popupQueue.currentRequest?.changeMessagePage(1));
+    document.getElementById("accounts-previous").addEventListener("click", () => popupQueue.currentRequest?.changePage("accountPage", -1));
+    document.getElementById("accounts-next").addEventListener("click", () => popupQueue.currentRequest?.changePage("accountPage", 1));
+    document.getElementById("networks-previous").addEventListener("click", () => popupQueue.currentRequest?.changePage("networkPage", -1));
+    document.getElementById("networks-next").addEventListener("click", () => popupQueue.currentRequest?.changePage("networkPage", 1));
+    document.getElementById("message-previous").addEventListener("click", () => popupQueue.currentRequest?.changePage("messagePage", -1));
+    document.getElementById("message-next").addEventListener("click", () => popupQueue.currentRequest?.changePage("messagePage", 1));
     document.getElementById("idle-switch-account").addEventListener("click", () => popupQueue.switchAccountFromIdle());
     document.getElementById("idle-check-status").addEventListener("click", () => popupQueue.refreshIdleStatus());
-    document.getElementById("tx-reset-nonce").addEventListener("click", () => popupQueue.currentRequest?.resetNonce());
+    document.getElementById("tx-reset-nonce").addEventListener("click", () => popupQueue.currentRequest?.dispatch({type: "resetNonce"}));
     document.getElementById("editor-apply").addEventListener("click", () => popupQueue.currentRequest?.applyEdits());
     document.getElementById("editor-suggested").addEventListener("click", () => popupQueue.currentRequest?.applySuggested());
     document.getElementById("network-select").addEventListener("change", () => {
-        const controller = popupQueue.currentRequest;
         const chainId = document.getElementById("network-select").value;
-        const network = controller?.state?.review?.networks?.find(network => network.chainId === chainId);
-        if (controller?.isActive && !controller.isSubmitting && controller.interaction.kind === "viewing" &&
-            network) {
-            controller.presentation.chainId = chainId;
-            controller.presentation.selectedNetwork = network;
-            controller.presentation.selectedNetworkPage = controller.state.review.networkPage;
-            controller.renderNetworkSelection(controller.state.review);
-            controller.updateDecisionButtons();
-        }
+        popupQueue.currentRequest?.dispatch({type: "network", chainId});
     });
     document.getElementById("tx-editor-summary").addEventListener("click", event => {
         event.preventDefault();

@@ -559,11 +559,8 @@ export class BrowserLifecycle {
     }
     popupPrimaryAction(profileIdentifier = null) {
         const popup = this.profile(profileIdentifier).popup;
-        return popup ? vm.runInContext(`(() => {
-            const current = popupQueue?.currentRequest;
-            return current && (current.state || ["failed", "admissionRejected"].includes(current.interaction.kind))
-                ? current.primaryAction(current.state).kind : null;
-        })()`, popup.harness.context) : null;
+        return popup ? vm.runInContext("popupQueue?.currentRequest?.presentedDecision?.identity.kind ?? null",
+            popup.harness.context) : null;
     }
     popupQueueRefreshAvailable(profileIdentifier = null) {
         const popup = this.profile(profileIdentifier).popup;

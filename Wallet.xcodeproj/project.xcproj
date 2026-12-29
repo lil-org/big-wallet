@@ -1015,6 +1015,13 @@
                 "Safari visionOS/resources",
               ],
             }, {
+              "path": "popup_review.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
               "path": "popup_wire.js",
               "target-membership": [
                 "Safari macOS/resources",
