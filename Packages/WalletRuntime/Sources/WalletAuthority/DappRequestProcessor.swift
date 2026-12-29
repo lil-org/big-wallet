@@ -33,7 +33,7 @@ struct DappRequestProcessor: DappRequestProcessing {
     private let ethereumNetworkResolver: @Sendable (Int) async -> ApprovalNetworkResolution
     private let customDefinitionResult: @Sendable (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
     private let ethereumSigningContent: @Sendable (SafariRequest.Ethereum) -> SigningReviewContent?
-    private let ethereumTransactionParsing: @Sendable (SafariRequest.Ethereum) -> Result<Transaction, TransactionParsingError>
+    private let ethereumTransactionParsing: @Sendable (SafariRequest.Ethereum) -> Result<TransactionDraft, TransactionParsingError>
     private let solana: SolanaSigner
     private let solanaEndpoints: any SolanaEndpointResolving
     private let solanaSummaryLabels: SolanaTransactionSummaryFormatter.Labels
@@ -47,7 +47,7 @@ struct DappRequestProcessor: DappRequestProcessing {
         ethereumSigningContent: @escaping @Sendable (SafariRequest.Ethereum) -> SigningReviewContent? = {
             EthereumDappRequestProcessor.signingReviewContent(for: $0)
         },
-        ethereumTransactionParsing: @escaping @Sendable (SafariRequest.Ethereum) -> Result<Transaction, TransactionParsingError> = {
+        ethereumTransactionParsing: @escaping @Sendable (SafariRequest.Ethereum) -> Result<TransactionDraft, TransactionParsingError> = {
             $0.transactionParsingResult
         }
     ) {
@@ -72,7 +72,7 @@ struct DappRequestProcessor: DappRequestProcessing {
         } else {
             signingContent = nil
         }
-        let transactionParsingResult: Result<Transaction, TransactionParsingError>?
+        let transactionParsingResult: Result<TransactionDraft, TransactionParsingError>?
         if case .ethereum(let body) = binding.request.body, body.method == .signTransaction {
             transactionParsingResult = ethereumTransactionParsing(body)
         } else {
@@ -95,7 +95,7 @@ struct DappRequestProcessor: DappRequestProcessing {
         _ binding: ExtensionBridge.RequestBinding,
         catalog: WalletReviewCatalog?,
         ethereumSigningContent: SigningReviewContent?,
-        ethereumTransactionParsingResult: Result<Transaction, TransactionParsingError>?,
+        ethereumTransactionParsingResult: Result<TransactionDraft, TransactionParsingError>?,
         ethereumNetworkResolver: (Int) -> ApprovalNetworkResolution
     ) -> DappRequestPreparation {
         guard !Task.isCancelled else { return .unavailable }
@@ -169,7 +169,7 @@ struct DappRequestProcessor: DappRequestProcessing {
         _ binding: ExtensionBridge.RequestBinding,
         catalog: WalletReviewCatalog?,
         ethereumSigningContent: SigningReviewContent?,
-        ethereumTransactionParsingResult: Result<Transaction, TransactionParsingError>?
+        ethereumTransactionParsingResult: Result<TransactionDraft, TransactionParsingError>?
     ) async -> DappRequestPreparation {
         guard !Task.isCancelled else { return .unavailable }
         let resolvedNetwork: (chainID: Int, resolution: ApprovalNetworkResolution)?

@@ -39,16 +39,16 @@ public enum TransactionFeeIntent: Equatable, Sendable {
             return true
         case .legacy(let gasPrice):
             return gasPrice.map {
-                Transaction.isValidUInt256($0)
+                TransactionDraft.isValidUInt256($0)
             } ?? true
         case .eip1559(let maxPriorityFeePerGas, let maxFeePerGas):
             if let maxPriorityFeePerGas {
-                guard Transaction.isValidUInt256(maxPriorityFeePerGas) else {
+                guard TransactionDraft.isValidUInt256(maxPriorityFeePerGas) else {
                     return false
                 }
             }
             if let maxFeePerGas {
-                guard Transaction.isValidUInt256(maxFeePerGas) else { return false }
+                guard TransactionDraft.isValidUInt256(maxFeePerGas) else { return false }
             }
             if let maxPriorityFeePerGas, let maxFeePerGas {
                 return maxFeePerGas >= maxPriorityFeePerGas
@@ -110,10 +110,10 @@ public enum PreparedTransactionFee: Equatable, Sendable {
     public var isStructurallyValid: Bool {
         switch self {
         case .legacy(let gasPrice):
-            return Transaction.isValidUInt256(gasPrice)
+            return TransactionDraft.isValidUInt256(gasPrice)
         case .eip1559(let maxPriorityFeePerGas, let maxFeePerGas):
-            return Transaction.isValidUInt256(maxPriorityFeePerGas) &&
-                Transaction.isValidUInt256(maxFeePerGas) &&
+            return TransactionDraft.isValidUInt256(maxPriorityFeePerGas) &&
+                TransactionDraft.isValidUInt256(maxFeePerGas) &&
                 maxFeePerGas >= maxPriorityFeePerGas
         }
     }
@@ -122,12 +122,12 @@ public enum PreparedTransactionFee: Equatable, Sendable {
         baseFeePerGas: BigUInt,
         maxPriorityFeePerGas: BigUInt
     ) -> PreparedTransactionFee? {
-        guard Transaction.isValidUInt256(baseFeePerGas),
-              Transaction.isValidUInt256(maxPriorityFeePerGas),
+        guard TransactionDraft.isValidUInt256(baseFeePerGas),
+              TransactionDraft.isValidUInt256(maxPriorityFeePerGas),
               maxPriorityFeePerGas >= minimumPriorityFeePerGas else { return nil }
 
         let maxFeePerGas = (baseFeePerGas * BigUInt(2)) + maxPriorityFeePerGas
-        guard Transaction.isValidUInt256(maxFeePerGas) else { return nil }
+        guard TransactionDraft.isValidUInt256(maxFeePerGas) else { return nil }
         return .eip1559(
             maxPriorityFeePerGas: maxPriorityFeePerGas,
             maxFeePerGas: maxFeePerGas
@@ -136,7 +136,7 @@ public enum PreparedTransactionFee: Equatable, Sendable {
 
     public func effectivePriorityFeePerGas(baseFeePerGas: BigUInt) -> BigUInt? {
         guard isStructurallyValid,
-              Transaction.isValidUInt256(baseFeePerGas) else { return nil }
+              TransactionDraft.isValidUInt256(baseFeePerGas) else { return nil }
 
         switch self {
         case .legacy(let gasPrice):
@@ -167,7 +167,7 @@ public enum PreparedTransactionFee: Equatable, Sendable {
         baseFeePerGas: BigUInt,
         minimum: BigUInt = BigUInt()
     ) -> Bool {
-        guard Transaction.isValidUInt256(minimum),
+        guard TransactionDraft.isValidUInt256(minimum),
               let effectivePriorityFee = effectivePriorityFeePerGas(
                   baseFeePerGas: baseFeePerGas
               ) else { return false }
@@ -178,14 +178,14 @@ public enum PreparedTransactionFee: Equatable, Sendable {
         gasLimit: BigUInt,
         baseFeePerGas: BigUInt?
     ) -> BigUInt? {
-        guard Transaction.isValidUInt256(gasLimit),
+        guard TransactionDraft.isValidUInt256(gasLimit),
               let effectiveGasPrice = effectiveGasPrice(baseFeePerGas: baseFeePerGas)
         else { return nil }
         return Self.checkedUInt256Product(gasLimit, effectiveGasPrice)
     }
 
     public func maximumNetworkFee(gasLimit: BigUInt) -> BigUInt? {
-        guard Transaction.isValidUInt256(gasLimit), isStructurallyValid else { return nil }
+        guard TransactionDraft.isValidUInt256(gasLimit), isStructurallyValid else { return nil }
         return Self.checkedUInt256Product(gasLimit, feeCapPerGas)
     }
 
@@ -196,7 +196,7 @@ public enum PreparedTransactionFee: Equatable, Sendable {
 
     private static func checkedUInt256Product(_ lhs: BigUInt, _ rhs: BigUInt) -> BigUInt? {
         let product = lhs * rhs
-        return Transaction.isValidUInt256(product) ? product : nil
+        return TransactionDraft.isValidUInt256(product) ? product : nil
     }
 }
 
@@ -296,7 +296,7 @@ public struct TransactionFeeProvenance: Codable, Equatable, Sendable {
     }
 }
 
-public struct Transaction: Sendable {
+public struct TransactionDraft: Sendable {
 
     private struct FeeState: Equatable, Sendable {
 
@@ -434,25 +434,12 @@ public struct Transaction: Sendable {
     }
 
     public var id: UUID
-    private var preflight: (network: EthereumNetwork, deadline: ContinuousClock.Instant)?
-
-    package mutating func recordPreflight(on network: EthereumNetwork, deadline: ContinuousClock.Instant) {
-        preflight = (network, deadline)
-    }
-
-    package func preflightDeadline(on network: EthereumNetwork) -> ContinuousClock.Instant? {
-        guard let preflight, preflight.network.chainId == network.chainId,
-              preflight.network.nativeCurrencyDecimals == network.nativeCurrencyDecimals,
-              preflight.network.rpcEndpoint == network.rpcEndpoint else { return nil }
-        return preflight.deadline
-    }
 
     public let from: String
     public let to: String
     public var nonce: String? {
         didSet {
             nonceIsAutomatic = false
-            preflight = nil
             if estimatedGasLimit != nil, Self.parseNonce(oldValue, allowPrefixless: true) != nonceValue {
                 estimatedGasLimit = nil
                 requiresGasReestimation = true
@@ -465,12 +452,11 @@ public struct Transaction: Sendable {
         nonce = value
         nonceIsAutomatic = true
     }
-    private var feeState: FeeState { didSet { preflight = nil } }
+    private var feeState: FeeState
     private var requestedGasLimit: String?
     package private(set) var requiresGasReestimation = false
     public var estimatedGasLimit: String? {
         didSet {
-            preflight = nil
             if estimatedGasLimit != nil { requiresGasReestimation = false }
         }
     }
@@ -487,9 +473,9 @@ public struct Transaction: Sendable {
     public var interpretation: String?
     public var externalInterpretation: String?
     public let feeIntent: TransactionFeeIntent
-    public var accessList: [EthereumAccessListEntry] { didSet { preflight = nil } }
-    public var currentBaseFeePerGas: BigUInt? { didSet { preflight = nil } }
-    public var nextBaseFeePerGas: BigUInt? { didSet { preflight = nil } }
+    public var accessList: [EthereumAccessListEntry]
+    public var currentBaseFeePerGas: BigUInt?
+    public var nextBaseFeePerGas: BigUInt?
 
     public var feeBasisBaseFeePerGas: BigUInt? {
         nextBaseFeePerGas ?? currentBaseFeePerGas

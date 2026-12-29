@@ -328,8 +328,8 @@ struct ExtensionRequestExecution: Sendable {
             if preservingReplacementNonce || profile.state.records[index].replacementNonce != nil || profile.state.records[index].claimedReviewNonce != nil {
                 let replacement = ReplacementNonce(consent: consent)
                 guard case .transaction(let execution) = consent.decision,
-                      execution.approvedAccount == profile.state.records[index].authorizedAccount,
-                      execution.nonceIsAutomatic || replacement != nil else { return .ownershipLost }
+                      execution.review.approvedAccount == profile.state.records[index].authorizedAccount,
+                      execution.review.nonceIsAutomatic || replacement != nil else { return .ownershipLost }
                 profile.state.records[index].replacementNonce = replacement
             }
             claim.lifecycle.nativeConsent?.invalidateAuthorization()
@@ -446,17 +446,17 @@ struct ExtensionRequestExecution: Sendable {
             if case .native(let approvedAt, _) = claim.authority,
                approvedAt != approval.approvedAt { return .ownershipLost }
             guard preflightIsCurrent(approval) else { return .preflightExpired }
-            if case .signing(let account, .ethereumTransaction(let transaction, let network)) = approval.kind {
-                guard let nonce = transaction.nonceValue,
-                      let address = EthereumCodec.parseAddress(account.normalizedAddress) else {
+            if case .signing(let account, .ethereumTransaction(let checked, let network)) = approval.kind {
+                let review = checked.review
+                guard let address = EthereumCodec.parseAddress(account.normalizedAddress) else {
                     return .ownershipLost
                 }
                 let latest = approval.replacementNonce
-                guard transaction.nonceIsAutomatic || latest != nil else { return .ownershipLost }
-                let key = EthereumNonceJournal.Key(chainID: network.network.chainId, address: address, nonce: nonce.toData(minLength: 32))
+                guard review.nonceIsAutomatic || latest != nil else { return .ownershipLost }
+                let key = EthereumNonceJournal.Key(chainID: network.network.chainId, address: address, nonce: review.nonce.toData(minLength: 32))
                 guard let lockFile = claim.lifecycle.heldFileMetadata else { return .ownershipLost }
                 do {
-                    let acquired = try storage.reserveNonce(key: key, automatic: transaction.nonceIsAutomatic,
+                    let acquired = try storage.reserveNonce(key: key, automatic: review.nonceIsAutomatic,
                         record: record, admissionDeadline: claim.request.admissionDeadline,
                         claimID: claim.lifecycle.value, held: lockFile)
                     if (!acquired || record.replacementNonce != nil || record.claimedReviewNonce != nil),

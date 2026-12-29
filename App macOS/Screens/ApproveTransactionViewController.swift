@@ -9,9 +9,16 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
 
     let walletAccess: NativeWalletAccess
 
-    init?(coder: NSCoder, access: NativeWalletAccess) {
+    private init?(coder: NSCoder, action: SendTransactionAction, review: NativeApprovalReview,
+                  access: NativeWalletAccess, operations: TransactionApprovalOperations) {
         walletAccess = access
+        self.action = action
+        self.review = review
+        let coordinator = TransactionApprovalCoordinator(action: action, operations: operations)
+        self.coordinator = coordinator
+        approvalSnapshot = coordinator.snapshot
         super.init(coder: coder)
+        coordinator.onSnapshot = { [weak self] snapshot in self?.render(snapshot) }
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -46,7 +53,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     }
 
     struct ApprovedTransaction {
-        let transaction: Transaction
+        let transaction: PreflightedTransaction
         let authorization: WalletAuthenticationGrant
     }
 
@@ -73,20 +80,18 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     private var balanceTask: Task<Void, Never>?
     private var priceTask: Task<Void, Never>?
     private var priceExpiry: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
-    private var coordinator: TransactionApprovalCoordinator!
-    private var approvalSnapshot: TransactionApprovalSnapshot!
-    private var resolvedNetwork: ResolvedEthereumNetwork!
-    private var chain: EthereumNetwork { resolvedNetwork.network }
+    private let coordinator: TransactionApprovalCoordinator
+    private var approvalSnapshot: TransactionApprovalSnapshot
+    private let action: SendTransactionAction
+    private let review: NativeApprovalReview
+    private var chain: EthereumNetwork { action.chain }
     private var completion: ((ApprovedTransaction?) -> Void)?
-    private var account: WalletAccount!
-    private var walletId: String!
     var metadata = ApplicationServices.shared.metadata
     private var balance: String?
     private var displayedGasSliderValue: Double?
     private var gasSliderInteractionStartValue: Double?
     private var gasSliderInteractionDidMove = false
     private var sheetState = SheetState.idle
-    private var review: NativeApprovalReview!
 
     private var acceptsReview: Bool { walletAccess.hasCurrentPresentation && !isRetiredForAccess && review.isActive }
 
@@ -99,33 +104,22 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         if isViewLoaded { Window.clearText(in: view) }
     }
 
-    private var transaction: Transaction {
+    private var transaction: TransactionDraft {
         approvalSnapshot.transaction
     }
     
     static func with(
-        transaction: Transaction, network: ResolvedEthereumNetwork, account: WalletAccount, walletId: String,
+        action: SendTransactionAction,
         review: NativeApprovalReview,
         access: NativeWalletAccess,
         operations: TransactionApprovalOperations = ApplicationServices.shared.ethereum.makePreparationOperations(),
         completion: @escaping (ApprovedTransaction?) -> Void
     ) -> ApproveTransactionViewController {
-        let new = instantiate(ApproveTransactionViewController.self) { ApproveTransactionViewController(coder: $0, access: access) }
-        new.walletId = walletId
-        new.review = review
-        new.account = account
-        new.resolvedNetwork = network
-        new.completion = completion
-        new.coordinator = TransactionApprovalCoordinator(
-            transaction: transaction,
-            network: network.network,
-            operations: operations
-        )
-        new.approvalSnapshot = new.coordinator.snapshot
-        new.coordinator.onSnapshot = { [weak new] snapshot in
-            new?.render(snapshot)
+        let controller = instantiate(ApproveTransactionViewController.self) {
+            ApproveTransactionViewController(coder: $0, action: action, review: review, access: access, operations: operations)
         }
-        return new
+        controller.completion = completion
+        return controller
     }
 
     func render(_ snapshot: TransactionApprovalSnapshot) {
@@ -183,7 +177,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         updateInterface()
         coordinator.startPreparation(forceGasCheck: review.isRetryingReplacementTransaction)
         
-        let address = account.address
+        let address = action.account.address
         balanceTask = Task { [weak self, ethereum] in
             guard let balance = try? await ethereum.getBalance(network: network, address: address),
                   let self, !Task.isCancelled, validateReview() else { return }
@@ -211,23 +205,17 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         guard approvalAttempt == nil, acceptsReview,
               let window = view.window,
               let reservation = coordinator.reserveForPreflight() else { return }
-        let coordinator = coordinator!
-        let lifetime = review!
-        guard case .approveTransaction(let action) = lifetime.action,
-              let challenge = lifetime.makeTransactionAuthenticationChallenge(
-                transaction: coordinator.snapshot.transaction,
-                reviewedNetwork: action.resolvedNetwork
-              ) else {
+        guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: reservation.review) else {
             coordinator.releaseReservation(reservation)
             return
         }
         authenticationFailed = false
         let authenticate = authenticate
-        let task = Task { [weak self, weak window] in
+        let task = Task { [weak self, weak window, review] in
             defer { challenge.invalidate() }
             guard self?.validateReview() == true, !Task.isCancelled else { return }
-            let result = await authenticate(window, challenge, lifetime)
-            guard let self, !Task.isCancelled, walletAccess.validateCurrentAccess(), lifetime.isActive,
+            let result = await authenticate(window, challenge, review)
+            guard let self, !Task.isCancelled, walletAccess.validateCurrentAccess(), review.isActive,
                   approvalAttempt?.reservation == reservation else { return }
             defer {
                 if approvalAttempt?.reservation == reservation {
@@ -244,7 +232,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
                 return
             }
             let outcome = await coordinator.preflight(reservation)
-            guard !Task.isCancelled, walletAccess.validateCurrentAccess(), lifetime.isActive,
+            guard !Task.isCancelled, walletAccess.validateCurrentAccess(), review.isActive,
                   approvalAttempt?.reservation == reservation else { return }
             if case .approved(let transaction) = outcome {
                 approvalAttempt = nil
@@ -333,7 +321,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     }
 
     private var displayedText = (name: "", meta: "", balance: "")
-    private lazy var accountImageAttachmentString = NSAttributedString.accountImageAttachment(account: account)
+    private lazy var accountImageAttachmentString = NSAttributedString.accountImageAttachment(account: action.account)
 
     @objc private func walletsChanged() {
         guard validateReview() else { return }
@@ -360,12 +348,12 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         schedulePriceExpiry(at: quote?.expiresAt)
         let meta = Self.approvalDescription(
             transaction: transaction,
-            network: resolvedNetwork,
+            network: action.resolvedNetwork,
             price: quote?.usd,
             notice: approvalSnapshot.notice
         )
         let balanceString = balance ?? ""
-        let name = metadata.getAccountName(walletId: walletId, account: account) ?? account.croppedAddress
+        let name = metadata.getAccountName(walletId: action.walletId, account: action.account) ?? action.account.croppedAddress
         let text = (name: name, meta: meta, balance: balanceString)
         guard displayedText != text else { return }
         
@@ -389,7 +377,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     }
 
     static func approvalDescription(
-        transaction: Transaction,
+        transaction: TransactionDraft,
         network: ResolvedEthereumNetwork,
         price: Double?,
         notice: TransactionReviewNotice? = nil
@@ -475,7 +463,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         let priority = approvalSnapshot.speedPriorityFeePerGas
         guard let priority else { return Strings.calculating.withEllipsis }
         let fee = "\(priority.compactGwei()) \(Strings.gwei)"
-        return Transaction.editableGwei(fromWei: priority).map {
+        return TransactionDraft.editableGwei(fromWei: priority).map {
             "\($0) \(Strings.gwei)"
         } ?? fee
     }
@@ -486,8 +474,8 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     }
 
     private func presentTransactionEditor() {
-        guard acceptsReview, approvalAttempt == nil, let snapshot = approvalSnapshot,
-              snapshot.canEdit,
+        let snapshot = approvalSnapshot
+        guard acceptsReview, approvalAttempt == nil, snapshot.canEdit,
               case .idle = sheetState,
               let window = view.window else {
             return

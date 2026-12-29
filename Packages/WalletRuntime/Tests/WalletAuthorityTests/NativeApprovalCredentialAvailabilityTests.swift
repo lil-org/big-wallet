@@ -103,8 +103,10 @@ extension NativeApprovalCoordinatorTests {
             coin: .ethereum, derivation: .custom, derivationPath: "m/44'/60'/0'/0/0",
             publicKey: "", extendedPublicKey: "")
         let network = try XCTUnwrap(AuthorityTestNetworks.resolver.resolve(chainId: 1).resolvedNetwork)
-        let transaction = Transaction(from: account.address, to: account.address, nonce: "0x1",
+        let transaction = TransactionDraft(from: account.address, to: account.address, nonce: "0x1",
             gas: "0x5208", value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10))
+        let checked = try XCTUnwrap(preflightedTransactionForTesting(transaction, reviewedNetwork: network,
+            approvedAccount: .init(walletID: "wallet", account: account)))
         let actions: [DappRequestAction] = [
             .approveMessage(SignMessageAction(subject: .signPersonalMessage, walletId: "wallet", account: account,
                 meta: "reviewed", payload: .signature(.ethereumPersonalMessage(Data("reviewed".utf8))))),
@@ -149,7 +151,7 @@ extension NativeApprovalCoordinatorTests {
                     if case .approveMessage = action {
                         challenge = review.makeMessageAuthenticationChallenge(solanaCluster: nil)
                     } else {
-                        challenge = review.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network)
+                        challenge = review.makeTransactionAuthenticationChallenge(transaction: checked.review)
                     }
                     let authorization = try XCTUnwrap(try XCTUnwrap(challenge).issueGrant(for: authorityID,
                         credentialIdentity: .init(status: { status.withLock { $0 } })))
@@ -162,7 +164,7 @@ extension NativeApprovalCoordinatorTests {
                     if case .approveMessage = action {
                         fixture.coordinator.approveMessage(solanaCluster: nil, review: review, authorization: authorization)
                     } else {
-                        fixture.coordinator.approveTransaction(transaction, reviewedNetwork: network, review: review, authorization: authorization)
+                        fixture.coordinator.approveTransaction(checked, review: review, authorization: authorization)
                     }
                     XCTAssertEqual(fixture.coordinator.phase, .rejecting)
                     XCTAssertFalse(review.isActive)

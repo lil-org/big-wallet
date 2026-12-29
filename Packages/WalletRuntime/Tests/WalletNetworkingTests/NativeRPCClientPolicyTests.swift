@@ -682,7 +682,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                               waitForRetry: { XCTFail("A timed-out gas estimate cannot retry") })
         let preparation = EthereumTransactionPreparation(rpc: rpc, now: timing.now,
             sleepUntil: timing.sleepUntil, interpretTransaction: { _ in nil })
-        var transaction = Transaction(from: "0x1", to: "0x2", value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", value: nil, data: "0x")
         transaction.setSuggestedNonce("0x1")
         let events = preparation.prepareTransaction(transaction, forceGasCheck: true, network: ethereumNetwork)
         var failure: (any Error)?

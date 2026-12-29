@@ -59,7 +59,7 @@ public extension EthereumFeeRPCClient {
 public protocol EthereumRPCClient: EthereumFeeRPCClient {
     func getBalance(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String
     func fetchNonce(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String
-    func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String
+    func estimateGas(network: EthereumNetwork, transaction: TransactionDraft) async throws -> String
     func sendRawTransaction(endpoint: EthereumRPCEndpoint, signedTxData: String) async throws -> String
 }
 
@@ -168,7 +168,7 @@ public final class EthereumRPC: EthereumRPCClient {
                           retryPolicy: .transientFailures)
     }
 
-    public func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
+    public func estimateGas(network: EthereumNetwork, transaction: TransactionDraft) async throws -> String {
         guard let nonce = transaction.nonceValue else {
             throw TransactionPreparationFailure.gasEstimationFailed
         }
@@ -218,14 +218,14 @@ public final class EthereumRPC: EthereumRPCClient {
         }
     }
 
-    private func estimateGasAtVerifiedLatest(endpoint: EthereumRPCEndpoint, transaction: Transaction, nonce: BigUInt,
+    private func estimateGasAtVerifiedLatest(endpoint: EthereumRPCEndpoint, transaction: TransactionDraft, nonce: BigUInt,
                                              defaultIsLatest: Bool = false) async throws -> String {
         try await verifySenderNonce(nonce, endpoint: endpoint, sender: transaction.from, block: "latest")
         return try await estimateGas(endpoint: endpoint, transaction: transaction, nonce: nonce, block: "latest",
                                      defaultIsLatest: defaultIsLatest)
     }
 
-    private func gasEstimationBlock(transaction: Transaction, nonce: BigUInt, endpoint: EthereumRPCEndpoint) async throws -> String {
+    private func gasEstimationBlock(transaction: TransactionDraft, nonce: BigUInt, endpoint: EthereumRPCEndpoint) async throws -> String {
         if transaction.to.isEmpty {
             return try await confirmedEstimationBlock(endpoint: endpoint, sender: transaction.from, nonce: nonce)
         }
@@ -251,7 +251,7 @@ public final class EthereumRPC: EthereumRPCClient {
         return block
     }
 
-    private func estimateGas(endpoint: EthereumRPCEndpoint, transaction: Transaction, nonce: BigUInt, block: String,
+    private func estimateGas(endpoint: EthereumRPCEndpoint, transaction: TransactionDraft, nonce: BigUInt, block: String,
                              defaultIsLatest: Bool = false) async throws -> String {
         let object = Self.estimateGasTransactionObject(for: transaction)
         let gas: String
@@ -446,7 +446,7 @@ public final class EthereumRPC: EthereumRPCClient {
         }
     }
 
-    public static func estimateGasTransactionObject(for transaction: Transaction) -> [String: Any] {
+    public static func estimateGasTransactionObject(for transaction: TransactionDraft) -> [String: Any] {
         var dict: [String: Any] = ["from": transaction.from, "data": transaction.data]
         if !transaction.to.isEmpty { dict["to"] = transaction.to }
         if let nonce = transaction.nonceValue {

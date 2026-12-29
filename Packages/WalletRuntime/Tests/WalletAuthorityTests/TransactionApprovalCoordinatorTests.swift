@@ -387,8 +387,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             call.ready()
         }
         coordinator = TransactionApprovalCoordinator(
-            transaction: Self.makeReadyTransaction(),
-            network: Self.makeNetwork(),
+            action: .init(testing: Self.makeReadyTransaction(), network: Self.makeNetwork()),
             operations: stub.operations
         ) { snapshot in
             guard snapshot.phase == .ready,
@@ -445,7 +444,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
     func testInitialFeeTimeoutRequiresAUsableQuoteBeforeRetryCanEnableApproval() async throws {
         let request = Self.makeReadyTransaction()
         let fee = PreparedTransactionFee.eip1559(maxPriorityFeePerGas: 2, maxFeePerGas: 200)
-        let transaction = Transaction(from: request.from, to: request.to, gas: request.gas, value: request.value,
+        let transaction = TransactionDraft(from: request.from, to: request.to, gas: request.gas, value: request.value,
                                       data: request.data, preparedFee: fee, feeSource: .dapp)
         let stub = ApprovalOperationsStub()
         let coordinator = makeCoordinator(transaction: transaction, stub: stub)
@@ -512,7 +511,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         await waitForSnapshot(coordinator) { $0.notice != nil }
         let oldTransactionID = coordinator.snapshot.transaction.id
         let oldAttemptID = coordinator.snapshot.attemptID
-        XCTAssertTrue(coordinator.apply(edits: Transaction.Edits(nonce: 1)))
+        XCTAssertTrue(coordinator.apply(edits: TransactionDraft.Edits(nonce: 1)))
         XCTAssertNotEqual(coordinator.snapshot.transaction.id, oldTransactionID)
         XCTAssertGreaterThan(coordinator.snapshot.attemptID, oldAttemptID)
         XCTAssertNil(coordinator.snapshot.notice)
@@ -657,7 +656,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         let settled = expectation(description: "caller settled before preflight returned")
         var operationReturned = false
         let coordinator = TransactionApprovalCoordinator(
-            transaction: transaction, network: Self.makeNetwork(),
+            action: .init(testing: transaction, network: Self.makeNetwork()),
             operations: .init(prepare: stub.operations.prepare, preflight: { _, _ in
                 entered.fulfill()
                 let result = await release.wait()
@@ -696,7 +695,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         let returned = expectation(description: "preflight returned")
         let settled = expectation(description: "canceled caller settled")
         let coordinator = TransactionApprovalCoordinator(
-            transaction: Self.makeReadyTransaction(), network: Self.makeNetwork(),
+            action: .init(testing: Self.makeReadyTransaction(), network: Self.makeNetwork()),
             operations: .init(prepare: stub.operations.prepare, preflight: { _, _ in
                 entered.fulfill()
                 let result = await release.wait()
@@ -726,7 +725,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
     func testOperationCancellationErrorOffersRecoveryWithoutCancellingCaller() async {
         let stub = ApprovalOperationsStub()
         let coordinator = TransactionApprovalCoordinator(
-            transaction: Self.makeReadyTransaction(), network: Self.makeNetwork(),
+            action: .init(testing: Self.makeReadyTransaction(), network: Self.makeNetwork()),
             operations: .init(prepare: stub.operations.prepare, preflight: { _, _ in
                 throw CancellationError()
             })
@@ -786,7 +785,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             XCTAssertEqual(coordinator.snapshot.notice, .feesUnavailable)
             XCTAssertFalse(coordinator.snapshot.hasVerifiedFeeEstimate)
             XCTAssertTrue(coordinator.snapshot.canRetryPreparation)
-            XCTAssertNil(coordinator.snapshot.transaction.preflightDeadline(on: network))
+            XCTAssertNil(coordinator.reserveForPreflight())
         }
     }
 
@@ -859,9 +858,9 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         guard case .approved(let completed) = await preflightTask.value else {
             return XCTFail("Expected a completed transaction")
         }
-        XCTAssertEqual(completed.currentBaseFeePerGas, 120)
-        XCTAssertNil(completed.nextBaseFeePerGas)
-        XCTAssertTrue(completed.isReadyForApproval(on: network))
+        XCTAssertEqual(completed.transaction.currentBaseFeePerGas, 120)
+        XCTAssertNil(completed.transaction.nextBaseFeePerGas)
+        XCTAssertTrue(completed.transaction.isReadyForApproval(on: network))
     }
 
 
@@ -927,7 +926,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         XCTAssertTrue(retry.transaction.nonceIsAutomatic)
         retry.completion(.safe(Self.makeLegacyEstimate()))
         guard case .approved(let approved) = await fresh.value else { return XCTFail("Expected approval after a fresh review") }
-        XCTAssertEqual(approved.nonce, "0x10")
+        XCTAssertEqual(approved.transaction.nonce, "0x10")
     }
 
     func testManualNonceChangeRequiresFreshWalletGasWithoutForcingPreparation() async throws {
@@ -984,9 +983,9 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         await waitForCalls(stub, .preflight, count: 2)
         stub.preflightCalls[1].completion(.safe(Self.makeLegacyEstimate()))
         guard case .approved(let signed) = await second.value else { return XCTFail("Expected fresh review to approve") }
-        XCTAssertEqual(signed.nonce, "0x2")
-        XCTAssertEqual(signed.gas, "0xa000")
-        XCTAssertEqual(signed.preparedFee, fee.preparedFee)
+        XCTAssertEqual(signed.transaction.nonce, "0x2")
+        XCTAssertEqual(signed.transaction.gas, "0xa000")
+        XCTAssertEqual(signed.transaction.preparedFee, fee.preparedFee)
     }
 
     func testGasRefreshFailureDiscardsStaleEstimateAndRetriesWithTheOriginalCap() async throws {
@@ -1288,7 +1287,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             transaction.nonce = "0x7"
             transaction.gas = "0xc350"
             let stub = ApprovalOperationsStub()
-            let coordinator = TransactionApprovalCoordinator(transaction: transaction, network: Self.makeNetwork(),
+            let coordinator = TransactionApprovalCoordinator(action: .init(testing: transaction, network: Self.makeNetwork()),
                 operations: stub.operations)
             defer { coordinator.invalidate() }
             coordinator.startPreparation(forceGasCheck: true)
@@ -1645,7 +1644,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(
             coordinator.apply(
-                edits: Transaction.Edits(
+                edits: TransactionDraft.Edits(
                     preparedFee: .legacy(gasPrice: 123),
                     source: .manual,
                     replacementFeeProvenance:
@@ -1734,7 +1733,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         var lateUpdate = preparation.transaction
         lateUpdate.interpretation = "Too late"
         preparation.yieldPreparedFields(lateUpdate)
-        XCTAssertFalse(coordinator.apply(edits: Transaction.Edits(nonce: 1)))
+        XCTAssertFalse(coordinator.apply(edits: TransactionDraft.Edits(nonce: 1)))
         coordinator.startPreparation(forceGasCheck: true)
         XCTAssertFalse(coordinator.retryPreparation())
         coordinator.beginSliderInteraction()

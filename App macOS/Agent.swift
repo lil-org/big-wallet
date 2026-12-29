@@ -713,10 +713,7 @@ extension Agent.ActiveApproval {
             showApproveMessage(action, review: review)
         case .approveTransaction(let action):
             let controller = ApproveTransactionViewController.with(
-                transaction: action.transaction,
-                network: action.resolvedNetwork,
-                account: action.account,
-                walletId: action.walletId,
+                action: action,
                 review: review,
                 access: walletAccess
             ) { [weak self] approval in
@@ -727,7 +724,6 @@ extension Agent.ActiveApproval {
                 if let approval {
                     coordinator.approveTransaction(
                         approval.transaction,
-                        reviewedNetwork: action.resolvedNetwork,
                         review: review,
                         authorization: approval.authorization
                     )

@@ -109,17 +109,10 @@ public final class NativeApprovalReview {
         return makeChallenge(.message(review: authenticationScope, cluster: solanaCluster))
     }
 
-    public func makeTransactionAuthenticationChallenge(
-        transaction: Transaction,
-        reviewedNetwork: ResolvedEthereumNetwork
-    ) -> WalletAuthenticationChallenge? {
+    public func makeTransactionAuthenticationChallenge(transaction: ReviewedTransaction) -> WalletAuthenticationChallenge? {
         guard isActive, case .approveTransaction(let action) = action,
-              TransactionReviewBinding.preservesPayload(transaction, reviewed: action.transaction),
-              let execution = DappApprovalDecision.TransactionExecution(
-                transaction, reviewedNetwork: reviewedNetwork,
-                approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
-              ), execution.isApplicable(to: action) else { return nil }
-        return makeChallenge(.transaction(review: authenticationScope, binding: .init(execution)))
+              transaction.isApplicable(to: action) else { return nil }
+        return makeChallenge(.transaction(review: authenticationScope, binding: transaction))
     }
 
     private func makeChallenge(_ purpose: WalletAuthenticationChallenge.Purpose) -> WalletAuthenticationChallenge {
@@ -131,10 +124,6 @@ public final class NativeApprovalReview {
 
     private func consumeMessageAuthorization(_ grant: WalletAuthenticationGrant, cluster: Solana.Cluster?) -> Bool {
         isActive && grant.consume(authorityID: authorityID, purpose: .message(review: authenticationScope, cluster: cluster))
-    }
-
-    private func consumeTransactionAuthorization(_ grant: WalletAuthenticationGrant, execution: DappApprovalDecision.TransactionExecution) -> Bool {
-        isActive && grant.consume(authorityID: authorityID, purpose: .transaction(review: authenticationScope, binding: .init(execution)))
     }
 
     public func approveAccounts(_ accounts: [SpecificWalletAccount], ethereumNetwork: EthereumNetwork?) -> NativeApprovalOperation? {
@@ -152,18 +141,16 @@ public final class NativeApprovalReview {
         }
     }
 
-    public func approveTransaction(_ transaction: Transaction, reviewedNetwork: ResolvedEthereumNetwork,
+    public func approveTransaction(_ transaction: PreflightedTransaction,
                                    authorization: WalletAuthenticationGrant) -> NativeApprovalOperation? {
         guard canAccept, case .approveTransaction(let action) = action,
-              TransactionReviewBinding.preservesPayload(transaction, reviewed: action.transaction),
-              let execution = DappApprovalDecision.TransactionExecution(transaction, reviewedNetwork: reviewedNetwork,
-                  approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)),
-              execution.isApplicable(to: action), consumeTransactionAuthorization(authorization, execution: execution) else {
+              transaction.review.isApplicable(to: action),
+              authorization.consume(authorityID: authorityID, purpose: .transaction(review: authenticationScope, binding: transaction.review)) else {
             authorization.invalidate()
             return nil
         }
         return accept { approval, approvedAt, receipt in
-            approval.acceptTransaction(execution: execution, approvedAt: approvedAt, nativeReceipt: receipt)
+            approval.acceptTransaction(execution: transaction, approvedAt: approvedAt, nativeReceipt: receipt)
         }
     }
 

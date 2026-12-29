@@ -16,24 +16,6 @@ struct WalletSecretExportBinding: Equatable, Sendable {
     var sourceDigest: Data { validity.record.sourceDigest }
 }
 
-struct TransactionAuthenticationBinding: Equatable, Sendable {
-    let account: WalletAccountDescriptor
-    let nonce: BigUInt
-    let nonceIsAutomatic: Bool
-    let gasLimit: BigUInt
-    let fee: PreparedTransactionFee
-    let network: DappApprovalDecision.NetworkIdentity
-
-    init(_ execution: DappApprovalDecision.TransactionExecution) {
-        account = execution.approvedAccount
-        nonce = execution.nonce
-        nonceIsAutomatic = execution.nonceIsAutomatic
-        gasLimit = execution.gasLimit
-        fee = execution.fee
-        network = execution.reviewedNetwork
-    }
-}
-
 struct WalletCredentialIdentity: Sendable {
     enum Status: Equatable, Sendable { case current, changed, unavailable }
     let status: @Sendable () -> Status
@@ -43,7 +25,7 @@ public final class WalletAuthenticationChallenge: Sendable {
     enum Purpose: Equatable, Sendable {
         case walletAccess(UUID)
         case message(review: UUID, cluster: Solana.Cluster?)
-        case transaction(review: UUID, binding: TransactionAuthenticationBinding)
+        case transaction(review: UUID, binding: ReviewedTransaction)
         case secretExport(WalletSecretExportBinding)
     }
 

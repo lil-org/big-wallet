@@ -24,7 +24,7 @@ final class TransactionFeePresentationTests: XCTestCase {
         let inspector = TransactionInspector()
         let known = "0x2e1a7d4d" + String(repeating: "0", count: 62) + "2a"
         for data in [known, "0x12345678" + String(repeating: "ab", count: 8_192), "0xa9059cbb00", "ab"] {
-            var transaction = Transaction(from: "0x0", to: "0x1", value: "0x0", data: data)
+            var transaction = TransactionDraft(from: "0x0", to: "0x1", value: "0x0", data: data)
             transaction.interpretation = try await inspector.interpret(data: transaction.data)
             let expected = data == known ? "withdraw(uint256)\n\n42" : "\(Strings.data): \(data)"
             XCTAssertEqual(transaction.data, data)
@@ -38,7 +38,7 @@ final class TransactionFeePresentationTests: XCTestCase {
 
     func testSixDecimalAmountsAndFeesUseNativeUnitsInBothPresentations() throws {
         let chain = makeNetwork(chainID: 64_240, decimals: 6)
-        let transaction = Transaction(from: "0x0", to: "0x1", nonce: "0x0", gas: "0x3e8", value: "0xf4240", data: "0x",
+        let transaction = TransactionDraft(from: "0x0", to: "0x1", nonce: "0x0", gas: "0x3e8", value: "0xf4240", data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 500, maxFeePerGas: 2000), currentBaseFeePerGas: 1000)
         XCTAssertEqual(transaction.valueWithSymbol(network: chain, price: nil, withLabel: false), "1 ETH")
         XCTAssertEqual(transaction.feeSummaryLines(network: chain, price: nil), ["\(Strings.fee): 2 ETH"])
@@ -64,7 +64,7 @@ final class TransactionFeePresentationTests: XCTestCase {
         XCTAssertEqual(combined.title, title)
         XCTAssertEqual(combined.message, Strings.feesUpdatedReview)
 #if os(macOS)
-        let transaction = Transaction(from: "0x0", to: "0x1", nonce: "0x2a", value: "0x0", data: "0x")
+        let transaction = TransactionDraft(from: "0x0", to: "0x1", nonce: "0x2a", value: "0x0", data: "0x")
         let description = ApproveTransactionViewController.approvalDescription(
             transaction: transaction, network: makeNetwork(chainID: 1), price: nil, notice: .nonceChanged(42)
         )
@@ -76,7 +76,7 @@ final class TransactionFeePresentationTests: XCTestCase {
     func testApprovalSummaryShowsTheFullManualNonceUntilReset() {
         let network = makeNetwork(chainID: 1)
         let nonce = "0xfffffffffffffffe"
-        var transaction = Transaction(from: "0x0", to: "0x1", nonce: nonce, value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x0", to: "0x1", nonce: nonce, value: nil, data: "0x")
         let label = "\(Strings.customNonce): 18446744073709551614"
         func summary() -> String {
             ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
@@ -89,7 +89,7 @@ final class TransactionFeePresentationTests: XCTestCase {
 
     func testFiatConversionUsesTheNativeCurrencyScale() throws {
         let chain = makeNetwork(chainID: 64_240, mightShowPrice: true, decimals: 6)
-        let transaction = Transaction(from: "0x0", to: "0x1", value: "0xf4240", data: "0x")
+        let transaction = TransactionDraft(from: "0x0", to: "0x1", value: "0xf4240", data: "0x")
         let formatter = NumberFormatter()
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
@@ -107,7 +107,7 @@ final class TransactionFeePresentationTests: XCTestCase {
             let network = makeNetwork(chainID: 64_240, decimals: decimals, source: .custom)
             for fee in [PreparedTransactionFee.legacy(gasPrice: 10_000_000_000),
                         .eip1559(maxPriorityFeePerGas: 1_000_000_000, maxFeePerGas: 10_000_000_000)] {
-                let transaction = Transaction(from: "0x0", to: "0x1", gas: "0x5208", value: "0xde0b6b3a7640001", data: "0x",
+                let transaction = TransactionDraft(from: "0x0", to: "0x1", gas: "0x5208", value: "0xde0b6b3a7640001", data: "0x",
                     preparedFee: fee, currentBaseFeePerGas: 1_000_000_000)
                 let value = try XCTUnwrap(presentation.transactionValue(transaction, network, nil))
                 XCTAssertTrue(value.hasSuffix("(\(valueUnits))"), value)
@@ -125,7 +125,7 @@ final class TransactionFeePresentationTests: XCTestCase {
     func testCustomCurrencySymbolCannotReorderExactAmounts() throws {
         let network = makeNetwork(chainID: 64_240, decimals: 24, source: .custom, symbol: "ETH\u{202e}\u{2069}\n")
         let clean = makeNetwork(chainID: 64_240, decimals: 24, source: .custom)
-        let transaction = Transaction(from: "0x0", to: "0x1", gas: "0x5208", value: "0xde0b6b3a7640001", data: "0x",
+        let transaction = TransactionDraft(from: "0x0", to: "0x1", gas: "0x5208", value: "0xde0b6b3a7640001", data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 1_000_000_000, maxFeePerGas: 2_000_000_000))
 
         XCTAssertEqual(transaction.valueWithSymbol(network: network, price: nil, withLabel: true),
@@ -139,7 +139,7 @@ final class TransactionFeePresentationTests: XCTestCase {
             chainID: EthereumNetwork.ethMainnetChainId,
             mightShowPrice: true
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gas: String.hex(21_000),
@@ -168,7 +168,7 @@ final class TransactionFeePresentationTests: XCTestCase {
 
     func testEIP1559FeeSummaryDisplaysSingleCalculatingFee() async {
         let chain = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gas: String.hex(21_000),
@@ -188,7 +188,7 @@ final class TransactionFeePresentationTests: XCTestCase {
 
     func testLegacyFeeSummaryRemainsUnchanged() async {
         let chain = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: "0x3b9aca00",

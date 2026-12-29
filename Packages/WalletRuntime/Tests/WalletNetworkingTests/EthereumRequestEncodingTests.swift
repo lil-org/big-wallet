@@ -5,14 +5,14 @@ import XCTest
 
 final class EthereumRequestEncodingTests: XCTestCase {
     func testEthereumGasEstimateObjectOmitsDestinationForContractCreation() {
-        let contractCreation = Transaction(from: "0x0000000000000000000000000000000000000001",
+        let contractCreation = TransactionDraft(from: "0x0000000000000000000000000000000000000001",
                                            to: "",
                                            nonce: nil,
                                            gasPrice: "0x1",
                                            gas: "0x5208",
                                            value: "0x",
                                            data: "0x6001600055")
-        let transfer = Transaction(from: "0x0000000000000000000000000000000000000001",
+        let transfer = TransactionDraft(from: "0x0000000000000000000000000000000000000001",
                                    to: "0x0000000000000000000000000000000000000002",
                                    nonce: nil,
                                    gasPrice: "0x1",

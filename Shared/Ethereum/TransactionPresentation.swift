@@ -9,7 +9,7 @@ extension EthereumNetwork {
     }
 }
 
-extension Transaction {
+extension TransactionDraft {
     var nonEmptyDataWithLabel: String? {
         data.isEmpty || data == "0x" ? nil : dataWithLabel
     }

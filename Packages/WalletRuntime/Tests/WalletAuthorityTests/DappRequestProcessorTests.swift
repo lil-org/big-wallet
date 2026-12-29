@@ -285,7 +285,7 @@ final class DappRequestProcessorTests: XCTestCase {
 
     func testTransactionConsentChecksCurrentAccountBeforeChangedNetwork() throws {
         let (fixture, action, review) = try processorTransactionReview()
-        let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
             action.transaction, reviewedNetwork: action.resolvedNetwork,
             approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
         ))
@@ -310,7 +310,7 @@ final class DappRequestProcessorTests: XCTestCase {
     func testApprovalResolverDistinguishesUnavailableCatalogAndKeysFromRemovedAccount() async throws {
         let (fixture, action, review) = try processorTransactionReview()
         let account = WalletAccountDescriptor(walletID: action.walletId, account: action.account)
-        let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
             action.transaction, reviewedNetwork: action.resolvedNetwork, approvedAccount: account
         ))
         let consent = try XCTUnwrap(review.acceptTransaction(execution: execution, approvedAt: fixture.now))
@@ -344,7 +344,7 @@ final class DappRequestProcessorTests: XCTestCase {
     func testApprovalResolverReadsCurrentNetworkAfterCatalogSuspension() async throws {
         let (fixture, action, review) = try processorTransactionReview()
         let account = WalletAccountDescriptor(walletID: action.walletId, account: action.account)
-        let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
             action.transaction, reviewedNetwork: action.resolvedNetwork, approvedAccount: account
         ))
         let consent = try XCTUnwrap(review.acceptTransaction(execution: execution, approvedAt: fixture.now))
@@ -393,7 +393,7 @@ final class DappRequestProcessorTests: XCTestCase {
 
     func testApprovalResolverDiscardsSupersededConsentAfterCatalogSuspension() async throws {
         let (fixture, action, review) = try processorTransactionReview()
-        let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
             action.transaction, reviewedNetwork: action.resolvedNetwork,
             approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
         ))
@@ -606,7 +606,7 @@ final class DappRequestProcessorTests: XCTestCase {
         accepted.nonce = "0x5"
         accepted.gas = "0xea60"
         accepted.replacePreparedFee(.legacy(gasPrice: 10), provenance: .init(source: .manual, for: .legacy(gasPrice: 10)))
-        let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
             accepted, reviewedNetwork: action.resolvedNetwork,
             approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
         ))
@@ -620,9 +620,11 @@ final class DappRequestProcessorTests: XCTestCase {
         guard case .success(let resolved) = result else {
             return XCTFail("Accepted execution fields must remain ready: \(result)")
         }
-        guard case .signing(_, .ethereumTransaction(let transaction, let network)) = resolved.kind else {
+        guard case .signing(_, .ethereumTransaction(let checked, let network)) = resolved.kind else {
             return XCTFail("Expected the accepted transaction")
         }
+        XCTAssertEqual(checked.deadline, execution.deadline)
+        let transaction = checked.transaction
         XCTAssertEqual(transaction.nonce, accepted.nonce)
         XCTAssertEqual(transaction.gas, accepted.gas)
         XCTAssertEqual(transaction.preparedFee, accepted.preparedFee)
@@ -1728,7 +1730,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
         let network = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
             value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)
         )
@@ -1736,7 +1738,7 @@ final class DappRequestProcessorTests: XCTestCase {
             transaction: transaction, resolvedNetwork: network,
             walletId: "wallet", account: account
         )
-        let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
             transaction, reviewedNetwork: network,
             approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
         ))
@@ -1747,10 +1749,11 @@ final class DappRequestProcessorTests: XCTestCase {
                 accounts: [.init(walletId: action.walletId, account: action.account)],
                 transactionNetwork: action.resolvedNetwork
             )
-        ), case .signing(let approvedAccount, .ethereumTransaction(let rebuilt, let approvedNetwork)) = approval else {
+        ), case .signing(let approvedAccount, .ethereumTransaction(let checked, let approvedNetwork)) = approval else {
             return XCTFail("Expected a ready reconstructed transaction")
         }
-        XCTAssertEqual(approvedAccount, execution.approvedAccount)
+        let rebuilt = checked.transaction
+        XCTAssertEqual(approvedAccount, execution.review.approvedAccount)
         XCTAssertEqual(approvedNetwork, network)
         XCTAssertEqual(rebuilt.nonce, transaction.nonce)
         XCTAssertEqual(rebuilt.gas, transaction.gas)
@@ -1795,7 +1798,7 @@ final class DappRequestProcessorTests: XCTestCase {
 
         var unready = transaction
         unready.currentBaseFeePerGas = 11
-        let unreadyExecution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+        let unreadyExecution = try XCTUnwrap(preflightedTransactionForTesting(
             unready, reviewedNetwork: network,
             approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
         ))
@@ -1809,11 +1812,34 @@ final class DappRequestProcessorTests: XCTestCase {
         ) else { return XCTFail("Insufficient fees must be an invalid decision") }
     }
 
+    func testPreflightCannotTransferToAnotherPayloadOnTheSameAccountAndNetwork() throws {
+        let (_, action, _) = try processorTransactionReview()
+        let original = action.transaction
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
+            original, reviewedNetwork: action.resolvedNetwork,
+            approvedAccount: .init(walletID: action.walletId, account: action.account)
+        ))
+        let changed = TransactionDraft(
+            id: original.id, from: original.from, to: original.to, nonce: original.nonce, gas: original.gas,
+            value: original.value, data: "0x1234", feeIntent: original.feeIntent, preparedFee: original.preparedFee,
+            feeProvenance: original.feeProvenance, currentBaseFeePerGas: original.currentBaseFeePerGas
+        )
+        let other = SendTransactionAction(transaction: changed, resolvedNetwork: action.resolvedNetwork,
+            walletId: action.walletId, account: action.account)
+        XCTAssertNotNil(execution.resolved(for: action))
+        XCTAssertNil(execution.resolved(for: other))
+        guard case .failure(.staleTransaction) = DappApprovalValidator.resolve(
+            action: .approveTransaction(other), decision: .transaction(execution),
+            context: .init(accounts: [.init(walletId: action.walletId, account: action.account)],
+                           transactionNetwork: action.resolvedNetwork)
+        ) else { return XCTFail("Changed calldata requires a new review and preflight") }
+    }
+
     func testApprovalTransactionPreservesFullWidthExecutionQuantities() throws {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
         let network = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
-        let original = Transaction(
+        let original = TransactionDraft(
             from: account.address, to: account.address, nonce: "0x1",
             value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)
         )
@@ -1821,7 +1847,7 @@ final class DappRequestProcessorTests: XCTestCase {
             transaction: original, resolvedNetwork: network,
             walletId: "wallet", account: account
         )
-        let maximum = Transaction.maximumUInt256
+        let maximum = TransactionDraft.maximumUInt256
         let fees: [PreparedTransactionFee] = [
             .legacy(gasPrice: maximum),
             .eip1559(maxPriorityFeePerGas: maximum - 1, maxFeePerGas: maximum),
@@ -1833,11 +1859,11 @@ final class DappRequestProcessorTests: XCTestCase {
             reviewed.replacePreparedFee(fee, provenance: .init(source: .manual, for: fee))
             reviewed.currentBaseFeePerGas = 1
             reviewed.nextBaseFeePerGas = maximum
-            let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+            let execution = try XCTUnwrap(preflightedTransactionForTesting(
                 reviewed, reviewedNetwork: network,
                 approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
             ))
-            let rebuilt = try XCTUnwrap(execution.applying(to: action))
+            let rebuilt = try XCTUnwrap(execution.resolved(for: action)).transaction
             XCTAssertEqual(rebuilt.nonce, "0xfffffffffffffffe")
             XCTAssertEqual(rebuilt.gas, maximum.toHexString(withPrefix: true))
             XCTAssertEqual(rebuilt.preparedFee, fee)
@@ -1851,7 +1877,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
         let network = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
             value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)
         )
@@ -1859,21 +1885,21 @@ final class DappRequestProcessorTests: XCTestCase {
             nil,
             "0x",
             "-1",
-            (Transaction.maximumUInt256 + 1).toHexString(withPrefix: true),
+            (TransactionDraft.maximumUInt256 + 1).toHexString(withPrefix: true),
         ]
         for nonce in ["0xffffffffffffffff", "0x10000000000000000"] {
             var invalid = transaction
             invalid.nonce = nonce
             XCTAssertFalse(invalid.isReadyForApproval(on: network.network))
-            XCTAssertNil(DappApprovalDecision.TransactionExecution(
+            XCTAssertNil(ReviewedTransaction(
                 invalid, reviewedNetwork: network, approvedAccount: .init(walletID: "wallet", account: account)
             ))
         }
         for quantity in invalidQuantities {
-            for field in [\Transaction.nonce, \Transaction.gas] {
+            for field in [\TransactionDraft.nonce, \TransactionDraft.gas] {
                 var invalid = transaction
                 invalid[keyPath: field] = quantity
-                XCTAssertNil(DappApprovalDecision.TransactionExecution(
+                XCTAssertNil(ReviewedTransaction(
                     invalid, reviewedNetwork: network,
                     approvedAccount: WalletAccountDescriptor(walletID: "wallet", account: account)
                 ))
@@ -1885,7 +1911,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
         let account = processorAccount(privateKey: key, coin: .ethereum)
         let network = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
-        let original = Transaction(
+        let original = TransactionDraft(
             from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
             value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)
         )
@@ -1893,8 +1919,8 @@ final class DappRequestProcessorTests: XCTestCase {
             transaction: original, resolvedNetwork: network,
             walletId: "wallet", account: account
         )
-        let overflow = Transaction.maximumUInt256 + 1
-        let invalidEdits: [(String, (inout Transaction) -> Void)] = [
+        let overflow = TransactionDraft.maximumUInt256 + 1
+        let invalidEdits: [(String, (inout TransactionDraft) -> Void)] = [
             ("zero gas", { $0.gas = "0x0" }),
             ("legacy fee overflow", {
                 $0.replacePreparedFee(.legacy(gasPrice: overflow), provenance: .init(gasPrice: .automatic))
@@ -1931,11 +1957,11 @@ final class DappRequestProcessorTests: XCTestCase {
         for (name, edit) in invalidEdits {
             var invalid = original
             edit(&invalid)
-            let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+            let execution = try XCTUnwrap(preflightedTransactionForTesting(
                 invalid, reviewedNetwork: network,
                 approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
             ), name)
-            XCTAssertNil(execution.applying(to: action), name)
+            XCTAssertNil(execution.resolved(for: action), name)
             guard case .failure(.staleTransaction) = DappApprovalValidator.resolve(
                 action: .approveTransaction(action),
                 decision: .transaction(execution),
@@ -2032,10 +2058,8 @@ final class DappRequestProcessorTests: XCTestCase {
             }
             action = prepared.action
             switch payload {
-            case .ethereumTransaction(let transaction, let network):
-                decision = .transaction(try XCTUnwrap(.init(
-                    transaction, reviewedNetwork: network, approvedAccount: account
-                )))
+            case .ethereumTransaction(let checked, _):
+                decision = .transaction(checked)
             case .solanaLegacyBroadcast(_, _, let cluster, _), .solanaSerializedBroadcast(_, _, let cluster, _):
                 decision = .message(.init(approvedAccount: account, solanaCluster: cluster))
             default:
@@ -4036,7 +4060,7 @@ final class DappRequestProcessorTests: XCTestCase {
         selectedChainID: String = "0x1",
         selectedAddress: String =
             "0x0000000000000000000000000000000000000001"
-    ) -> Transaction? {
+    ) -> TransactionDraft? {
         var transferParameters: [String: Any] = [
             "to": "0x0000000000000000000000000000000000000002",
         ]
@@ -4088,7 +4112,7 @@ final class DappRequestProcessorTests: XCTestCase {
         selectedChainID: String = "0x1",
         selectedAddress: String =
             "0x0000000000000000000000000000000000000001"
-    ) -> Transaction? {
+    ) -> TransactionDraft? {
         try? ethereumRequest(
             parameters: parameters,
             selectedChainID: selectedChainID,

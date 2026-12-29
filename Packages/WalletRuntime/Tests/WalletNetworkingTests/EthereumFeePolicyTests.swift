@@ -20,7 +20,7 @@ final class EthereumFeePolicyTests: XCTestCase {
 
     func testPreparationDistinguishesOverflowFromAnUnavailableRecommendation() throws {
         let estimate = GasEstimate(info: .init(recommendedPriorityFee: 1, highPriorityFee: 2),
-                                   nextBaseFee: Transaction.maximumUInt256, support: .eip1559)
+                                   nextBaseFee: TransactionDraft.maximumUInt256, support: .eip1559)
         let policy = try XCTUnwrap(EthereumFeePolicy(network: network, estimate: estimate))
         let cases: [(TransactionFeeIntent, TransactionPreparationFailure)] = [
             (.automatic, .gasPriceUnavailable),
@@ -28,12 +28,12 @@ final class EthereumFeePolicyTests: XCTestCase {
             (.legacy(gasPrice: nil), .invalidTransaction),
         ]
         for (intent, expected) in cases {
-            let transaction = Transaction(from: "0x1", to: "0x2", value: nil, data: "0x", feeIntent: intent)
+            let transaction = TransactionDraft(from: "0x1", to: "0x2", value: nil, data: "0x", feeIntent: intent)
             XCTAssertThrowsError(try policy.prepare(transaction)) {
                 XCTAssertEqual($0 as? TransactionPreparationFailure, expected)
             }
         }
-        let supplied = Transaction(from: "0x1", to: "0x2", value: nil, data: "0x",
+        let supplied = TransactionDraft(from: "0x1", to: "0x2", value: nil, data: "0x",
             feeIntent: .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: nil), feeSource: .dapp)
         let resolution = try policy.prepare(supplied)
         XCTAssertTrue(resolution.requiresEditing)
@@ -45,7 +45,7 @@ final class EthereumFeePolicyTests: XCTestCase {
         let policy = try XCTUnwrap(EthereumFeePolicy(network: network, estimate: estimate))
         for source in [TransactionFeeSource.dapp, .manual] {
             for intent in [TransactionFeeIntent.automatic, .eip1559(maxPriorityFeePerGas: nil, maxFeePerGas: 109)] {
-                let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil,
+                let transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil,
                     data: "0x", feeIntent: intent, preparedFee: .eip1559(maxPriorityFeePerGas: 2, maxFeePerGas: 109),
                     feeProvenance: .init(maxPriorityFeePerGas: .automatic, maxFeePerGas: source))
                 let resolution = try policy.prepare(transaction)
@@ -61,7 +61,7 @@ final class EthereumFeePolicyTests: XCTestCase {
     func testUnknownMarketCanExposeCompletedUserFeeForEditingButCannotCertifyItFromOldData() throws {
         let estimate = GasEstimate(info: nil, nextBaseFee: nil, support: .unknown)
         let policy = try XCTUnwrap(EthereumFeePolicy(network: network, estimate: estimate))
-        var transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
             feeIntent: .eip1559(maxPriorityFeePerGas: 2, maxFeePerGas: 100), feeSource: .dapp,
             currentBaseFeePerGas: 110)
         let resolution = try policy.prepare(transaction)

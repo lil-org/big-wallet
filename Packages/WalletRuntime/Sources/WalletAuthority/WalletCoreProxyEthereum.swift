@@ -131,7 +131,7 @@ enum EthereumTransactionSigner {
     }
 
     private static func normalizedNonce(_ value: Data) -> Data? {
-        guard let normalized = normalizedUInt256(value), BigUInt(data: normalized) <= Transaction.maximumNonce else { return nil }
+        guard let normalized = normalizedUInt256(value), BigUInt(data: normalized) <= TransactionDraft.maximumNonce else { return nil }
         return normalized
     }
 

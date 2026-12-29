@@ -296,10 +296,12 @@ final class WindowAuthenticationSessionTests: XCTestCase {
             walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), completion: { _, _ in })
         _ = message.view
         XCTAssertTrue(message.metaTextView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
-        let transaction = ApproveTransactionViewController.with(
-            transaction: Transaction(from: account.address, to: account.address, value: "0x0", data: "0x"),
-            network: try XCTUnwrap(ApplicationServices.shared.networks.resolve(chainId: 1).resolvedNetwork),
-            account: account, walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), completion: { _ in })
+        let action = SendTransactionAction(
+            transaction: TransactionDraft(from: account.address, to: account.address, value: "0x0", data: "0x"),
+            resolvedNetwork: try XCTUnwrap(ApplicationServices.shared.networks.resolve(chainId: 1).resolvedNetwork),
+            walletId: wallet.id, account: account)
+        let transaction = ApproveTransactionViewController.with(action: action, review: review,
+            access: NativeWalletAccess(fixture.access), completion: { _ in })
         _ = transaction.view
         XCTAssertTrue(transaction.metaTextView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
     }

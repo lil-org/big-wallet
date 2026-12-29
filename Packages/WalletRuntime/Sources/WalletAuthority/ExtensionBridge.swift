@@ -655,7 +655,7 @@ public actor ExtensionBridge {
     public func observeDelivery(handle: RequestHandle) -> DeliveryObservationResult { store.observeDelivery(handle: handle) }
 
     public func load(handle: RequestHandle) -> SnapshotResult { store.execution.load(handle: handle) }
-    typealias TransactionNonceReview = (binding: RequestBinding, execution: DappApprovalDecision.TransactionExecution, catalogDigest: Data?)
+    typealias TransactionNonceReview = (binding: RequestBinding, review: ReviewedTransaction, catalogDigest: Data?)
 
     func claim(handle: RequestHandle, transactionReview: TransactionNonceReview? = nil) -> ApprovalClaimResult {
         store.execution.claim(handle: handle, transactionReview: transactionReview)

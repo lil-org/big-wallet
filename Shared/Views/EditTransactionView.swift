@@ -17,13 +17,13 @@ struct EditTransactionView: View {
         case eip1559
     }
 
-    private let initialTransaction: WalletDomain.Transaction
+    private let initialTransaction: WalletDomain.TransactionDraft
     private let chain: EthereumNetwork
     private let feeMode: FeeMode
     private let suggestedNonce: String?
     private let canResetNonce: Bool
     private let suggestedFee: PreparedTransactionFee?
-    private let completion: (WalletDomain.Transaction.Edits?) -> Void
+    private let completion: (WalletDomain.TransactionDraft.Edits?) -> Void
 
     @State private var gasPrice: String
     @State private var maxPriorityFee: String
@@ -32,7 +32,7 @@ struct EditTransactionView: View {
     @State private var usesSuggestedNonce: Bool
     @State private var selectedSuggestedFee: PreparedTransactionFee?
 
-    private var pendingEdits: WalletDomain.Transaction.Edits? {
+    private var pendingEdits: WalletDomain.TransactionDraft.Edits? {
         edits(nonce: nonce)
     }
 
@@ -43,7 +43,7 @@ struct EditTransactionView: View {
 
     private var suggestedGasPriceText: String? {
         guard case .legacy(let gasPrice) = suggestedFee else { return nil }
-        return WalletDomain.Transaction.editableGwei(fromWei: gasPrice)
+        return WalletDomain.TransactionDraft.editableGwei(fromWei: gasPrice)
     }
 
     private var shouldOfferSuggestedLegacyFee: Bool {
@@ -54,8 +54,8 @@ struct EditTransactionView: View {
 
     private var suggestedEIP1559Texts: (priority: String, cap: String)? {
         guard case let .eip1559(priority, cap) = suggestedFee,
-              let priorityText = WalletDomain.Transaction.editableGwei(fromWei: priority),
-              let capText = WalletDomain.Transaction.editableGwei(fromWei: cap) else {
+              let priorityText = WalletDomain.TransactionDraft.editableGwei(fromWei: priority),
+              let capText = WalletDomain.TransactionDraft.editableGwei(fromWei: cap) else {
             return nil
         }
         return (priorityText, capText)
@@ -76,12 +76,12 @@ struct EditTransactionView: View {
     }
 
     init(
-        initialTransaction: WalletDomain.Transaction,
+        initialTransaction: WalletDomain.TransactionDraft,
         chain: EthereumNetwork,
         suggestedNonce: String?,
         canResetNonce: Bool,
         suggestedFee: PreparedTransactionFee?,
-        completion: @escaping (WalletDomain.Transaction.Edits?) -> Void
+        completion: @escaping (WalletDomain.TransactionDraft.Edits?) -> Void
     ) {
         let feeMode: FeeMode = initialTransaction.usesEIP1559Fees
             ? .eip1559
@@ -294,9 +294,9 @@ struct EditTransactionView: View {
         completion(pendingEdits)
     }
 
-    private func edits(nonce: String) -> WalletDomain.Transaction.Edits? {
+    private func edits(nonce: String) -> WalletDomain.TransactionDraft.Edits? {
         initialTransaction.edits(
-            from: WalletDomain.Transaction.EditableFields(
+            from: WalletDomain.TransactionDraft.EditableFields(
                 nonce: nonce,
                 gasPriceGwei: gasPrice,
                 maxPriorityFeePerGasGwei: maxPriorityFee,

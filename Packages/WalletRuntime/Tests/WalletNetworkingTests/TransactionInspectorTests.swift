@@ -80,14 +80,14 @@ final class TransactionInspectorTests: XCTestCase {
     }
 
     func testEthereumPreparationDoesNotInspectContractCreationInitcode() {
-        let contractCreation = Transaction(from: "0x0000000000000000000000000000000000000001",
+        let contractCreation = TransactionDraft(from: "0x0000000000000000000000000000000000000001",
                                            to: "",
                                            nonce: nil,
                                            gasPrice: "0x1",
                                            gas: "0x5208",
                                            value: "0x",
                                            data: "0x6001600055")
-        let contractCall = Transaction(from: "0x0000000000000000000000000000000000000001",
+        let contractCall = TransactionDraft(from: "0x0000000000000000000000000000000000000001",
                                        to: "0x0000000000000000000000000000000000000002",
                                        nonce: nil,
                                        gasPrice: "0x1",

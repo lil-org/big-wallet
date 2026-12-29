@@ -1438,7 +1438,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
     func testTransactionApprovalDescriptionShowsFullRecipient() async throws {
         let destination = "0x1234567890abcdef1234567890abcdef12345678"
         let chain = try XCTUnwrap(AuthorityTestNetworks.ethereum)
-        let transaction = WalletDomain.Transaction(
+        let transaction = WalletDomain.TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: destination,
             value: "0xde0b6b3a7640000",
@@ -1459,7 +1459,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
     func testTransactionApprovalDescriptionPreservesContractData() async throws {
         let chain = try XCTUnwrap(AuthorityTestNetworks.ethereum)
-        let transaction = WalletDomain.Transaction(
+        let transaction = WalletDomain.TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "",
             value: "0x0",

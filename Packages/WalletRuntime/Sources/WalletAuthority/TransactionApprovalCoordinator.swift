@@ -169,12 +169,14 @@ public struct TransactionPreparationState: Equatable {
 }
 
 public struct TransactionApprovalReservation: Equatable, Sendable {
+    public let review: ReviewedTransaction
+    fileprivate let coordinatorID: UUID
     let attemptID: Int
-    let transactionID: UUID
+    var transactionID: UUID { review.draft.id }
 }
 
 public enum TransactionPreflightOutcome: Sendable {
-    case approved(Transaction)
+    case approved(PreflightedTransaction)
     case reviewRequired
     case invalidated
 }
@@ -195,7 +197,7 @@ public enum TransactionReviewNotice: Equatable, Sendable {
 }
 
 public struct TransactionApprovalSnapshot {
-    public let transaction: Transaction
+    public let transaction: TransactionDraft
     public let phase: TransactionPreparationState.Phase
     public let attemptID: Int
     public let suggestedNonce: String?
@@ -226,8 +228,9 @@ public final class TransactionApprovalCoordinator {
     }
 
     private struct State {
-        var transaction: Transaction
-        let network: EthereumNetwork
+        var transaction: TransactionDraft
+        let action: SendTransactionAction
+        var network: EthereumNetwork { action.chain }
         var preparation = TransactionPreparationState()
         var hasPendingSliderPreparation = false
         var suggestedNonce: String?
@@ -254,14 +257,17 @@ public final class TransactionApprovalCoordinator {
     }
 
     private final class PreflightRequest {
+        let review: ReviewedTransaction
         let token: RequestToken
         var task: Task<Void, Never>?
         private var continuation: CheckedContinuation<PreflightResolution, Never>?
 
         init(
             token: RequestToken,
+            review: ReviewedTransaction,
             continuation: CheckedContinuation<PreflightResolution, Never>
         ) {
+            self.review = review
             self.token = token
             self.continuation = continuation
         }
@@ -295,6 +301,7 @@ public final class TransactionApprovalCoordinator {
         }
     }
 
+    private let coordinatorID = UUID()
     private var state: State
     private let operations: TransactionApprovalOperations
     private let monotonicClock: @Sendable () -> ContinuousClock.Instant
@@ -302,22 +309,21 @@ public final class TransactionApprovalCoordinator {
     public var onSnapshot: (TransactionApprovalSnapshot) -> Void
 
     public convenience init(
-        transaction: Transaction,
-        network: EthereumNetwork,
+        action: SendTransactionAction,
         operations: TransactionApprovalOperations,
         onSnapshot: @escaping (TransactionApprovalSnapshot) -> Void = { _ in }
     ) {
-        self.init(transaction: transaction, network: network, operations: operations, monotonicClock: { .now }, onSnapshot: onSnapshot)
+        self.init(action: action, operations: operations, monotonicClock: { .now }, onSnapshot: onSnapshot)
     }
 
     init(
-        transaction: Transaction,
-        network: EthereumNetwork,
+        action: SendTransactionAction,
         operations: TransactionApprovalOperations,
         monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant,
         onSnapshot: @escaping (TransactionApprovalSnapshot) -> Void = { _ in }
     ) {
-        state = State(transaction: transaction, network: network)
+        let transaction = action.transaction
+        state = State(transaction: transaction, action: action)
         if transaction.nonceIsAutomatic {
             state.suggestedNonce = transaction.decimalNonceString
         }
@@ -398,7 +404,7 @@ public final class TransactionApprovalCoordinator {
     }
 
     private func isCurrent(_ reservation: TransactionApprovalReservation) -> Bool {
-        state.preparation.phase == .reserved && state.preparation.isCurrent(
+        reservation.coordinatorID == coordinatorID && state.preparation.phase == .reserved && state.preparation.isCurrent(
             attemptID: reservation.attemptID, transactionID: reservation.transactionID
         )
     }
@@ -419,11 +425,18 @@ public final class TransactionApprovalCoordinator {
         runPreparation(token: token, transaction: transaction, forceGasCheck: state.requiresGasCheck)
     }
 
+    var reviewForApproval: ReviewedTransaction? {
+        let action = state.action
+        guard snapshot.canApprove else { return nil }
+        return ReviewedTransaction(state.transaction, reviewedNetwork: action.resolvedNetwork,
+            approvedAccount: .init(walletID: action.walletId, account: action.account))
+    }
+
     public func reserveForPreflight() -> TransactionApprovalReservation? {
-        guard snapshot.canApprove,
+        guard let review = reviewForApproval,
             let attemptID = state.preparation.reserveForPreflight(for: state.transaction.id)
         else { return nil }
-        let reservation = TransactionApprovalReservation(attemptID: attemptID, transactionID: state.transaction.id)
+        let reservation = TransactionApprovalReservation(review: review, coordinatorID: coordinatorID, attemptID: attemptID)
         cancelActiveRequest()
         publishSnapshot()
         return isCurrent(reservation) ? reservation : nil
@@ -460,10 +473,9 @@ public final class TransactionApprovalCoordinator {
                     return
                 }
                 state.notice = nil
-                let transaction = state.transaction
-                let token = RequestToken(attemptID: attemptID, transactionID: transaction.id, kind: .preflight)
+                let token = RequestToken(attemptID: attemptID, transactionID: reservation.transactionID, kind: .preflight)
                 cancelActiveRequest()
-                let request = PreflightRequest(token: token, continuation: continuation)
+                let request = PreflightRequest(token: token, review: reservation.review, continuation: continuation)
                 activeRequest = .preflight(request)
                 publishSnapshot()
                 guard !Task.isCancelled else {
@@ -475,7 +487,7 @@ public final class TransactionApprovalCoordinator {
                     request.resolve(.init(attemptID: snapshot.attemptID, outcome: .invalidated))
                     return
                 }
-                runPreflight(request, transaction: transaction)
+                runPreflight(request)
             }
         } onCancel: {
             Task { @MainActor in self.cancelPreflight(reservation) }
@@ -492,7 +504,7 @@ public final class TransactionApprovalCoordinator {
     }
 
     @discardableResult
-    public func apply(edits: Transaction.Edits) -> Bool {
+    public func apply(edits: TransactionDraft.Edits) -> Bool {
         let previousTransaction = state.transaction
         guard snapshot.canEdit, state.transaction.apply(edits) else { return false }
         if state.transaction.nonce == nil { state.suggestedNonce = nil }
@@ -587,7 +599,7 @@ public final class TransactionApprovalCoordinator {
             guard isCurrent(token) else { return }
             switch event {
             case .nonce(let nonce):
-                guard let suggested = Transaction.parseNonce(nonce, allowPrefixless: true) else {
+                guard let suggested = TransactionDraft.parseNonce(nonce, allowPrefixless: true) else {
                     rejectPreparation(token)
                     return
                 }
@@ -705,7 +717,7 @@ public final class TransactionApprovalCoordinator {
 
     private func runPreparation(
         token: RequestToken,
-        transaction: Transaction,
+        transaction: TransactionDraft,
         forceGasCheck: Bool
     ) {
         guard isCurrent(token) else { return }
@@ -737,12 +749,10 @@ public final class TransactionApprovalCoordinator {
         }
     }
 
-    private func runPreflight(
-        _ request: PreflightRequest,
-        transaction: Transaction
-    ) {
+    private func runPreflight(_ request: PreflightRequest) {
         let operation = operations.preflight
-        let network = state.network
+        let transaction = request.review.draft
+        let network = request.review.resolvedNetwork.network
         request.task = Task { [weak self, weak request] in
             let result: TransactionFeePreflightResult
             do {
@@ -784,11 +794,14 @@ public final class TransactionApprovalCoordinator {
             state.notice = nil
             state.hasPendingSliderPreparation = false
             state.preparation.finish()
-            var transaction = state.transaction
             let observation = min(observedAt, monotonicClock())
-            transaction.recordPreflight(on: state.network, deadline: TransactionApprovalOperations.decisionDeadline(for: observation))
-            outcome = .approved(transaction)
-        case .nonceChanged(let nonce, _, let gas, let feeUpdate) where nonce <= Transaction.maximumNonce:
+            outcome = .approved(PreflightedTransaction(
+                review: request.review,
+                currentBaseFeePerGas: state.transaction.currentBaseFeePerGas,
+                nextBaseFeePerGas: state.transaction.nextBaseFeePerGas,
+                deadline: TransactionApprovalOperations.decisionDeadline(for: observation)
+            ))
+        case .nonceChanged(let nonce, _, let gas, let feeUpdate) where nonce <= TransactionDraft.maximumNonce:
             guard state.transaction.nonceIsAutomatic else {
                 guard markFeesUnavailable(token) else { clearActiveRequest(token); return }
                 outcome = .reviewRequired

@@ -5,6 +5,16 @@ import WalletDomain
 
 @MainActor
 final class EthereumSigningTests: XCTestCase {
+    private func sign(transaction: TransactionDraft, privateKey: WalletPrivateKey, network: EthereumNetwork)
+        -> Result<String, EthereumSigner.SigningFailure> {
+        let resolved = ResolvedEthereumNetwork(network: network, source: .custom)
+        let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
+            normalizedAddress: transaction.from, derivationPath: "m/44'/60'/0'/0/0")
+        guard let checked = preflightedTransactionForTesting(transaction, reviewedNetwork: resolved, approvedAccount: account)
+        else { return .failure(.invalidTransaction) }
+        return EthereumSigner.signedTransaction(transaction: checked, privateKey: privateKey, network: resolved)
+    }
+
     private let rpcURL = "https://rpc.example"
     private func endpoint(_ value: String) -> EthereumRPCEndpoint {
         .unauthenticated(URL(string: value)!)
@@ -15,15 +25,15 @@ final class EthereumSigningTests: XCTestCase {
 
     func testCurrencyDecimalsDoNotRescaleSignedAmountsOrGasPrices() throws {
         let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x3535353535353535353535353535353535353535",
             nonce: "0x0", gasPrice: "0x3b9aca00", gas: "0x5208", value: "0xf4240", data: "0x"
         )
-        let original = try EthereumSigner.signedTransaction(
+        let original = try sign(
             transaction: transaction, privateKey: key, network: makeNetwork(chainID: 64_240)
         ).get()
-        let sixDecimals = try EthereumSigner.signedTransaction(
+        let sixDecimals = try sign(
             transaction: transaction, privateKey: key, network: makeNetwork(chainID: 64_240, decimals: 6)
         ).get()
         XCTAssertEqual(sixDecimals, original)
@@ -60,7 +70,7 @@ final class EthereumSigningTests: XCTestCase {
                 )
             ),
         ]
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x3535353535353535353535353535353535353535",
             nonce: "0x6",
@@ -80,7 +90,7 @@ final class EthereumSigningTests: XCTestCase {
             currentBaseFeePerGas: 1,
             nextBaseFeePerGas: 1
         )
-        let signedTransaction = try EthereumSigner.signedTransaction(
+        let signedTransaction = try sign(
             transaction: transaction,
             privateKey: privateKey,
             network: makeNetwork(chainID: 8_453)
@@ -96,7 +106,7 @@ final class EthereumSigningTests: XCTestCase {
         let privateKeyData = Data(repeating: 0xff, count: 32)
         let privateKey = try XCTUnwrap(WalletPrivateKey(data: privateKeyData))
         XCTAssertFalse(WalletCrypto.isValidPrivateKeyData(privateKeyData, coin: .ethereum))
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -109,7 +119,7 @@ final class EthereumSigningTests: XCTestCase {
         let network = makeNetwork(chainID: 100)
         XCTAssertTrue(transaction.isReadyForApproval(on: network))
         XCTAssertEqual(
-            EthereumSigner.signedTransaction(
+            sign(
                 transaction: transaction,
                 privateKey: privateKey,
                 network: network
@@ -124,7 +134,7 @@ final class EthereumSigningTests: XCTestCase {
                 data: Data(repeating: 0, count: 31) + Data([1])
             )
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -140,7 +150,7 @@ final class EthereumSigningTests: XCTestCase {
             nextBaseFeePerGas: 306
         )
         XCTAssertEqual(
-            EthereumSigner.signedTransaction(
+            sign(
                 transaction: transaction,
                 privateKey: privateKey,
                 network: makeNetwork(chainID: 100)
@@ -155,7 +165,7 @@ final class EthereumSigningTests: XCTestCase {
                 data: Data(repeating: 0, count: 31) + Data([1])
             )
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -170,7 +180,7 @@ final class EthereumSigningTests: XCTestCase {
             currentBaseFeePerGas: 306,
             nextBaseFeePerGas: 306
         )
-        let signedTransaction = try EthereumSigner.signedTransaction(
+        let signedTransaction = try sign(
             transaction: transaction,
             privateKey: privateKey,
             network: makeNetwork(chainID: 100)
@@ -191,7 +201,7 @@ final class EthereumSigningTests: XCTestCase {
                 storageKeys: []
             )
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -203,7 +213,7 @@ final class EthereumSigningTests: XCTestCase {
             accessList: [accessListEntry]
         )
         XCTAssertEqual(
-            EthereumSigner.signedTransaction(
+            sign(
                 transaction: transaction,
                 privateKey: privateKey,
                 network: makeNetwork(chainID: 100)
@@ -246,7 +256,7 @@ final class EthereumSigningTests: XCTestCase {
             )
         }
 
-        let legacyTransaction = Transaction(
+        let legacyTransaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0",
@@ -256,7 +266,7 @@ final class EthereumSigningTests: XCTestCase {
             preparedFee: .legacy(gasPrice: 1),
             feeSource: .dapp
         )
-        let type2Transaction = Transaction(
+        let type2Transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -272,14 +282,14 @@ final class EthereumSigningTests: XCTestCase {
             nextBaseFeePerGas: 0
         )
         XCTAssertEqual(
-            EthereumSigner.signedTransaction(
+            sign(
                 transaction: legacyTransaction,
                 privateKey: privateKey,
                 network: network(support: .eip1559)
             ),
             .failure(.invalidTransaction)
         )
-        let signedTransaction = try EthereumSigner.signedTransaction(
+        let signedTransaction = try sign(
             transaction: type2Transaction,
             privateKey: privateKey,
             network: network(support: .legacy)
@@ -295,7 +305,7 @@ final class EthereumSigningTests: XCTestCase {
             )
         )
         let maximum = BigUInt(data: Data(repeating: 0xff, count: 32))
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -306,7 +316,7 @@ final class EthereumSigningTests: XCTestCase {
             feeSource: .dapp
         )
         XCTAssertEqual(
-            EthereumSigner.signedTransaction(
+            sign(
                 transaction: transaction,
                 privateKey: privateKey,
                 network: makeNetwork(chainID: 1)
@@ -321,7 +331,7 @@ final class EthereumSigningTests: XCTestCase {
                 data: Data(repeating: 0, count: 31) + Data([1])
             )
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -331,7 +341,7 @@ final class EthereumSigningTests: XCTestCase {
             data: "0x"
         )
         XCTAssertEqual(
-            EthereumSigner.signedTransaction(
+            sign(
                 transaction: transaction,
                 privateKey: privateKey,
                 network: makeNetwork(
@@ -340,7 +350,7 @@ final class EthereumSigningTests: XCTestCase {
             ),
             .failure(.invalidTransaction)
         )
-        let signedTransaction = try EthereumSigner.signedTransaction(
+        let signedTransaction = try sign(
             transaction: transaction,
             privateKey: privateKey,
             network: makeNetwork(chainID: 10)

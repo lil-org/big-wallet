@@ -20,7 +20,7 @@ struct EthereumDappRequestProcessor {
 
     static func preparationChainID(
         for body: SafariRequest.Ethereum,
-        transactionParsingResult: Result<Transaction, TransactionParsingError>?
+        transactionParsingResult: Result<TransactionDraft, TransactionParsingError>?
     ) -> Int? {
         switch body.method {
         case .signTransaction:
@@ -41,7 +41,7 @@ struct EthereumDappRequestProcessor {
         request: SafariRequest,
         body: SafariRequest.Ethereum,
         signingContent: SigningReviewContent?,
-        transactionParsingResult: Result<Transaction, TransactionParsingError>?,
+        transactionParsingResult: Result<TransactionDraft, TransactionParsingError>?,
         catalog: WalletReviewCatalog?,
         selectionNetwork: EthereumNetwork?,
         networkResolver: (Int) -> ApprovalNetworkResolution,
@@ -91,7 +91,7 @@ struct EthereumDappRequestProcessor {
             )))
         case .signTransaction:
             guard let transactionParsingResult else { return .unavailable }
-            let transaction: Transaction
+            let transaction: TransactionDraft
             switch transactionParsingResult {
             case .success(let value):
                 transaction = value

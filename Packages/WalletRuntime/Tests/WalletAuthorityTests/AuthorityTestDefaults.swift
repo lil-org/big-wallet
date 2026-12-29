@@ -44,7 +44,7 @@ func requestProcessorForTesting(
     ethereumSigningContent: @escaping @Sendable (SafariRequest.Ethereum) -> SigningReviewContent? = {
         EthereumDappRequestProcessor.signingReviewContent(for: $0)
     },
-    ethereumTransactionParsing: @escaping @Sendable (SafariRequest.Ethereum) -> Result<Transaction, TransactionParsingError> = {
+    ethereumTransactionParsing: @escaping @Sendable (SafariRequest.Ethereum) -> Result<TransactionDraft, TransactionParsingError> = {
         $0.transactionParsingResult
     }
 ) -> DappRequestProcessor {
@@ -67,7 +67,7 @@ func prepareRequestSynchronouslyForTesting(
     ethereumNetworkResolver: (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution
 ) -> DappRequestPreparation {
     let content: SigningReviewContent?
-    let transactionParsingResult: Result<Transaction, TransactionParsingError>?
+    let transactionParsingResult: Result<TransactionDraft, TransactionParsingError>?
     if case .ethereum(let body) = binding.request.body {
         content = EthereumDappRequestProcessor.signingReviewContent(for: body)
         transactionParsingResult = body.method == .signTransaction ? body.transactionParsingResult : nil
@@ -153,4 +153,17 @@ func exportPrivateKeyForTesting(manager: WalletsManager, wallet: WalletSnapshot,
     var text: String?
     secret.withText { text = $0 }
     return try XCTUnwrap(text)
+}
+
+func preflightedTransactionForTesting(
+    _ transaction: TransactionDraft,
+    reviewedNetwork: ResolvedEthereumNetwork,
+    approvedAccount: WalletAccountDescriptor,
+    deadline: ContinuousClock.Instant = .now + .seconds(30)
+) -> PreflightedTransaction? {
+    guard let review = ReviewedTransaction(transaction, reviewedNetwork: reviewedNetwork, approvedAccount: approvedAccount) else {
+        return nil
+    }
+    return PreflightedTransaction(review: review, currentBaseFeePerGas: transaction.currentBaseFeePerGas,
+                                  nextBaseFeePerGas: transaction.nextBaseFeePerGas, deadline: deadline)
 }

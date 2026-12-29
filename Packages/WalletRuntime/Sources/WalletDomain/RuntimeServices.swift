@@ -9,13 +9,13 @@ public protocol AuthorityNetworkCatalog: Sendable {
 
 public protocol TransactionPreparing: Sendable {
     func prepareTransaction(
-        _ transaction: Transaction,
+        _ transaction: TransactionDraft,
         forceGasCheck: Bool,
         network: EthereumNetwork
     ) -> AsyncThrowingStream<TransactionPreparationEvent, Error>
 
     func preflightTransactionFee(
-        _ transaction: Transaction,
+        _ transaction: TransactionDraft,
         network: EthereumNetwork
     ) async throws -> TransactionFeePreflightResult
 }

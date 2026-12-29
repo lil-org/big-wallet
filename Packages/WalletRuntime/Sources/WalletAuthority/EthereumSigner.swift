@@ -39,10 +39,12 @@ enum EthereumSigner {
     }
 
     static func signedTransaction(
-        transaction: Transaction,
+        transaction checked: PreflightedTransaction,
         privateKey: WalletPrivateKey,
-        network: EthereumNetwork
+        network resolvedNetwork: ResolvedEthereumNetwork
     ) -> Result<String, SigningFailure> {
+        let transaction = checked.transaction
+        let network = resolvedNetwork.network
         let parsedAmount: BigUInt?
         if transaction.value == nil || transaction.value == String.hexPrefix {
             parsedAmount = BigUInt()
@@ -56,22 +58,21 @@ enum EthereumSigner {
                 }
             )
         }
-        guard network.chainId > 0,
+        guard DappApprovalDecision.NetworkIdentity(resolvedNetwork) == checked.review.networkIdentity,
               transaction.isReadyForApproval(on: network),
-              let nonce = transaction.nonceValue,
-              let gasLimit = transaction.gasLimitValue,
               let amount = parsedAmount,
               let data = WalletCrypto.hexData(
                   string: transaction.data.cleanEvenHex
               ),
-              let preparedFee = transaction.preparedFee,
-              Transaction.isValidUInt256(amount) else {
+              TransactionDraft.isValidUInt256(amount) else {
             return .failure(.invalidTransaction)
         }
 
         let chainID = BigUInt(UInt64(network.chainId)).toData()
         let signedTransaction: Data?
-        switch preparedFee {
+        let nonce = checked.review.nonce
+        let gasLimit = checked.review.gasLimit
+        switch checked.review.fee {
         case .legacy(let gasPrice):
             signedTransaction = WalletCrypto.signEthereumTransaction(
                 chainID: chainID,

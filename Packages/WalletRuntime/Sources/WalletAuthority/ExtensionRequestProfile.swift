@@ -567,11 +567,11 @@ struct ExtensionRequestProfile: Sendable {
             }
             if let transactionReview {
                 guard case .ethereum(let body) = request.body, body.method == .signTransaction,
-                      authorizedAccount == transactionReview.execution.approvedAccount else { return false }
+                      authorizedAccount == transactionReview.review.approvedAccount else { return false }
             }
             claimedReviewNonce = replacementNonce
             if let transactionReview {
-                var selection = ReplacementNonce(execution: transactionReview.execution)
+                var selection = ReplacementNonce(review: transactionReview.review)
                 if selection != nil, selection != replacementNonce {
                     guard let digest = transactionReview.catalogDigest, digest.count == SHA256.Digest.byteCount else { return false }
                     selection?.popupDraft = .init(claimID: id, catalogDigest: digest)

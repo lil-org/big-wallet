@@ -8,8 +8,8 @@ public struct TransactionApprovalOperations: Sendable {
     }
 
     public typealias Prepare =
-        @MainActor (Transaction, Bool, EthereumNetwork) -> AsyncThrowingStream<TransactionPreparationEvent, Error>
-    public typealias Preflight = @MainActor @Sendable (Transaction, EthereumNetwork) async throws -> TransactionFeePreflightResult
+        @MainActor (TransactionDraft, Bool, EthereumNetwork) -> AsyncThrowingStream<TransactionPreparationEvent, Error>
+    public typealias Preflight = @MainActor @Sendable (TransactionDraft, EthereumNetwork) async throws -> TransactionFeePreflightResult
 
     public let prepare: Prepare
     public let preflight: Preflight

@@ -51,7 +51,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     }
 
     public func prepareTransaction(
-        _ transaction: Transaction,
+        _ transaction: TransactionDraft,
         forceGasCheck: Bool,
         network: EthereumNetwork
     ) -> AsyncThrowingStream<TransactionPreparationEvent, Error> {
@@ -148,7 +148,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
         }
     }
 
-    public func preflightTransactionFee(_ transaction: Transaction, network: EthereumNetwork) async throws
+    public func preflightTransactionFee(_ transaction: TransactionDraft, network: EthereumNetwork) async throws
         -> TransactionFeePreflightResult
     {
         var observedAt = timing.now()
@@ -209,17 +209,17 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     }
 
     private static func evaluatePreflight(
-        _ transaction: Transaction, network: EthereumNetwork, estimate: GasEstimate, observedAt: ContinuousClock.Instant
+        _ transaction: TransactionDraft, network: EthereumNetwork, estimate: GasEstimate, observedAt: ContinuousClock.Instant
     ) -> TransactionFeePreflightResult {
         guard let policy = EthereumFeePolicy(network: network, estimate: estimate) else { return .unavailable(estimate) }
         return policy.preflight(transaction, observedAt: observedAt)
     }
 
-    public static func shouldInspect(_ transaction: Transaction) -> Bool {
+    public static func shouldInspect(_ transaction: TransactionDraft) -> Bool {
         return transaction.interpretation == nil && !transaction.to.isEmpty
     }
 
-    private func getGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
+    private func getGas(network: EthereumNetwork, transaction: TransactionDraft) async throws -> String {
         let deadline = TransactionApprovalOperations.decisionDeadline(for: timing.now())
         let confirmed = try? await timing.lookup(until: deadline) {
             guard timing.now() < deadline else { throw TransactionPreparationFailure.gasEstimationFailed }
@@ -243,7 +243,7 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
     private func getNonce(network: EthereumNetwork, from: String, until deadline: ContinuousClock.Instant) async throws -> BigUInt {
         do {
             let encoded = try await timing.lookup(until: deadline) { try await rpc.fetchNonce(endpoint: network.rpcEndpoint, for: from) }
-            guard let nonce = Transaction.parseNonce(encoded) else {
+            guard let nonce = TransactionDraft.parseNonce(encoded) else {
                 throw TransactionPreparationFailure.nonceUnavailable
             }
             return nonce

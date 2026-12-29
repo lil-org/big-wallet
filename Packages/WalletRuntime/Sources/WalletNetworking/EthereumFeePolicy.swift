@@ -17,7 +17,7 @@ struct EthereumFeePolicy {
 
     private var baseFee: BigUInt? { estimate.baseFeeForPricing }
 
-    func prepare(_ transaction: Transaction) throws(TransactionPreparationFailure) -> Preparation {
+    func prepare(_ transaction: TransactionDraft) throws(TransactionPreparationFailure) -> Preparation {
         guard transaction.feeIntent.isStructurallyValid else { throw .invalidTransaction }
         let candidate: TransactionFeeUpdate
         do throws(TransactionPreparationFailure) {
@@ -38,7 +38,7 @@ struct EthereumFeePolicy {
         return Preparation(update: update, requiresEditing: false)
     }
 
-    func preflight(_ transaction: Transaction, observedAt: ContinuousClock.Instant) -> TransactionFeePreflightResult {
+    func preflight(_ transaction: TransactionDraft, observedAt: ContinuousClock.Instant) -> TransactionFeePreflightResult {
         guard let fee = transaction.preparedFee, fee.isStructurallyValid,
               !transaction.requiresGasReestimation, let gasLimit = transaction.gasLimitValue, !gasLimit.isZero else {
             return .unavailable(estimate)
@@ -69,7 +69,7 @@ struct EthereumFeePolicy {
         return .walletManagedUpdated(update, estimate)
     }
 
-    private func reprice(_ fee: PreparedTransactionFee, for transaction: Transaction, baseFee: BigUInt)
+    private func reprice(_ fee: PreparedTransactionFee, for transaction: TransactionDraft, baseFee: BigUInt)
         throws(TransactionPreparationFailure) -> TransactionFeeUpdate
     {
         let source = transaction.feeSource
@@ -87,7 +87,7 @@ struct EthereumFeePolicy {
         }
     }
 
-    private func preparationFee(for transaction: Transaction) throws(TransactionPreparationFailure) -> TransactionFeeUpdate {
+    private func preparationFee(for transaction: TransactionDraft) throws(TransactionPreparationFailure) -> TransactionFeeUpdate {
         if transaction.feeSource == .slider, let fee = transaction.preparedFee {
             let refreshed: PreparedTransactionFee
             switch fee {
@@ -130,7 +130,7 @@ struct EthereumFeePolicy {
         }
     }
 
-    private func automaticFee(for transaction: Transaction) throws(TransactionPreparationFailure) -> TransactionFeeUpdate {
+    private func automaticFee(for transaction: TransactionDraft) throws(TransactionPreparationFailure) -> TransactionFeeUpdate {
         let provenance = transaction.feeProvenance
         let existing = transaction.preparedFee
         switch estimate.support {
@@ -150,21 +150,21 @@ struct EthereumFeePolicy {
             }
         case .legacy:
             if let existing, let price = existing.gasPrice, provenance.gasPrice?.isUserControlled == true {
-                guard Transaction.isValidGasPrice(price, on: network) else { throw .unsafeFees }
+                guard TransactionDraft.isValidGasPrice(price, on: network) else { throw .unsafeFees }
                 return TransactionFeeUpdate(preparedFee: existing, provenance: provenance)
             }
-            guard let price = estimate.gasPrice, Transaction.isValidUInt256(price) else { throw .gasPriceUnavailable }
+            guard let price = estimate.gasPrice, TransactionDraft.isValidUInt256(price) else { throw .gasPriceUnavailable }
             return try replacement(.legacy(gasPrice: price), for: transaction, source: .automatic)
         case .unknown:
             guard let existing, existing.isStructurallyValid, provenance.containsUserControlledValue(for: existing),
-                  existing.gasPrice.map({ Transaction.isValidGasPrice($0, on: network) }) != false else {
+                  existing.gasPrice.map({ TransactionDraft.isValidGasPrice($0, on: network) }) != false else {
                 throw .gasPriceUnavailable
             }
             return TransactionFeeUpdate(preparedFee: existing, provenance: provenance)
         }
     }
 
-    private func explicitLegacyFee(for transaction: Transaction, requested: BigUInt?, source: TransactionFeeSource)
+    private func explicitLegacyFee(for transaction: TransactionDraft, requested: BigUInt?, source: TransactionFeeSource)
         throws(TransactionPreparationFailure) -> PreparedTransactionFee
     {
         let price: BigUInt
@@ -174,7 +174,7 @@ struct EthereumFeePolicy {
         } else if estimate.support == .eip1559, let baseFee {
             let suggested = try legacyGasPrice(for: transaction, baseFee: baseFee)
             let minimum = baseFee + PreparedTransactionFee.minimumPriorityFeePerGas
-            guard Transaction.isValidUInt256(minimum) else { throw .invalidTransaction }
+            guard TransactionDraft.isValidUInt256(minimum) else { throw .invalidTransaction }
             price = max(suggested, minimum)
         } else {
             guard let suggested = estimate.gasPrice else { throw .gasPriceUnavailable }
@@ -184,13 +184,13 @@ struct EthereumFeePolicy {
             guard let baseFee else { throw .gasPriceUnavailable }
             guard price >= baseFee else { throw .unsafeFees }
         }
-        guard Transaction.isValidGasPrice(price, on: network) else {
+        guard TransactionDraft.isValidGasPrice(price, on: network) else {
             throw source.isUserControlled ? .unsafeFees : .gasPriceUnavailable
         }
         return .legacy(gasPrice: price)
     }
 
-    private func legacyGasPrice(for transaction: Transaction, baseFee: BigUInt)
+    private func legacyGasPrice(for transaction: TransactionDraft, baseFee: BigUInt)
         throws(TransactionPreparationFailure) -> BigUInt
     {
         if transaction.feeSource == .slider, let price = transaction.preparedFee?.gasPrice {
@@ -202,7 +202,7 @@ struct EthereumFeePolicy {
                 priority = recommended
             }
             let refreshed = baseFee + priority
-            guard Transaction.isValidUInt256(refreshed) else { throw .invalidTransaction }
+            guard TransactionDraft.isValidUInt256(refreshed) else { throw .invalidTransaction }
             return refreshed
         }
         guard let priority = estimate.info?.recommendedPriorityFee else { throw .gasPriceUnavailable }
@@ -212,7 +212,7 @@ struct EthereumFeePolicy {
         return price
     }
 
-    private func dynamicFee(for transaction: Transaction, baseFee: BigUInt,
+    private func dynamicFee(for transaction: TransactionDraft, baseFee: BigUInt,
                             prioritySource: TransactionFeeSource, capSource: TransactionFeeSource)
         throws(TransactionPreparationFailure) -> PreparedTransactionFee
     {
@@ -242,7 +242,7 @@ struct EthereumFeePolicy {
         return fee
     }
 
-    private func replacement(_ fee: PreparedTransactionFee, for transaction: Transaction,
+    private func replacement(_ fee: PreparedTransactionFee, for transaction: TransactionDraft,
                              source: TransactionFeeSource, preservingSources: Bool = false)
         throws(TransactionPreparationFailure) -> TransactionFeeUpdate
     {

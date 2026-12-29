@@ -9,7 +9,7 @@ struct AuthorityExecutionContext: Sendable {
     let enqueueAttempt: String
     let configurationKey: String
     let approvedAccount: WalletAccountDescriptor?
-    let transaction: Transaction?
+    let transaction: TransactionDraft?
     let network: ResolvedEthereumNetwork?
 
     init(binding: ExtensionBridge.RequestBinding) {
@@ -44,8 +44,8 @@ struct AuthorityExecutionContext: Sendable {
         enqueueAttempt = permit.request.enqueueAttempt
         configurationKey = permit.request.configurationKey
         approvedAccount = permit.approval.signingAccount
-        if case .signing(_, .ethereumTransaction(let transaction, let network)) = permit.approval.kind {
-            self.transaction = transaction
+        if case .signing(_, .ethereumTransaction(let checked, let network)) = permit.approval.kind {
+            transaction = checked.transaction
             self.network = network
         } else {
             transaction = nil

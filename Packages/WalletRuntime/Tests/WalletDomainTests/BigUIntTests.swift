@@ -125,9 +125,9 @@ final class BigUIntTests: XCTestCase {
             XCTAssertEqual(BigUInt(1).formattedUnits(decimals: decimals, locale: locale), smallest)
         }
         XCTAssertEqual(BigUInt(1_234_567).formattedUnits(decimals: 6, locale: locale), "1.234567")
-        XCTAssertEqual(Transaction.maximumUInt256.formattedUnits(decimals: 0, locale: locale),
+        XCTAssertEqual(TransactionDraft.maximumUInt256.formattedUnits(decimals: 0, locale: locale),
                        "1157920892" + String(repeating: "0", count: 68))
-        XCTAssertEqual(Transaction.maximumUInt256.formattedUnits(decimals: 255, shortest: true, locale: locale),
+        XCTAssertEqual(TransactionDraft.maximumUInt256.formattedUnits(decimals: 255, shortest: true, locale: locale),
                        "0." + String(repeating: "0", count: 177) + "12")
         XCTAssertEqual(BigUInt(1_000_000).unitsDouble(decimals: 6), 1)
         XCTAssertGreaterThan(BigUInt(1).unitsDouble(decimals: 255), 0)

@@ -10,9 +10,9 @@ public final class PopupApprovalStatePresenter {
         let price: @MainActor @Sendable (EthereumNetwork) -> Double?
         let accountName: @MainActor @Sendable (String, WalletAccount) -> String
         let icon: @MainActor @Sendable (WalletAccount) -> String?
-        let transactionValue: @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> String?
-        let transactionFeeLines: @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> [String]
-        let transactionDataInterpretation: @MainActor @Sendable (Transaction) -> String?
+        let transactionValue: @MainActor @Sendable (TransactionDraft, ResolvedEthereumNetwork, Double?) -> String?
+        let transactionFeeLines: @MainActor @Sendable (TransactionDraft, ResolvedEthereumNetwork, Double?) -> [String]
+        let transactionDataInterpretation: @MainActor @Sendable (TransactionDraft) -> String?
         let solanaClusterDescription: @MainActor @Sendable (SolanaClusterOptions, Solana.Cluster) -> String
         let approvalSubjectTitle: @MainActor @Sendable (ApprovalSubject) -> String
         let transactionNotice: @MainActor @Sendable (TransactionReviewNotice) -> PopupTransactionNotice
@@ -23,9 +23,9 @@ public final class PopupApprovalStatePresenter {
             price: @escaping @MainActor @Sendable (EthereumNetwork) -> Double?,
             accountName: @escaping @MainActor @Sendable (String, WalletAccount) -> String,
             icon: @escaping @MainActor @Sendable (WalletAccount) -> String?,
-            transactionValue: @escaping @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> String?,
-            transactionFeeLines: @escaping @MainActor @Sendable (Transaction, ResolvedEthereumNetwork, Double?) -> [String],
-            transactionDataInterpretation: @escaping @MainActor @Sendable (Transaction) -> String?,
+            transactionValue: @escaping @MainActor @Sendable (TransactionDraft, ResolvedEthereumNetwork, Double?) -> String?,
+            transactionFeeLines: @escaping @MainActor @Sendable (TransactionDraft, ResolvedEthereumNetwork, Double?) -> [String],
+            transactionDataInterpretation: @escaping @MainActor @Sendable (TransactionDraft) -> String?,
             solanaClusterDescription: @escaping @MainActor @Sendable (SolanaClusterOptions, Solana.Cluster) -> String,
             approvalSubjectTitle: @escaping @MainActor @Sendable (ApprovalSubject) -> String,
             transactionNotice: @escaping @MainActor @Sendable (TransactionReviewNotice) -> PopupTransactionNotice,
@@ -305,7 +305,7 @@ public final class PopupApprovalStatePresenter {
     }
 
     private func editorModel(
-        transaction: Transaction,
+        transaction: TransactionDraft,
         suggestedFee: PreparedTransactionFee?,
         canResetNonce: Bool
     ) -> PopupTransactionEditor {
@@ -316,11 +316,11 @@ public final class PopupApprovalStatePresenter {
         let suggested: PopupTransactionEditor.Fee? = suggestedFee.map {
             switch $0 {
             case .legacy(let gasPrice):
-                return .legacy(gasPriceGwei: Transaction.editableGwei(fromWei: gasPrice) ?? "")
+                return .legacy(gasPriceGwei: TransactionDraft.editableGwei(fromWei: gasPrice) ?? "")
             case .eip1559(let priority, let maximum):
                 return .eip1559(
-                    maxPriorityFeePerGasGwei: Transaction.editableGwei(fromWei: priority) ?? "",
-                    maxFeePerGasGwei: Transaction.editableGwei(fromWei: maximum) ?? ""
+                    maxPriorityFeePerGasGwei: TransactionDraft.editableGwei(fromWei: priority) ?? "",
+                    maxFeePerGasGwei: TransactionDraft.editableGwei(fromWei: maximum) ?? ""
                 )
             }
         }

@@ -651,7 +651,7 @@ final class HarnessRuntime {
         }
         guard transactionReviews[handle]?.review !== review else { return }
         transactionReviews[handle]?.transaction.invalidate()
-        let transaction = TransactionApprovalCoordinator(transaction: action.transaction, network: action.chain, operations: transactionOperations,
+        let transaction = TransactionApprovalCoordinator(action: action, operations: transactionOperations,
             monotonicClock: fixtures.clock.instant)
         transactionReviews[handle] = (review, transaction)
         transaction.startPreparation(forceGasCheck: review.isRetryingReplacementTransaction)
@@ -722,12 +722,12 @@ final class HarnessRuntime {
                 return .object(["accepted": .bool(false), "reason": .string("authenticationCancelled")])
             }
             coordinator.approveMessage(solanaCluster: cluster, review: review, authorization: authorization)
-        case .approveTransaction(let action):
+        case .approveTransaction:
             guard let transaction = transactionReviews[handle]?.transaction, let reservation = transaction.reserveForPreflight() else {
                 return .object(["accepted": .bool(false), "reason": .string("notReviewing")])
             }
             defer { transaction.releaseReservation(reservation) }
-            guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: transaction.snapshot.transaction, reviewedNetwork: action.resolvedNetwork),
+            guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: reservation.review),
                   let authorization = try await authenticate(challenge, handle: handle) else {
                 return .object(["accepted": .bool(false), "reason": .string("authenticationCancelled")])
             }
@@ -737,7 +737,7 @@ final class HarnessRuntime {
                 authorization.invalidate()
                 return .object(["accepted": .bool(false), "reason": .string("reviewChanged")])
             }
-            coordinator.approveTransaction(checked, reviewedNetwork: action.resolvedNetwork, review: review, authorization: authorization)
+            coordinator.approveTransaction(checked, review: review, authorization: authorization)
         case .addEthereumChain: coordinator.approveAddEthereumChain(review: review)
         }
         return .object(["accepted": .bool(true), "label": .string(consentLabels[handle]!)])
@@ -922,7 +922,7 @@ final class HarnessRuntime {
         } })
     }
 
-    private static func pendingNonce(for transaction: Transaction, network: EthereumNetwork, ipc: HarnessIPC,
+    private static func pendingNonce(for transaction: TransactionDraft, network: EthereumNetwork, ipc: HarnessIPC,
                                      identity: HarnessValue = .object([:])) async throws -> BigUInt {
         let transport = HarnessRPCTransport(ipc: ipc, identity: identity, endpoints: [network.rpcEndpoint.url])
         defer { transport.close() }

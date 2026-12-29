@@ -342,26 +342,12 @@ func reviewActionForTesting(
         return intent.action
     case .transaction(let execution):
         guard case .ethereum(let body) = request.body,
-              case .success(let transaction) = body.transactionParsingResult,
-              let url = URL(string: execution.reviewedNetwork.canonicalRPCURL) else {
+              case .success(let transaction) = body.transactionParsingResult else {
             throw CocoaError(.coderInvalidValue)
         }
-        let identity = execution.reviewedNetwork
-        let source: RPCSource
-        switch identity.source {
-        case .alchemy: source = .alchemy
-        case .fallback: source = .fallback
-        case .custom: source = .custom
-        }
-        let network = EthereumNetwork(
-            chainId: identity.chainID, name: "Reviewed network", symbol: "ETH",
-            nativeCurrencyDecimals: identity.nativeCurrencyDecimals,
-            rpcEndpoint: .unauthenticated(url), isTestnet: true,
-            mightShowPrice: false, explorer: nil
-        )
-        let account = execution.approvedAccount
+        let account = execution.review.approvedAccount
         return .approveTransaction(.init(
-            transaction: transaction, resolvedNetwork: .init(network: network, source: source),
+            transaction: transaction, resolvedNetwork: execution.review.resolvedNetwork,
             walletId: account.walletID, account: account.account
         ))
     case .addEthereumChain:

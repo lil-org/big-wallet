@@ -656,7 +656,7 @@ final class NetworkPreparationConcurrencyTests: XCTestCase {
             prepared.gas = "0x5208"
             prepared.currentBaseFeePerGas = 1
             prepared.replacePreparedFee(.legacy(gasPrice: 2), provenance: .init(gasPrice: .dapp))
-            let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+            let execution = try XCTUnwrap(preflightedTransactionForTesting(
                 prepared, reviewedNetwork: network, approvedAccount: account
             ))
             return (try XCTUnwrap(review.acceptTransaction(execution: execution, approvedAt: Date())), catalog)

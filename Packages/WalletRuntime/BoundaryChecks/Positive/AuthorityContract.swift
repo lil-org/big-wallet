@@ -5,7 +5,7 @@ import WalletFlows
 
 @MainActor
 func authorityContract(runtime: AuthorityRuntime, wallet: WalletSnapshot, review: NativeApprovalReview,
-    handle: RequestHandle, nonce: NativeDeliveryNonce, transaction: Transaction, network: ResolvedEthereumNetwork,
+    handle: RequestHandle, nonce: NativeDeliveryNonce, action: SendTransactionAction, operations: TransactionApprovalOperations,
     grant: WalletAuthenticationGrant, access: WalletAccessSession) async throws {
     let credentials = runtime.credentials
     let challenge = credentials.makeWalletAccessChallenge()
@@ -20,10 +20,19 @@ func authorityContract(runtime: AuthorityRuntime, wallet: WalletSnapshot, review
     coordinator.resumeAfterAuthentication(authorization: access)
 #endif
     _ = review.makeMessageAuthenticationChallenge(solanaCluster: nil)
-    _ = review.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network)
+    let transaction = TransactionApprovalCoordinator(action: action, operations: operations)
+    if let reservation = transaction.reserveForPreflight() {
+        let reviewed: ReviewedTransaction = reservation.review
+        _ = review.makeTransactionAuthenticationChallenge(transaction: reviewed)
+        if case .approved(let checked) = await transaction.preflight(reservation) {
+            let _: PreflightedTransaction = checked
+#if os(macOS)
+            coordinator.approveTransaction(checked, review: review, authorization: grant)
+#endif
+        }
+    }
 #if os(macOS)
     coordinator.approveMessage(solanaCluster: nil, review: review, authorization: grant)
-    coordinator.approveTransaction(transaction, reviewedNetwork: network, review: review, authorization: grant)
 #endif
     _ = try await runtime.wallets.makeExportChallenge(wallet: wallet, kind: .mnemonic)
     _ = try await runtime.wallets.exportMnemonic(wallet: wallet, authorization: grant)

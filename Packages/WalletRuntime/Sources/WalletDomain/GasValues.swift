@@ -25,14 +25,14 @@ public struct GasPriceInfo: Equatable, Sendable {
     public var maximumSliderPriorityFee: BigUInt {
         min(
             highPriorityFee * BigUInt(2),
-            Transaction.maximumUInt256
+            TransactionDraft.maximumUInt256
         )
     }
 
     public static func relative(
         to referencePriorityFee: BigUInt
     ) -> GasPriceInfo? {
-        guard Transaction.isValidUInt256(referencePriorityFee),
+        guard TransactionDraft.isValidUInt256(referencePriorityFee),
               !referencePriorityFee.isZero else { return nil }
         return GasPriceInfo(
             recommendedPriorityFee: referencePriorityFee,
@@ -75,18 +75,18 @@ public struct GasEstimate: Equatable, Sendable {
         network.chainId > 0 && (endpointChainID == nil || endpointChainID == BigUInt(UInt64(network.chainId)))
     }
 
-    package func hasFeeObservation(for transaction: Transaction, on network: EthereumNetwork) -> Bool {
+    package func hasFeeObservation(for transaction: TransactionDraft, on network: EthereumNetwork) -> Bool {
         guard lookupWasTimely, let fee = transaction.preparedFee else { return false }
         switch support {
         case .legacy:
             guard case .legacy = fee, let gasPrice else { return false }
-            return Transaction.isValidGasPrice(gasPrice, on: network)
+            return TransactionDraft.isValidGasPrice(gasPrice, on: network)
         case .eip1559: return carriesBaseFeeData
         case .unknown: return carriesBaseFeeData && transaction.feeProvenance.containsUserControlledValue(for: fee)
         }
     }
 
-    public func applyBaseFeeContext(to transaction: inout Transaction) {
+    public func applyBaseFeeContext(to transaction: inout TransactionDraft) {
         switch support {
         case .eip1559:
             transaction.currentBaseFeePerGas =
@@ -151,7 +151,7 @@ public enum GasFeeMath {
     ) -> BigUInt? {
         let headroom = baseFeePerGas.quotientAndRemainder(dividingBy: 8).quotient
         let gasPrice = baseFeePerGas + headroom + priorityFeePerGas
-        return Transaction.isValidUInt256(gasPrice) ? gasPrice : nil
+        return TransactionDraft.isValidUInt256(gasPrice) ? gasPrice : nil
     }
 
 }
@@ -257,7 +257,7 @@ public struct GasSpeedConfiguration {
     }
 
     public func speedPriorityFeePerGas(
-        for transaction: Transaction
+        for transaction: TransactionDraft
     ) -> BigUInt? {
         guard let preparedFee = transaction.preparedFee else { return nil }
         switch preparedFee {
@@ -333,10 +333,10 @@ public struct GasSpeedConfiguration {
 
     public mutating func recordSelectedSliderPosition(
         _ position: Double,
-        for transaction: Transaction
+        for transaction: TransactionDraft
     ) {
         guard let info,
-              let priorityFee = Transaction.priorityFee(
+              let priorityFee = TransactionDraft.priorityFee(
                   atSpeed: position,
                   inRelationTo: info
               ),
@@ -354,7 +354,7 @@ public struct GasSpeedConfiguration {
     }
 
     public mutating func synchronizeSelectedSliderPosition(
-        with transaction: Transaction
+        with transaction: TransactionDraft
     ) {
         guard let selection = validSliderSelection(for: transaction) else {
             sliderPositionState = .derived
@@ -363,7 +363,7 @@ public struct GasSpeedConfiguration {
         sliderPositionState = .selected(selection)
     }
 
-    public func sliderPosition(for transaction: Transaction) -> Double {
+    public func sliderPosition(for transaction: TransactionDraft) -> Double {
         if let selection = validSliderSelection(for: transaction) {
             return selection.position
         }
@@ -427,9 +427,9 @@ public struct GasSpeedConfiguration {
     }
 
     public mutating func commitAppliedEdits(
-        _ edits: Transaction.Edits,
-        from previousTransaction: Transaction,
-        to transaction: Transaction
+        _ edits: TransactionDraft.Edits,
+        from previousTransaction: TransactionDraft,
+        to transaction: TransactionDraft
     ) {
         if edits.restoresSuggestedFee {
             commitSuggestedFee()
@@ -497,14 +497,14 @@ public struct GasSpeedConfiguration {
     }
 
     private func validSliderSelection(
-        for transaction: Transaction
+        for transaction: TransactionDraft
     ) -> SliderSelection? {
         guard case .selected(let sliderSelection) = sliderPositionState,
               transaction.speedPriorityFeeSource == .slider,
               transaction.speedPriorityFeePerGas
                 == sliderSelection.priorityFee,
               let info,
-              Transaction.priorityFee(
+              TransactionDraft.priorityFee(
                   atSpeed: sliderSelection.position,
                   inRelationTo: info
               ) == sliderSelection.priorityFee else {

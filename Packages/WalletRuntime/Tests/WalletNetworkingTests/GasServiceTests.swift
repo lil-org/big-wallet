@@ -28,14 +28,14 @@ final class GasServiceTests: XCTestCase {
     }
 
     private func editedFields(
-        for transaction: Transaction,
+        for transaction: TransactionDraft,
         nonce: String? = nil,
         gasPrice: String? = nil,
         priority: String? = nil,
         cap: String? = nil
-    ) -> Transaction.EditableFields {
+    ) -> TransactionDraft.EditableFields {
         let fields = transaction.editableFields
-        return Transaction.EditableFields(
+        return TransactionDraft.EditableFields(
             nonce: nonce ?? fields.nonce,
             gasPriceGwei: gasPrice ?? fields.gasPriceGwei,
             maxPriorityFeePerGasGwei: priority ?? fields.maxPriorityFeePerGasGwei,
@@ -185,7 +185,7 @@ final class GasServiceTests: XCTestCase {
         ]
         for (position, expectedFee) in fixtures {
             XCTAssertEqual(
-                Transaction.priorityFee(
+                TransactionDraft.priorityFee(
                     atSpeed: position,
                     inRelationTo: info
                 ),
@@ -711,7 +711,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testSpeedPriorityFeeReportsKnownZeroForLegacyTransaction() async {
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -826,7 +826,7 @@ final class GasServiceTests: XCTestCase {
         guard let relativeInfo = configuration.info else {
             return XCTFail("Expected the relative fallback curve")
         }
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -920,7 +920,7 @@ final class GasServiceTests: XCTestCase {
 
         let info = try XCTUnwrap(configuration.info)
         XCTAssertEqual(curveValues(info), [20, 40, 40, 80])
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1161,7 +1161,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 306)
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1190,7 +1190,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 100)
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1234,7 +1234,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: originalInfo, nextBaseFee: 100)
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1272,7 +1272,7 @@ final class GasServiceTests: XCTestCase {
         )
 
         for source in [TransactionFeeSource.manual, .dapp] {
-            let transaction = Transaction(
+            let transaction = TransactionDraft(
                 from: "0x0",
                 to: "0x1",
                 value: nil,
@@ -1301,7 +1301,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 306)
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1339,7 +1339,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 306)
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1374,7 +1374,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 306)
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1415,7 +1415,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 100)
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1430,7 +1430,7 @@ final class GasServiceTests: XCTestCase {
         transaction.setFeeForSpeed(value: 50, inRelationTo: info)
         configuration.recordSelectedSliderPosition(50, for: transaction)
 
-        let authoritative = Transaction(
+        let authoritative = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1462,7 +1462,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 306)
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1486,7 +1486,7 @@ final class GasServiceTests: XCTestCase {
 
     func testFallbackRecommendationIsAtSliderCenter() async throws {
         let info = try XCTUnwrap(GasPriceInfo.relative(to: 100))
-        var transaction = Transaction(from: "0x0", to: "0x1", value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x0", to: "0x1", value: nil, data: "0x")
         transaction.setPreparedFee(.legacy(gasPrice: 100), source: .automatic)
 
         XCTAssertEqual(
@@ -1498,7 +1498,7 @@ final class GasServiceTests: XCTestCase {
 
     func testFallbackCurveRemainsEditableAcrossBothHalves() async throws {
         let info = try XCTUnwrap(GasPriceInfo.relative(to: 100))
-        var transaction = Transaction(from: "0x0", to: "0x1", value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x0", to: "0x1", value: nil, data: "0x")
         transaction.setPreparedFee(.legacy(gasPrice: 100), source: .automatic)
         let fixtures: [(Double, BigUInt)] = [
             (0, 50),
@@ -1520,7 +1520,7 @@ final class GasServiceTests: XCTestCase {
             recommendedPriorityFee: maximum - BigUInt(2),
             highPriorityFee: maximum
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: String.hex(1),
@@ -1558,7 +1558,7 @@ final class GasServiceTests: XCTestCase {
             recommendedPriorityFee: 200,
             highPriorityFee: 400
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: String.hex(1),
@@ -1584,7 +1584,7 @@ final class GasServiceTests: XCTestCase {
             recommendedPriorityFee: 100,
             highPriorityFee: 200
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: String.hex(49),
@@ -1603,7 +1603,7 @@ final class GasServiceTests: XCTestCase {
             recommendedPriorityFee: 11,
             highPriorityFee: 13
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: String.hex(6),
@@ -1615,7 +1615,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertGreaterThan(lowerPosition, 0)
         XCTAssertLessThan(lowerPosition, 100)
         XCTAssertEqual(
-            Transaction.priorityFee(
+            TransactionDraft.priorityFee(
                 atSpeed: lowerPosition,
                 inRelationTo: info
             ),
@@ -1627,7 +1627,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertGreaterThan(upperPosition, 100)
         XCTAssertLessThan(upperPosition, 200)
         XCTAssertEqual(
-            Transaction.priorityFee(
+            TransactionDraft.priorityFee(
                 atSpeed: upperPosition,
                 inRelationTo: info
             ),
@@ -1636,7 +1636,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testSaturatedSliderEndpointLeavesEIP1559FeeAndPositionUnchanged() async {
-        let maximum = Transaction.maximumUInt256
+        let maximum = TransactionDraft.maximumUInt256
         let info = GasPriceInfo(
             recommendedPriorityFee: maximum - BigUInt(2),
             highPriorityFee: maximum
@@ -1645,7 +1645,7 @@ final class GasServiceTests: XCTestCase {
         _ = configuration.applyFetchedEstimate(
             .init(info: info, nextBaseFee: 1)
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1672,7 +1672,7 @@ final class GasServiceTests: XCTestCase {
             recommendedPriorityFee: 20,
             highPriorityFee: 80
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1729,23 +1729,23 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testExactGasPriceParserSupportsFractionalAndUIntOverflowValues() async throws {
-        XCTAssertEqual(Transaction.gasPriceWei(fromGwei: "1.5"), BigUInt(1_500_000_000))
-        XCTAssertEqual(Transaction.gasPriceWei(fromGwei: ".0000000015"), BigUInt(2))
-        XCTAssertEqual(Transaction.gasPriceWei(fromGwei: ".0000000025"), BigUInt(2))
-        XCTAssertNil(Transaction.gasPriceWei(fromGwei: ""))
-        XCTAssertNil(Transaction.gasPriceWei(fromGwei: "1.2.3"))
-        XCTAssertNil(Transaction.gasPriceWei(fromGwei: "not-a-number"))
-        XCTAssertNil(Transaction.gasPriceWei(fromGwei: "1.000000000١"))
+        XCTAssertEqual(TransactionDraft.gasPriceWei(fromGwei: "1.5"), BigUInt(1_500_000_000))
+        XCTAssertEqual(TransactionDraft.gasPriceWei(fromGwei: ".0000000015"), BigUInt(2))
+        XCTAssertEqual(TransactionDraft.gasPriceWei(fromGwei: ".0000000025"), BigUInt(2))
+        XCTAssertNil(TransactionDraft.gasPriceWei(fromGwei: ""))
+        XCTAssertNil(TransactionDraft.gasPriceWei(fromGwei: "1.2.3"))
+        XCTAssertNil(TransactionDraft.gasPriceWei(fromGwei: "not-a-number"))
+        XCTAssertNil(TransactionDraft.gasPriceWei(fromGwei: "1.000000000١"))
 
-        let largeGasPrice = try XCTUnwrap(Transaction.gasPriceWei(fromGwei: "18446744074"))
+        let largeGasPrice = try XCTUnwrap(TransactionDraft.gasPriceWei(fromGwei: "18446744074"))
         XCTAssertGreaterThan(largeGasPrice, BigUInt(UInt64.max))
 
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0", to: "0x1", gasPrice: largeGasPrice.hexString, value: nil, data: "0x",
             feeIntent: .automatic, feeSource: .automatic
         )
         XCTAssertEqual(transaction.gasPriceValue, largeGasPrice)
-        XCTAssertEqual(Transaction.gasPriceWei(fromGwei: try XCTUnwrap(transaction.editableGasPriceGwei)), largeGasPrice)
+        XCTAssertEqual(TransactionDraft.gasPriceWei(fromGwei: try XCTUnwrap(transaction.editableGasPriceGwei)), largeGasPrice)
 
         transaction.setPreparedFee(.legacy(gasPrice: 1_234_567_890), source: .automatic)
         XCTAssertEqual(transaction.gasPriceGwei, "1")
@@ -1753,7 +1753,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testTransactionEditableFieldsProjectCanonicalEditorValues() async {
-        let empty = Transaction(
+        let empty = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -1761,7 +1761,7 @@ final class GasServiceTests: XCTestCase {
         )
         XCTAssertEqual(
             empty.editableFields,
-            Transaction.EditableFields(
+            TransactionDraft.EditableFields(
                 nonce: "",
                 gasPriceGwei: "",
                 maxPriorityFeePerGasGwei: "",
@@ -1769,7 +1769,7 @@ final class GasServiceTests: XCTestCase {
             )
         )
 
-        let legacy = Transaction(
+        let legacy = TransactionDraft(
             from: "0x0",
             to: "0x1",
             nonce: "0x7",
@@ -1780,7 +1780,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(legacy.editableFields.nonce, "7")
         XCTAssertEqual(legacy.editableFields.gasPriceGwei, "1.23456789")
 
-        let dynamic = Transaction(
+        let dynamic = TransactionDraft(
             from: "0x0",
             to: "0x1",
             nonce: "0x8",
@@ -1799,7 +1799,7 @@ final class GasServiceTests: XCTestCase {
     func testEditorUsesFinalTextToPreserveOriginalFeeOwnership() async throws {
         let chain = makeNetwork(chainID: 1)
         for source in [TransactionFeeSource.automatic, .dapp, .slider, .manual] {
-            let transaction = Transaction(
+            let transaction = TransactionDraft(
                 from: "0x0", to: "0x1", nonce: "0x7", value: nil, data: "0x",
                 preparedFee: .legacy(gasPrice: 1_000_000_000),
                 feeSource: source
@@ -1813,7 +1813,7 @@ final class GasServiceTests: XCTestCase {
             XCTAssertFalse(changed.restoresSuggestedFee)
             XCTAssertEqual(
                 transaction.edits(from: transaction.editableFields, on: chain),
-                Transaction.Edits()
+                TransactionDraft.Edits()
             )
             XCTAssertEqual(transaction.feeSource, source)
             XCTAssertEqual(transaction.nonce, "0x7")
@@ -1826,11 +1826,11 @@ final class GasServiceTests: XCTestCase {
             nil,
             .legacy(gasPrice: 0),
             .legacy(gasPrice: 1),
-            .legacy(gasPrice: Transaction.maximumUInt256),
+            .legacy(gasPrice: TransactionDraft.maximumUInt256),
             .eip1559(maxPriorityFeePerGas: 3, maxFeePerGas: 2),
         ]
         for fee in invalidFees {
-            var transaction = Transaction(
+            var transaction = TransactionDraft(
                 from: "0x0", to: "0x1", nonce: "0x1", gas: "0x2",
                 value: nil, data: "0x", preparedFee: fee,
                 currentBaseFeePerGas: 2
@@ -1838,13 +1838,13 @@ final class GasServiceTests: XCTestCase {
             XCTAssertFalse(transaction.isReadyForApproval(on: chain))
             XCTAssertEqual(
                 transaction.edits(from: transaction.editableFields, on: chain),
-                Transaction.Edits()
+                TransactionDraft.Edits()
             )
             let edits = try XCTUnwrap(transaction.edits(
                 from: editedFields(for: transaction, nonce: "2"),
                 on: chain
             ))
-            XCTAssertEqual(edits, Transaction.Edits(nonce: 2))
+            XCTAssertEqual(edits, TransactionDraft.Edits(nonce: 2))
             XCTAssertTrue(transaction.apply(edits))
             XCTAssertEqual(transaction.preparedFee, fee)
             XCTAssertFalse(transaction.isReadyForApproval(on: chain))
@@ -1854,7 +1854,7 @@ final class GasServiceTests: XCTestCase {
     func testEditorAcceptsMaximumTransactionNonceAndRejectsOversizedEdits() async throws {
         let chain = makeNetwork(chainID: 1)
         let maximum = UInt64.max - 1
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0", to: "0x1", nonce: "0x0",
             value: nil, data: "0x", preparedFee: .legacy(gasPrice: 1_000_000_000)
         )
@@ -1880,7 +1880,7 @@ final class GasServiceTests: XCTestCase {
 
     func testEditorRestoresAutomaticNonceOnlyForAnExplicitReset() async throws {
         let chain = makeNetwork(chainID: 1)
-        var transaction = Transaction(from: "0x0", to: "0x1", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x0", to: "0x1", value: nil, data: "0x",
             preparedFee: .legacy(gasPrice: 1_000_000_000))
         transaction.setSuggestedNonce("0x7")
         let feeOnly = try XCTUnwrap(transaction.edits(from: editedFields(for: transaction, gasPrice: "2"), on: chain))
@@ -1901,7 +1901,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertTrue(transaction.apply(reset))
         XCTAssertNil(transaction.nonce)
         XCTAssertTrue(transaction.nonceIsAutomatic)
-        XCTAssertEqual(transaction.edits(from: transaction.editableFields, on: chain, nonceInput: .automatic), Transaction.Edits())
+        XCTAssertEqual(transaction.edits(from: transaction.editableFields, on: chain, nonceInput: .automatic), TransactionDraft.Edits())
 
         let large = BigUInt(UInt64.max - 1)
         transaction.setSuggestedNonce(large.toHexString(withPrefix: true))
@@ -1921,7 +1921,7 @@ final class GasServiceTests: XCTestCase {
 
     func testEditorPreservesMixedFeeOwnershipAndRetiresSliderOwnershipTogether() async throws {
         let chain = makeNetwork(chainID: 1)
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0", to: "0x1", value: nil, data: "0x",
             preparedFee: .eip1559(
                 maxPriorityFeePerGas: 1_000_000_000,
@@ -1945,7 +1945,7 @@ final class GasServiceTests: XCTestCase {
         )
         XCTAssertEqual(
             transaction.edits(from: transaction.editableFields, on: chain),
-            Transaction.Edits()
+            TransactionDraft.Edits()
         )
 
         for provenance in [
@@ -1965,7 +1965,7 @@ final class GasServiceTests: XCTestCase {
             }
             XCTAssertEqual(
                 transaction.edits(from: transaction.editableFields, on: chain),
-                Transaction.Edits()
+                TransactionDraft.Edits()
             )
         }
     }
@@ -1979,7 +1979,7 @@ final class GasServiceTests: XCTestCase {
                 maxFeePerGas: 3_000_000_000
             ),
         ] {
-            var transaction = Transaction(
+            var transaction = TransactionDraft(
                 from: "0x0", to: "0x1", value: nil, data: "0x",
                 preparedFee: fee, feeSource: .manual
             )
@@ -1995,14 +1995,14 @@ final class GasServiceTests: XCTestCase {
                 transaction.edits(
                     from: transaction.editableFields, on: chain, resettingFeeTo: fee
                 ),
-                Transaction.Edits()
+                TransactionDraft.Edits()
             )
         }
     }
 
     func testEditorResetThenPartialEditKeepsUntouchedSuggestedFieldsAutomatic() async throws {
         let chain = makeNetwork(chainID: 1)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0", to: "0x1", value: nil, data: "0x",
             preparedFee: .eip1559(
                 maxPriorityFeePerGas: 1_000_000_000,
@@ -2038,7 +2038,7 @@ final class GasServiceTests: XCTestCase {
 
     func testEditorResetSelectsSuggestedFeeMode() async throws {
         let chain = makeNetwork(chainID: 1)
-        let dynamic = Transaction(
+        let dynamic = TransactionDraft(
             from: "0x0", to: "0x1", value: nil, data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 2)
         )
@@ -2050,7 +2050,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(legacyEdit.preparedFee, legacyFee)
         XCTAssertTrue(legacyEdit.restoresSuggestedFee)
 
-        let legacy = Transaction(
+        let legacy = TransactionDraft(
             from: "0x0", to: "0x1", value: nil, data: "0x", preparedFee: legacyFee
         )
         let dynamicFee = PreparedTransactionFee.eip1559(
@@ -2070,12 +2070,12 @@ final class GasServiceTests: XCTestCase {
         let invalidFees: [PreparedTransactionFee] = [
             .legacy(gasPrice: 0),
             .legacy(gasPrice: 1),
-            .legacy(gasPrice: Transaction.maximumUInt256),
+            .legacy(gasPrice: TransactionDraft.maximumUInt256),
             .eip1559(maxPriorityFeePerGas: 3, maxFeePerGas: 2),
             .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 1),
         ]
         for fee in invalidFees {
-            let invalid = Transaction(
+            let invalid = TransactionDraft(
                 from: "0x0", to: "0x1", nonce: "0x1", gas: "0x2",
                 value: nil, data: "0x", preparedFee: fee,
                 currentBaseFeePerGas: 1, nextBaseFeePerGas: 2
@@ -2098,7 +2098,7 @@ final class GasServiceTests: XCTestCase {
 
     func testEditorValidatesExactDecimalPrecisionAndChainZeroFeeRules() async throws {
         let mainnet = makeNetwork(chainID: 1)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0", to: "0x1", nonce: "0x1", gas: "0x1",
             value: nil, data: "0x", preparedFee: .legacy(gasPrice: 1_000_000_000)
         )
@@ -2122,15 +2122,15 @@ final class GasServiceTests: XCTestCase {
             transaction.edits(from: zeroFields, on: makeNetwork(chainID: 10))?.preparedFee,
             .legacy(gasPrice: 0)
         )
-        let maximumText = try XCTUnwrap(Transaction.editableGwei(fromWei: Transaction.maximumUInt256))
+        let maximumText = try XCTUnwrap(TransactionDraft.editableGwei(fromWei: TransactionDraft.maximumUInt256))
         XCTAssertEqual(
             transaction.edits(
                 from: editedFields(for: transaction, gasPrice: maximumText), on: mainnet
             )?.preparedFee,
-            .legacy(gasPrice: Transaction.maximumUInt256)
+            .legacy(gasPrice: TransactionDraft.maximumUInt256)
         )
-        let overflowText = try XCTUnwrap(Transaction.editableGwei(
-            fromWei: Transaction.maximumUInt256 + BigUInt(1)
+        let overflowText = try XCTUnwrap(TransactionDraft.editableGwei(
+            fromWei: TransactionDraft.maximumUInt256 + BigUInt(1)
         ))
         XCTAssertNil(transaction.edits(
             from: editedFields(for: transaction, gasPrice: overflowText), on: mainnet
@@ -2138,10 +2138,10 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testTransactionEditsApplyOnlyChangedFieldsToLatestTransaction() async {
-        var transaction = Transaction(from: "0x0", to: "0x1", value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x0", to: "0x1", value: nil, data: "0x")
         transaction.setPreparedFee(.legacy(gasPrice: 100), source: .automatic)
         transaction.nonce = String.hex(1)
-        let edits = Transaction.Edits(gasPrice: BigUInt(200))
+        let edits = TransactionDraft.Edits(gasPrice: BigUInt(200))
 
         transaction.nonce = String.hex(7)
         transaction.gas = "5208"
@@ -2156,7 +2156,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertNotEqual(transaction.id, oldID)
 
         let appliedID = transaction.id
-        XCTAssertFalse(transaction.apply(Transaction.Edits(gasPrice: BigUInt(200))))
+        XCTAssertFalse(transaction.apply(TransactionDraft.Edits(gasPrice: BigUInt(200))))
         XCTAssertEqual(transaction.id, appliedID)
     }
 
@@ -2256,7 +2256,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: BigUInt(2),
             maxFeePerGas: BigUInt(202)
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             nonce: "0x1",
@@ -2272,7 +2272,7 @@ final class GasServiceTests: XCTestCase {
 
         XCTAssertFalse(
             transaction.apply(
-                Transaction.Edits(
+                TransactionDraft.Edits(
                     preparedFee: .eip1559(
                         maxPriorityFeePerGas: BigUInt(5),
                         maxFeePerGas: BigUInt(4)
@@ -2287,7 +2287,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: BigUInt(3),
             maxFeePerGas: BigUInt(203)
         )
-        XCTAssertTrue(transaction.apply(Transaction.Edits(preparedFee: editedFee)))
+        XCTAssertTrue(transaction.apply(TransactionDraft.Edits(preparedFee: editedFee)))
         XCTAssertEqual(transaction.preparedFee, editedFee)
         XCTAssertNil(transaction.gasPrice)
         XCTAssertEqual(transaction.feeSource, .manual)
@@ -2299,7 +2299,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: 2,
             maxFeePerGas: 202
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -2317,7 +2317,7 @@ final class GasServiceTests: XCTestCase {
 
         XCTAssertTrue(
             transaction.apply(
-                Transaction.Edits(
+                TransactionDraft.Edits(
                     preparedFee: .eip1559(
                         maxPriorityFeePerGas: 2,
                         maxFeePerGas: 250
@@ -2339,7 +2339,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: .dapp,
             maxFeePerGas: .automatic
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -2350,7 +2350,7 @@ final class GasServiceTests: XCTestCase {
 
         XCTAssertTrue(
             transaction.apply(
-                Transaction.Edits(
+                TransactionDraft.Edits(
                     preparedFee: suggestedFee,
                     source: .automatic,
                     replacementFeeProvenance: suggestedProvenance
@@ -2365,7 +2365,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: BigUInt(2),
             maxFeePerGas: BigUInt(202)
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -2385,7 +2385,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testAutomaticPreparedFeeInitializerPreservesSliderSource() async {
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -2444,7 +2444,7 @@ final class GasServiceTests: XCTestCase {
 
     func testLegacyFeeProductsFailClosedOnUInt256Overflow() async {
         let maximum = BigUInt(data: Data(repeating: 0xff, count: 32))
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: "0x2",
@@ -2481,7 +2481,7 @@ final class GasServiceTests: XCTestCase {
 
     func testEIP1559ReadinessRequiresCapAtLeastKnownBaseFee() async {
         let mainnet = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             nonce: "0x0",
@@ -2517,7 +2517,7 @@ final class GasServiceTests: XCTestCase {
 
 
     func testPreparedFeeReplacementProjectsLegacyGasPrice() async {
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: "0x64",
@@ -2542,7 +2542,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testPreparedFeeUpdatesTransitionProvenance() async {
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: "0x64",
@@ -2578,7 +2578,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: .dapp,
             maxFeePerGas: .automatic
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -2605,7 +2605,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testPreparedFeeCompletionKeepsRequestedProvenance() async {
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -2639,7 +2639,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testFeeStatePreservesExactLegacyEncodingAndInvalidRawValue() async {
-        var exact = Transaction(
+        var exact = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: "0xAB",
@@ -2658,7 +2658,7 @@ final class GasServiceTests: XCTestCase {
         )
 
         let paddedZero = "0x00"
-        let initializedZero = Transaction(
+        let initializedZero = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: paddedZero,
@@ -2674,7 +2674,7 @@ final class GasServiceTests: XCTestCase {
         )
 
         let invalidRaw = "0xzz"
-        let initializedInvalid = Transaction(
+        let initializedInvalid = TransactionDraft(
             from: "0x0",
             to: "0x1",
             gasPrice: invalidRaw,
@@ -2699,7 +2699,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: .dapp,
             maxFeePerGas: .automatic
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             nonce: "0x0",
@@ -2726,7 +2726,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testFeeAndMixedProvenanceReplacementIsAtomic() async {
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             nonce: "0x1",
@@ -2749,7 +2749,7 @@ final class GasServiceTests: XCTestCase {
 
         XCTAssertTrue(
             transaction.apply(
-                Transaction.Edits(
+                TransactionDraft.Edits(
                     preparedFee: replacementFee,
                     replacementFeeProvenance: mixedProvenance
                 )
@@ -2762,7 +2762,7 @@ final class GasServiceTests: XCTestCase {
         let committedID = transaction.id
         XCTAssertFalse(
             transaction.apply(
-                Transaction.Edits(
+                TransactionDraft.Edits(
                     preparedFee: .eip1559(
                         maxPriorityFeePerGas: 4,
                         maxFeePerGas: 3
@@ -2785,43 +2785,43 @@ final class GasServiceTests: XCTestCase {
     func testFeeGweiParserEnforcesUInt256WithoutChangingLegacyExactParser() async throws {
         let overflowGwei = "1" + String(repeating: "0", count: 80)
 
-        XCTAssertNil(Transaction.feeWei(fromGwei: overflowGwei))
-        XCTAssertNotNil(Transaction.gasPriceWei(fromGwei: overflowGwei))
+        XCTAssertNil(TransactionDraft.feeWei(fromGwei: overflowGwei))
+        XCTAssertNotNil(TransactionDraft.gasPriceWei(fromGwei: overflowGwei))
         XCTAssertEqual(
-            Transaction.feeWei(fromGwei: ".000000001"),
+            TransactionDraft.feeWei(fromGwei: ".000000001"),
             BigUInt(1)
         )
         XCTAssertEqual(
-            Transaction.editableGwei(fromWei: BigUInt(1_234_567_890)),
+            TransactionDraft.editableGwei(fromWei: BigUInt(1_234_567_890)),
             "1.23456789"
         )
     }
 
     func testExactFeeGweiParserGuardsThePopupEditorInput() async throws {
         XCTAssertEqual(
-            Transaction.exactFeeWei(fromGwei: "1.5"),
+            TransactionDraft.exactFeeWei(fromGwei: "1.5"),
             BigUInt(1_500_000_000)
         )
         XCTAssertEqual(
-            Transaction.exactFeeWei(fromGwei: "1,5"),
+            TransactionDraft.exactFeeWei(fromGwei: "1,5"),
             BigUInt(1_500_000_000)
         )
         XCTAssertEqual(
-            Transaction.exactFeeWei(fromGwei: "0.000000001"),
+            TransactionDraft.exactFeeWei(fromGwei: "0.000000001"),
             BigUInt(1)
         )
 
-        let maximum = Transaction.maximumUInt256
+        let maximum = TransactionDraft.maximumUInt256
         let maximumGwei = try XCTUnwrap(
-            Transaction.editableGwei(fromWei: maximum)
+            TransactionDraft.editableGwei(fromWei: maximum)
         )
         XCTAssertEqual(maximumGwei.utf8.count, 79)
         XCTAssertEqual(
-            Transaction.exactFeeWei(fromGwei: maximumGwei),
+            TransactionDraft.exactFeeWei(fromGwei: maximumGwei),
             maximum
         )
         XCTAssertEqual(
-            Transaction.exactFeeWei(
+            TransactionDraft.exactFeeWei(
                 fromGwei: maximumGwei.replacingOccurrences(
                     of: ".",
                     with: ","
@@ -2831,23 +2831,23 @@ final class GasServiceTests: XCTestCase {
         )
 
         let overflowGwei = try XCTUnwrap(
-            Transaction.editableGwei(fromWei: maximum + BigUInt(1))
+            TransactionDraft.editableGwei(fromWei: maximum + BigUInt(1))
         )
         XCTAssertEqual(overflowGwei.utf8.count, 79)
-        XCTAssertNil(Transaction.exactFeeWei(fromGwei: overflowGwei))
+        XCTAssertNil(TransactionDraft.exactFeeWei(fromGwei: overflowGwei))
         XCTAssertNil(
-            Transaction.exactFeeWei(fromGwei: "0" + maximumGwei)
+            TransactionDraft.exactFeeWei(fromGwei: "0" + maximumGwei)
         )
-        XCTAssertNil(Transaction.exactFeeWei(fromGwei: "1.0000000001"))
-        XCTAssertNil(Transaction.exactFeeWei(fromGwei: "1.2.3"))
-        XCTAssertNil(Transaction.exactFeeWei(fromGwei: ""))
+        XCTAssertNil(TransactionDraft.exactFeeWei(fromGwei: "1.0000000001"))
+        XCTAssertNil(TransactionDraft.exactFeeWei(fromGwei: "1.2.3"))
+        XCTAssertNil(TransactionDraft.exactFeeWei(fromGwei: ""))
     }
 
     func testNonceOnlyEditPreservesLatestGasPrice() async {
-        var transaction = Transaction(from: "0x0", to: "0x1", value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x0", to: "0x1", value: nil, data: "0x")
         transaction.setPreparedFee(.legacy(gasPrice: 999), source: .automatic)
 
-        XCTAssertTrue(transaction.apply(Transaction.Edits(nonce: 3)))
+        XCTAssertTrue(transaction.apply(TransactionDraft.Edits(nonce: 3)))
         XCTAssertEqual(transaction.gasPriceValue, BigUInt(999))
         XCTAssertEqual(transaction.nonce, String.hex(3))
     }
@@ -2856,7 +2856,7 @@ final class GasServiceTests: XCTestCase {
         let mainnet = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
         let otherNetwork = makeNetwork(chainID: 10)
         let largeGasPrice = try XCTUnwrap(BigUInt(decimalString: "18446744073709551616"))
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0", to: "0x1", nonce: "0x0",
             gasPrice: largeGasPrice.hexString, gas: "0x5208", value: nil, data: "0x",
             feeIntent: .automatic, feeSource: .automatic
@@ -2865,7 +2865,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertTrue(transaction.isReadyForApproval(on: mainnet))
 
         let maximumGasPrice = try XCTUnwrap(BigUInt(hexString: String(repeating: "f", count: 64)))
-        let maximum = Transaction(
+        let maximum = TransactionDraft(
             from: "0x0", to: "0x1", nonce: "0x0",
             gasPrice: maximumGasPrice.hexString, gas: "0x5208", value: nil, data: "0x",
             feeIntent: .automatic, feeSource: .automatic
@@ -2877,12 +2877,12 @@ final class GasServiceTests: XCTestCase {
         )
 
         let uint256Overflow = try XCTUnwrap(BigUInt(hexString: "1" + String(repeating: "0", count: 64)))
-        let overflowing = Transaction(
+        let overflowing = TransactionDraft(
             from: "0x0", to: "0x1", nonce: "0x0",
             gasPrice: uint256Overflow.hexString, gas: "0x5208", value: nil, data: "0x",
             feeIntent: .automatic, feeSource: .automatic
         )
-        XCTAssertFalse(Transaction.isValidGasPrice(uint256Overflow, on: mainnet))
+        XCTAssertFalse(TransactionDraft.isValidGasPrice(uint256Overflow, on: mainnet))
         XCTAssertNil(overflowing.preparedFee)
         XCTAssertEqual(overflowing.gasPrice, uint256Overflow.hexString)
         XCTAssertFalse(overflowing.isReadyForApproval(on: mainnet))
@@ -2904,7 +2904,7 @@ final class GasServiceTests: XCTestCase {
         )
         XCTAssertTrue(transaction.isReadyForApproval(on: mainnet))
 
-        let malformed = Transaction(
+        let malformed = TransactionDraft(
             from: "0x0", to: "0x1", nonce: "0x0",
             gasPrice: "invalid", gas: "0x5208", value: nil, data: "0x",
             feeIntent: .automatic, feeSource: .automatic,
@@ -2943,7 +2943,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testPreparedTransactionsRemainReadyOnTempoNetworks() async {
-        var transaction = Transaction(from: "0x0", to: "0x1", value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x0", to: "0x1", value: nil, data: "0x")
         transaction.nonce = String.hex(0)
         transaction.gas = String.hex(21_000)
         transaction.setPreparedFee(.legacy(gasPrice: 1), source: .automatic)
@@ -2964,7 +2964,7 @@ final class GasServiceTests: XCTestCase {
 
         await assertSinglePreparationFailure(
             using: rpc,
-            transaction: Transaction(
+            transaction: TransactionDraft(
                 from: "0x0",
                 to: "",
                 value: nil,
@@ -2985,7 +2985,7 @@ final class GasServiceTests: XCTestCase {
 
         await assertSinglePreparationFailure(
             using: rpc,
-            transaction: Transaction(
+            transaction: TransactionDraft(
                 from: "0x0",
                 to: "",
                 nonce: "0x1",
@@ -3004,7 +3004,7 @@ final class GasServiceTests: XCTestCase {
         let rpc = EthereumPreparationRPCStub(
             estimateGasResults: [.failure(StubError.expected)]
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "",
             value: nil,
@@ -3031,7 +3031,7 @@ final class GasServiceTests: XCTestCase {
                 .failure(StubError.expected)
             ]
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "",
             value: nil,
@@ -3060,7 +3060,7 @@ final class GasServiceTests: XCTestCase {
             let rpc = EthereumPreparationRPCStub(
                 estimateGasResults: [.success(invalidGas)]
             )
-            var transaction = Transaction(
+            var transaction = TransactionDraft(
                 from: "0x0",
                 to: "",
                 value: nil,
@@ -3083,7 +3083,7 @@ final class GasServiceTests: XCTestCase {
                 .success("0x0"),
             ]
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "",
             value: nil,
@@ -3103,7 +3103,7 @@ final class GasServiceTests: XCTestCase {
     func testEthereumPreparationReportsConcurrentFailuresOnlyOnce() async {
         let rpc = EthereumPreparationRPCStub(
             nonceResult: .failure(StubError.expected), gasPriceResult: .failure(StubError.expected))
-        let transaction = Transaction(from: "0x0", to: "", value: nil, data: "0x")
+        let transaction = TransactionDraft(from: "0x0", to: "", value: nil, data: "0x")
         do {
             for try await event in EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil }).prepareTransaction(
                 transaction, forceGasCheck: false, network: makeNetwork(chainID: EthereumNetwork.ethMainnetChainId))
@@ -3131,17 +3131,17 @@ final class GasServiceTests: XCTestCase {
             description: "preparation did not terminate more than once"
         )
         additionalTerminalResult.isInverted = true
-        var latestTransaction: Transaction?
+        var latestTransaction: TransactionDraft?
         var terminalResultCount = 0
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { transaction in
+            let onUpdate: (TransactionDraft) -> Void = { transaction in
                 XCTAssertTrue(Thread.isMainThread)
                 latestTransaction = transaction
                 publishedUpdate.fulfill()
             }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 XCTAssertTrue(Thread.isMainThread)
                 terminalResultCount += 1
                 if terminalResultCount > 1 {
@@ -3155,7 +3155,7 @@ final class GasServiceTests: XCTestCase {
                 terminalSuccess.fulfill()
             }
             do {
-                var observedTransaction = Transaction(
+                var observedTransaction = TransactionDraft(
                         from: "0x0",
                         to: "",
                         value: nil,
@@ -3207,7 +3207,7 @@ final class GasServiceTests: XCTestCase {
                 gasPriceRelease: feesArriveFirst ? nil : release
             )
             let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
-            let transaction = Transaction(from: "0x0000000000000000000000000000000000000001", to: "", value: nil, data: "0x60")
+            let transaction = TransactionDraft(from: "0x0000000000000000000000000000000000000001", to: "", value: nil, data: "0x60")
             let network = makeNetwork(chainID: 1, rpcURL: rpcURL + "/creation-order")
             let consumer = Task {
                 var events = [String]()
@@ -3240,7 +3240,7 @@ final class GasServiceTests: XCTestCase {
     func testEthereumPreparationEmitsReadyOnlyOnce() async throws {
         let rpc = EthereumPreparationRPCStub()
         var readyCount = 0
-        let transaction = Transaction(from: "0x0", to: "", value: nil, data: "0x")
+        let transaction = TransactionDraft(from: "0x0", to: "", value: nil, data: "0x")
         for try await event in EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil }).prepareTransaction(
             transaction, forceGasCheck: false, network: makeNetwork(chainID: EthereumNetwork.ethMainnetChainId))
         {
@@ -3270,7 +3270,7 @@ final class GasServiceTests: XCTestCase {
         rpc.onEstimateGasCall = {
             firstEstimateStarted.fulfill()
         }
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "",
             value: nil,
@@ -3280,11 +3280,11 @@ final class GasServiceTests: XCTestCase {
         transaction.setPreparedFee(.legacy(gasPrice: 100), source: .automatic)
 
         let cancellation = Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in
+            let onUpdate: (TransactionDraft) -> Void = { _ in
                 unexpectedUpdate.fulfill()
             }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { _ in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { _ in
                 unexpectedCompletion.fulfill()
             }
             do {
@@ -3373,7 +3373,7 @@ final class GasServiceTests: XCTestCase {
             description: "ready transaction emitted no partial update"
         )
         unexpectedUpdate.isInverted = true
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "",
             value: nil,
@@ -3385,11 +3385,11 @@ final class GasServiceTests: XCTestCase {
         var didReturnFromPrepare = false
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in
+            let onUpdate: (TransactionDraft) -> Void = { _ in
                 unexpectedUpdate.fulfill()
             }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 XCTAssertTrue(Thread.isMainThread)
                 XCTAssertTrue(didReturnFromPrepare)
                 guard case .success(let prepared) = result else {
@@ -3447,7 +3447,7 @@ final class GasServiceTests: XCTestCase {
         )
         let inspection = TestDeferred<String?>()
         var terminalResultCount = 0
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "0x1",
             value: nil,
@@ -3462,13 +3462,13 @@ final class GasServiceTests: XCTestCase {
         )
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { updated in
+            let onUpdate: (TransactionDraft) -> Void = { updated in
                 if updated.interpretation == "late interpretation" {
                     lateInspectionUpdate.fulfill()
                 }
             }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 terminalResultCount += 1
                 guard terminalResultCount == 1 else {
                     additionalTerminalResult.fulfill()
@@ -3521,7 +3521,7 @@ final class GasServiceTests: XCTestCase {
         let terminalSuccess = expectation(
             description: "forced preparation completed"
         )
-        var transaction = Transaction(
+        var transaction = TransactionDraft(
             from: "0x0",
             to: "",
             value: nil,
@@ -3532,9 +3532,9 @@ final class GasServiceTests: XCTestCase {
         transaction.gas = "0xc350"
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .success(let prepared) = result else {
                     XCTFail("Expected terminal preparation success")
                     return
@@ -3577,7 +3577,7 @@ final class GasServiceTests: XCTestCase {
             let rpc = EthereumPreparationRPCStub(nonceResult: .success(nonce))
             await assertSinglePreparationFailure(
                 using: rpc,
-                transaction: Transaction(from: "0x0", to: "", value: nil, data: "0x"),
+                transaction: TransactionDraft(from: "0x0", to: "", value: nil, data: "0x"),
                 expectedFailure: .nonceUnavailable
             )
         }
@@ -3718,7 +3718,7 @@ final class GasServiceTests: XCTestCase {
                 storageKeys: [storageKey]
             )
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0xfrom",
             to: "",
             gas: "0x5208",
@@ -3752,7 +3752,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     func testLegacyEstimateGasObjectEmitsCanonicalFeeEncoding() async {
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0xfrom",
             to: "0xto",
             gasPrice: "0xAB",
@@ -3879,7 +3879,7 @@ final class GasServiceTests: XCTestCase {
         ]
 
         for (index, fixture) in fixtures.enumerated() {
-            let transaction = Transaction(
+            let transaction = TransactionDraft(
                 from: "0x0000000000000000000000000000000000000001",
                 to: "0x0000000000000000000000000000000000000002",
                 nonce: "0x0",
@@ -3912,7 +3912,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_002,
             rpcURL: rpcURL + "/partial-manual-type-2"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -3958,7 +3958,7 @@ final class GasServiceTests: XCTestCase {
 
     func testExplicitLegacyWithoutGasPriceDerivesHeadroomedBasePlusRecommendedPriority() async {
         let rpc = makeEIP1559RPCStub(chainID: 9_002)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -3994,8 +3994,8 @@ final class GasServiceTests: XCTestCase {
             rpcURL: rpcURL + "/legacy-at-base"
         )
 
-        func transaction(gasPrice: String?) -> Transaction {
-            Transaction(
+        func transaction(gasPrice: String?) -> TransactionDraft {
+            TransactionDraft(
                 from: "0x0000000000000000000000000000000000000001",
                 to: "0x0000000000000000000000000000000000000002",
                 nonce: "0x0",
@@ -4033,9 +4033,9 @@ final class GasServiceTests: XCTestCase {
 
         let completed = expectation(description: "below-base rejected")
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .failure(let failure) = result else {
                     XCTFail("A below-base dapp gas price unexpectedly prepared")
                     completed.fulfill()
@@ -4091,7 +4091,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_003,
             rpcURL: rpcURL + "/gas-free-legacy"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4133,7 +4133,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_007,
             rpcURL: rpcURL + "/refresh-automatic-legacy"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4145,13 +4145,13 @@ final class GasServiceTests: XCTestCase {
             feeSource: .automatic
         )
         let completed = expectation(description: "legacy fee refreshed")
-        var prepared: Transaction?
+        var prepared: TransactionDraft?
         var estimate: GasEstimate?
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { estimate = $0 }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 if case .success(let transaction) = result {
                     prepared = transaction
                 } else {
@@ -4212,7 +4212,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_008,
             rpcURL: rpcURL + "/failed-automatic-legacy-refresh"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4228,9 +4228,9 @@ final class GasServiceTests: XCTestCase {
         )
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 if case .failure(let failure) = result {
                     XCTAssertEqual(failure, .gasPriceUnavailable)
                 } else {
@@ -4285,7 +4285,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_009,
             rpcURL: rpcURL + "/manual-legacy-suggestion"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4297,14 +4297,14 @@ final class GasServiceTests: XCTestCase {
             feeSource: .manual
         )
         let completed = expectation(description: "manual legacy fee prepared")
-        var prepared: Transaction?
+        var prepared: TransactionDraft?
         var preparationEstimate: GasEstimate?
 
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { preparationEstimate = $0 }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 if case .success(let transaction) = result {
                     prepared = transaction
                 } else {
@@ -4404,7 +4404,7 @@ final class GasServiceTests: XCTestCase {
         ]
 
         for (index, intent) in fixtures.enumerated() {
-            let transaction = Transaction(
+            let transaction = TransactionDraft(
                 from: "0x0000000000000000000000000000000000000001",
                 to: "0x0000000000000000000000000000000000000002",
                 nonce: "0x0",
@@ -4460,7 +4460,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeeResult: .success("0x0"),
             gasPriceResult: .success("0x132")
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4505,9 +4505,9 @@ final class GasServiceTests: XCTestCase {
         var receivedEstimate: GasEstimate?
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { receivedEstimate = $0 }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .failure(let failure) = result else {
                     XCTFail("Missing priority sources unexpectedly prepared")
                     completed.fulfill()
@@ -4517,7 +4517,7 @@ final class GasServiceTests: XCTestCase {
                 completed.fulfill()
             }
             do {
-                var observedTransaction = Transaction(
+                var observedTransaction = TransactionDraft(
                         from: "0x0000000000000000000000000000000000000001",
                         to: "0x0000000000000000000000000000000000000002",
                         nonce: "0x0",
@@ -4560,7 +4560,7 @@ final class GasServiceTests: XCTestCase {
     func testSuppliedPriorityCanDeriveCapWithoutSuggestedCurve() async {
         let chainID = 9_011
         let rpc = makeEIP1559RPCStubWithoutFeeSuggestion(chainID: chainID)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4604,12 +4604,12 @@ final class GasServiceTests: XCTestCase {
         let chainID = 9_012
         let rpc = makeEIP1559RPCStubWithoutFeeSuggestion(chainID: chainID)
         let completed = expectation(description: "low cap remains editable")
-        var latestUpdate: Transaction?
+        var latestUpdate: TransactionDraft?
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { latestUpdate = $0 }
+            let onUpdate: (TransactionDraft) -> Void = { latestUpdate = $0 }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .failure(let failure) = result else {
                     XCTFail("Low supplied cap unexpectedly prepared")
                     completed.fulfill()
@@ -4619,7 +4619,7 @@ final class GasServiceTests: XCTestCase {
                 completed.fulfill()
             }
             do {
-                var observedTransaction = Transaction(
+                var observedTransaction = TransactionDraft(
                         from: "0x0000000000000000000000000000000000000001",
                         to: "0x0000000000000000000000000000000000000002",
                         nonce: "0x0",
@@ -4689,7 +4689,7 @@ final class GasServiceTests: XCTestCase {
             ),
             maxPriorityFeeResult: .success("0x0")
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4703,13 +4703,13 @@ final class GasServiceTests: XCTestCase {
             feeSource: .dapp
         )
         let completed = expectation(description: "zero-tip fee prepared")
-        var prepared: Transaction?
+        var prepared: TransactionDraft?
         var receivedEstimate: GasEstimate?
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { receivedEstimate = $0 }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .success(let transaction) = result else {
                     XCTFail("A covered zero-tip dapp fee must prepare")
                     completed.fulfill()
@@ -4772,12 +4772,12 @@ final class GasServiceTests: XCTestCase {
         let chainID = 9_013
         let rpc = makeEIP1559RPCStub(chainID: chainID)
         let completed = expectation(description: "lone zero tip stays editable")
-        var latestUpdate: Transaction?
+        var latestUpdate: TransactionDraft?
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { latestUpdate = $0 }
+            let onUpdate: (TransactionDraft) -> Void = { latestUpdate = $0 }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .failure(let failure) = result else {
                     XCTFail("A lone zero tip unexpectedly prepared")
                     completed.fulfill()
@@ -4787,7 +4787,7 @@ final class GasServiceTests: XCTestCase {
                 completed.fulfill()
             }
             do {
-                var observedTransaction = Transaction(
+                var observedTransaction = TransactionDraft(
                         from: "0x0000000000000000000000000000000000000001",
                         to: "0x0000000000000000000000000000000000000002",
                         nonce: "0x0",
@@ -4836,7 +4836,7 @@ final class GasServiceTests: XCTestCase {
 
     func testPreparationPublishesFeeProvenanceOnlyChange() async {
         let rpc = makeEIP1559RPCStub(chainID: 9_006)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4853,12 +4853,12 @@ final class GasServiceTests: XCTestCase {
             nextBaseFeePerGas: 110
         )
         let completed = expectation(description: "provenance prepared")
-        var updates = [Transaction]()
+        var updates = [TransactionDraft]()
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { updates.append($0) }
+            let onUpdate: (TransactionDraft) -> Void = { updates.append($0) }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .success(let prepared) = result else {
                     XCTFail("Expected successful preparation")
                     completed.fulfill()
@@ -4919,7 +4919,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: .slider,
             maxFeePerGas: .manual
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -4960,7 +4960,7 @@ final class GasServiceTests: XCTestCase {
             ),
             gasPriceResult: .success("0x64")
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x1",
             to: "",
             nonce: "0x0",
@@ -4973,9 +4973,9 @@ final class GasServiceTests: XCTestCase {
         var receivedEstimate: GasEstimate?
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { receivedEstimate = $0 }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .failure(let failure) = result else {
                     XCTFail("Wrong-chain endpoint unexpectedly prepared")
                     completed.fulfill()
@@ -5023,7 +5023,7 @@ final class GasServiceTests: XCTestCase {
         let rpc = makeEIP1559RPCStub(nonceResult: .success(pending))
         let network = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
-        var transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
         guard case .safe = await preflight(transaction, using: ethereum, network: network) else {
             return XCTFail("Expected the explicitly supplied nonce to be preserved")
@@ -5061,7 +5061,7 @@ final class GasServiceTests: XCTestCase {
             let rpc = EthereumPreparationRPCStub(estimateGasResults: [.success("0xa000"), .success("0xa000")])
             let preparation = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
             let network = makeNetwork(chainID: 1)
-            var transaction = Transaction(from: "0x1", to: "", nonce: "0x1", gas: cap, value: nil, data: "0x60",
+            var transaction = TransactionDraft(from: "0x1", to: "", nonce: "0x1", gas: cap, value: nil, data: "0x60",
                                           preparedFee: .legacy(gasPrice: 100))
             transaction.estimatedGasLimit = "0x5208"
             XCTAssertTrue(transaction.apply(.init(nonce: 2)))
@@ -5081,7 +5081,7 @@ final class GasServiceTests: XCTestCase {
             let rpc = EthereumPreparationRPCStub(nonceResult: .success("0x2"), estimateGasResults: [.success("0xa000"), .success("0xa000")])
             let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
             let network = makeNetwork(chainID: 1, rpcURL: rpcURL + "/nonce-gas")
-            var transaction = Transaction(from: "0x1", to: "", gas: cap, value: nil, data: "0x60",
+            var transaction = TransactionDraft(from: "0x1", to: "", gas: cap, value: nil, data: "0x60",
                 preparedFee: .legacy(gasPrice: 100))
             transaction.setSuggestedNonce("0x1")
             transaction.estimatedGasLimit = "0x5208"
@@ -5097,7 +5097,7 @@ final class GasServiceTests: XCTestCase {
 
     func testGasRefreshForChangedNonceRefusesAnEstimateAboveTheOriginalCap() async {
         let rpc = EthereumPreparationRPCStub(nonceResult: .success("0x2"), estimateGasResults: [.success("0xa000"), .success("0xc351")])
-        var transaction = Transaction(from: "0x1", to: "", gas: "0xc350", value: nil, data: "0x60", preparedFee: .legacy(gasPrice: 100))
+        var transaction = TransactionDraft(from: "0x1", to: "", gas: "0xc350", value: nil, data: "0x60", preparedFee: .legacy(gasPrice: 100))
         transaction.setSuggestedNonce("0x1")
         transaction.estimatedGasLimit = "0x5208"
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
@@ -5136,7 +5136,7 @@ final class GasServiceTests: XCTestCase {
     func testDeploymentWithSuppliedGasDoesNotRequireWalletGasEstimation() async throws {
         let rpc = makeEIP1559RPCStub(nonceResult: .success("0x5"))
         let preparation = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
-        let transaction = Transaction(from: "0x0000000000000000000000000000000000000001", to: "", gas: "0x30d40", value: nil, data: "0x60006000f3")
+        let transaction = TransactionDraft(from: "0x0000000000000000000000000000000000000001", to: "", gas: "0x30d40", value: nil, data: "0x60006000f3")
         var ready = false
         for try await event in preparation.prepareTransaction(transaction, forceGasCheck: false, network: makeNetwork(chainID: 1)) {
             if case .ready = event { ready = true }
@@ -5318,7 +5318,7 @@ final class GasServiceTests: XCTestCase {
             }
             return (try Self.httpResponse(for: request, statusCode: 200), try JSONSerialization.data(withJSONObject: reply))
         }
-        var transaction = Transaction(from: "0x0000000000000000000000000000000000000001",
+        var transaction = TransactionDraft(from: "0x0000000000000000000000000000000000000001",
             to: creation ? "" : "0x0000000000000000000000000000000000000002", nonce: nonce, value: nil, data: "0x60")
         if automatic { transaction.setSuggestedNonce(nonce) }
         let rpc = EthereumRPC(urlSession: session, authorizationProvider: RejectingRPCAuth())
@@ -5345,7 +5345,7 @@ final class GasServiceTests: XCTestCase {
                               waitForRetry: { XCTFail("An expired read cannot retry") })
         let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
             sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
-        let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x")
+        let transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x")
         let network = makeNetwork(chainID: 1)
         var failure: TransactionPreparationFailure?
         let task = Task {
@@ -5379,7 +5379,7 @@ final class GasServiceTests: XCTestCase {
                               waitForRetry: { XCTFail("An expired gas estimate cannot retry") })
         let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
             sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
-        var transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x1", gas: "0x5208", value: nil, data: "0x")
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x1", gas: "0x5208", value: nil, data: "0x")
         XCTAssertTrue(transaction.apply(.init(nonce: 2)))
         let network = makeNetwork(chainID: 1)
         var failure: TransactionPreparationFailure?
@@ -5413,7 +5413,7 @@ final class GasServiceTests: XCTestCase {
 
     func testGasEstimateAtDeadlineCannotStartConfirmationOrPublishGas() async throws {
         let network = makeNetwork(chainID: 1)
-        let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x1", value: nil, data: "0x")
+        let transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x1", value: nil, data: "0x")
         for pass in [1, 2] {
             let clock = TestClock()
             let rpc = makeEIP1559RPCStub()
@@ -5437,7 +5437,7 @@ final class GasServiceTests: XCTestCase {
         let rpc = EthereumPreparationRPCStub(nonceResult: .success("0x2"), defersEstimateGasCompletions: true)
         let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
             sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
-        var transaction = Transaction(from: "0x1", to: "0x2", value: nil, data: "0x", preparedFee: .legacy(gasPrice: 100))
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", value: nil, data: "0x", preparedFee: .legacy(gasPrice: 100))
         transaction.setSuggestedNonce("0x1")
         transaction.estimatedGasLimit = "0x5208"
         let network = makeNetwork(chainID: 1)
@@ -5468,7 +5468,7 @@ final class GasServiceTests: XCTestCase {
             else { rpc.onLatestBlock = { try await suspended.value() } }
             let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
                 sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
-            var transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
+            var transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
                                           preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
             if stallNonce { transaction.setSuggestedNonce("0x4") }
             let task = Task { try await preparation.preflightTransactionFee(transaction, network: network) }
@@ -5509,7 +5509,7 @@ final class GasServiceTests: XCTestCase {
         }
         let preparation = EthereumTransactionPreparation(rpc: rpc, now: clock.timing.now,
             sleepUntil: clock.timing.sleepUntil, interpretTransaction: { _ in nil })
-        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
                                       preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
         transaction.setSuggestedNonce("0x4")
         let network = makeNetwork(chainID: 1)
@@ -5536,7 +5536,7 @@ final class GasServiceTests: XCTestCase {
         let rpc = makeEIP1559RPCStub(nonceResult: .success("0x1"))
         let network = makeNetwork(chainID: 1, rpcURL: rpcURL + "/preflight-freshness")
         let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
-        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227), feeSource: .dapp)
         transaction.setSuggestedNonce("0x1")
         rpc.onNonceLookup = {
@@ -5575,7 +5575,7 @@ final class GasServiceTests: XCTestCase {
     func testManualNonceRequiresFeeQuoteBeforeDecisionDeadline() async throws {
         let deadline: UInt64 = 30_000_000_000
         let network = makeNetwork(chainID: 1)
-        let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
+        let transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
         for elapsed in [deadline - 1, deadline, deadline + 1] {
             let clock = TestClock()
@@ -5599,7 +5599,7 @@ final class GasServiceTests: XCTestCase {
         let network = makeNetwork(chainID: 1)
         for elapsed in [deadline - 1, deadline, deadline + 1] {
             let timely = elapsed < deadline
-            let transaction = Transaction(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
+            let transaction = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x4", gas: "0x5208", value: nil, data: "0x",
                                           preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: timely ? 227 : 10),
                                           feeSource: elapsed == deadline ? .dapp : .automatic)
             let clock = TestClock()
@@ -5639,7 +5639,7 @@ final class GasServiceTests: XCTestCase {
             let rpc = makeEIP1559RPCStub(nonceResult: .success("0x1"))
             rpc.onLatestBlock = { clock.advance(by: 31_000_000_000) }
             let ethereum = EthereumTransactionPreparation(rpc: rpc, now: { clock.instant }, interpretTransaction: { _ in nil })
-            var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+            var transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
                                           preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 10), feeSource: source)
             transaction.setSuggestedNonce("0x1")
             guard case .unavailable(let quote) = try await ethereum.preflightTransactionFee(transaction, network: makeNetwork(chainID: 1)) else {
@@ -5667,7 +5667,7 @@ final class GasServiceTests: XCTestCase {
         ]
         let second: UInt64 = 1_000_000_000
         let network = makeNetwork(chainID: 1)
-        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
                                       preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227), feeSource: .dapp)
         transaction.setSuggestedNonce("0x1")
         for (nonceSeconds, feeSeconds, outcome) in scenarios {
@@ -5739,7 +5739,7 @@ final class GasServiceTests: XCTestCase {
     func testPreparationPublishesOnlyATimelyAutomaticNonce() async throws {
         let deadline: UInt64 = 30_000_000_000
         let network = makeNetwork(chainID: 1)
-        let transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+        let transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
                                       preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
         for elapsed in [deadline - 1, deadline, deadline + 1] {
             let clock = TestClock()
@@ -5771,7 +5771,7 @@ final class GasServiceTests: XCTestCase {
 
     func testPreflightBlocksWhenAnAutomaticNonceCannotBeVerified() async {
         let network = makeNetwork(chainID: EthereumNetwork.ethMainnetChainId)
-        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227))
         transaction.setSuggestedNonce("0x0")
         let results: [Result<String, Error>] = [.failure(StubError.expected), .success("invalid"),
@@ -5789,7 +5789,7 @@ final class GasServiceTests: XCTestCase {
     func testPreflightKeepsASafeAutomaticFeeWhenPreparationWouldRefreshIt() async {
         let network = makeNetwork(chainID: 1)
         let ethereum = EthereumTransactionPreparation(rpc: makeEIP1559RPCStub(), interpretTransaction: { _ in nil })
-        let reviewed = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+        let reviewed = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
             feeIntent: .automatic, preparedFee: .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 111), currentBaseFeePerGas: 55)
 
         let prepared = await prepare(reviewed, using: ethereum, network: network, description: "safe automatic fee")
@@ -5803,7 +5803,7 @@ final class GasServiceTests: XCTestCase {
     func testPreflightRepricesReviewedLegacyFeeWhenAutomaticPreparationWouldSwitchToEIP1559() async {
         let network = makeNetwork(chainID: 1)
         let ethereum = EthereumTransactionPreparation(rpc: makeEIP1559RPCStub(), interpretTransaction: { _ in nil })
-        let reviewed = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+        let reviewed = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
             feeIntent: .automatic, preparedFee: .legacy(gasPrice: 100))
 
         let prepared = await prepare(reviewed, using: ethereum, network: network, description: "automatic legacy fee")
@@ -5819,14 +5819,14 @@ final class GasServiceTests: XCTestCase {
         let network = makeNetwork(chainID: 1)
         let rpc = makeEIP1559RPCStubWithoutFeeSuggestion(chainID: network.chainId)
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
-        let manual = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+        let manual = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
             feeIntent: .eip1559(maxPriorityFeePerGas: 3, maxFeePerGas: nil),
             preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 107),
             feeProvenance: .init(maxPriorityFeePerGas: .manual, maxFeePerGas: .automatic), currentBaseFeePerGas: 50)
-        let slider = Transaction(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
+        let slider = TransactionDraft(from: "0x1", to: "0x2", nonce: "0x0", gas: "0x5208", value: nil, data: "0x",
             feeIntent: .legacy(gasPrice: nil), preparedFee: .legacy(gasPrice: 107),
             feeProvenance: .init(gasPrice: .slider), currentBaseFeePerGas: 90, nextBaseFeePerGas: 100)
-        let cases: [(Transaction, PreparedTransactionFee)] = [
+        let cases: [(TransactionDraft, PreparedTransactionFee)] = [
             (manual, .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227)),
             (slider, .legacy(gasPrice: 117)),
         ]
@@ -5855,7 +5855,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: 7,
             maxFeePerGas: 227
         )
-        let safe = Transaction(
+        let safe = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -5880,7 +5880,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: 1,
             maxFeePerGas: 101
         )
-        let automatic = Transaction(
+        let automatic = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -5908,7 +5908,7 @@ final class GasServiceTests: XCTestCase {
             XCTFail("Expected wallet-owned fee refresh")
         }
 
-        let manual = Transaction(
+        let manual = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -5933,7 +5933,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_004,
             rpcURL: rpcURL + "/mixed-preflight"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -5986,7 +5986,7 @@ final class GasServiceTests: XCTestCase {
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
         let provenance = TransactionFeeProvenance(maxPriorityFeePerGas: .dapp, maxFeePerGas: .automatic)
         let refreshedFee = PreparedTransactionFee.eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 227)
-        var transaction = Transaction(from: "0x1", to: "0x2", gas: "0xc350", value: nil, data: "0x",
+        var transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0xc350", value: nil, data: "0x",
             preparedFee: .eip1559(maxPriorityFeePerGas: 7, maxFeePerGas: 107), feeProvenance: provenance)
         transaction.setSuggestedNonce("0x1")
         rpc.onGasEstimate = { candidate in
@@ -6014,7 +6014,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_007,
             rpcURL: rpcURL + "/preflight-chain-mismatch"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6058,7 +6058,7 @@ final class GasServiceTests: XCTestCase {
             chainID: 9_008,
             rpcURL: rpcURL + "/preflight-unknown-capability"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6116,7 +6116,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: 0,
             maxFeePerGas: 613
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6169,7 +6169,7 @@ final class GasServiceTests: XCTestCase {
                 )
             )
         }
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -6238,7 +6238,7 @@ final class GasServiceTests: XCTestCase {
             chainID: chainID,
             rpcURL: rpcURL + "/unknown-support-manual-fee"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -6319,7 +6319,7 @@ final class GasServiceTests: XCTestCase {
             chainID: chainID,
             rpcURL: rpcURL + "/hinted-anchor-mismatch"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -6354,7 +6354,7 @@ final class GasServiceTests: XCTestCase {
             chainID: chainID,
             rpcURL: rpcURL + "/hinted-below-basis"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -6367,9 +6367,9 @@ final class GasServiceTests: XCTestCase {
         let failed = expectation(description: "below-basis fee needs edit")
 
         Task { @MainActor in
-            let onUpdate: (Transaction) -> Void = { _ in }
+            let onUpdate: (TransactionDraft) -> Void = { _ in }
             let onFeeEstimate: (GasEstimate) -> Void = { _ in }
-            let completion: (Result<Transaction, TransactionPreparationFailure>) -> Void = { result in
+            let completion: (Result<TransactionDraft, TransactionPreparationFailure>) -> Void = { result in
                 guard case .failure(let failure) = result else {
                     XCTFail("Unexpected preparation success")
                     return
@@ -6410,8 +6410,8 @@ final class GasServiceTests: XCTestCase {
             rpcURL: rpcURL + "/preflight-unknown-observed-basis"
         )
 
-        func makeTransaction(gasPrice: BigUInt) -> Transaction {
-            Transaction(
+        func makeTransaction(gasPrice: BigUInt) -> TransactionDraft {
+            TransactionDraft(
                 from: "0x1",
                 to: "0x2",
                 gas: "0x5208",
@@ -6465,7 +6465,7 @@ final class GasServiceTests: XCTestCase {
         let ethereum = EthereumTransactionPreparation(rpc: rpc, interpretTransaction: { _ in nil })
         let fees: [PreparedTransactionFee] = [.legacy(gasPrice: 150), .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 150)]
         for fee in fees {
-            let transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+            let transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
                                           preparedFee: fee, feeSource: .dapp, currentBaseFeePerGas: 100)
             guard case .unavailable(let estimate) = await preflight(transaction, using: ethereum, network: network) else {
                 return XCTFail("A retained base fee cannot supply a fresh preflight observation")
@@ -6477,7 +6477,7 @@ final class GasServiceTests: XCTestCase {
 
     func testPreflightRequiresALiveGasPriceForAWalletManagedLegacyFee() async {
         let network = makeNetwork(chainID: 9_034, rpcURL: rpcURL + "/preflight-legacy-gas-price")
-        let transaction = Transaction(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
+        let transaction = TransactionDraft(from: "0x1", to: "0x2", gas: "0x5208", value: nil, data: "0x",
                                       preparedFee: .legacy(gasPrice: 100), feeSource: .automatic)
         for gasPrice in [nil, "0x0"] as [String?] {
             let rpc = EthereumCoreRPCStub(chainIDResult: .success(network.chainIdHexString),
@@ -6504,7 +6504,7 @@ final class GasServiceTests: XCTestCase {
             rpcURL: rpcURL + "/preflight-without-curve"
         )
 
-        let safe = Transaction(
+        let safe = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6525,7 +6525,7 @@ final class GasServiceTests: XCTestCase {
             XCTFail("An already-safe fee does not need a fresh curve")
         }
 
-        let unsafeAutomatic = Transaction(
+        let unsafeAutomatic = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6550,7 +6550,7 @@ final class GasServiceTests: XCTestCase {
             XCTFail("An unsafe automatic fee needs a real priority curve")
         }
 
-        let sliderPriority = Transaction(
+        let sliderPriority = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6583,7 +6583,7 @@ final class GasServiceTests: XCTestCase {
             XCTFail("Slider priority remains authoritative without a curve")
         }
 
-        let lowUserCap = Transaction(
+        let lowUserCap = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6618,7 +6618,7 @@ final class GasServiceTests: XCTestCase {
             chainID: chainID,
             rpcURL: rpcURL + "/legacy-slider-without-curve"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6657,7 +6657,7 @@ final class GasServiceTests: XCTestCase {
             rpcURL: rpcURL + "/preflight-legacy-headroom"
         )
 
-        let automatic = Transaction(
+        let automatic = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6681,7 +6681,7 @@ final class GasServiceTests: XCTestCase {
             XCTFail("A stale automatic legacy fee refreshes with headroom")
         }
 
-        let slider = Transaction(
+        let slider = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: "0x5208",
@@ -6712,7 +6712,7 @@ final class GasServiceTests: XCTestCase {
         )
 
         for gas in [nil, "0x0", "0x00", "not-hex"] as [String?] {
-            let transaction = Transaction(
+            let transaction = TransactionDraft(
                 from: "0x1",
                 to: "0x2",
                 gas: gas,
@@ -6751,8 +6751,8 @@ final class GasServiceTests: XCTestCase {
             dividingBy: 222
         ).quotient
 
-        func transaction(gasLimit: BigUInt) -> Transaction {
-            Transaction(
+        func transaction(gasLimit: BigUInt) -> TransactionDraft {
+            TransactionDraft(
                 from: "0x1",
                 to: "0x2",
                 gas: gasLimit.toHexString(withPrefix: true),
@@ -6805,7 +6805,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: 2,
             maxFeePerGas: 222
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: (gasBoundary + BigUInt(1)).toHexString(withPrefix: true),
@@ -6827,7 +6827,7 @@ final class GasServiceTests: XCTestCase {
             maxPriorityFeePerGas: .manual,
             maxFeePerGas: .automatic
         )
-        let mixedTransaction = Transaction(
+        let mixedTransaction = TransactionDraft(
             from: "0x1",
             to: "0x2",
             gas: (gasBoundary + BigUInt(1)).toHexString(withPrefix: true),
@@ -6866,8 +6866,8 @@ final class GasServiceTests: XCTestCase {
             maxFeePerGas: 101
         )
 
-        func transaction(gasLimit: BigUInt) -> Transaction {
-            Transaction(
+        func transaction(gasLimit: BigUInt) -> TransactionDraft {
+            TransactionDraft(
                 from: "0x1",
                 to: "0x2",
                 gas: gasLimit.toHexString(withPrefix: true),
@@ -7197,7 +7197,7 @@ final class GasServiceTests: XCTestCase {
             chainID: chainID,
             rpcURL: rpcURL + "/chain-id-less-send"
         )
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -8984,7 +8984,7 @@ final class GasServiceTests: XCTestCase {
         )
     }
 
-    private func applyPreparationUpdate(_ event: TransactionPreparationEvent, to transaction: inout Transaction) {
+    private func applyPreparationUpdate(_ event: TransactionPreparationEvent, to transaction: inout TransactionDraft) {
         switch event {
         case .nonce(let value): transaction.setSuggestedNonce(value)
         case .gasLimit(let value): transaction.estimatedGasLimit = value
@@ -8995,13 +8995,13 @@ final class GasServiceTests: XCTestCase {
     }
 
     private func prepare(
-        _ transaction: Transaction,
+        _ transaction: TransactionDraft,
         using ethereum: EthereumTransactionPreparation,
         network: EthereumNetwork,
         description: String,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) async -> Transaction? {
+    ) async -> TransactionDraft? {
         do {
             var prepared = transaction
             for try await event in ethereum.prepareTransaction(transaction, forceGasCheck: false, network: network) {
@@ -9019,7 +9019,7 @@ final class GasServiceTests: XCTestCase {
     }
 
     private func preflight(
-        _ transaction: Transaction,
+        _ transaction: TransactionDraft,
         using ethereum: EthereumTransactionPreparation,
         network: EthereumNetwork,
         file: StaticString = #filePath,
@@ -9294,7 +9294,7 @@ final class GasServiceTests: XCTestCase {
 
     private func assertSinglePreparationFailure(
         using rpc: EthereumPreparationRPCStub,
-        transaction: Transaction,
+        transaction: TransactionDraft,
         expectedFailure: TransactionPreparationFailure,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -9471,7 +9471,7 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
 
     var onNonceLookup: (@MainActor () async throws -> Void)?
     var onLatestBlock: (@MainActor () async throws -> Void)?
-    var onGasEstimate: ((Transaction) -> Void)?
+    var onGasEstimate: ((TransactionDraft) -> Void)?
     private(set) var chainIDCallCount = 0
     private(set) var feeHistoryCallCount = 0
     private(set) var feeHistoryNewestBlocks = [String]()
@@ -9555,7 +9555,7 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
     }
 
     @MainActor
-    func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
+    func estimateGas(network: EthereumNetwork, transaction: TransactionDraft) async throws -> String {
         estimateGasCallCount += 1
         onGasEstimate?(transaction)
         return try estimateGasResult.get()
@@ -9579,7 +9579,7 @@ private final class EthereumPreparationRPCStub: EthereumRPCClient {
     private var pendingEstimateGasCompletions = [TestGate<Void>]()
     private(set) var nonceCallCount = 0
     private(set) var gasPriceCallCount = 0
-    private(set) var gasTransactions = [Transaction]()
+    private(set) var gasTransactions = [TransactionDraft]()
     var estimateGasCallCount: Int { gasTransactions.count }
     var onEstimateGasCall: (() -> Void)?
 
@@ -9627,7 +9627,7 @@ private final class EthereumPreparationRPCStub: EthereumRPCClient {
     }
 
     @MainActor
-    func estimateGas(network: EthereumNetwork, transaction: Transaction) async throws -> String {
+    func estimateGas(network: EthereumNetwork, transaction: TransactionDraft) async throws -> String {
         gasTransactions.append(transaction)
         onEstimateGasCall?()
         guard !estimateGasResults.isEmpty else { throw StubError.expected }

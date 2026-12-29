@@ -38,7 +38,7 @@ extension SafariRequest.Ethereum {
         }
     }
     
-    public var transactionParsingResult: Result<Transaction, TransactionParsingError> {
+    public var transactionParsingResult: Result<TransactionDraft, TransactionParsingError> {
         if let transactionInputError { return .failure(transactionInputError) }
         do {
             return .success(try parsedTransaction())
@@ -49,7 +49,7 @@ extension SafariRequest.Ethereum {
         }
     }
 
-    private func parsedTransaction() throws -> Transaction {
+    private func parsedTransaction() throws -> TransactionDraft {
         guard let parameters = parameters else {
             throw TransactionParsingError.invalidParameters
         }
@@ -124,7 +124,7 @@ extension SafariRequest.Ethereum {
             throw TransactionParsingError.invalidParameters
         }
 
-        return Transaction(
+        return TransactionDraft(
             from: address,
             to: to,
             nonce: nil,

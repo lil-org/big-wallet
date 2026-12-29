@@ -277,7 +277,7 @@ struct ApprovedWalletSigningOperation: Sendable {
 
     enum Payload: Sendable {
         case signature(SignaturePayload)
-        case ethereumTransaction(Transaction, ResolvedEthereumNetwork)
+        case ethereumTransaction(PreflightedTransaction, ResolvedEthereumNetwork)
         case solanaLegacyBroadcast(
             Solana.PreparedLegacySignAndSendTransaction,
             Solana.PreparedSendOptions,
@@ -364,7 +364,7 @@ struct ApprovedWalletSigningOperation: Sendable {
             return signSignature(payload, with: privateKey)
         case .ethereumTransaction(let transaction, let network):
             switch EthereumSigner.signedTransaction(
-                transaction: transaction, privateKey: privateKey, network: network.network
+                transaction: transaction, privateKey: privateKey, network: network
             ) {
             case .failure(.invalidTransaction):
                 return .failure(.invalidTransaction)

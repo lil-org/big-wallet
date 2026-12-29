@@ -18,9 +18,9 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
             case 1: input.nonce = "invalid"
             case 2: input.gas = nil
             case 3: input.gas = "0x0"
-            case 4: input.replacePreparedFee(.legacy(gasPrice: Transaction.maximumUInt256), provenance: .init(gasPrice: .automatic))
+            case 4: input.replacePreparedFee(.legacy(gasPrice: TransactionDraft.maximumUInt256), provenance: .init(gasPrice: .automatic))
             default:
-                input = Transaction(from: input.from, to: input.to, nonce: input.nonce, gas: input.gas,
+                input = TransactionDraft(from: input.from, to: input.to, nonce: input.nonce, gas: input.gas,
                     value: input.value, data: input.data, feeIntent: .automatic)
             }
             let fixture = makeCoordinator(transaction: input)
@@ -36,7 +36,7 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
     }
 
     func testSameFeeUpdatePreservesLegacyQuantitySpelling() async {
-        let input = Transaction(from: Self.transaction.from, to: Self.transaction.to, nonce: "0x0",
+        let input = TransactionDraft(from: Self.transaction.from, to: Self.transaction.to, nonce: "0x0",
             gasPrice: "0X000A", gas: "0x5208", value: "0x0", data: "0x")
         let fixture = makeCoordinator(transaction: input)
         defer { fixture.coordinator.invalidate(); fixture.continuation.finish() }
@@ -100,10 +100,10 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         guard case .approved(let approved) = await fixture.coordinator.preflight(reservation) else {
             return XCTFail("Allowed preparation fields must remain approvable")
         }
-        assertImmutableFields(approved, original)
-        XCTAssertEqual(approved.nonce, updated.nonce)
-        XCTAssertEqual(approved.gas, updated.gas)
-        XCTAssertEqual(approved.preparedFee, updated.preparedFee)
+        assertImmutableFields(approved.transaction, original)
+        XCTAssertEqual(approved.transaction.nonce, updated.nonce)
+        XCTAssertEqual(approved.transaction.gas, updated.gas)
+        XCTAssertEqual(approved.transaction.preparedFee, updated.preparedFee)
         XCTAssertEqual(fixture.preflightCalls.count, 1)
     }
 
@@ -118,8 +118,8 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         guard case .approved(let approved) = await fixture.coordinator.preflight(reservation) else {
             return XCTFail("Expected the echoed manual nonce to remain approvable")
         }
-        XCTAssertEqual(approved.nonce, "0x0")
-        XCTAssertEqual(approved.manualNonceDecimalString, "0")
+        XCTAssertEqual(approved.transaction.nonce, "0x0")
+        XCTAssertEqual(approved.transaction.manualNonceDecimalString, "0")
     }
 
     func testPreparationRejectsAConflictingManualNonceOrGasAboveTheOriginalCap() async {
@@ -138,7 +138,7 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
 
     func testEditedTransactionCanReprepareAndApproveWithItsNewIdentity() async throws {
         let original = Self.transaction
-        let coordinator = TransactionApprovalCoordinator(transaction: original, network: Self.network, operations: .init(
+        let coordinator = TransactionApprovalCoordinator(action: .init(testing: original, network: Self.network), operations: .init(
             prepare: { transaction, _, _ in
                 AsyncThrowingStream { continuation in
                     continuation.yield(.feeEstimate(Self.estimate))
@@ -163,9 +163,9 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         guard case .approved(let approved) = await coordinator.preflight(reservation) else {
             return XCTFail("An explicitly edited review must remain approvable after preparation")
         }
-        assertImmutableFields(approved, edited)
-        XCTAssertEqual(approved.nonce, edited.nonce)
-        XCTAssertEqual(approved.preparedFee, edited.preparedFee)
+        assertImmutableFields(approved.transaction, edited)
+        XCTAssertEqual(approved.transaction.nonce, edited.nonce)
+        XCTAssertEqual(approved.transaction.preparedFee, edited.preparedFee)
     }
 
     func testNativeReviewRejectsAlteredImmutablePayloadWithoutPreparationCoordinator() throws {
@@ -188,16 +188,20 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         ready.nonce = "0x0"
         ready.gas = "0x5208"
         ready.replacePreparedFee(.legacy(gasPrice: 10), provenance: ready.feeProvenance)
-        XCTAssertNotNil(review.makeTransactionAuthenticationChallenge(transaction: ready, reviewedNetwork: network))
+        func challenge(_ draft: TransactionDraft) -> WalletAuthenticationChallenge? {
+            guard let candidate = ReviewedTransaction(draft, reviewedNetwork: network, approvedAccount: account) else { return nil }
+            return review.makeTransactionAuthenticationChallenge(transaction: candidate)
+        }
+        XCTAssertNotNil(challenge(ready))
         for mutation in Mutation.allCases {
-            XCTAssertNil(review.makeTransactionAuthenticationChallenge(transaction: mutating(ready, mutation: mutation), reviewedNetwork: network), "\(mutation)")
+            XCTAssertNil(challenge(mutating(ready, mutation: mutation)), "\(mutation)")
         }
         var edited = ready
         XCTAssertTrue(edited.apply(.init(gasPrice: 20, nonce: 7)))
         XCTAssertNotEqual(edited.id, ready.id)
-        XCTAssertNotNil(review.makeTransactionAuthenticationChallenge(transaction: edited, reviewedNetwork: network))
+        XCTAssertNotNil(challenge(edited))
         edited.gas = "0x6000"
-        XCTAssertNil(review.makeTransactionAuthenticationChallenge(transaction: edited, reviewedNetwork: network))
+        XCTAssertNil(challenge(edited))
     }
 
     @MainActor
@@ -211,10 +215,10 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         let preflightCalls: PreflightCalls
     }
 
-    private func makeCoordinator(transaction: Transaction? = nil) -> Fixture {
+    private func makeCoordinator(transaction: TransactionDraft? = nil) -> Fixture {
         let pair = AsyncThrowingStream<TransactionPreparationEvent, Error>.makeStream()
         let calls = PreflightCalls()
-        let coordinator = TransactionApprovalCoordinator(transaction: transaction ?? Self.transaction, network: Self.network,
+        let coordinator = TransactionApprovalCoordinator(action: .init(testing: transaction ?? Self.transaction, network: Self.network),
             operations: .init(prepare: { _, _, _ in pair.stream }, preflight: { transaction, _ in
                 calls.count += 1
                 return .safe(Self.estimate)
@@ -222,8 +226,8 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         return Fixture(coordinator: coordinator, continuation: pair.continuation, preflightCalls: calls)
     }
 
-    private static var transaction: Transaction {
-        Transaction(from: "0x0000000000000000000000000000000000000001",
+    private static var transaction: TransactionDraft {
+        TransactionDraft(from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002", nonce: "0x0", gas: "0x5208", value: "0x0", data: "0x",
             feeIntent: .legacy(gasPrice: 10), preparedFee: .legacy(gasPrice: 10), feeSource: .automatic)
     }
@@ -237,8 +241,8 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         GasEstimate(info: nil, nextBaseFee: nil, support: .legacy, gasPrice: 20, endpointChainID: 1)
     }
 
-    private func mutating(_ transaction: Transaction, mutation: Mutation) -> Transaction {
-        var result = Transaction(id: transaction.id,
+    private func mutating(_ transaction: TransactionDraft, mutation: Mutation) -> TransactionDraft {
+        var result = TransactionDraft(id: transaction.id,
             from: mutation == .from ? "0x0000000000000000000000000000000000000003" : transaction.from,
             to: mutation == .to ? "0x0000000000000000000000000000000000000003" : transaction.to,
             nonce: transaction.nonce, gas: transaction.gas,
@@ -250,7 +254,7 @@ final class TransactionPreparationBoundaryTests: XCTestCase {
         return result
     }
 
-    private func assertImmutableFields(_ actual: Transaction, _ expected: Transaction,
+    private func assertImmutableFields(_ actual: TransactionDraft, _ expected: TransactionDraft,
         file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual.id, expected.id, file: file, line: line)
         XCTAssertEqual(actual.from, expected.from, file: file, line: line)

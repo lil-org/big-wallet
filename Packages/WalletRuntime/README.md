@@ -119,13 +119,19 @@ Both paths preserve manual and dapp values per field. A slider keeps its
 chosen priority when the base fee changes. For a legacy slider, the policy
 recovers that priority from the previous gas price and base fee when possible.
 
-Transaction edits are applied to the existing review. Preparation emits nonce,
-gas, fee, estimate, and interpretation updates; Authority keeps the transaction
-payload and validates readiness before approval. Once ready, only late
-interpretation updates are accepted. Preflight checks current fees and rechecks
-a wallet-selected nonce. The signing authority requires a preflight deadline
-derived from observations less than 30 seconds old, for both native and popup
-approvals. Preparation and preflight cancel outstanding fee and nonce lookups
+Ethereum preparation and edits operate on a `TransactionDraft`. Preparation
+updates the nonce, gas, fees, estimate and interpretation. Once the draft is
+ready, only late interpretation updates are accepted. Reserving approval
+captures a `ReviewedTransaction` with the account, network, payload, nonce,
+gas limit and fees. The reservation belongs to that coordinator and attempt.
+
+Preflight rechecks fees and any wallet-selected nonce. A safe result produces
+a `PreflightedTransaction` with the frozen review, refreshed base fee context
+and a monotonic deadline. Both native and popup approvals require this value
+for execution. Authority checks freshness when reserving the nonce and again
+at signing. Observations must be less than 30 seconds old.
+
+Preparation and preflight cancel outstanding fee and nonce lookups
 when their 30-second budgets expire. Both passes of a gas estimate and their
 sender nonce checks share one 30-second budget. The review offers Retry without waiting
 for further RPC attempts. A safe preflight must supply an observed gas price

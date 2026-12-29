@@ -86,6 +86,21 @@
     "diagnostic": "missing argument for parameter 'authorization'"
   },
   {
+    "path": "Negative/ApproveTransactionDraft.swift",
+    "succeeds": false,
+    "diagnostic": "cannot convert value of type.*TransactionDraft.*PreflightedTransaction"
+  },
+  {
+    "path": "Negative/ApproveReviewedTransaction.swift",
+    "succeeds": false,
+    "diagnostic": "cannot convert value of type.*ReviewedTransaction.*PreflightedTransaction"
+  },
+  {
+    "path": "Negative/PreflightedTransactionConstructor.swift",
+    "succeeds": false,
+    "diagnostic": "init.*inaccessible|no accessible initializers"
+  },
+  {
     "path": "Negative/VerifyWithoutChallenge.swift",
     "succeeds": false,
     "diagnostic": "missing argument for parameter 'challenge'"

@@ -12,7 +12,7 @@ final class TransactionPreparationRaceTests: XCTestCase {
         for schedule in schedules {
             let probe = PreparationRaceProbe()
             let original = transaction()
-            let coordinator = TransactionApprovalCoordinator(transaction: original, network: network(), operations: probe.operations)
+            let coordinator = TransactionApprovalCoordinator(action: .init(testing: original, network: network()), operations: probe.operations)
             defer { coordinator.invalidate(); probe.finishAll() }
             coordinator.startPreparation(forceGasCheck: false)
             let old = try XCTUnwrap(probe.requests.first)
@@ -64,7 +64,7 @@ final class TransactionPreparationRaceTests: XCTestCase {
         for schedule in schedules {
             let probe = PreparationRaceProbe()
             let initial = transaction()
-            let coordinator = TransactionApprovalCoordinator(transaction: initial, network: network(), operations: probe.operations)
+            let coordinator = TransactionApprovalCoordinator(action: .init(testing: initial, network: network()), operations: probe.operations)
             defer { coordinator.invalidate(); probe.finishAll() }
             coordinator.startPreparation(forceGasCheck: false)
             let request = try XCTUnwrap(probe.requests.first)
@@ -109,7 +109,7 @@ final class TransactionPreparationRaceTests: XCTestCase {
         for schedule in schedules {
             let probe = PreparationRaceProbe()
             let initial = transaction()
-            let coordinator = TransactionApprovalCoordinator(transaction: initial, network: network(), operations: probe.operations)
+            let coordinator = TransactionApprovalCoordinator(action: .init(testing: initial, network: network()), operations: probe.operations)
             defer { coordinator.invalidate(); probe.finishAll() }
             coordinator.startPreparation(forceGasCheck: false)
             let old = try XCTUnwrap(probe.requests.first)
@@ -164,7 +164,7 @@ final class TransactionPreparationRaceTests: XCTestCase {
         for schedule in schedules {
             let probe = PreparationRaceProbe()
             let initial = transaction()
-            let coordinator = TransactionApprovalCoordinator(transaction: initial, network: network(), operations: probe.operations)
+            let coordinator = TransactionApprovalCoordinator(action: .init(testing: initial, network: network()), operations: probe.operations)
             defer { coordinator.invalidate(); probe.finishAll() }
             coordinator.startPreparation(forceGasCheck: false)
             try XCTUnwrap(probe.requests.first).continuation.yield(.ready)
@@ -185,8 +185,9 @@ final class TransactionPreparationRaceTests: XCTestCase {
                         guard case .invalidated = result else { return XCTFail("Late preflight must not approve after cancellation") }
                     } else {
                         guard case .approved(let approved) = result else { return XCTFail("Completed unchanged preflight must approve") }
-                        XCTAssertEqual(approved.nonce, initial.nonce)
-                        XCTAssertEqual(approved.preparedFee, initial.preparedFee)
+                        XCTAssertEqual(approved.review, reservation.review)
+                        XCTAssertEqual(approved.transaction.nonce, initial.nonce)
+                        XCTAssertEqual(approved.transaction.preparedFee, initial.preparedFee)
                     }
                 }
             }
@@ -197,8 +198,8 @@ final class TransactionPreparationRaceTests: XCTestCase {
         }
     }
 
-    private func transaction() -> Transaction {
-        var transaction = Transaction(from: "0x0000000000000000000000000000000000000001", to: "0x0000000000000000000000000000000000000002",
+    private func transaction() -> TransactionDraft {
+        var transaction = TransactionDraft(from: "0x0000000000000000000000000000000000000001", to: "0x0000000000000000000000000000000000000002",
             gas: "0x5208", value: "0x0", data: "0x", feeIntent: .legacy(gasPrice: 10), preparedFee: .legacy(gasPrice: 10), feeSource: .automatic)
         transaction.setSuggestedNonce("0x0")
         return transaction
@@ -218,7 +219,7 @@ final class TransactionPreparationRaceTests: XCTestCase {
 @MainActor
 private final class PreparationRaceProbe {
     struct Request {
-        let transaction: Transaction
+        let transaction: TransactionDraft
         let continuation: AsyncThrowingStream<TransactionPreparationEvent, Error>.Continuation
         let terminated: TestGate<Void>
     }

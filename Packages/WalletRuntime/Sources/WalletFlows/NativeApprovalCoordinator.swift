@@ -330,10 +330,10 @@ public final class NativeApprovalCoordinator {
         acceptReview(review) { review.approveMessage(solanaCluster: solanaCluster, authorization: authorization) }
     }
 
-    public func approveTransaction(_ transaction: Transaction, reviewedNetwork: ResolvedEthereumNetwork,
+    public func approveTransaction(_ transaction: PreflightedTransaction,
                                    review: NativeApprovalReview, authorization: WalletAuthenticationGrant) {
         guard case .approveTransaction = review.action else { return }
-        acceptReview(review) { review.approveTransaction(transaction, reviewedNetwork: reviewedNetwork, authorization: authorization) }
+        acceptReview(review) { review.approveTransaction(transaction, authorization: authorization) }
     }
 
     public func approveAddEthereumChain(review: NativeApprovalReview) {

@@ -18,8 +18,7 @@ final class PopupTransactionSession {
         monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         coordinator = TransactionApprovalCoordinator(
-            transaction: action.transaction,
-            network: action.chain,
+            action: action,
             operations: operations,
             monotonicClock: monotonicClock
         )
@@ -52,6 +51,8 @@ final class PopupTransactionSession {
         contextTask = nil
         coordinator.invalidate()
     }
+
+    var reviewForApproval: ReviewedTransaction? { coordinator.reviewForApproval }
 
     func reserveForPreflight() -> TransactionApprovalReservation? {
         coordinator.reserveForPreflight()
@@ -89,9 +90,9 @@ final class PopupTransactionSession {
     ) -> Bool {
         let transactionSnapshot = snapshot
         let transaction = transactionSnapshot.transaction
-        let fields: Transaction.EditableFields
+        let fields: TransactionDraft.EditableFields
         let selectedSuggestedFee: PreparedTransactionFee?
-        let nonceInput: Transaction.NonceInput
+        let nonceInput: TransactionDraft.NonceInput
 
         switch payload {
         case .resetNonce:
@@ -106,24 +107,24 @@ final class PopupTransactionSession {
             let nonce = transaction.editableFields.nonce
             switch suggestedFee {
             case .legacy(let gasPrice):
-                fields = Transaction.EditableFields(
+                fields = TransactionDraft.EditableFields(
                     nonce: nonce,
-                    gasPriceGwei: Transaction.editableGwei(fromWei: gasPrice) ?? "",
+                    gasPriceGwei: TransactionDraft.editableGwei(fromWei: gasPrice) ?? "",
                     maxPriorityFeePerGasGwei: "",
                     maxFeePerGasGwei: ""
                 )
             case .eip1559(let priority, let maximum):
-                fields = Transaction.EditableFields(
+                fields = TransactionDraft.EditableFields(
                     nonce: nonce,
                     gasPriceGwei: "",
-                    maxPriorityFeePerGasGwei: Transaction.editableGwei(fromWei: priority) ?? "",
-                    maxFeePerGasGwei: Transaction.editableGwei(fromWei: maximum) ?? ""
+                    maxPriorityFeePerGasGwei: TransactionDraft.editableGwei(fromWei: priority) ?? "",
+                    maxFeePerGasGwei: TransactionDraft.editableGwei(fromWei: maximum) ?? ""
                 )
             }
         case .custom(let custom):
             selectedSuggestedFee = nil
             nonceInput = custom.nonce != nil ? .manual : .fieldValue
-            fields = Transaction.EditableFields(
+            fields = TransactionDraft.EditableFields(
                 nonce: custom.nonce ?? transaction.editableFields.nonce,
                 gasPriceGwei: custom.gasPriceGwei ?? "",
                 maxPriorityFeePerGasGwei: custom.maxPriorityFeePerGasGwei ?? "",
@@ -136,11 +137,11 @@ final class PopupTransactionSession {
             resettingFeeTo: selectedSuggestedFee,
             nonceInput: nonceInput
         ) else { return false }
-        guard edits != Transaction.Edits() else { return true }
+        guard edits != TransactionDraft.Edits() else { return true }
         return commit(edits)
     }
 
-    private func commit(_ edits: Transaction.Edits) -> Bool {
+    private func commit(_ edits: TransactionDraft.Edits) -> Bool {
         guard snapshot.canEdit else { return false }
         guard coordinator.apply(edits: edits) else { return true }
         coordinator.startPreparation(forceGasCheck: true)

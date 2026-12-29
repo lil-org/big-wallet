@@ -5,7 +5,7 @@ import WalletStorageSupport
 import Foundation
 import Synchronization
 
-enum DappApprovalDecision: Equatable, Sendable {
+enum DappApprovalDecision: Sendable {
 
     struct AccountSelection: Equatable, Sendable {
         let accounts: [WalletAccountDescriptor]
@@ -84,87 +84,15 @@ enum DappApprovalDecision: Equatable, Sendable {
         }
     }
 
-    struct TransactionExecution: Equatable, Sendable {
-        let approvedAccount: WalletAccountDescriptor
-        let nonce: BigUInt
-        let nonceIsAutomatic: Bool
-        let preflightDeadline: ContinuousClock.Instant?
-        let gasLimit: BigUInt
-        let fee: PreparedTransactionFee
-        let feeProvenance: TransactionFeeProvenance
-        let feeBasisBaseFeePerGas: BigUInt?
-        let reviewedNetwork: NetworkIdentity
-
-        init?(
-            _ transaction: Transaction,
-            reviewedNetwork: ResolvedEthereumNetwork,
-            approvedAccount: WalletAccountDescriptor
-        ) {
-            guard let nonce = transaction.nonceValue,
-                  let gasLimit = transaction.gas.flatMap({
-                      EthereumQuantity.parseUInt256($0, allowPrefixless: true)
-                  }),
-                  let preparedFee = transaction.preparedFee,
-                  let networkIdentity = NetworkIdentity(reviewedNetwork) else {
-                return nil
-            }
-            self.nonce = nonce
-            nonceIsAutomatic = transaction.nonceIsAutomatic
-            preflightDeadline = transaction.preflightDeadline(on: reviewedNetwork.network)
-            self.approvedAccount = approvedAccount
-            self.gasLimit = gasLimit
-            fee = preparedFee
-            feeProvenance = transaction.feeProvenance
-            feeBasisBaseFeePerGas = transaction.feeBasisBaseFeePerGas
-            self.reviewedNetwork = networkIdentity
-        }
-
-        func applying(to action: SendTransactionAction) -> Transaction? {
-            guard isApplicable(to: action) else { return nil }
-            return applyingValidatedFields(to: action.transaction)
-        }
-
-        func isApplicable(to action: SendTransactionAction) -> Bool {
-            guard let currentNetwork = NetworkIdentity(action.resolvedNetwork),
-                  reviewedNetwork == currentNetwork,
-                  action.transaction.permitsGasLimit(gasLimit),
-                  fee.isStructurallyValid,
-                  feeBasisBaseFeePerGas.map(Transaction.isValidUInt256) != false else { return false }
-            switch fee {
-            case .legacy:
-                guard feeProvenance.maxPriorityFeePerGas == nil,
-                      feeProvenance.maxFeePerGas == nil else { return false }
-            case .eip1559:
-                guard feeProvenance.gasPrice == nil else { return false }
-            }
-            return true
-        }
-
-        fileprivate func applyingValidatedFields(to transaction: Transaction) -> Transaction {
-            var result = transaction
-            let encodedNonce = nonce.toHexString(withPrefix: true)
-            if nonceIsAutomatic { result.setSuggestedNonce(encodedNonce) }
-            else { result.nonce = encodedNonce }
-            result.gas = gasLimit.toHexString(withPrefix: true)
-            result.replacePreparedFee(
-                fee,
-                provenance: feeProvenance
-            )
-            result.currentBaseFeePerGas = feeBasisBaseFeePerGas
-            result.nextBaseFeePerGas = nil
-            return result
-        }
-    }
-
     case accountSelection(AccountSelection)
     case message(MessageApproval)
-    case transaction(TransactionExecution)
+    case transaction(PreflightedTransaction)
     case addEthereumChain
 
     var signingAccount: WalletAccountDescriptor? {
         switch self {
         case .message(let approval): return approval.approvedAccount
-        case .transaction(let execution): return execution.approvedAccount
+        case .transaction(let execution): return execution.review.approvedAccount
         case .accountSelection, .addEthereumChain: return nil
         }
     }
@@ -229,7 +157,7 @@ final class ApprovalReview {
     }
 
     func acceptTransaction(
-        execution: DappApprovalDecision.TransactionExecution,
+        execution: PreflightedTransaction,
         approvedAt: Date,
         nativeReceipt: NativeDeliveryReceipt? = nil
     ) -> ReviewConsent? {
@@ -381,8 +309,7 @@ struct ResolvedDappApproval: Sendable {
 
     func preflightIsCurrent(at now: ContinuousClock.Instant) -> Bool {
         guard case .transaction(let execution) = consent.decision else { return true }
-        guard let deadline = execution.preflightDeadline else { return false }
-        return now < deadline
+        return execution.isCurrent(at: now)
     }
 
     fileprivate init(
@@ -628,17 +555,16 @@ enum DappApprovalValidator {
             return .success(.signing(approvedAccount: approval.approvedAccount, payload: payload))
         case (.approveTransaction(let action), .transaction(let execution)):
             guard let currentNetwork = context.transactionNetwork,
-                  execution.isApplicable(to: action),
-                  DappApprovalDecision.NetworkIdentity(currentNetwork) == execution.reviewedNetwork else {
+                  DappApprovalDecision.NetworkIdentity(currentNetwork) == execution.review.networkIdentity,
+                  let checked = execution.resolved(for: action) else {
                 return .failure(.staleTransaction)
             }
-            let transaction = execution.applyingValidatedFields(to: action.transaction)
-            guard transaction.isReadyForApproval(on: currentNetwork.network) else {
+            guard checked.transaction.isReadyForApproval(on: currentNetwork.network) else {
                 return .failure(.invalidDecision)
             }
             return .success(.signing(
-                approvedAccount: execution.approvedAccount,
-                payload: .ethereumTransaction(transaction, currentNetwork)
+                approvedAccount: checked.review.approvedAccount,
+                payload: .ethereumTransaction(checked, currentNetwork)
             ))
         case (.addEthereumChain(let action), .addEthereumChain):
             return .success(.addEthereumChain(action))

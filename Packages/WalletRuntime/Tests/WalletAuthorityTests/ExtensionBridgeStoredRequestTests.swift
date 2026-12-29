@@ -9060,7 +9060,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .approval(let intent) = prepareRequestSynchronouslyForTesting(requestProcessorForTesting(), binding: claim.binding, catalog: catalog),
               case .approveTransaction(let transaction) = intent.action,
               case .found(let snapshot) = await bridge.load(handle: handle) else { return XCTFail("Expected transaction review") }
-        let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(Self.preparedTransactionForStorage(transaction), reviewedNetwork: transaction.resolvedNetwork, approvedAccount: account))
+        let execution = try XCTUnwrap(preflightedTransactionForTesting(
+            Self.preparedTransactionForStorage(transaction), reviewedNetwork: transaction.resolvedNetwork, approvedAccount: account
+        ))
         let wrongReceipt = NativeDeliveryReceipt(nativeDeliveryNonce: snapshot.nativeDeliveryNonce, owner: storedRequestNativeOwner())
         let wrongApproval = try resolvedApprovalForTesting(snapshot: snapshot, action: intent.action, decision: .transaction(execution), approvedAt: clock.date, nativeReceipt: wrongReceipt)
         let rejected = await bridge.authorize(claim: claim, approval: wrongApproval)
@@ -10102,13 +10104,16 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     }
 
     @MainActor
-    func testEthereumAuthorizationRequiresPreflightForPopupAndNativeReviews() async throws {
+    func testEthereumAuthorizationExpiresAtPreflightDeadlineForPopupAndNativeReviews() async throws {
+        let clock = try XCTUnwrap(self.clock)
+        let writer = ExtensionRequestFileStore(rootURL: rootURL, directoryBoundary: rootURL,
+            dependencies: .init(messages: .testingEnglish, clock: { clock.date }, monotonicClock: { clock.instant }))
         for native in [false, true] {
             let fixture = try makeTransactionFixture(id: native ? 77_087 : 77_086)
             let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
             if native { _ = try await recordNativeDelivery(handle: handle) }
             guard case .found(let snapshot) = await bridge.load(handle: handle) else { throw Failure.expectedValue }
-            let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date, preflightDeadline: nil)
+            let consent = try Self.reviewedConsent(snapshot, approvedAt: clock.date, preflightDeadline: clock.instant)
             let claim: ExtensionBridge.ApprovalClaim
             if native {
                 guard case .claimed(let value) = await bridge.claimNativeExecution(consent: consent) else {
@@ -10121,8 +10126,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertTrue(claim.adoptForExecution())
             let approval = try consent.resolve(context: approvalResolutionContextForTesting(
                 action: consent.intent.action, decision: consent.decision)).get()
-            let result = await bridge.authorize(claim: claim, approval: approval)
-            XCTAssertEqual(result, .preflightExpired)
+            XCTAssertTrue(approval.preflightIsCurrent(at: clock.instant.advanced(by: .nanoseconds(-1))))
+            XCTAssertEqual(writer.execution.authorize(claim: claim, approval: approval), .preflightExpired)
             let returned = await bridge.returnToReview(claim: claim, consent: consent)
             XCTAssertEqual(returned, .persisted)
         }
@@ -16251,7 +16256,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     #endif
 
     func testNativeTransactionDecisionRebuildsOnlyMutableExecutionFields() async throws {
-        let original = Transaction(
+        let original = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x1",
@@ -16298,13 +16303,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             account: account
         )
         let execution = try XCTUnwrap(
-            DappApprovalDecision.TransactionExecution(
+            preflightedTransactionForTesting(
                 edited,
                 reviewedNetwork: resolvedNetwork,
                 approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
             )
         )
-        let rebuilt = try XCTUnwrap(execution.applying(to: action))
+        let rebuilt = try XCTUnwrap(execution.resolved(for: action)).transaction
         XCTAssertEqual(rebuilt.from, original.from)
         XCTAssertEqual(rebuilt.to, original.to)
         XCTAssertEqual(rebuilt.value, original.value)
@@ -16336,7 +16341,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             walletId: "wallet",
             account: account
         )
-        XCTAssertNil(execution.applying(to: changedAction))
+        XCTAssertNil(execution.resolved(for: changedAction))
 
     }
 
@@ -16371,7 +16376,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         }
 
         for (fee, provenance) in cases {
-            let transaction = Transaction(
+            let transaction = TransactionDraft(
                 from: "0x0000000000000000000000000000000000000001",
                 to: "0x0000000000000000000000000000000000000002",
                 nonce: "0x1",
@@ -16394,12 +16399,12 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     extendedPublicKey: ""
                 )
             )
-            let execution = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+            let execution = try XCTUnwrap(preflightedTransactionForTesting(
                 transaction,
                 reviewedNetwork: network,
                 approvedAccount: WalletAccountDescriptor(walletID: action.walletId, account: action.account)
             ))
-            let rebuilt = try XCTUnwrap(execution.applying(to: action))
+            let rebuilt = try XCTUnwrap(execution.resolved(for: action)).transaction
             XCTAssertEqual(rebuilt.preparedFee, fee)
             XCTAssertEqual(rebuilt.feeProvenance, provenance)
         }
@@ -18258,7 +18263,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         func releaseLease() { permit.releaseLease() }
     }
 
-    private static func preparedTransactionForStorage(_ action: SendTransactionAction) -> Transaction {
+    private static func preparedTransactionForStorage(_ action: SendTransactionAction) -> TransactionDraft {
         var transaction = action.transaction
         transaction.nonce = transaction.nonce ?? "0x0"
         transaction.gas = transaction.gas ?? "0x5208"
@@ -18271,8 +18276,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     @MainActor
     private static func popupNonceReview(_ consent: ReviewConsent) throws -> ExtensionBridge.TransactionNonceReview {
         guard case .transaction(let execution) = consent.decision else { throw Failure.expectedValue }
-        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [execution.approvedAccount.specificAccount])
-        return (consent.binding, execution, try XCTUnwrap(ReplacementNonce.catalogDigest(catalog)))
+        let review = execution.review
+        let catalog = WalletReviewCatalog(identity: .init(generation: nil, catalogData: Data()), orderedAccounts: [review.approvedAccount.specificAccount])
+        return (consent.binding, review, try XCTUnwrap(ReplacementNonce.catalogDigest(catalog)))
     }
 
     @MainActor
@@ -18283,7 +18289,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         chainID: String = "0x1",
         automaticNonce: String? = nil,
         manualNonce: String? = nil,
-        preflightDeadline: ContinuousClock.Instant? = TransactionApprovalOperations.decisionDeadline(for: .now),
+        preflightDeadline: ContinuousClock.Instant = TransactionApprovalOperations.decisionDeadline(for: .now),
         nativeReceipt: NativeDeliveryReceipt? = nil
     ) throws -> ReviewConsent {
         let request = try XCTUnwrap(snapshot.request)
@@ -18316,10 +18322,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             var prepared = Self.preparedTransactionForStorage(transaction)
             if let automaticNonce { prepared.setSuggestedNonce(automaticNonce) }
             if let manualNonce { prepared.nonce = manualNonce }
-            if let preflightDeadline { prepared.recordPreflight(on: transaction.chain, deadline: preflightDeadline) }
-            decision = .transaction(try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+            decision = .transaction(try XCTUnwrap(preflightedTransactionForTesting(
                 prepared, reviewedNetwork: transaction.resolvedNetwork,
-                approvedAccount: .init(walletID: transaction.walletId, account: transaction.account)
+                approvedAccount: .init(walletID: transaction.walletId, account: transaction.account),
+                deadline: preflightDeadline
             )))
         case .addEthereumChain: decision = .addEthereumChain
         }

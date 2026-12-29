@@ -34,10 +34,10 @@ private final class PopupPreparationSource: Sendable {
 
     init() { (stream, continuation) = AsyncThrowingStream.makeStream() }
     func yield(_ event: TransactionPreparationEvent) { continuation.yield(event) }
-    func yieldPreparedFields(_ transaction: Transaction) {
+    func yieldPreparedFields(_ transaction: TransactionDraft) {
         yieldPreparedFields(transaction, includingNonce: true)
     }
-    func yieldPreparedFields(_ transaction: Transaction, includingNonce: Bool) {
+    func yieldPreparedFields(_ transaction: TransactionDraft, includingNonce: Bool) {
         if includingNonce, let nonce = transaction.nonce { yield(.nonce(nonce)) }
         if let gas = transaction.gas { yield(.gasLimit(gas)) }
         if let fee = transaction.preparedFee {
@@ -406,8 +406,8 @@ final class PopupRequestSessionsTests: XCTestCase {
             walletId: "wallet", account: popupTestAccount()
         )
         var finishPreparation: (() -> Void)?
-        var preparationInput: Transaction?
-        var preparationUpdate: ((Transaction) -> Void)?
+        var preparationInput: TransactionDraft?
+        var preparationUpdate: ((TransactionDraft) -> Void)?
         let controller = makePopupSessionsForTesting(
             store: store,
             walletEnvironment: popupWalletEnvironment(),
@@ -476,7 +476,7 @@ final class PopupRequestSessionsTests: XCTestCase {
             walletId: "wallet", account: popupTestAccount()
         )
         let source = PopupPreparationSource()
-        var preparationInput: Transaction?
+        var preparationInput: TransactionDraft?
         var preparations = 0
         let catalogStarted = expectation(description: "Cached catalog read started")
         let catalogGate = makeGate()
@@ -2004,19 +2004,20 @@ final class PopupRequestSessionsTests: XCTestCase {
         }
         let token = try XCTUnwrap(session.reserveForPreflight())
         let result = await session.preflight(token)
-        guard case .approved(let transaction) = result else {
+        guard case .approved(let checked) = result else {
             return XCTFail("Expected approved transaction")
         }
-        XCTAssertEqual(transaction.id, session.snapshot.transaction.id)
+        XCTAssertEqual(checked.review, token.review)
+        XCTAssertEqual(checked.transaction.id, session.snapshot.transaction.id)
         XCTAssertEqual(session.snapshot.phase, .finished)
         XCTAssertNil(session.snapshot.notice)
     }
 
     func testTransactionSessionRejectsDuplicatesAndFreezesPreparationDuringAuthentication()
         async throws {
-        var preparationUpdate: ((Transaction) -> Void)?
+        var preparationUpdate: ((TransactionDraft) -> Void)?
         var preflightCompletion: ((TransactionFeePreflightResult) -> Void)?
-        var preflightTransaction: Transaction?
+        var preflightTransaction: TransactionDraft?
         let session = await makeTransactionApprovalSession(
             prepare: { transaction, _, _ in
                 let source = PopupPreparationSource()
@@ -2092,7 +2093,7 @@ final class PopupRequestSessionsTests: XCTestCase {
     func testTransactionSessionPreflightNoticesRemainPresentable() async throws {
         let cases: [(
             TransactionReviewNotice,
-            (Transaction, GasEstimate) -> TransactionFeePreflightResult
+            (TransactionDraft, GasEstimate) -> TransactionFeePreflightResult
         )] = [
             (.feesUpdated, { .walletManagedUpdated(.init(preparedFee: $0.preparedFee!, provenance: $0.feeProvenance), $1) }),
             (.unsafeFees, { .userControlledUnsafe($1) }),
@@ -2140,7 +2141,6 @@ final class PopupRequestSessionsTests: XCTestCase {
             preflightCompletion = source.resolve
             return try await source.value(cancellation: cancellation)
         }
-        let transaction = session.snapshot.transaction
         let token = try XCTUnwrap(session.reserveForPreflight())
         var approvalCompleted = false
         let approvalTask = Task { @MainActor in
@@ -2178,7 +2178,7 @@ final class PopupRequestSessionsTests: XCTestCase {
     }
 
     private func makeTransactionApprovalSession(
-        transaction: Transaction = popupReadyTransaction(),
+        transaction: TransactionDraft = popupReadyTransaction(),
         prepare: @escaping TransactionApprovalOperations.Prepare = { transaction, _, _ in
             let source = PopupPreparationSource()
             source.ready()
@@ -2206,7 +2206,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         return session
     }
 
-    private func preflightedTransaction(_ transaction: Transaction) async throws -> Transaction {
+    private func popupTransactionDecision(_ transaction: TransactionDraft = popupReadyTransaction()) async throws -> PreflightedTransaction {
         let session = await makeTransactionApprovalSession(transaction: transaction) { _, _ in .safe(popupTransactionEstimate()) }
         defer { session.invalidate() }
         let reservation = try XCTUnwrap(session.reserveForPreflight())
@@ -2216,14 +2216,8 @@ final class PopupRequestSessionsTests: XCTestCase {
         return approved
     }
 
-    private func popupTransactionDecision(_ transaction: Transaction = popupReadyTransaction()) async throws -> DappApprovalDecision.TransactionExecution {
-        let approved = try await preflightedTransaction(transaction)
-        return try XCTUnwrap(DappApprovalDecision.TransactionExecution(approved,
-            reviewedNetwork: .init(network: popupTransactionNetwork(), source: .custom), approvedAccount: popupTestAccountDescriptor()))
-    }
-
     func testCancelledTransactionSpeedLeavesFeeAndSelectionUnchanged() async throws {
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -2301,7 +2295,7 @@ final class PopupRequestSessionsTests: XCTestCase {
 
     func testUnchangedPopupSpeedPreservesManualFeeCapAndReview() async throws {
         let fee = PreparedTransactionFee.eip1559(maxPriorityFeePerGas: 2_000_000_000, maxFeePerGas: 25_000_000_000)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: popupTestAccount().address, to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0", gas: "0x5208", value: "0x0", data: "0x", preparedFee: fee, feeSource: .manual,
             currentBaseFeePerGas: 20_000_000_000
@@ -2324,7 +2318,7 @@ final class PopupRequestSessionsTests: XCTestCase {
     }
 
     func testCompletedPopupSpeedChangePublishesConsistentSelectionAndPreparesOnce() async throws {
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: popupTestAccount().address,
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0", gas: "0x5208", value: "0x0", data: "0x",
@@ -2499,7 +2493,7 @@ final class PopupRequestSessionsTests: XCTestCase {
     }
 
     func testNonceOnlyEditKeepsFailedTransactionUnapprovable() async {
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: popupTestAccount().address,
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -2786,7 +2780,7 @@ final class PopupRequestSessionsTests: XCTestCase {
     private func makeFeeEditingSession(
         provenance: TransactionFeeProvenance
     ) async -> PopupTransactionSession {
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: popupTestAccount().address,
             to: "0x0000000000000000000000000000000000000002",
             nonce: "0x0",
@@ -6627,12 +6621,12 @@ extension PopupRequestSessionsTests {
         ), in: store)
         let catalog = WalletReviewCatalog(account: popupTestAccount())
         var reviewPreparations = 0
-        var preparationInputs = [Transaction]()
+        var preparationInputs = [TransactionDraft]()
         var preparationGasChecks = [Bool]()
         var preparedGasLimits = [String?]()
         var authentications = 0
         var preflights = 0
-        var executedTransactions = [Transaction]()
+        var executedTransactions = [TransactionDraft]()
         let signing = PopupSigningProbe()
         let controller = makePopupSessionsForTesting(
             store: store,
@@ -6666,10 +6660,10 @@ extension PopupRequestSessionsTests {
             ),
             approvalNetworkResolver: popupApprovalNetwork,
             executionEnvironment: popupExecutionEnvironment(requestProcessor: CompactPopupProcessor(execute: { _, approval, signer, permit in
-                    guard case .signing(_, .ethereumTransaction(let transaction, _)) = approval.kind else {
+                    guard case .signing(_, .ethereumTransaction(let checked, _)) = approval.kind else {
                         return .rollback
                     }
-                    executedTransactions.append(transaction)
+                    executedTransactions.append(checked.transaction)
                     return await popupPreparedBroadcast(permit: permit, signer: signer)
                 }) { _ in
                     reviewPreparations += 1
@@ -7416,7 +7410,7 @@ extension PopupRequestSessionsTests {
         var preflights = 0
         var sessions = [WalletSigningPreparation]()
         var materials = [PopupSigningProbe]()
-        var executedTransactions = [Transaction]()
+        var executedTransactions = [TransactionDraft]()
         let controller = makePopupSessionsForTesting(
             store: store,
             walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }) { _, authorization in
@@ -8406,33 +8400,36 @@ extension PopupRequestSessionsTests {
             }
         )
         let processor = CompactPopupProcessor(execute: { request, approval, walletAccess, permit in
-            let transaction = popupExecutedTransaction(approval: approval)
             executionCount += 1
-            guard case .signing(_, .ethereumTransaction(let reviewed, _)) = approval.kind else {
+            guard case .signing(_, .ethereumTransaction(let checked, _)) = approval.kind else {
                 XCTFail("Expected the reviewed transaction")
                 return approvedFailureForTesting(.internalError, permit: permit)
             }
-            XCTAssertEqual(reviewed.from, reviewedTransaction.from)
-            XCTAssertEqual(reviewed.to, reviewedTransaction.to)
-            XCTAssertEqual(reviewed.value, reviewedTransaction.value)
-            XCTAssertEqual(reviewed.data, reviewedTransaction.data)
-            XCTAssertEqual(transaction?.nonce, approvedTransaction.nonce)
-            XCTAssertEqual(transaction?.gas, approvedTransaction.gas)
+            let transaction = checked.transaction
+            XCTAssertEqual(transaction.from, reviewedTransaction.from)
+            XCTAssertEqual(transaction.to, reviewedTransaction.to)
+            XCTAssertEqual(transaction.value, reviewedTransaction.value)
+            XCTAssertEqual(transaction.data, reviewedTransaction.data)
+            XCTAssertEqual(transaction.nonce, approvedTransaction.nonce)
+            XCTAssertEqual(transaction.gas, approvedTransaction.gas)
             XCTAssertEqual(
-                transaction?.preparedFee,
+                transaction.preparedFee,
                 approvedTransaction.preparedFee
             )
             XCTAssertEqual(
-                transaction?.feeProvenance,
+                transaction.feeProvenance,
                 approvedTransaction.feeProvenance
             )
             guard let walletAccess,
                   case .success = await walletAccess.sign(),
                   let operation = backingAccess.operations.first,
-                  case .ethereumTransaction(let boundTransaction, let boundNetwork) = operation.payload else {
+                  case .ethereumTransaction(let bound, let boundNetwork) = operation.payload else {
                 XCTFail("Expected a signer bound to the final transaction")
                 return .rollback
             }
+            XCTAssertEqual(bound.review, checked.review)
+            XCTAssertEqual(bound.deadline, checked.deadline)
+            let boundTransaction = bound.transaction
             XCTAssertEqual(operation.approvedAccount, popupTestAccountDescriptor())
             XCTAssertEqual(operation.handle, snapshot.handle)
             XCTAssertEqual(boundTransaction.nonce, approvedTransaction.nonce)
@@ -8542,10 +8539,11 @@ extension PopupRequestSessionsTests {
             XCTAssertEqual(transaction?.data, reviewedTransaction.data)
             guard let walletAccess, case .success = await walletAccess.sign(),
                   let operation = signing.operations.last,
-                  case .ethereumTransaction(let signed, _) = operation.payload else {
+                  case .ethereumTransaction(let checked, _) = operation.payload else {
                 XCTFail("Healthy retry must sign the original reviewed payload")
                 return .rollback
             }
+            let signed = checked.transaction
             XCTAssertEqual(signed.from, reviewedTransaction.from)
             XCTAssertEqual(signed.to, reviewedTransaction.to)
             XCTAssertEqual(signed.value, reviewedTransaction.value)
@@ -9007,7 +9005,7 @@ extension PopupRequestSessionsTests {
         }
         var transaction = popupReadyTransaction()
         let network = popupTransactionNetwork()
-        var preparationUpdate: ((Transaction) -> Void)?
+        var preparationUpdate: ((TransactionDraft) -> Void)?
         var authenticationCount = 0
         var preflightCount = 0
         var resolveCount = 0
@@ -11466,7 +11464,7 @@ extension PopupRequestSessionsTests {
         attempt: @escaping @MainActor @Sendable (ReviewConsent) async -> NativeApprovalOperation.Result
     ) async throws -> NativeApprovalCoordinator {
         guard case .approveTransaction(let transfer) = action else { throw PopupRequestSessionsTestError.expectedApprovedTransaction }
-        let transaction = try await preflightedTransaction(transfer.transaction)
+        let transaction = try await popupTransactionDecision(transfer.transaction)
         let coordinator = NativeApprovalCoordinator(
             handle: snapshot.handle, nativeDeliveryNonce: snapshot.nativeDeliveryNonce,
             store: store.bridge,
@@ -11483,11 +11481,10 @@ extension PopupRequestSessionsTests {
             case .presentationChanged:
                 onPresentation()
                 if case .approval(let review)? = coordinator?.currentPresentation?.presentation {
-                    let network = transfer.resolvedNetwork
-                    guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network) else {
+                    guard let challenge = review.makeTransactionAuthenticationChallenge(transaction: transaction.review) else {
                         return XCTFail("The live transaction review must issue an authentication challenge")
                     }
-                    coordinator?.approveTransaction(transaction, reviewedNetwork: network, review: review,
+                    coordinator?.approveTransaction(transaction, review: review,
                         authorization: NativeApprovalTestAuthorization.grant(challenge))
                 }
             }
@@ -11963,9 +11960,9 @@ private extension WalletReviewCatalog {
     }
 }
 
-private func popupExecutedTransaction(approval: ResolvedDappApproval) -> Transaction? {
-    guard case .signing(_, .ethereumTransaction(let transaction, _)) = approval.kind else { return nil }
-    return transaction
+private func popupExecutedTransaction(approval: ResolvedDappApproval) -> TransactionDraft? {
+    guard case .signing(_, .ethereumTransaction(let checked, _)) = approval.kind else { return nil }
+    return checked.transaction
 }
 
 
@@ -12018,8 +12015,8 @@ private func popupTestAccount() -> WalletAccount {
     )
 }
 
-private func popupReadyTransaction(gas: String = "0x5208") -> Transaction {
-    Transaction(
+private func popupReadyTransaction(gas: String = "0x5208") -> TransactionDraft {
+    TransactionDraft(
         from: popupTestAccount().address,
         to: "0x0000000000000000000000000000000000000002",
         nonce: "0x0",
@@ -12032,7 +12029,7 @@ private func popupReadyTransaction(gas: String = "0x5208") -> Transaction {
     )
 }
 
-private func popupPreparedTransaction(_ transaction: Transaction) -> Transaction {
+private func popupPreparedTransaction(_ transaction: TransactionDraft) -> TransactionDraft {
     var prepared = transaction
     prepared.nonce = prepared.nonce ?? "0x0"
     prepared.gas = prepared.gas ?? "0x5208"
@@ -12056,9 +12053,10 @@ private func popupTransactionAction(gas: String = "0x5208") -> DappRequestAction
 
 private func popupTransactionHashForTesting() throws -> String {
     let key = try XCTUnwrap(WalletPrivateKey(data: Data(repeating: 1, count: 32)))
-    let signed = try EthereumSigner.signedTransaction(
-        transaction: popupReadyTransaction(), privateKey: key, network: popupTransactionNetwork()
-    ).get()
+    let network = ResolvedEthereumNetwork(network: popupTransactionNetwork(), source: .custom)
+    let checked = try XCTUnwrap(preflightedTransactionForTesting(popupReadyTransaction(), reviewedNetwork: network,
+        approvedAccount: .init(walletID: "wallet", account: popupTestAccount())))
+    let signed = try EthereumSigner.signedTransaction(transaction: checked, privateKey: key, network: network).get()
     return try XCTUnwrap(EthereumSigner.transactionHash(signedTransaction: signed))
 }
 

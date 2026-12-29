@@ -61,10 +61,12 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
             isTestnet: false, mightShowPrice: true, explorer: nil
         ), source: .custom)
-        let transaction = Transaction(
+        let transaction = TransactionDraft(
             from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
             value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)
         )
+        let checked = try XCTUnwrap(preflightedTransactionForTesting(transaction, reviewedNetwork: network,
+            approvedAccount: approvedAccount))
         let actions: [DappRequestAction] = [
             .approveMessage(SignMessageAction(
                 subject: .signPersonalMessage, walletId: approvedAccount.walletID,
@@ -99,7 +101,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             let foreignReview = try nativeReviewForTesting()
             fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: foreignReview)
             fixture.coordinator.approveMessage(solanaCluster: nil, review: foreignReview, authorization: NativeApprovalTestAuthorization.grant(foreignReview.makeMessageAuthenticationChallenge(solanaCluster: nil)))
-            fixture.coordinator.approveTransaction(transaction, reviewedNetwork: network, review: foreignReview, authorization: NativeApprovalTestAuthorization.grant(foreignReview.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network)))
+            fixture.coordinator.approveTransaction(checked, review: foreignReview,
+                authorization: NativeApprovalTestAuthorization.grant(foreignReview.makeTransactionAuthenticationChallenge(transaction: checked.review)))
             fixture.coordinator.approveAddEthereumChain(review: foreignReview)
             fixture.coordinator.reject(review: foreignReview)
             XCTAssertEqual(fixture.coordinator.phase, .reviewing)
@@ -107,13 +110,16 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             XCTAssertTrue(foreignReview.isActive)
             switch action {
             case .approveMessage:
-                fixture.coordinator.approveTransaction(transaction, reviewedNetwork: network, review: nativeReview, authorization: NativeApprovalTestAuthorization.grant(nativeReview.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network)))
+                XCTAssertNil(nativeReview.makeTransactionAuthenticationChallenge(transaction: checked.review))
+                fixture.coordinator.approveTransaction(checked, review: nativeReview, authorization: NativeApprovalTestAuthorization.grant())
                 XCTAssertEqual(fixture.coordinator.phase, .reviewing)
                 fixture.coordinator.approveMessage(solanaCluster: nil, review: nativeReview, authorization: NativeApprovalTestAuthorization.grant(nativeReview.makeMessageAuthenticationChallenge(solanaCluster: nil)))
             case .approveTransaction:
                 fixture.coordinator.approveMessage(solanaCluster: nil, review: nativeReview, authorization: NativeApprovalTestAuthorization.grant(nativeReview.makeMessageAuthenticationChallenge(solanaCluster: nil)))
                 XCTAssertEqual(fixture.coordinator.phase, .reviewing)
-                fixture.coordinator.approveTransaction(transaction, reviewedNetwork: network, review: nativeReview, authorization: NativeApprovalTestAuthorization.grant(nativeReview.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network)))
+                let challenge = try XCTUnwrap(nativeReview.makeTransactionAuthenticationChallenge(transaction: checked.review))
+                fixture.coordinator.approveTransaction(checked, review: nativeReview,
+                    authorization: NativeApprovalTestAuthorization.grant(challenge))
             default:
                 return XCTFail("Expected signing action")
             }
@@ -123,7 +129,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             case .message(let decision):
                 XCTAssertEqual(decision.approvedAccount, approvedAccount)
             case .transaction(let decision):
-                XCTAssertEqual(decision.approvedAccount, approvedAccount)
+                XCTAssertEqual(decision.review.approvedAccount, approvedAccount)
             default:
                 XCTFail("Expected an account-bound signing decision")
             }
@@ -2162,7 +2168,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             derivation: .custom, derivationPath: "m/44'/60'/0'/0/7", publicKey: "", extendedPublicKey: ""
         )
         let action = DappRequestAction.approveTransaction(SendTransactionAction(
-            transaction: Transaction(from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
+            transaction: TransactionDraft(from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
                 value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10)),
             resolvedNetwork: network, walletId: "wallet", account: account
         ))
@@ -3722,7 +3728,9 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             rpcEndpoint: .unauthenticated(URL(string: "https://rpc.example")!),
             isTestnet: false, mightShowPrice: true, explorer: nil
         ), source: .custom)
-        let transaction = Transaction(from: account.address, to: account.address, value: "0x0", data: "0x")
+        let transaction = TransactionDraft(from: account.address, to: account.address, nonce: "0x1", gas: "0x5208",
+            value: "0x0", data: "0x", preparedFee: .legacy(gasPrice: 10))
+        let approvedAccount = WalletAccountDescriptor(walletID: "wallet", account: account)
         var preparations = 0
         let fixture = try makeFixture(clock: clock, environment: nativeApprovalEnvironmentForTesting(
             now: { clock.date }, authorityID: NativeApprovalTestAuthorization.authorityID, uptime: { (Double(clock.uptimeNanoseconds) / 1_000_000_000) },
@@ -3758,7 +3766,13 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         fixture.coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
         await waitForState(fixture.coordinator, .reviewing)
         let nativeReview = try presentedReview(fixture.coordinator)
-        fixture.coordinator.approveTransaction(transaction, reviewedNetwork: network, review: nativeReview, authorization: NativeApprovalTestAuthorization.grant(nativeReview.makeTransactionAuthenticationChallenge(transaction: transaction, reviewedNetwork: network)))
+        let reviewed = try XCTUnwrap(ReviewedTransaction(transaction, reviewedNetwork: network, approvedAccount: approvedAccount))
+        let challenge = try XCTUnwrap(nativeReview.makeTransactionAuthenticationChallenge(transaction: reviewed))
+        let authorization = NativeApprovalTestAuthorization.grant(challenge)
+        var changed = transaction
+        changed.nonce = "0x2"
+        let checked = try XCTUnwrap(preflightedTransactionForTesting(changed, reviewedNetwork: network, approvedAccount: approvedAccount))
+        fixture.coordinator.approveTransaction(checked, review: nativeReview, authorization: authorization)
         guard case .rejecting? = fixture.coordinator.currentPresentation?.presentation else {
             return XCTFail("Invalid approval must initially show the rejection surface")
         }

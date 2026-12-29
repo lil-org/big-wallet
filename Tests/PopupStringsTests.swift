@@ -589,9 +589,10 @@ final class PopupStringsTests: XCTestCase {
         let network = try XCTUnwrap(CustomNetworkSnapshot(records: [definition]).orderedEntries.first?.resolvedNetwork)
         let account = WalletAccount(address: "0x" + String(repeating: "1", count: 40), coin: .ethereum,
             derivation: .custom, derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
-        let transaction = Transaction(from: account.address, to: "0x" + String(repeating: "2", count: 40),
+        let transaction = TransactionDraft(from: account.address, to: "0x" + String(repeating: "2", count: 40),
             nonce: "0x0", gasPrice: "0x1", gas: "0x5208", value: "0x1", data: "0x")
-        let coordinator = TransactionApprovalCoordinator(transaction: transaction, network: network.network,
+        let action = SendTransactionAction(transaction: transaction, resolvedNetwork: network, walletId: "wallet", account: account)
+        let coordinator = TransactionApprovalCoordinator(action: action,
             operations: .init(prepare: { _, _, _ in
                 AsyncThrowingStream { continuation in
                     continuation.yield(.ready)
@@ -601,8 +602,7 @@ final class PopupStringsTests: XCTestCase {
         coordinator.startPreparation(forceGasCheck: false)
         await expectEventually { coordinator.snapshot.canApprove }
         let review = PopupReviewSnapshot(reviewToken: UUID(), content: .approveTransaction(
-            action: .init(transaction: transaction, resolvedNetwork: network, walletId: "wallet", account: account),
-            transaction: .init(snapshot: coordinator.snapshot, balance: network.network.balanceWithSymbol(BigUInt(1)))),
+            action: action, transaction: .init(snapshot: coordinator.snapshot, balance: network.network.balanceWithSymbol(BigUInt(1)))),
             reviewCatalog: nil, feedback: nil)
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
         let state = presenter.state(id: 91, presentation: .review(review))
@@ -701,7 +701,7 @@ final class PopupStringsTests: XCTestCase {
         let network = try XCTUnwrap(CustomNetworkSnapshot(records: [definition]).orderedEntries.first?.resolvedNetwork)
         let account = WalletAccount(address: "0x" + String(repeating: "1", count: 40), coin: .ethereum,
             derivation: .custom, derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
-        let transaction = Transaction(from: account.address, to: account.address,
+        let transaction = TransactionDraft(from: account.address, to: account.address,
             nonce: "0x0", gasPrice: "0x1", gas: "0x100000", value: "0x0", data: data, interpretation: interpretation)
         let request: [String: Any] = ["id": 91, "provider": "ethereum", "name": "signTransaction", "body": [
             "address": account.address, "chainId": "0x1234", "object": [
@@ -711,7 +711,8 @@ final class PopupStringsTests: XCTestCase {
         ]]
         XCTAssertNotNil(WireProtocol.object(.providerRequest, value: request))
         XCTAssertLessThan(try JSONSerialization.data(withJSONObject: request).count, WireProtocol.maximumPayloadBytes)
-        let coordinator = TransactionApprovalCoordinator(transaction: transaction, network: network.network,
+        let action = SendTransactionAction(transaction: transaction, resolvedNetwork: network, walletId: "wallet", account: account)
+        let coordinator = TransactionApprovalCoordinator(action: action,
             operations: .init(prepare: { _, _, _ in
                 AsyncThrowingStream { continuation in
                     continuation.yield(.ready)
@@ -721,8 +722,7 @@ final class PopupStringsTests: XCTestCase {
         coordinator.startPreparation(forceGasCheck: false)
         await expectEventually { coordinator.snapshot.canApprove }
         let review = PopupReviewSnapshot(reviewToken: UUID(uuidString: reviewToken)!, content: .approveTransaction(
-            action: .init(transaction: transaction, resolvedNetwork: network, walletId: "wallet", account: account),
-            transaction: .init(snapshot: coordinator.snapshot, balance: "1 ETH")), reviewCatalog: nil, feedback: nil)
+            action: action, transaction: .init(snapshot: coordinator.snapshot, balance: "1 ETH")), reviewCatalog: nil, feedback: nil)
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
         return .command(.init(status: .ok(), approvalState: presenter.state(
             id: 91, presentation: .review(review), transactionMutationAllowed: true)))

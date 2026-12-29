@@ -8,17 +8,25 @@ import WalletRuntimeTestSupport
 #endif
 
 #if SWIFT_PACKAGE || os(macOS)
+extension SendTransactionAction {
+    init(testing draft: TransactionDraft, network: EthereumNetwork) {
+        let account = WalletAccountDescriptor(walletID: "review-wallet", coin: .ethereum,
+            normalizedAddress: draft.from, derivationPath: "m/44'/60'/0'/0/0")
+        self.init(transaction: draft, resolvedNetwork: .init(network: network, source: .custom),
+                  walletId: account.walletID, account: account.account)
+    }
+}
+
 @MainActor
 extension TransactionApprovalCoordinatorTests {
     func makeCoordinator(
-        transaction: Transaction? = nil,
+        transaction: TransactionDraft? = nil,
         network: EthereumNetwork? = nil,
         stub: ApprovalOperationsStub,
         recorder: ApprovalSnapshotRecorder? = nil
     ) -> TransactionApprovalCoordinator {
         TransactionApprovalCoordinator(
-            transaction: transaction ?? Self.makeReadyTransaction(),
-            network: network ?? Self.makeNetwork(),
+            action: .init(testing: transaction ?? Self.makeReadyTransaction(), network: network ?? Self.makeNetwork()),
             operations: stub.operations,
             onSnapshot: recorder?.record ?? { _ in }
         )
@@ -48,8 +56,8 @@ extension TransactionApprovalCoordinatorTests {
         id: UUID = UUID(),
         gasPrice: BigUInt = 10,
         feeSource: TransactionFeeSource = .automatic
-    ) -> Transaction {
-        Transaction(
+    ) -> TransactionDraft {
+        TransactionDraft(
             id: id,
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
@@ -65,8 +73,8 @@ extension TransactionApprovalCoordinatorTests {
 
     static func makeAutomaticIntentTransaction(
         id: UUID = UUID()
-    ) -> Transaction {
-        Transaction(
+    ) -> TransactionDraft {
+        TransactionDraft(
             id: id,
             from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002",
@@ -205,13 +213,13 @@ extension TransactionApprovalCoordinatorTests {
 @MainActor
 final class ApprovalOperationsStub {
     final class PreparationCall {
-        let transaction: Transaction
+        let transaction: TransactionDraft
         let forceGasCheck: Bool
         let cancellation = TestRequestCancellation()
         let continuation: AsyncThrowingStream<TransactionPreparationEvent, Error>.Continuation
 
         init(
-            transaction: Transaction, forceGasCheck: Bool,
+            transaction: TransactionDraft, forceGasCheck: Bool,
             continuation: AsyncThrowingStream<TransactionPreparationEvent, Error>.Continuation
         ) {
             self.transaction = transaction
@@ -224,7 +232,7 @@ final class ApprovalOperationsStub {
         }
 
         func yield(_ event: TransactionPreparationEvent) { continuation.yield(event) }
-        func yieldPreparedFields(_ transaction: Transaction) {
+        func yieldPreparedFields(_ transaction: TransactionDraft) {
             if let nonce = transaction.nonce { yield(.nonce(nonce)) }
             if let gas = transaction.gas { yield(.gasLimit(gas)) }
             if let fee = transaction.preparedFee {
@@ -238,9 +246,9 @@ final class ApprovalOperationsStub {
     }
 
     final class PreflightCall {
-        let transaction: Transaction
+        let transaction: TransactionDraft
         let cancellation = TestDeferred<TransactionFeePreflightResult>()
-        init(transaction: Transaction) { self.transaction = transaction }
+        init(transaction: TransactionDraft) { self.transaction = transaction }
         func completion(_ result: TransactionFeePreflightResult) { cancellation.resolve(.success(result)) }
     }
 

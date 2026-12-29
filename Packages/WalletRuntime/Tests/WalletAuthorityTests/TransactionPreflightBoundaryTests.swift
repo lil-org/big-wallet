@@ -51,7 +51,7 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
             XCTAssertTrue(failed.canRetryPreparation)
             XCTAssertFalse(failed.canApprove)
             XCTAssertFalse(failed.hasVerifiedFeeEstimate)
-            XCTAssertNil(failed.transaction.preflightDeadline(on: Self.network()))
+            XCTAssertNil(coordinator.reserveForPreflight())
             assertSameSigningFields(failed.transaction, reviewed)
         }
     }
@@ -114,7 +114,13 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
         XCTAssertEqual(coordinator.snapshot.phase, .ready)
         XCTAssertEqual(coordinator.snapshot.notice, .feesUpdated)
         assertSameSigningFields(coordinator.snapshot.transaction, expected)
-        XCTAssertNotNil(coordinator.reserveForPreflight())
+        let updated = try XCTUnwrap(coordinator.reserveForPreflight())
+        XCTAssertEqual(reservation.review.fee, .legacy(gasPrice: 10))
+        XCTAssertEqual(updated.review.fee, .legacy(gasPrice: 11))
+        XCTAssertNotEqual(updated.review, reservation.review)
+        guard case .invalidated = await coordinator.preflight(reservation) else {
+            return XCTFail("The old review must not preflight the updated fee")
+        }
     }
 
     func testUnexpectedNonceChangeCannotReplaceAnExplicitNonce() async throws {
@@ -137,11 +143,15 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
         }
         let reviewed = coordinator.snapshot.transaction
         let reservation = try XCTUnwrap(coordinator.reserveForPreflight())
-        guard case .approved(let transaction) = await coordinator.preflight(reservation) else {
+        guard case .approved(let checked) = await coordinator.preflight(reservation) else {
             return XCTFail("A context refresh must preserve approval")
         }
+        XCTAssertEqual(checked.review, reservation.review)
+        XCTAssertEqual(checked.deadline, observedAt.advanced(by: .seconds(TransactionApprovalOperations.maximumDecisionAge)))
+        XCTAssertTrue(checked.isCurrent(at: checked.deadline - .nanoseconds(1)))
+        XCTAssertFalse(checked.isCurrent(at: checked.deadline))
+        let transaction = checked.transaction
         assertSameSigningFields(transaction, reviewed)
-        XCTAssertEqual(transaction.preflightDeadline(on: Self.network()), observedAt.advanced(by: .seconds(TransactionApprovalOperations.maximumDecisionAge)))
         XCTAssertEqual(transaction.currentBaseFeePerGas, 1)
         XCTAssertEqual(transaction.nextBaseFeePerGas, 2)
         XCTAssertEqual(transaction.interpretation, reviewed.interpretation)
@@ -156,44 +166,77 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
         guard case .approved(let checked) = await coordinator.preflight(reservation) else {
             return XCTFail("Expected a bounded preflight")
         }
-        XCTAssertEqual(checked.preflightDeadline(on: Self.network()), now + .seconds(30))
+        XCTAssertEqual(checked.deadline, now + .seconds(30))
     }
 
-    func testExecutionRequiresPreflightForTheSameSigningFieldsAndNetwork() async throws {
+    func testPreflightBindsTheReviewedAccountAndNetwork() async throws {
         let coordinator = await makeCoordinator { _, _ in .safe(Self.estimate) }
         let reservation = try XCTUnwrap(coordinator.reserveForPreflight())
         guard case .approved(let checked) = await coordinator.preflight(reservation) else {
             return XCTFail("Expected a preflighted transaction")
         }
-        let account = WalletAccountDescriptor(walletID: "wallet", coin: .ethereum,
-            normalizedAddress: checked.from, derivationPath: "m/44'/60'/0'/0/0")
-        func deadline(_ transaction: Transaction, on network: EthereumNetwork) throws -> ContinuousClock.Instant? {
-            try XCTUnwrap(DappApprovalDecision.TransactionExecution(transaction,
-                reviewedNetwork: .init(network: network, source: .custom), approvedAccount: account)).preflightDeadline
-        }
-        let network = Self.network()
-        XCTAssertNotNil(try deadline(checked, on: network))
-        XCTAssertNil(try deadline(checked, on: Self.network(chainID: 2)))
-        XCTAssertNil(try deadline(checked, on: Self.network(rpc: "https://other.example")))
+        let action = SendTransactionAction(testing: checked.transaction, network: Self.network())
+        XCTAssertEqual(checked.review, reservation.review)
+        let resolved = try XCTUnwrap(checked.resolved(for: action))
+        XCTAssertEqual(resolved.review, checked.review)
+        XCTAssertEqual(resolved.deadline, checked.deadline)
+        XCTAssertNil(checked.resolved(for: .init(testing: checked.transaction, network: Self.network(chainID: 2))))
+        XCTAssertNil(checked.resolved(for: .init(testing: checked.transaction, network: Self.network(rpc: "https://other.example"))))
+        XCTAssertNil(checked.resolved(for: .init(transaction: checked.transaction, resolvedNetwork: action.resolvedNetwork,
+                                                  walletId: "different-wallet", account: action.account)))
+    }
 
-        let entry = try XCTUnwrap(EthereumAccessListEntry(address: checked.from, storageKeys: []))
-        let edits: [(inout Transaction) -> Void] = [
+    func testReservationCannotMoveBetweenReviewsOfTheSameDraftOnDifferentEndpoints() async throws {
+        let draft = Self.transaction
+        let first = await makeCoordinator(action: .init(testing: draft, network: Self.network())) { _, _ in .safe(Self.estimate) }
+        let other = SendTransactionAction(testing: draft, network: Self.network(rpc: "https://other.example"))
+        let second = await makeCoordinator(action: other) { _, _ in .safe(Self.estimate) }
+        let firstReservation = try XCTUnwrap(first.reserveForPreflight())
+        let secondReservation = try XCTUnwrap(second.reserveForPreflight())
+        XCTAssertNotEqual(firstReservation.review, secondReservation.review)
+        XCTAssertFalse(second.releaseReservation(firstReservation))
+        guard case .invalidated = await second.preflight(firstReservation) else {
+            return XCTFail("A reservation cannot authorize preflight on another endpoint")
+        }
+        guard case .approved(let checked) = await second.preflight(secondReservation) else {
+            return XCTFail("The original reservation should remain usable")
+        }
+        XCTAssertEqual(checked.review, secondReservation.review)
+    }
+
+    func testEditingACopyCannotChangePreflightedSigningFields() async throws {
+        let coordinator = await makeCoordinator { _, _ in .safe(Self.estimate) }
+        let original = coordinator.snapshot.transaction
+        let reservation = try XCTUnwrap(coordinator.reserveForPreflight())
+        guard case .approved(let checked) = await coordinator.preflight(reservation) else {
+            return XCTFail("Expected a preflighted transaction")
+        }
+        let entry = try XCTUnwrap(EthereumAccessListEntry(address: original.from, storageKeys: []))
+        let edits: [(inout TransactionDraft) -> Void] = [
             { $0.nonce = "0x1" },
             { $0.setSuggestedNonce("0x0") },
             { $0.gas = "0x6000" },
             { $0.estimatedGasLimit = "0x6000" },
             { $0.replacePreparedFee(.legacy(gasPrice: 20), provenance: .init(gasPrice: .manual)) },
             { $0.accessList.append(entry) },
-            { $0.currentBaseFeePerGas = 2 },
         ]
         for edit in edits {
-            var candidate = checked
+            var candidate = checked.transaction
             edit(&candidate)
-            XCTAssertNil(try deadline(candidate, on: network))
+            let changed = ReviewedTransaction(candidate, reviewedNetwork: .init(network: Self.network(), source: .custom),
+                                              approvedAccount: checked.review.approvedAccount)
+            XCTAssertNotEqual(changed, checked.review)
+            assertSameSigningFields(checked.transaction, original)
         }
+        var edited = checked.transaction
+        edited.currentBaseFeePerGas = 2
+        XCTAssertEqual(edited.currentBaseFeePerGas, 2)
+        XCTAssertNil(checked.transaction.currentBaseFeePerGas)
+        XCTAssertEqual(checked.review, reservation.review)
     }
 
-    private func makeCoordinator(preparationEstimate: GasEstimate? = nil,
+    private func makeCoordinator(action: SendTransactionAction? = nil,
+                                 preparationEstimate: GasEstimate? = nil,
                                  monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
                                  preflight: @escaping TransactionApprovalOperations.Preflight) async -> TransactionApprovalCoordinator {
         let ready = TestGate<Void>()
@@ -208,8 +251,7 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
             preflight: preflight
         )
         let coordinator = TransactionApprovalCoordinator(
-            transaction: Self.transaction,
-            network: Self.network(),
+            action: action ?? .init(testing: Self.transaction, network: Self.network()),
             operations: operations,
             monotonicClock: monotonicClock,
             onSnapshot: { if $0.phase == .ready { ready.resolve(()) } }
@@ -224,8 +266,8 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
             rpcEndpoint: .unauthenticated(URL(string: rpc)!), isTestnet: false, mightShowPrice: false, explorer: nil)
     }
 
-    private static var transaction: Transaction {
-        Transaction(from: "0x0000000000000000000000000000000000000001",
+    private static var transaction: TransactionDraft {
+        TransactionDraft(from: "0x0000000000000000000000000000000000000001",
             to: "0x0000000000000000000000000000000000000002", nonce: "0x0", gas: "0x5208",
             value: "0x0", data: "0x", feeIntent: .legacy(gasPrice: 10),
             preparedFee: .legacy(gasPrice: 10), feeSource: .automatic)
@@ -235,12 +277,13 @@ final class TransactionPreflightBoundaryTests: XCTestCase {
         GasEstimate(info: nil, nextBaseFee: nil, support: .legacy, gasPrice: 10, endpointChainID: 1)
     }
 
-    private func assertSameSigningFields(_ actual: Transaction, _ expected: Transaction,
+    private func assertSameSigningFields(_ actual: TransactionDraft, _ expected: TransactionDraft,
         file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual.id, expected.id, file: file, line: line)
         XCTAssertEqual(actual.from, expected.from, file: file, line: line)
         XCTAssertEqual(actual.to, expected.to, file: file, line: line)
         XCTAssertEqual(actual.nonce, expected.nonce, file: file, line: line)
+        XCTAssertEqual(actual.nonceIsAutomatic, expected.nonceIsAutomatic, file: file, line: line)
         XCTAssertEqual(actual.gas, expected.gas, file: file, line: line)
         XCTAssertEqual(actual.value, expected.value, file: file, line: line)
         XCTAssertEqual(actual.data, expected.data, file: file, line: line)

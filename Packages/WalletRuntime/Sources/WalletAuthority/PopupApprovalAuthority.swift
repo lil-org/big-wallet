@@ -72,7 +72,7 @@ final class PopupRequestSession {
         return approvalReview.acceptMessage(cluster: cluster, approvedAt: approvedAt)
     }
 
-    func acceptTransaction(_ execution: DappApprovalDecision.TransactionExecution, approvedAt: Date) -> ReviewConsent? {
+    func acceptTransaction(_ execution: PreflightedTransaction, approvedAt: Date) -> ReviewConsent? {
         guard case .working = lifecycle else { return nil }
         return approvalReview.acceptTransaction(execution: execution, approvedAt: approvedAt)
     }
@@ -964,21 +964,24 @@ public final class PopupApprovalAuthority {
         let reason: String
         let approvedAccount: WalletAccountDescriptor
         let transactionSession: PopupTransactionSession?
-        let action = session.preparedAction
-        switch action {
+        let transactionReview: ReviewedTransaction?
+        switch session.preparedAction {
         case .approveMessage(let message):
             reason = approvalSubjectTitle(message.subject)
             approvedAccount = WalletAccountDescriptor(walletID: message.walletId, account: message.account)
             transactionSession = nil
-        case .approveTransaction(let transactionAction):
-            guard let transaction = session.transaction else { return false }
+            transactionReview = nil
+        case .approveTransaction(let action):
+            guard let transaction = session.transaction, let review = transaction.reviewForApproval,
+                  review.isApplicable(to: action) else { return false }
             reason = messages[.sendTransaction]
-            approvedAccount = WalletAccountDescriptor(walletID: transactionAction.walletId, account: transactionAction.account)
+            approvedAccount = review.approvedAccount
             transactionSession = transaction
+            transactionReview = review
         case .selectAccount, .switchAccount, .addEthereumChain:
             return false
         }
-        return await runClaimedApproval(for: session) { context, token in
+        return await runClaimedApproval(for: session, transactionReview: transactionReview) { context, token in
             let executionDeadline = context.executionDeadline
             let scope = WalletSigningScope(
                 handle: context.handle,
@@ -986,7 +989,8 @@ public final class PopupApprovalAuthority {
                 signingDeadline: executionDeadline
             )
             let transactionReservation = transactionSession?.reserveForPreflight()
-            if transactionSession != nil && transactionReservation == nil {
+            guard transactionReservation?.review == transactionReview else {
+                if let transactionReservation { transactionSession?.releaseReservation(transactionReservation) }
                 return .abandon
             }
             let authentication = await self.authenticateClaimedSession(
@@ -1016,9 +1020,8 @@ public final class PopupApprovalAuthority {
             }
             var untransferredPreparation: WalletSigningPreparation? = preparation
             defer { untransferredPreparation?.invalidate() }
-            let transactionExecution: DappApprovalDecision.TransactionExecution?
-            if let transactionSession, let transactionReservation,
-               case .approveTransaction(let reviewedAction) = action {
+            let transactionExecution: PreflightedTransaction?
+            if let transactionSession, let transactionReservation {
                 let preflight = await context.runBeforeDeadline(onStop: {
                     preparation.invalidate()
                     transactionSession.invalidate()
@@ -1028,12 +1031,7 @@ public final class PopupApprovalAuthority {
                 guard case .value(let preflight) = preflight else { return .abandon }
                 switch preflight {
                 case .approved(let transaction):
-                    guard let execution = DappApprovalDecision.TransactionExecution(
-                        transaction,
-                        reviewedNetwork: reviewedAction.resolvedNetwork,
-                        approvedAccount: approvedAccount
-                    ) else { return .abandon }
-                    transactionExecution = execution
+                    transactionExecution = transaction
                 case .reviewRequired:
                     return .stopped(.feeCorrectionRequired)
                 case .invalidated:
@@ -1055,7 +1053,7 @@ public final class PopupApprovalAuthority {
             }
             let consent: ReviewConsent?
             if let transactionExecution {
-                guard let deadline = transactionExecution.preflightDeadline, self.monotonicClock() < deadline else {
+                guard transactionExecution.isCurrent(at: self.monotonicClock()) else {
                     return .stopped(.preflightExpired)
                 }
                 consent = session.acceptTransaction(transactionExecution, approvedAt: self.clock())
@@ -1110,21 +1108,16 @@ public final class PopupApprovalAuthority {
 
     private func runClaimedApproval(
         for session: PopupRequestSession,
+        transactionReview: ReviewedTransaction? = nil,
         prepare: @MainActor (DurableApprovalExecutor.ClaimContext, UUID) async -> DurableApprovalExecutor.Preparation<PreparationStop>
     ) async -> Bool {
         let presentationRevision = session.presentationRevision
-        let transactionReview: ExtensionBridge.TransactionNonceReview?
-        if case .approveTransaction(let action) = session.preparedAction {
-            guard let transaction = session.transaction?.snapshot.transaction,
-                  let execution = DappApprovalDecision.TransactionExecution(transaction, reviewedNetwork: action.resolvedNetwork,
-                    approvedAccount: .init(walletID: action.walletId, account: action.account)) else { return false }
-            let digest = execution.nonceIsAutomatic ? nil : session.reviewCatalog.flatMap(ReplacementNonce.catalogDigest)
-            transactionReview = (session.binding, execution, digest)
-        } else {
-            transactionReview = nil
+        let nonceReview: ExtensionBridge.TransactionNonceReview? = transactionReview.map { review in
+            let digest = review.nonceIsAutomatic ? nil : session.reviewCatalog.flatMap(ReplacementNonce.catalogDigest)
+            return (session.binding, review, digest)
         }
         guard let token = session.beginApproval() else { return false }
-        switch await store.claim(handle: session.handle, transactionReview: transactionReview) {
+        switch await store.claim(handle: session.handle, transactionReview: nonceReview) {
         case .claimed(let claim):
             let outcome = await durableApprovalExecutor.execute(claim: claim, prepare: { context in
                 guard session.binding == claim.binding, self.isCurrent(session, token: token),

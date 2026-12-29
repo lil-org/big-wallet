@@ -129,7 +129,7 @@ public struct SolanaClusterOptions {
 
 
 public struct SendTransactionAction: Sendable {
-    public let transaction: Transaction
+    public let transaction: TransactionDraft
     public let resolvedNetwork: ResolvedEthereumNetwork
     public let walletId: String
     public let account: WalletAccount
@@ -142,7 +142,7 @@ public struct SendTransactionAction: Sendable {
         return resolvedNetwork.source
     }
 
-    public init(transaction: Transaction, resolvedNetwork: ResolvedEthereumNetwork, walletId: String, account: WalletAccount) {
+    public init(transaction: TransactionDraft, resolvedNetwork: ResolvedEthereumNetwork, walletId: String, account: WalletAccount) {
         self.transaction = transaction
         self.resolvedNetwork = resolvedNetwork
         self.walletId = walletId

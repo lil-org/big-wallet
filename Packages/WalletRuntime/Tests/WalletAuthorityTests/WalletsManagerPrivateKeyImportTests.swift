@@ -4969,7 +4969,7 @@ final class WalletSigningScopeTests: XCTestCase {
                 rpcEndpoint: .unauthenticated(URL(string: "https://approved.example/rpc")!),
                 isTestnet: true, mightShowPrice: false, explorer: nil
             ), source: .custom)
-            let original = Transaction(
+            let original = TransactionDraft(
                 id: UUID(), from: account.normalizedAddress,
                 to: "0x0000000000000000000000000000000000000002",
                 nonce: "0x0", gas: "0x5208", value: "0x1", data: "0x",
@@ -4978,7 +4978,6 @@ final class WalletSigningScopeTests: XCTestCase {
             var final = original
             final.nonce = "0x7"
             final.replacePreparedFee(finalFee, provenance: original.feeProvenance)
-            final.recordPreflight(on: network.network, deadline: TransactionApprovalOperations.decisionDeadline(for: .now))
             var parameters: [String: Any] = [
                 "from": account.normalizedAddress,
                 "to": "0x0000000000000000000000000000000000000002",
@@ -5000,7 +4999,7 @@ final class WalletSigningScopeTests: XCTestCase {
             let action = SendTransactionAction(
                 transaction: original, resolvedNetwork: network, walletId: account.walletID, account: account.account
             )
-            let decision = try XCTUnwrap(DappApprovalDecision.TransactionExecution(
+            let decision = try XCTUnwrap(preflightedTransactionForTesting(
                 final, reviewedNetwork: network, approvedAccount: account
             ))
             let permit = try fixture.authorize(
@@ -5008,8 +5007,8 @@ final class WalletSigningScopeTests: XCTestCase {
             )
             XCTAssertTrue(permit.consumeExecution())
             let expected = try EthereumSigner.signedTransaction(
-                transaction: final, privateKey: XCTUnwrap(WalletPrivateKey(data: Vectors.ethereumSignerPrivateKey)),
-                network: network.network
+                transaction: decision, privateKey: XCTUnwrap(WalletPrivateKey(data: Vectors.ethereumSignerPrivateKey)),
+                network: network
             ).get()
             final.nonce = "0x8"
             let signerPreparation = makeWalletSigningPreparationForTesting(

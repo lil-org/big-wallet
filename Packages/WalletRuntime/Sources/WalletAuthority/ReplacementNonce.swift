@@ -2,15 +2,6 @@ import CryptoKit
 import Foundation
 import WalletDomain
 
-enum TransactionReviewBinding {
-    static func preservesPayload(_ candidate: Transaction, reviewed: Transaction) -> Bool {
-        candidate.from == reviewed.from &&
-            candidate.to == reviewed.to && candidate.value == reviewed.value &&
-            candidate.data == reviewed.data && candidate.accessList == reviewed.accessList &&
-            candidate.feeIntent == reviewed.feeIntent
-    }
-}
-
 struct ReplacementNonce: Codable, Equatable, Sendable {
     struct PopupDraft: Codable, Equatable, Sendable {
         let claimID: UUID
@@ -23,20 +14,20 @@ struct ReplacementNonce: Codable, Equatable, Sendable {
 
     init?(consent: ReviewConsent) {
         guard case .transaction(let execution) = consent.decision,
-              consent.request.authorizedAccount == execution.approvedAccount else { return nil }
-        self.init(execution: execution)
+              consent.request.authorizedAccount == execution.review.approvedAccount else { return nil }
+        self.init(review: execution.review)
     }
 
-    init?(execution: DappApprovalDecision.TransactionExecution) {
-        guard !execution.nonceIsAutomatic else { return nil }
-        nonce = execution.nonce.toHexString(withPrefix: true)
-        networkDigest = Self.digest(execution.reviewedNetwork)
+    init?(review: ReviewedTransaction) {
+        guard !review.nonceIsAutomatic else { return nil }
+        nonce = review.nonce.toHexString(withPrefix: true)
+        networkDigest = Self.digest(review.networkIdentity)
     }
 
     var isValid: Bool {
         networkDigest.count == SHA256.Digest.byteCount &&
             (popupDraft == nil || popupDraft?.catalogDigest.count == SHA256.Digest.byteCount) &&
-            Transaction.parseNonce(nonce)?.toHexString(withPrefix: true) == nonce
+            TransactionDraft.parseNonce(nonce)?.toHexString(withPrefix: true) == nonce
     }
 
     func restoring(to action: DappRequestAction, authorizedAccount: WalletAccountDescriptor?, catalog: WalletReviewCatalog?) -> DappRequestAction? {
