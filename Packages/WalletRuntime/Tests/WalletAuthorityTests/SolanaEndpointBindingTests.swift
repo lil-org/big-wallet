@@ -25,9 +25,9 @@ final class SolanaEndpointBindingTests: XCTestCase {
             return XCTFail("Expected a frozen Solana endpoint")
         }
         XCTAssertEqual(endpoint, original)
-        guard case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle),
+        guard case .claimed(let claim) = fixture.store.execution.claim(handle: snapshot.handle),
               claim.adoptForExecution(),
-              case .authorized(let permit) = fixture.store.authorize(claim: claim, approval: approval),
+              case .authorized(let permit) = fixture.store.execution.authorize(claim: claim, approval: approval),
               permit.consumeExecution() else { return XCTFail("Expected execution authority") }
         let signing = makeWalletSigningPreparationForTesting(
             scope: WalletSigningScope(handle: claim.handle, approvedAccount: account, signingDeadline: claim.executionDeadline),
@@ -36,7 +36,7 @@ final class SolanaEndpointBindingTests: XCTestCase {
         let session = try await boundWalletSigningSessionForTesting(signing, permit: permit)
         defer { session.invalidate() }
         guard case .broadcast(let broadcast) = try await session.sign().get(),
-              case .prepared(let dispatch) = fixture.store.prepareBroadcast(permit: permit, broadcast: broadcast) else {
+              case .prepared(let dispatch) = fixture.store.execution.prepareBroadcast(permit: permit, broadcast: broadcast) else {
             return XCTFail("Expected a committed broadcast")
         }
         let sender = RecordingBroadcast()
@@ -73,7 +73,7 @@ final class SolanaEndpointBindingTests: XCTestCase {
             let (fixture, snapshot, catalog, account) = try requestFixture(commitment: .confirmed)
             let processor = requestProcessorForTesting()
             guard case .approval(let intent) = await processor.prepare(try XCTUnwrap(snapshot.requestBinding), catalog: catalog),
-                  case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle) else {
+                  case .claimed(let claim) = fixture.store.execution.claim(handle: snapshot.handle) else {
                 return XCTFail("Expected a claimed Solana broadcast")
             }
             let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptMessage(cluster: .devnet, approvedAt: fixture.now))
@@ -104,7 +104,7 @@ final class SolanaEndpointBindingTests: XCTestCase {
             XCTAssertEqual(outcome, .finished(.persisted))
             XCTAssertEqual(sender.signatures.count, 1)
             let signature = try XCTUnwrap(sender.signatures.first)
-            guard case .response(let delivery) = fixture.store.prepareResponseDelivery(
+            guard case .response(let delivery) = fixture.store.delivery.prepareResponseDelivery(
                 handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
             ) else { return XCTFail("Expected a persisted timeout response") }
             let response = try XCTUnwrap(delivery["response"] as? [String: Any])

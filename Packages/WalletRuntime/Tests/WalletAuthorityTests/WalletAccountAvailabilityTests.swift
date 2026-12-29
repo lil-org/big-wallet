@@ -565,7 +565,7 @@ final class WalletAccountAvailabilityTests: XCTestCase {
             XCTAssertTrue(permit.consumeExecution())
             let completion = try XCTUnwrap(ApprovedCompletion.accountSelection(permit: permit))
             XCTAssertTrue(try writer.tryAcquire())
-            guard case .retry = fixture.store.attemptCompletion(permit: permit, result: completion) else {
+            guard case .retry = fixture.store.execution.attemptCompletion(permit: permit, result: completion) else {
                 return XCTFail("A contended grant must retry before changing permissions")
             }
             XCTAssertEqual(releases.value, 1)

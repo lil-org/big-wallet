@@ -339,8 +339,8 @@ struct EthereumDappRequestProcessor {
         permit: ExtensionBridge.ApprovedExecutionPermit,
         catalogResolution: (Int) -> EthereumNetworkResolution,
         insertNetwork: (EthereumNetworkFromDapp) -> CustomNetworkInsertionResult
-    ) -> ExtensionRequestFileStore.ChainAdditionCompletion {
-        let failure = ExtensionRequestFileStore.ChainAdditionCompletion.failed(.init(messageKey: .somethingWentWrong))
+    ) -> ExtensionRequestExecution.ChainAdditionCompletion {
+        let failure = ExtensionRequestExecution.ChainAdditionCompletion.failed(.init(messageKey: .somethingWentWrong))
         guard permit.isExecuting,
               case .addEthereumChain(let action) = permit.approval.kind,
               case .ethereum(let body) = permit.request.body,

@@ -365,6 +365,19 @@ notifications. A separate Ethereum journal coordinates nonces across profiles
 and preserves broadcast evidence if a profile rolls back. The queue survives
 worker and popup restarts. Consent stays with the execution that obtained it.
 
+Each `ExtensionRequestFileStore` provides three components. They share its
+profile cache, cross-process lock, clocks, and nonce journal.
+
+- [Admission](Sources/WalletAuthority/ExtensionRequestAdmission.swift) checks
+  replay, authority, deadlines, and queue capacity. A same-chain network
+  lookup runs outside the lock. Admission repeats its checks before publication.
+- [Execution](Sources/WalletAuthority/ExtensionRequestExecution.swift) owns
+  claims, approval and dispatch permits, and completion. Prepared admissions
+  and completions can only be committed by the store that prepared them.
+- [Response delivery](Sources/WalletAuthority/ExtensionResponseDelivery.swift)
+  checks ownership, polls for replies, and handles acknowledgement, release,
+  and recovery of Ethereum receipts.
+
 After admission, the document uses the request ID and private token to poll or
 expire its request. Native code binds them to the Safari profile and verifies
 the site and a digest of the original response owner. A new document at the same
@@ -420,7 +433,7 @@ is still pending, or the next request to show. It receives completion references
 separately. Helper routing checks the phase, site, delivery nonce and receipt.
 Loading a request for review or execution constructs its binding.
 
-`ExtensionRequestFileStore.pollResponse` checks ownership and prepares an
+`ExtensionResponseDelivery.pollResponse` checks ownership and prepares an
 ordinary reply from one locked profile read. It samples both clocks before
 reading so a clock correction during the read cannot extend an approval.
 Polling checks cancellation after the read, before starting maintenance,

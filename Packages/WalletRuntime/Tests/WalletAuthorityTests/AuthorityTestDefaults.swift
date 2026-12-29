@@ -106,8 +106,8 @@ func storeDependenciesForTesting(
     accountAvailability: @escaping WalletAccountAvailability.Acquire = { _ in .init(validate: { true }) },
     networkAvailability: @escaping WalletAccountAvailability.AcquireNetwork = { _ in .init(validate: { true }) },
     ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = AuthorityTestNetworks.resolver.approvalResolution,
-    completeChainAddition: @escaping ExtensionRequestFileStore.CompleteChainAddition = { _ in .failed(.init(messageKey: .somethingWentWrong)) },
-    resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate = {
+    completeChainAddition: @escaping ExtensionRequestExecution.CompleteChainAddition = { _ in .failed(.init(messageKey: .somethingWentWrong)) },
+    resolveImmediate: @escaping ExtensionRequestExecution.ResolveImmediate = {
         $0.response(for: $1, networkResolver: AuthorityTestNetworks.resolver.resolution)
     }
 ) -> ExtensionRequestFileStore.Dependencies {

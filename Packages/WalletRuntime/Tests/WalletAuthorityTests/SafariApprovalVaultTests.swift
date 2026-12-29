@@ -7285,8 +7285,8 @@ final class SafariApprovalVaultTests: XCTestCase {
         let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAccounts(
             selection: .init(accounts: [ethereum], ethereumNetwork: AuthorityTestNetworks.withChainIdHex("0xa")), approvedAt: fixture.now))
         guard case .approved(let resolved) = await resolveApprovalForTesting(consent, refreshWalletCatalog: { catalog }),
-              case .claimed(let claim) = fixture.store.claim(handle: change.handle), claim.adoptForExecution(),
-              case .authorized(let permit) = fixture.store.authorize(claim: claim, approval: resolved),
+              case .claimed(let claim) = fixture.store.execution.claim(handle: change.handle), claim.adoptForExecution(),
+              case .authorized(let permit) = fixture.store.execution.authorize(claim: claim, approval: resolved),
               case .completed(let completion) = await processor.execute(permit: permit, signer: nil)
         else { return XCTFail("Expected network switch") }
         XCTAssertEqual(fixture.store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)

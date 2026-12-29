@@ -3863,7 +3863,7 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         let request = try XCTUnwrap(SafariRequest(json: raw))
         guard case .accepted(let ingress) = ExtensionBridge.dappIngressResult(request: request, rawObject: raw, responseOwner: testDocumentResponseOwner),
               case .accepted(let handle, _, _, _, _) = store.enqueueWithoutNetworkLookupForTesting(ingress: ingress, profileIdentifier: nil),
-              case .found(let snapshot) = store.load(handle: handle) else {
+              case .found(let snapshot) = store.execution.load(handle: handle) else {
             throw CocoaError(.fileWriteUnknown)
         }
         return snapshot
@@ -3884,9 +3884,9 @@ final class WalletRemovalIntegrationTests: XCTestCase {
             decision: .accountSelection(.init(accounts: [account], ethereumNetwork: AuthorityTestNetworks.ethereum)),
             accounts: [account.specificAccount], approvedAt: Date()
         )
-        guard case .claimed(let claim) = store.claim(handle: initial.handle),
+        guard case .claimed(let claim) = store.execution.claim(handle: initial.handle),
               claim.adoptForExecution(),
-              case .authorized(let permit) = store.authorize(claim: claim, approval: approval),
+              case .authorized(let permit) = store.execution.authorize(claim: claim, approval: approval),
               permit.consumeExecution(),
               let completion = ApprovedCompletion.accountSelection(permit: permit) else {
             throw CocoaError(.fileWriteUnknown)

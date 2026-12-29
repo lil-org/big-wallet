@@ -42,7 +42,7 @@ extension ExtensionRequestFileStore {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> ExtensionBridge.StoreMutationResult {
-        switch attemptCompletion(permit: permit, result: result) {
+        switch execution.attemptCompletion(permit: permit, result: result) {
         case .finished(let completed): return completed
         case .retry:
             XCTFail("This fixture requires asynchronous completion through ExtensionBridge", file: file, line: line)
@@ -57,7 +57,7 @@ extension ExtensionRequestFileStore {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> ExtensionBridge.EnqueueResult {
-        guard case .completed(let result) = beginAdmission(ingress: ingress, profileIdentifier: profileIdentifier) else {
+        guard case .completed(let result) = admission.beginAdmission(ingress: ingress, profileIdentifier: profileIdentifier) else {
             XCTFail("This fixture requires asynchronous admission through ExtensionBridge", file: file, line: line)
             return .unavailable
         }
@@ -467,7 +467,7 @@ final class ApprovedExecutionTestFixture {
         identifiers.next = handle?.token.value
         guard case .accepted(let admitted, _, _, _, _) = store.enqueueWithoutNetworkLookupForTesting(
             ingress: ingress, profileIdentifier: profileIdentifier
-        ), case .found(let snapshot) = store.load(handle: admitted) else {
+        ), case .found(let snapshot) = store.execution.load(handle: admitted) else {
             throw CocoaError(.fileWriteUnknown)
         }
         if let handle { XCTAssertEqual(admitted, handle) }
@@ -486,9 +486,9 @@ final class ApprovedExecutionTestFixture {
             accounts: accounts, networkResolver: networkResolver,
             approvedAt: now
         )
-        guard case .claimed(let claim) = store.claim(handle: snapshot.handle),
+        guard case .claimed(let claim) = store.execution.claim(handle: snapshot.handle),
               claim.adoptForExecution(),
-              case .authorized(let permit) = store.authorize(claim: claim, approval: approved) else {
+              case .authorized(let permit) = store.execution.authorize(claim: claim, approval: approved) else {
             throw CocoaError(.fileWriteUnknown)
         }
         return permit
@@ -525,7 +525,7 @@ final class ApprovedExecutionTestFixture {
         guard store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion) == .persisted else {
             throw CocoaError(.fileWriteUnknown)
         }
-        _ = store.acknowledgeResponse(handle: snapshot.handle, configurationKey: configurationKey, access: .worker)
+        _ = store.delivery.acknowledgeResponse(handle: snapshot.handle, configurationKey: configurationKey, access: .worker)
     }
 }
 
@@ -572,7 +572,7 @@ extension XCTestCase {
             case .accepted(let admitted, _, _, _, _) = store.enqueueWithoutNetworkLookupForTesting(
                 ingress: ingress, profileIdentifier: handle.profileIdentifier
             ), admitted == handle,
-            case .claimed(let claim) = store.claim(handle: admitted)
+            case .claimed(let claim) = store.execution.claim(handle: admitted)
         else {
             throw CocoaError(.fileWriteUnknown)
         }

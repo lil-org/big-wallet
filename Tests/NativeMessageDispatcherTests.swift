@@ -1174,7 +1174,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
         rpcLimits: SafariRPCLimits = .live,
         rpcOperation: SafariRPCService.Operation? = nil,
         ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution = { _ in .unavailable },
-        resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate = { $0.response(for: $1) },
+        resolveImmediate: @escaping ExtensionRequestExecution.ResolveImmediate = { $0.response(for: $1) },
         _ operation: (Fixture) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("dispatcher-test-\(UUID())")
@@ -1199,7 +1199,7 @@ final class NativeMessageDispatcherTests: XCTestCase {
 
         init(root: URL, rpcLimits: SafariRPCLimits, rpcOperation: SafariRPCService.Operation?,
              ethereumNetworkResolver: @escaping @Sendable (Int) -> ApprovalNetworkResolution,
-             resolveImmediate: @escaping ExtensionRequestFileStore.ResolveImmediate) {
+             resolveImmediate: @escaping ExtensionRequestExecution.ResolveImmediate) {
             bridge = ExtensionBridge(store: ExtensionRequestFileStore(rootURL: root, directoryBoundary: root,
                 dependencies: .init(messages: .testingEnglish, ethereumNetworkResolver: ethereumNetworkResolver,
                     resolveImmediate: resolveImmediate)))

@@ -258,7 +258,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         }
         XCTAssertNotNil(unacknowledged[handle])
 
-        XCTAssertEqual(store.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: .worker), .persisted)
+        XCTAssertEqual(store.delivery.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: .worker), .persisted)
         guard case .available(let acknowledged) = store.list(profileIdentifier: nil) else {
             return XCTFail("Expected acknowledged response listing")
         }
@@ -288,26 +288,26 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let foreignDocument = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: 0,
             documentID: document.documentID, documentSession: String(repeating: "f", count: 32))
         let foreign = NativeRequestContext.ResponseAccess.document(foreignDocument)
-        guard restarted.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: foreign) == .missing else {
+        guard restarted.delivery.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: foreign) == .missing else {
             return XCTFail("SECURITY-MUTATION[response.document-owner]")
         }
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: foreignDocument), equals: .missing)
-        XCTAssertEqual(restarted.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: foreign), .ownershipLost)
+        assertResult(restarted.delivery.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: foreignDocument), equals: .missing)
+        XCTAssertEqual(restarted.delivery.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: foreign), .ownershipLost)
         XCTAssertEqual(try Data(contentsOf: profileURL), damaged)
-        XCTAssertEqual(restarted.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: original), .authorized)
+        XCTAssertEqual(restarted.delivery.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: original), .authorized)
         XCTAssertEqual(try Data(contentsOf: profileURL), damaged)
-        let delivered = restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document)
+        let delivered = restarted.delivery.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document)
         guard case .response = delivered else { return XCTFail("Matching owner must still repair permissions and receive completion") }
         XCTAssertNotEqual(try Data(contentsOf: profileURL), damaged)
-        XCTAssertEqual(restarted.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: original), .persisted)
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document), equals: delivered)
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: foreignDocument), equals: .missing)
+        XCTAssertEqual(restarted.delivery.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: original), .persisted)
+        assertResult(restarted.delivery.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document), equals: delivered)
+        assertResult(restarted.delivery.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: foreignDocument), equals: .missing)
         for access in [NativeRequestContext.ResponseAccess.worker, .popup] {
-            XCTAssertEqual(restarted.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access), .ready)
+            XCTAssertEqual(restarted.delivery.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access), .ready)
         }
-        XCTAssertEqual(restarted.releaseResponse(handle: handle, configurationKey: configurationKey, access: foreign), .ownershipLost)
-        XCTAssertEqual(restarted.releaseResponse(handle: handle, configurationKey: configurationKey, access: original), .persisted)
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document), equals: .missing)
+        XCTAssertEqual(restarted.delivery.releaseResponse(handle: handle, configurationKey: configurationKey, access: foreign), .ownershipLost)
+        XCTAssertEqual(restarted.delivery.releaseResponse(handle: handle, configurationKey: configurationKey, access: original), .persisted)
+        assertResult(restarted.delivery.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: document), equals: .missing)
     }
 
     func testForeignDocumentReplayDoesNotRecoverExpiredRequests() throws {
@@ -342,9 +342,9 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let damaged = try PropertyListSerialization.data(fromPropertyList: profile, format: .binary, options: 0)
         try damaged.write(to: profileURL)
         let restarted = ExtensionRequestFileStore(rootURL: root, directoryBoundary: root, dependencies: .init(messages: .testingEnglish, clock: { now }))
-        XCTAssertEqual(restarted.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: .worker), .unavailable)
-        assertResult(restarted.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: testDocumentIdentity), equals: .unavailable)
-        XCTAssertEqual(restarted.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: .worker), .retryablePersistenceFailure)
+        XCTAssertEqual(restarted.delivery.authorizeResponseAccess(handle: handle, configurationKey: configurationKey, access: .worker), .unavailable)
+        assertResult(restarted.delivery.prepareResponseDelivery(handle: handle, configurationKey: configurationKey, document: testDocumentIdentity), equals: .unavailable)
+        XCTAssertEqual(restarted.delivery.acknowledgeResponse(handle: handle, configurationKey: configurationKey, access: .worker), .retryablePersistenceFailure)
         XCTAssertEqual(try Data(contentsOf: profileURL), damaged)
     }
 
@@ -373,7 +373,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         XCTAssertEqual(fixture.store.completeWithoutNetworkContentionForTesting(permit: permit, result: completion), .persisted)
         let revokedRevision = LockedTestValue<Int?>(nil)
         let poller = ResponseDeliveryPoller(bridge: ExtensionBridge(store: fixture.store)) { handle, key in
-            let status = fixture.store.responseStatus(handle: handle, configurationKey: key, access: .document(testDocumentIdentity))
+            let status = fixture.store.delivery.responseStatus(handle: handle, configurationKey: key, access: .document(testDocumentIdentity))
             XCTAssertEqual(status, .ready)
             guard case .snapshot(let current) = fixture.store.configurationSnapshot(
                 configurationKey: key, profileIdentifier: handle.profileIdentifier

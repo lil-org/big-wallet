@@ -103,7 +103,7 @@ struct AuthorityComposition {
                 if case .ethereumChain(let chainID) = resolution, let target = Int(hexString: chainID),
                    case .unknown = networks.catalogResolution(chainId: target) {
                     guard let snapshot = routingSnapshot() else {
-                        throw ExtensionRequestFileStore.ImmediateResolutionError.unavailable
+                        throw ExtensionRequestExecution.ImmediateResolutionError.unavailable
                     }
                     return resolution.response(for: request, networkResolver: { chainID in
                         snapshot.entriesByChainId[chainID].map { .resolved($0.resolvedNetwork) } ?? .unknown

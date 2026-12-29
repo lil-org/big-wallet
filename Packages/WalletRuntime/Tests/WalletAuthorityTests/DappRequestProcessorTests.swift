@@ -141,20 +141,20 @@ final class DappRequestProcessorTests: XCTestCase {
         )
         let first = try consent.resolve(context: context).get()
         let copy = try consent.resolve(context: context).get()
-        guard case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle),
+        guard case .claimed(let claim) = fixture.store.execution.claim(handle: snapshot.handle),
               claim.adoptForExecution(),
-              case .authorized(let firstPermit) = fixture.store.authorize(claim: claim, approval: first) else {
+              case .authorized(let firstPermit) = fixture.store.execution.authorize(claim: claim, approval: first) else {
             return XCTFail("Expected the accepted review to authorize")
         }
-        XCTAssertEqual(fixture.store.abandon(permit: firstPermit), .persisted)
-        guard case .claimed(let nextClaim) = fixture.store.claim(handle: snapshot.handle),
+        XCTAssertEqual(fixture.store.execution.abandon(permit: firstPermit), .persisted)
+        guard case .claimed(let nextClaim) = fixture.store.execution.claim(handle: snapshot.handle),
               nextClaim.adoptForExecution() else {
             return XCTFail("Expected a new execution claim")
         }
-        guard case .ownershipLost = fixture.store.authorize(claim: nextClaim, approval: copy) else {
+        guard case .ownershipLost = fixture.store.execution.authorize(claim: nextClaim, approval: copy) else {
             return XCTFail("Copies of an accepted consent must share authorization consumption")
         }
-        XCTAssertEqual(fixture.store.abandon(claim: nextClaim), .persisted)
+        XCTAssertEqual(fixture.store.execution.abandon(claim: nextClaim), .persisted)
         let invalidated = ApprovalReview(intent: intent)
         invalidated.invalidate()
         XCTAssertNil(invalidated.acceptAccounts(selection: selection, approvedAt: fixture.now))
@@ -177,7 +177,7 @@ final class DappRequestProcessorTests: XCTestCase {
             accounts: [WalletAccountDescriptor(walletID: "wallet", account: account)], ethereumNetwork: AuthorityTestNetworks.ethereum
         )
         let consent = try XCTUnwrap(review.acceptAccounts(selection: selection, approvedAt: fixture.now))
-        guard case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle) else {
+        guard case .claimed(let claim) = fixture.store.execution.claim(handle: snapshot.handle) else {
             return XCTFail("Expected execution claim")
         }
         let executor = DurableApprovalExecutor(
@@ -196,16 +196,16 @@ final class DappRequestProcessorTests: XCTestCase {
             accounts: catalog.orderedAccounts, selectionNetwork: AuthorityTestNetworks.ethereum
         )
         let retiredApproval = try consent.resolve(context: context).get()
-        guard case .claimed(let freshClaim) = fixture.store.claim(handle: snapshot.handle),
+        guard case .claimed(let freshClaim) = fixture.store.execution.claim(handle: snapshot.handle),
               freshClaim.adoptForExecution() else { return XCTFail("Expected fresh review ownership") }
-        let replay = fixture.store.authorize(claim: freshClaim, approval: retiredApproval)
+        let replay = fixture.store.execution.authorize(claim: freshClaim, approval: retiredApproval)
         XCTAssertEqual(replay, .ownershipLost)
         let freshConsent = try XCTUnwrap(review.renewed().acceptAccounts(selection: selection, approvedAt: fixture.now))
         let freshApproval = try freshConsent.resolve(context: context).get()
-        guard case .authorized(let permit) = fixture.store.authorize(claim: freshClaim, approval: freshApproval) else {
+        guard case .authorized(let permit) = fixture.store.execution.authorize(claim: freshClaim, approval: freshApproval) else {
             return XCTFail("An abandoned attempt requires new consent without poisoning the fresh claim")
         }
-        XCTAssertEqual(fixture.store.abandon(permit: permit), .persisted)
+        XCTAssertEqual(fixture.store.execution.abandon(permit: permit), .persisted)
     }
 
     func testRenewedReviewKeepsOldAcceptanceClosedAndUsesFreshConsent() async throws {
@@ -577,7 +577,7 @@ final class DappRequestProcessorTests: XCTestCase {
             try XCTUnwrap(snapshot.requestBinding), catalog: nil
         ), case .addEthereumChain(let action) = intent.action else { return XCTFail("Expected a review") }
         XCTAssertEqual(action.chainToAdd.rpcUrls, ["https://reviewed.example"])
-        guard case .claimed(let claim) = fixture.store.claim(handle: snapshot.handle),
+        guard case .claimed(let claim) = fixture.store.execution.claim(handle: snapshot.handle),
               claim.adoptForExecution() else { return XCTFail("Expected a claim") }
         let consent = try XCTUnwrap(ApprovalReview(intent: intent).acceptAddEthereumChain(approvedAt: fixture.now))
         let fallback = try XCTUnwrap(resolvedEthereumNetworkResolution().resolvedNetwork)
@@ -587,8 +587,8 @@ final class DappRequestProcessorTests: XCTestCase {
 
         let interrupted = await resolveApprovalForTesting(consent, refreshWalletCatalog: { nil }, networkResolver: { _ in .unavailable })
         guard case .reviewRequired = interrupted else { return XCTFail("Expected another review") }
-        XCTAssertEqual(fixture.store.returnToReview(claim: claim, consent: consent), .persisted)
-        guard case .found(let pending) = fixture.store.load(handle: snapshot.handle) else { return XCTFail("Not pending") }
+        XCTAssertEqual(fixture.store.execution.returnToReview(claim: claim, consent: consent), .persisted)
+        guard case .found(let pending) = fixture.store.execution.load(handle: snapshot.handle) else { return XCTFail("Not pending") }
         let binding = try XCTUnwrap(pending.requestBinding)
         let processor = requestProcessorForTesting(ethereumNetworkResolver: { _ in .resolved(fallback) },
             customDefinitionResult: { _ in .matching })
@@ -1120,7 +1120,7 @@ final class DappRequestProcessorTests: XCTestCase {
                 return XCTFail("Expected a broadcast bound to the other execution")
             }
             XCTAssertFalse(other.hasSameIdentity(as: checkpointed))
-            guard case .prepared(let dispatch) = fixture.store.prepareBroadcast(permit: permit, broadcast: checkpointed) else {
+            guard case .prepared(let dispatch) = fixture.store.execution.prepareBroadcast(permit: permit, broadcast: checkpointed) else {
                 return XCTFail("Expected a durable broadcast checkpoint")
             }
             let sender = ProcessorBroadcastSender()
@@ -2965,13 +2965,13 @@ final class DappRequestProcessorTests: XCTestCase {
                 let disposition = await admission.materialize(handle: snapshot.handle)
                 XCTAssertEqual(disposition, .responseReady)
                 XCTAssertEqual(catalogReads, 0)
-                guard case .response(let delivery) = fixture.store.prepareResponseDelivery(
+                guard case .response(let delivery) = fixture.store.delivery.prepareResponseDelivery(
                     handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
                 ) else { return XCTFail("Rejected typed data must finish before an approval is needed") }
                 let response = try XCTUnwrap(delivery.json["response"] as? [String: Any])
                 XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int,
                                ProviderResponseError.internalErrorCode)
-                guard case .found(let completed) = fixture.store.load(handle: snapshot.handle) else {
+                guard case .found(let completed) = fixture.store.execution.load(handle: snapshot.handle) else {
                     return XCTFail("Expected the completed request")
                 }
                 XCTAssertEqual(completed.phase, .responded)
@@ -3028,7 +3028,7 @@ final class DappRequestProcessorTests: XCTestCase {
         let disposition = await cancelled.value
         XCTAssertEqual(disposition, .unavailable)
         XCTAssertEqual(catalogReads, 0)
-        guard case .found(let queued) = fixture.store.load(handle: snapshot.handle) else {
+        guard case .found(let queued) = fixture.store.execution.load(handle: snapshot.handle) else {
             return XCTFail("Expected the original request to remain available")
         }
         XCTAssertEqual(queued.phase, .queued)
