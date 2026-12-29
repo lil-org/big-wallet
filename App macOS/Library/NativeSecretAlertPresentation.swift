@@ -327,8 +327,12 @@ final class NativeSecretAlertPresentation {
         previous?.finish()
     }
 
-    func cancelAuthentication() {
-        if active?.phase == .authenticating { invalidate() }
+    @discardableResult
+    func cancelAuthentication() -> Task<Void, Never>? {
+        guard let active, active.phase == .authenticating else { return nil }
+        let task = active.task
+        invalidate()
+        return task
     }
 
     func sourceDidChange() {

@@ -643,6 +643,17 @@ run only for the current, installed destination.
 
 ### Account editing
 
+The UIKit and AppKit controllers use shared main-actor models in
+[`Shared/Wallets`](../../Shared/Wallets). Each account list owns its own
+creation, removal and custom network recovery state. The import screen owns
+validation, password prompt replies and retries through `WalletImportState`.
+Native controllers present the prompts and handle window and scene changes.
+
+Closing the initial backup while the save is pending keeps wallet actions
+busy until creation finishes. The wallet can still be saved, and a late
+backup authorization is discarded. A removal warning or network reset
+confirmation applies only to the operation that displayed it.
+
 `WalletStoreValidity` owns the inventory, ownership checks, load outcome and
 operation tokens. The repository submits complete reads through `accept`, failed
 reads through `fail`, and successful writes through `recordMutation`. The manager

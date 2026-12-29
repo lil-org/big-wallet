@@ -89,7 +89,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let item = NSMenuItem(title: Strings.repairCustomNetworks, action: #selector(controller.repairCustomNetworks), keyEquivalent: "")
         let pending = TestGate<Void>()
         defer { pending.resolve(()) }
-        edits.start(.removeAccount, in: host.window, access: controller.walletAccess) { _ in await pending.wait() }
+        edits.start(.removal(.account), in: host.window, access: controller.walletAccess) { _ in await pending.wait() }
         XCTAssertFalse(controller.validateMenuItem(item))
         pending.resolve(())
         await expectEventually { edits.isEmpty }
@@ -358,10 +358,11 @@ final class AccountsListViewControllerTests: XCTestCase {
             let timer = Timer(timeInterval: 0.05, repeats: true) { [weak window = host.window] _ in
                 MainActor.assumeIsolated {
                     guard let modal = NSApp.modalWindow else { return }
-                    func text(_ view: NSView) -> String {
-                        ((view as? NSTextField)?.stringValue ?? "") + "\n" + view.subviews.map(text).joined(separator: "\n")
+                    @MainActor func text(_ view: NSView) -> String {
+                        ((view as? NSTextField)?.stringValue ?? "") + "\n" + view.subviews.map { text($0) }.joined(separator: "\n")
                     }
-                    warnings.withLock { $0.append(modal.contentView.map(text) ?? "") }
+                    let warning = modal.contentView.map { text($0) } ?? ""
+                    warnings.withLock { $0.append(warning) }
                     XCTAssertEqual(modal.defaultButtonCell?.title, Strings.cancel)
                     NSApp.stopModal(withCode: confirms ? .alertSecondButtonReturn : .alertFirstButtonReturn)
                     modal.orderOut(nil)
@@ -377,6 +378,69 @@ final class AccountsListViewControllerTests: XCTestCase {
             XCTAssertTrue(displayed.first?.contains(Strings.removingTheLastAccount) == true)
             XCTAssertTrue(displayed.first?.contains(Strings.removedWalletsCantBeRecovered) == true)
             XCTAssertEqual(authentications, confirms ? 1 : 0)
+            XCTAssertFalse(host.didPerform(.delete))
+        }
+    }
+
+    func testFailedRefreshDismissesRemovalWarningAndAllowsFreshConfirmation() async throws {
+        for asSheet in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let owner = try XCTUnwrap(host.window.windowController as? WalletWindowController)
+            let peer = PeerMeta(title: "wallet.example")
+            host.controller.authenticate = { _, _, _ in
+                XCTFail("Dismissing the warning must not authenticate a deletion")
+                return nil
+            }
+            let header = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true))
+            let showWarning: @MainActor () -> Void = { host.controller.didClickRemoveWallet(sender: header) }
+            host.reader.attributesStatus = errSecInteractionNotAllowed
+            if asSheet {
+                owner.approvalPeer = peer
+                showWarning()
+                await expectEventually { host.sheetContains(Strings.removedWalletsCantBeRecovered) }
+                await assertWalletReload(host.manager, succeeds: false)
+                await expectEventually { host.window.attachedSheet == nil }
+            } else {
+                let dismissed = expectation(description: "Failed refresh closed the removal modal")
+                let reloaded = expectation(description: "Wallet refresh returned")
+                let reload = Timer(timeInterval: 0.05, repeats: false) { _ in
+                    Task { @MainActor in
+                        XCTAssertNotNil(NSApp.modalWindow)
+                        await assertWalletReload(host.manager, succeeds: false)
+                        reloaded.fulfill()
+                    }
+                }
+                let timeout = Timer(timeInterval: 3, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        XCTFail("Removal warning survived the failed refresh")
+                        let warning = NSApp.modalWindow
+                        NSApp.abortModal()
+                        warning?.orderOut(nil)
+                    }
+                }
+                RunLoop.main.add(reload, forMode: .modalPanel)
+                RunLoop.main.add(timeout, forMode: .modalPanel)
+                defer { reload.invalidate(); timeout.invalidate() }
+                RunLoop.main.perform(inModes: [.default]) {
+                    MainActor.assumeIsolated {
+                        showWarning()
+                        dismissed.fulfill()
+                    }
+                }
+                await fulfillment(of: [dismissed, reloaded], timeout: 5)
+                XCTAssertNil(NSApp.modalWindow)
+            }
+            XCTAssertFalse(host.manager.isStoreReady)
+            XCTAssertFalse(host.didPerform(.delete))
+            host.reader.attributesStatus = errSecSuccess
+            await assertWalletReload(host.manager)
+            owner.approvalPeer = peer
+            let current = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true))
+            host.controller.didClickRemoveWallet(sender: current)
+            await expectEventually { host.sheetContains(Strings.removedWalletsCantBeRecovered) }
+            host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertSecondButtonReturn)
+            await expectEventually { host.window.attachedSheet == nil }
             XCTAssertFalse(host.didPerform(.delete))
         }
     }

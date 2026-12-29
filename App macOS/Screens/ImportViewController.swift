@@ -6,18 +6,11 @@ import WalletNetworking
 import Cocoa
 
 class ImportViewController: NSViewController, NativeWalletProtectedContent {
+    @MainActor
     struct Dependencies {
-        var validate: @MainActor (String) async -> WalletsManager.InputValidationResult = {
-            await ApplicationServices.shared.wallets.validateWalletInput($0)
-        }
-        var prepareStore: @MainActor () async -> Bool = {
-            let wallets = ApplicationServices.shared.wallets
-            if wallets.isStoreReady { return true }
-            return await wallets.reloadFromStore()
-        }
-        var importWallet: @MainActor (String, String?, WalletAccessSession) async throws -> WalletSnapshot = {
-            try await ApplicationServices.shared.wallets.addWallet(input: $0, inputPassword: $1, access: $2)
-        }
+        var validate = WalletImportState.validateInput
+        var prepareStore = WalletImportState.prepareStore
+        var importWallet = WalletImportState.importWallet
         var runPasswordPrompt: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
     }
 
@@ -34,12 +27,14 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         instantiate(ImportViewController.self) { ImportViewController(coder: $0, access: access) }
     }
     var dependencies = Dependencies()
-    private var validationTask: Task<Void, Never>?
-    private var importTask: Task<Void, Never>?
-    private var inputValidationResult = WalletsManager.InputValidationResult.invalid
+    private lazy var importState = WalletImportState(
+        readInput: { [weak self] in self?.textField?.stringValue },
+        validateAccess: { [weak self] in self?.validateManagementActions() == true },
+        requireAccess: { [walletAccess] in try walletAccess.requireCurrentAccess() },
+        onEvent: { [weak self] in self?.handleImport($0) }
+    )
     let validationLabel = NSTextField(wrappingLabelWithString: "")
-    private var isImporting = false
-    private var isRetired = false
+    private var isRetired: Bool { importState.phase == .retired }
     private var passwordPrompt: NSAlert?
     private var hasCurrentPresentation: Bool {
         !isRetired && walletAccess.hasCurrentPresentation && viewIfLoaded?.window?.contentViewController === self
@@ -53,12 +48,7 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
 
     private func retireImport() {
         guard !isRetired else { return }
-        isRetired = true
-        validationTask?.cancel()
-        validationTask = nil
-        importTask?.cancel()
-        importTask = nil
-        inputValidationResult = .invalid
+        importState.retire()
         Window.clearSecretInput(passwordPrompt?.accessoryView as? NSTextField)
         if let passwordPrompt, NSApp.modalWindow === passwordPrompt.window { NSApp.abortModal() }
         passwordPrompt?.window.orderOut(nil)
@@ -84,8 +74,6 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
     @IBOutlet weak var okButton: NSButton!
     
     isolated deinit {
-        validationTask?.cancel()
-        importTask?.cancel()
         Window.clearSecretInput(textField)
     }
 
@@ -110,18 +98,14 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
 
     @IBAction func actionButtonTapped(_ sender: Any) {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
-        guard !isImporting, inputValidationResult.canSubmit else { return }
-        if inputValidationResult == .requiresPassword {
-            showPasswordAlert()
-        } else {
-            importWith(input: textField.stringValue, password: nil)
+        importState.submit(prepareStore: dependencies.prepareStore, importWallet: dependencies.importWallet) { reply in
+            reply(showPasswordAlert())
         }
     }
- 
-    private func showPasswordAlert() {
-        guard validateManagementActions() else { return }
+
+    private func showPasswordAlert() -> String? {
+        guard validateManagementActions() else { return nil }
         let alert = NSAlert()
-        let input = textField.stringValue
         alert.messageText = Strings.enterKeystorePassword
         alert.alertStyle = .informational
         alert.addButton(withTitle: Strings.ok)
@@ -142,63 +126,33 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
             Window.clearSecretInput(passwordTextField)
             if passwordPrompt === alert { passwordPrompt = nil }
         }
-        if dependencies.runPasswordPrompt(alert) == .alertFirstButtonReturn, hasCurrentPresentation, walletAccess.beginAction() {
-            let password = passwordTextField.stringValue
-            Window.clearSecretInput(passwordTextField)
-            importWith(
-                input: input,
-                password: password
-            )
-        }
+        guard dependencies.runPasswordPrompt(alert) == .alertFirstButtonReturn,
+              hasCurrentPresentation, walletAccess.beginAction() else { return nil }
+        return passwordTextField.stringValue
     }
 
-    private func importWith(input: String, password: String?) {
-        guard validateManagementActions(), !isImporting else { return }
-        isImporting = true
-        Window.clearSecretInput(textField)
-        textField.isEnabled = false
-        textField.stringValue = input
-        okButton.isEnabled = false
-        let prepareStore = dependencies.prepareStore
-        let operation = dependencies.importWallet
-        let access = walletAccess
-        importTask = Task { [weak self] in
-            let result: Result<WalletSnapshot, Error>
-            do {
-                try Task.checkCancellation()
-                guard await prepareStore() else { throw WalletsManager.LoadFailure.unavailable }
-                try Task.checkCancellation()
-                let session = try access.requireCurrentAccess()
-                guard self?.validateManagementActions() == true else { throw CancellationError() }
-                self?.cancelButton.isEnabled = false
-                result = .success(try await operation(input, password, session))
-            } catch {
-                result = .failure(error)
-            }
-            guard let self, !Task.isCancelled, validateManagementActions() else { return }
-            importTask = nil
-            switch result {
-            case .success(let wallet):
-                showAccountsList(newWalletId: wallet.id)
-            case .failure(let error):
-                finishImporting()
-                let message: String
-                if error is WalletsManager.LoadFailure { message = Strings.failedToLoad }
-                else if error as? WalletImportError == .limitExceeded { message = Strings.walletImportLimitExceeded }
-                else { message = Strings.failedToImportWallet }
-                presentMessageAlert(message, style: .critical)
-            }
+    private func handleImport(_ event: WalletImportState.Event) {
+        let phase = importState.phase
+        if phase == .preparing {
+            let input = textField.stringValue
+            Window.clearSecretInput(textField)
+            guard hasCurrentPresentation else { return }
+            textField.isEnabled = false
+            textField.stringValue = input
+        } else {
+            textField.isEnabled = phase.acceptsInput || phase == .prompting
+        }
+        okButton.isEnabled = importState.canSubmit
+        okButton.title = importState.submitTitle
+        cancelButton.isEnabled = phase.allowsCancellation
+        validationLabel.stringValue = importState.inputError ?? ""
+
+        switch event {
+        case .changed: break
+        case .failed(let message): presentMessageAlert(message, style: .critical)
+        case .imported(let wallet): showAccountsList(newWalletId: wallet.id)
         }
     }
-
-    private func finishImporting() {
-        isImporting = false
-        textField.isEnabled = true
-        okButton.title = Strings.tryAgain
-        okButton.isEnabled = inputValidationResult.canSubmit
-        cancelButton.isEnabled = true
-    }
-    
 
     private func showAccountsList(newWalletId: String?) {
         guard validateManagementActions() else { return }
@@ -218,23 +172,8 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
 extension ImportViewController: NSTextFieldDelegate {
     
     func controlTextDidChange(_ obj: Notification) {
-        guard !isImporting, hasCurrentPresentation, walletAccess.beginAction() else { return }
-        validationTask?.cancel()
-        inputValidationResult = .invalid
-        validationLabel.stringValue = ""
-        let input = textField.stringValue
-        okButton.title = Strings.ok
-        okButton.isEnabled = false
-        let validate = dependencies.validate
-        validationTask = Task { [weak self] in
-            guard !Task.isCancelled else { return }
-            let result = await validate(input)
-            guard let self, !Task.isCancelled, validateManagementActions(), textField.stringValue == input else { return }
-            validationTask = nil
-            inputValidationResult = result
-            validationLabel.stringValue = result == .inputTooLarge ? Strings.importInputTooLarge : ""
-            okButton.isEnabled = !isImporting && result.canSubmit
-        }
+        guard importState.phase.acceptsInput, hasCurrentPresentation, walletAccess.beginAction() else { return }
+        importState.validate(using: dependencies.validate)
     }
     
 }

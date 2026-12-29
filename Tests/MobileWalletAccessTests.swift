@@ -605,6 +605,40 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertFalse(host.didPerform(.delete))
     }
 
+    func testBackgroundingOneSceneDismissesRemovalWarningWhileWalletStaysUnlocked() async throws {
+        let notifications = NotificationCenter()
+        let host = try await MobileWalletOperationHost(sceneNotifications: notifications)
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let controller = host.controller
+        let scene = try XCTUnwrap(controller.view.window?.windowScene)
+        let session = try host.access.access.requireCurrentAccess()
+        controller.authenticate = { _, _, _, _ in
+            XCTFail("Dismissing a removal warning must not start authentication")
+            return nil
+        }
+        let index = IndexPath(row: 0, section: 0)
+        controller.tableView(controller.tableView, commit: .delete, forRowAt: index)
+        let warning = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(warning.actions.last?.title, Strings.removeAnyway)
+        await expectEventually { warning.viewIfLoaded?.window != nil && !warning.isBeingPresented }
+
+        controller.sceneActivationState = { _ in .background }
+        notifications.post(name: UIScene.didEnterBackgroundNotification, object: scene)
+        await expectEventually { controller.presentedViewController == nil && warning.viewIfLoaded?.window == nil }
+        controller.sceneActivationState = { _ in .foregroundActive }
+        notifications.post(name: UIScene.didActivateNotification, object: scene)
+        XCTAssertTrue(host.access.access.session === session)
+        XCTAssertFalse(host.didPerform(.delete))
+
+        controller.tableView(controller.tableView, commit: .delete, forRowAt: index)
+        let fresh = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertFalse(fresh === warning)
+        XCTAssertEqual(fresh.title, Strings.removingTheLastAccount)
+        XCTAssertEqual(fresh.actions.last?.title, Strings.removeAnyway)
+        await expectEventually { fresh.viewIfLoaded?.window != nil && !fresh.isBeingPresented }
+    }
+
     func testRemovedWalletClearsAnAlreadyRevealedSecret() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }
@@ -1562,6 +1596,38 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertNil(host.controller.presentedViewController)
     }
 
+    func testReturningToAccountListKeepsActionsDisabledUntilCancelledCreationSettles() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.inventory.release(); host.close() }
+        let controller = host.controller
+        let window = try XCTUnwrap(controller.view.window)
+        let wallets = host.manager.wallets
+        let stored = host.reader.walletData
+        host.inventory.holdNextRead()
+        controller.createNewWalletAndShowSecretWords()
+        await fulfillment(of: [host.inventory.entered], timeout: 5)
+        XCTAssertFalse(controller.view.isUserInteractionEnabled)
+
+        let replacement = ReplacementViewController()
+        window.rootViewController = replacement
+        await fulfillment(of: [replacement.appeared], timeout: 3)
+        XCTAssertNil(controller.view.window)
+        window.rootViewController = controller
+        await fulfillment(of: [replacement.disappeared], timeout: 3)
+        await expectEventually { controller.view.window === window && controller.validateSecretPresentation() }
+        XCTAssertFalse(controller.view.isUserInteractionEnabled)
+        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.allSatisfy { !$0.isEnabled } == true)
+
+        host.inventory.release()
+        await expectEventually { controller.view.isUserInteractionEnabled }
+        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.allSatisfy(\.isEnabled) == true)
+        XCTAssertEqual(host.reader.walletData, stored)
+        XCTAssertEqual(host.manager.wallets, wallets)
+        XCTAssertNil(controller.secretPresentation.alert)
+        XCTAssertNil(controller.presentedViewController)
+    }
+
     func testExternalDeletionWithFailedRefreshRejectsRetainedCopyAddress() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }
@@ -2377,6 +2443,21 @@ final class MobileWalletAccessTests: XCTestCase {
         var value = true
     }
 
+    private final class ReplacementViewController: UIViewController {
+        let appeared = XCTestExpectation(description: "Replacement appeared")
+        let disappeared = XCTestExpectation(description: "Replacement disappeared")
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            appeared.fulfill()
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            disappeared.fulfill()
+        }
+    }
+
     private final class AuthenticationViewController: UIViewController {
         private let authenticate: () -> Void
         private var started = false
@@ -2562,7 +2643,11 @@ private final class MobileWalletOperationHost {
         let wallet = try XCTUnwrap(manager.wallets.first)
         switch operation {
         case .export: controller.authenticateForExport(wallet, specificAccount: nil)
-        case .delete: controller.authenticateForRemoval(wallet)
+        case .delete:
+            guard case .confirm(let confirmation) = controller.removal.begin(wallet: wallet) else {
+                return XCTFail("Wallet deletion must require confirmation")
+            }
+            controller.authenticateForRemoval(confirmation)
         }
         let entered = await XCTWaiter.fulfillment(of: [authentication.entered], timeout: 3)
         XCTAssertEqual(entered, .completed)

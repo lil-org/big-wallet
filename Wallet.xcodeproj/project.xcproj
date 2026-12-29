@@ -264,6 +264,38 @@
                 "Big Wallet visionOS/compile-sources",
               ],
             }, {
+              "path": "CustomNetworkRecoveryState.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletCreationState.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletImportState.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletRemovalState.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
               "path": "Account.swift",
               "target-membership": [
                 "Big Wallet/compile-sources",
@@ -1130,6 +1162,34 @@
           ],
         }, {
           "path": "AccountPreviewStateTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "CustomNetworkRecoveryStateTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "WalletCreationStateTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "WalletImportStateTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "WalletRemovalStateTests.swift",
           "target-membership": [
             "Tests macOS/compile-sources",
             "Tests iOS/compile-sources",

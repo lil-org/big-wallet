@@ -42,37 +42,25 @@ final class SecretImportTextView: UITextView {
 }
 
 class ImportViewController: WalletAccessViewController {
-    private enum Phase {
-        case editing, prompting, preparing, importing, failed, dismissing, retired
-
-        var acceptsInput: Bool { self == .editing || self == .failed }
-        var isWaiting: Bool { self == .preparing || self == .importing }
-        var allowsCancellation: Bool { self != .importing && self != .dismissing && self != .retired }
-    }
-
     var completion: ((Bool) -> Void)?
-    var validateWalletInput: @MainActor (String) async -> WalletsManager.InputValidationResult = {
-        await ApplicationServices.shared.wallets.validateWalletInput($0)
-    }
-    var prepareStore: @MainActor () async -> Bool = {
-        let wallets = ApplicationServices.shared.wallets
-        if wallets.isStoreReady { return true }
-        return await wallets.reloadFromStore()
-    }
-    var importWallet: @MainActor (String, String?, WalletAccessSession) async throws -> WalletSnapshot = {
-        try await ApplicationServices.shared.wallets.addWallet(input: $0, inputPassword: $1, access: $2)
-    }
+    var validateWalletInput = WalletImportState.validateInput
+    var prepareStore = WalletImportState.prepareStore
+    var importWallet = WalletImportState.importWallet
     var makePasswordPrompt: @MainActor () -> LocalAuthentication.AlertRequest = { .init() }
 
     private var layoutTask: Task<Void, Never>?
-    private var validationTask: Task<Void, Never>?
-    private var importTask: Task<Void, Never>?
     private var passwordPrompt: LocalAuthentication.AlertRequest?
-    private var validationGeneration: UInt64 = 0
-    private var submissionGeneration: UInt64 = 0
-    private var phase = Phase.editing
+    private lazy var importState = WalletImportState(
+        readInput: { [weak self] in self?.textView?.text },
+        validateAccess: { [weak self] in self?.validateCurrentAccess() == true },
+        requireAccess: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try requireCurrentAccess()
+        },
+        onEvent: { [weak self] in self?.handleImport($0) }
+    )
+    private var phase: WalletImportState.Phase { importState.phase }
     var isRetired: Bool { phase == .retired }
-    private var inputValidationResult = WalletsManager.InputValidationResult.invalid
     let validationLabel = UILabel()
     private let titleHeader = AdaptiveLargeTitleHeaderView()
 
@@ -95,27 +83,18 @@ class ImportViewController: WalletAccessViewController {
 
     isolated deinit {
         layoutTask?.cancel()
-        validationTask?.cancel()
-        importTask?.cancel()
         passwordPrompt?.cancel()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         guard isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true else { return }
-        let previousPhase = phase
-        let validationPending = validationTask != nil
-        if phase.acceptsInput {
-            cancelValidation()
-            setPhase(.dismissing)
-        }
+        let dismissal = importState.beginDismissal()
         if let transitionCoordinator,
            transitionCoordinator.animate(alongsideTransition: nil, completion: { [weak self] context in
                guard let self else { return }
                guard context.isCancelled else { retireImport(); return }
-               guard phase == .dismissing else { return }
-               setPhase(previousPhase)
-               if validationPending { validateInput(proceedIfValid: false) }
+               if let dismissal, importState.cancelDismissal(dismissal) { validateInput(proceedIfValid: false) }
            }) { return }
         retireImport()
     }
@@ -160,7 +139,7 @@ class ImportViewController: WalletAccessViewController {
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: Strings.cancel, style: .plain, target: self, action: #selector(cancelImport))
         okButton.configurationUpdateHandler = { [weak self] button in
             let isWaiting = self?.phase.isWaiting == true
-            let title = self?.phase == .failed ? Strings.tryAgain : Strings.ok
+            let title = self?.importState.submitTitle ?? Strings.ok
             button.configuration?.title = isWaiting ? "" : title
             button.configuration?.showsActivityIndicator = isWaiting
         }
@@ -201,72 +180,40 @@ class ImportViewController: WalletAccessViewController {
     }
 
     private func attemptImportWithCurrentInput() {
-        guard phase.acceptsInput, inputValidationResult.canSubmit, validateCurrentAccess() else { return }
-        cancelValidation()
-        submissionGeneration &+= 1
-        let generation = submissionGeneration
-        let input = textView.text ?? ""
-        let needsPassword = inputValidationResult == .requiresPassword
-        let makePrompt = makePasswordPrompt
-        let prepareStore = prepareStore
-        let importWallet = importWallet
-        setPhase(needsPassword ? .prompting : .preparing)
-        importTask = Task { [weak self] in
-            guard self?.validateSubmission(generation) == true else { return }
-            let password: String?
-            if needsPassword {
-                let prompt = makePrompt()
-                self?.passwordPrompt = prompt
-                password = await prompt.present(from: { [weak self] in
-                    guard let self, validateSubmission(generation) else { return nil }
-                    return self
-                }, title: Strings.enterKeystorePassword, message: nil, requestsPassword: true,
-                    authorizeConfirmation: { [weak self] in
-                        guard let self, validateSubmission(generation) else { return false }
-                        return beginWalletAction()
-                    })
-                guard self?.validateSubmission(generation) == true else { return }
-                self?.passwordPrompt = nil
-                guard password != nil else {
-                    self?.importTask = nil
-                    self?.setPhase(.editing)
-                    return
-                }
-            } else {
-                password = nil
-            }
-            self?.setPhase(.preparing)
-            let result: Result<WalletSnapshot, Error>
-            do {
-                guard await prepareStore() else { throw WalletsManager.LoadFailure.unavailable }
-                guard self?.validateSubmission(generation) == true else { return }
-                guard let self else { return }
-                setPhase(.importing)
-                let session = try requireCurrentAccess()
-                result = .success(try await importWallet(input, password, session))
-            }
-            catch { result = .failure(error) }
-            guard let self, validateSubmission(generation) else { return }
-            self.importTask = nil
-            switch result {
-            case .success:
-                let completion = completion
-                retireImport()
-                dismiss(animated: true)
-                completion?(true)
-            case .failure(let error):
-                setPhase(.failed)
-                let message: String
-                if error is WalletsManager.LoadFailure { message = Strings.failedToLoad }
-                else if error as? WalletImportError == .limitExceeded { message = Strings.walletImportLimitExceeded }
-                else { message = Strings.failedToImportWallet }
-                showMessageAlert(text: message)
-            }
+        importState.submit(prepareStore: prepareStore, importWallet: importWallet, requestPassword: requestPassword)
+    }
+
+    private func requestPassword(_ reply: @escaping WalletImportState.PasswordReply) {
+        let prompt = makePasswordPrompt()
+        passwordPrompt = prompt
+        Task { [weak self, prompt] in
+            let password = await prompt.present(from: { [weak self] in
+                guard let self, passwordPrompt === prompt, validateCurrentAccess() else { return nil }
+                return self
+            }, title: Strings.enterKeystorePassword, message: nil, requestsPassword: true,
+                authorizeConfirmation: { [weak self, weak prompt] in
+                    guard let self, let prompt, passwordPrompt === prompt else { return false }
+                    return beginWalletAction()
+                })
+            guard let self, passwordPrompt === prompt else { return }
+            passwordPrompt = nil
+            reply(password)
         }
     }
 
-    private func validateSubmission(_ generation: UInt64) -> Bool {
-        !Task.isCancelled && !isRetired && submissionGeneration == generation && validateCurrentAccess()
+    private func handleImport(_ event: WalletImportState.Event) {
+        switch event {
+        case .changed:
+            updatePhasePresentation()
+        case .failed(let message):
+            updatePhasePresentation()
+            showMessageAlert(text: message)
+        case .imported:
+            let completion = completion
+            retireImport()
+            dismiss(animated: true)
+            completion?(true)
+        }
     }
 
     @objc func cancelImport() {
@@ -277,27 +224,16 @@ class ImportViewController: WalletAccessViewController {
 
     private func retireImport() {
         guard !isRetired else { return }
-        phase = .retired
-        submissionGeneration &+= 1
-        cancelValidation()
+        importState.retire()
         layoutTask?.cancel()
         layoutTask = nil
-        importTask?.cancel()
-        importTask = nil
         passwordPrompt?.cancel()
         passwordPrompt = nil
         if let textView = textView as? SecretImportTextView { textView.clearSecretDraft() }
         else { textView?.text = nil }
         clearPresentedWalletInputs()
         viewIfLoaded?.endEditing(true)
-        inputValidationResult = .invalid
         completion = nil
-        updatePhasePresentation()
-    }
-
-    private func setPhase(_ phase: Phase) {
-        guard !isRetired else { return }
-        self.phase = phase
         updatePhasePresentation()
     }
 
@@ -307,35 +243,16 @@ class ImportViewController: WalletAccessViewController {
         let presentedImport: UIViewController = navigationController ?? self
         presentedImport.isModalInPresentation = phase.isWaiting
         navigationItem.leftBarButtonItem?.isEnabled = phase.allowsCancellation
-        okButton?.isEnabled = phase.acceptsInput && inputValidationResult.canSubmit
-        validationLabel.text = inputValidationResult == .inputTooLarge ? Strings.importInputTooLarge : nil
+        okButton?.isEnabled = importState.canSubmit
+        validationLabel.text = importState.inputError
         pasteButton?.isEnabled = phase.acceptsInput
         okButton?.setNeedsUpdateConfiguration()
     }
 
-    private func cancelValidation() {
-        validationGeneration &+= 1
-        validationTask?.cancel()
-        validationTask = nil
-    }
-
     private func validateInput(proceedIfValid: Bool) {
-        guard phase.acceptsInput, validateCurrentAccess() else { return }
-        inputValidationResult = .invalid
-        setPhase(.editing)
         placeholderLabel.isHidden = !textView.text.isEmpty
-        cancelValidation()
-        let generation = validationGeneration
-        let input = textView.text ?? ""
-        let validate = validateWalletInput
-        validationTask = Task { [weak self] in
-            let result = await validate(input)
-            guard let self, !Task.isCancelled, !isRetired, validationGeneration == generation,
-                  validateCurrentAccess(), textView.text == input else { return }
-            validationTask = nil
-            inputValidationResult = result
-            updatePhasePresentation()
-            if result.canSubmit && proceedIfValid { attemptImportWithCurrentInput() }
+        importState.validate(using: validateWalletInput) { [weak self] in
+            if proceedIfValid { self?.attemptImportWithCurrentInput() }
         }
     }
 
