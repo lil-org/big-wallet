@@ -300,14 +300,19 @@ public final class NativeIngressGate: Sendable {
     }
 
     private static func provisionalLane(_ object: NSDictionary) -> Lane {
-        switch smallString(object.object(forKey: "subject")) {
-        case "rpc": return .rpc
-        case "rejectRequest": return .rejection
-        case "disconnect": return .revocation
-        case "acknowledgeResponse", "confirmResponse", "releaseResponse", "getPendingRequests", "getRecoveryRequests",
-             "takeConfigurationNotifications", "acknowledgeConfigurationNotifications": return .completion
-        case "pollResponse" where smallString(object.object(forKey: "maintenance")) == "none": return .completion
-        default: return .ordinary
+        guard let raw = smallString(object.object(forKey: "subject"), limit: WireProtocol.NativeCommandSubject.maximumLength),
+              let subject = WireProtocol.NativeCommandSubject(rawValue: raw) else { return .ordinary }
+        switch subject {
+        case .rpc: return .rpc
+        case .rejectRequest: return .rejection
+        case .disconnect: return .revocation
+        case .acknowledgeResponse, .confirmResponse, .releaseResponse, .getPendingRequests, .getRecoveryRequests,
+             .takeConfigurationNotifications, .acknowledgeConfigurationNotifications: return .completion
+        case .pollResponse:
+            let passive = ResponseMaintenance.none.rawValue
+            return smallString(object.object(forKey: "maintenance"), limit: passive.utf16.count) == passive ? .completion : .ordinary
+        case .openApp, .getLatestConfiguration, .showApproval, .getApprovalState, .retryApproval, .approveRequest,
+             .setTransactionSpeed, .applyTransactionEdits, .retryTransaction, .maintainProfile: return .ordinary
         }
     }
 
@@ -344,8 +349,8 @@ public final class NativeIngressGate: Sendable {
         return (.command(request), lane)
     }
 
-    private static func smallString(_ value: Any?) -> String? {
-        guard let string = value as? NSString, string.length <= 64 else { return nil }
+    private static func smallString(_ value: Any?, limit: Int) -> String? {
+        guard let string = value as? NSString, string.length <= limit else { return nil }
         return string as String
     }
 

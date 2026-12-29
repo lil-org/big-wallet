@@ -59,8 +59,12 @@ final class WireProtocolTests: XCTestCase {
     }
 
     func testEveryContractHasAnIndependentPositiveExample() throws {
-        let covered = Set(try fixtures().filter(\.valid).map(\.message))
-        XCTAssertEqual(covered, Set(WireProtocol.Message.allCases))
+        let valid = try fixtures().filter(\.valid)
+        XCTAssertEqual(Set(valid.map(\.message)), Set(WireProtocol.Message.allCases))
+        let subjects = valid.filter { $0.message == .nativeCommand }.compactMap {
+            ($0.value as? [String: Any])?["subject"] as? String
+        }
+        XCTAssertEqual(Set(subjects), Set(WireProtocol.NativeCommandSubject.allCases.map(\.rawValue)))
     }
 
     func testBroadcastClassificationUsesProviderAndExactMethod() {
@@ -224,13 +228,87 @@ final class WireProtocolTests: XCTestCase {
             }
             let request = try JSONDecoder().decode(InternalSafariRequest.self, from: data)
             let json = try XCTUnwrap(fixture.value as? [String: Any])
-            XCTAssertEqual(request.id, json["id"] as? Int, fixture.name)
-            XCTAssertEqual(request.workflowVersion, WireProtocol.workflowVersion, fixture.name)
+            try assertNativeCommand(request, matches: json, name: fixture.name)
+            let snapshot = try XCTUnwrap(WireProtocol.object(.nativeCommand, value: fixture.value), fixture.name)
+            try assertNativeCommand(InternalSafariRequest(wire: snapshot), matches: json, name: fixture.name)
             let wire = try Self.decodeObject(.nativeCommand, from: data)
             XCTAssertEqual(wire.json as NSDictionary, json as NSDictionary, fixture.name)
             let roundTrip = try Self.decodeObject(.nativeCommand, from: canonicalJSON(wire.json))
             XCTAssertEqual(roundTrip.json as NSDictionary, json as NSDictionary, fixture.name)
         }
+    }
+
+    private func assertNativeCommand(_ request: InternalSafariRequest, matches json: [String: Any], name: String) throws {
+        XCTAssertEqual(request.id, json["id"] as? Int, name)
+        XCTAssertEqual(request.workflowVersion, WireProtocol.workflowVersion, name)
+        let subject = try XCTUnwrap(json["subject"] as? String, name)
+        if case .popup(let popup) = request.command {
+            XCTAssertEqual(popup.identity?.token.rawValue, json["requestToken"] as? String, name)
+            XCTAssertEqual(popup.identity?.reviewToken?.uuidString.lowercased(), json["reviewToken"] as? String, name)
+        }
+        switch (subject, request.command) {
+        case ("openApp", .openApp), ("getRecoveryRequests", .worker(.getRecoveryRequests)),
+             ("maintainProfile", .worker(.maintainProfile)), ("retryApproval", .popup(.retryApproval)),
+             ("rejectRequest", .popup(.rejectRequest)), ("approveRequest", .popup(.approveRequest)),
+             ("applyTransactionEdits", .popup(.applyTransactionEdits)), ("setTransactionSpeed", .popup(.setTransactionSpeed)),
+             ("retryTransaction", .popup(.retryTransaction)):
+            break
+        case ("rpc", .page(.rpc(let body, let chainId))):
+            XCTAssertEqual(body, json["body"] as? String, name)
+            XCTAssertEqual(chainId, json["chainId"] as? String, name)
+        case ("getLatestConfiguration", .page(.getLatestConfiguration(let key))):
+            XCTAssertEqual(key, json["configurationKey"] as? String, name)
+        case ("disconnect", .page(.disconnect(let identity))):
+            XCTAssertEqual(identity.configurationKey, json["configurationKey"] as? String, name)
+            XCTAssertEqual(identity.provider.rawValue, json["provider"] as? String, name)
+            XCTAssertEqual(identity.attempt, json["attempt"] as? String, name)
+            XCTAssertEqual(identity.authority, RequestAuthorityVersion(rawValue: json["authority"]), name)
+        case ("acknowledgeResponse", .page(.acknowledgeResponse(let response))),
+             ("releaseResponse", .page(.releaseResponse(let response))),
+             ("showApproval", .page(.showApproval(let response))),
+             ("confirmResponse", .worker(.confirmResponse(let response))):
+            XCTAssertEqual(response.configurationKey, json["configurationKey"] as? String, name)
+            XCTAssertEqual(response.token.rawValue, json["requestToken"] as? String, name)
+        case ("pollResponse", .worker(.pollResponse(let poll))):
+            XCTAssertEqual(poll.response.configurationKey, json["configurationKey"] as? String, name)
+            XCTAssertEqual(poll.response.token.rawValue, json["requestToken"] as? String, name)
+            XCTAssertEqual(poll.maintenance.rawValue, json["maintenance"] as? String, name)
+        case ("takeConfigurationNotifications", .worker(.takeConfigurationNotifications(let retries, let cycle))):
+            XCTAssertEqual(retries, json["includeRetries"] as? Bool, name)
+            XCTAssertEqual(cycle, json["cycleToken"] as? String, name)
+        case ("acknowledgeConfigurationNotifications", .worker(.acknowledgeConfigurationNotifications(let tokens))):
+            XCTAssertEqual(tokens.map { $0.uuidString.lowercased() }, json["tokens"] as? [String], name)
+        case ("getPendingRequests", .popup(.getPendingRequests(let current))):
+            let payload = json["payload"] as? [String: Any]
+            XCTAssertEqual(current?.id, payload?["id"] as? Int, name)
+            XCTAssertEqual(current?.token.rawValue, payload?["requestToken"] as? String, name)
+        case ("getApprovalState", .popup(.getApprovalState(_, let account, let network, let message))):
+            let pages = json["payload"] as? [String: Int]
+            XCTAssertEqual(account, pages?["accountPage"] ?? 0, name)
+            XCTAssertEqual(network, pages?["networkPage"] ?? 0, name)
+            XCTAssertEqual(message, pages?["messagePage"] ?? 0, name)
+        default:
+            XCTFail("Unexpected command mapping for \(name)")
+        }
+    }
+
+    func testPopupCommandsPreserveIndependentIdentifiersAndPageNumbers() throws {
+        let pending = try decodeJSON(InternalSafariRequest.self, [
+            "subject": "getPendingRequests", "id": 91, "workflowVersion": WireProtocol.workflowVersion,
+            "payload": ["id": 42, "requestToken": "00000000-0000-4000-8000-000000000042"] as [String: Any],
+        ] as [String: Any])
+        guard case .popup(.getPendingRequests(let current)) = pending.command else {
+            return XCTFail("Expected pending requests")
+        }
+        XCTAssertEqual(pending.id, 91)
+        XCTAssertEqual(current?.id, 42)
+
+        let pages = ["accountPage": 4, "networkPage": 9_007_199_254_740_990, "messagePage": 7]
+        let request = try popupCommand("getApprovalState", payload: pages)
+        guard case .popup(.getApprovalState(_, let account, let network, let message)) = request.command else {
+            return XCTFail("Expected approval state")
+        }
+        XCTAssertEqual([account, network, message], [4, 9_007_199_254_740_990, 7])
     }
 
     func testRecoverySummaryAndStatusContractsExcludeDeliveryFields() throws {
@@ -368,7 +446,10 @@ final class WireProtocolTests: XCTestCase {
 
     func testAuthorityMappingRetainsIntegerBoundsAcrossEntryPoints() throws {
         let revisions: [String: Any] = ["ethereum": 0, "solana": 9_007_199_254_740_991]
-        let authority: [String: Any] = ["context": String(repeating: "a", count: 64), "revisions": revisions]
+        let epoch = String(repeating: "c", count: 64)
+        let authority: [String: Any] = [
+            "context": String(repeating: "a", count: 64), "revisions": revisions, "ethereumNonceEpoch": epoch,
+        ]
         let command: [String: Any] = [
             "id": 1, "workflowVersion": WireProtocol.workflowVersion, "subject": "disconnect",
             "configurationKey": "https://wallet.example", "provider": "solana",
@@ -383,6 +464,7 @@ final class WireProtocolTests: XCTestCase {
         XCTAssertEqual(disconnect.authority, decoded)
         XCTAssertEqual(raw, decoded)
         XCTAssertEqual(decoded.context, authority["context"] as? String)
+        XCTAssertEqual(decoded.ethereumNonceEpoch, epoch)
         XCTAssertEqual(decoded.revisions.ethereum, 0)
         XCTAssertEqual(decoded.revisions.solana, 9_007_199_254_740_991)
         XCTAssertEqual(try decodeJSON(ProviderRevisions.self, revisions), decoded.revisions)

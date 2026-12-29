@@ -23,6 +23,22 @@ JavaScript exposes `BigWalletProtocol.constants`, `decode(name, value)`, `isVali
 
 Swift exposes `WireProtocol.Message`, `validate(_:value:)`, and `decode(_:value:)`. `object(_:value:)` produces a detached `ValidatedObject` containing its contract and `json` dictionary. The raw `Data` overloads `decode(_:from:)` and `object(_:from:)` check the original Foundation object tree before bridging dictionaries. Application models map these values to their domain types; consumers accepting a validated object check its contract. Safari ingress snapshots the original message before dictionary conversion and maps internal commands directly from validated objects. The generic `Decoder` overload supports already-decoded domain/storage values; it cannot recover keys already merged by a decoder, so raw untrusted JSON must use the `Data` or original-Foundation-value entry points.
 
+## Native commands
+
+Each `NativeCommand` branch declares a unique constant `subject`, an `id`
+and a `workflowVersion`. Subjects must be Swift identifiers of at most 64
+UTF-16 units. The generator emits `WireProtocol.NativeCommandSubject`
+for the initial bounded inspection and a `WireProtocol.NativeCommand.Body`
+case with labeled, typed values for each branch. The Swift projection reads
+the validated snapshot directly. It preserves absent fields, converts UUID
+strings to `UUID` and models transaction edit modes as separate cases.
+
+When adding a command, regenerate the codecs and handle the new case in
+[`InternalSafariRequest`](../../Packages/WalletRuntime/Sources/WalletDomain/InternalSafariRequest.swift)
+and [`NativeIngressGate`](../../Packages/WalletRuntime/Sources/WalletFlows/NativeIngressGate.swift).
+Keep routing, page defaults and checks such as notification token uniqueness
+in Swift. Add a valid example to both copies of the shared contract fixtures.
+
 ## Native ingress admission
 
 One process-wide gate admits Safari native messages before application snapshotting

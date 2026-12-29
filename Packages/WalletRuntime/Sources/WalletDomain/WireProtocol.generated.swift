@@ -3082,3 +3082,347 @@ public enum WireProtocol {
         return true
     }
 }
+
+extension WireProtocol {
+    public enum NativeCommandSubject: String, CaseIterable, Sendable {
+        public static let maximumLength = 64
+
+        case openApp
+        case getRecoveryRequests
+        case getPendingRequests
+        case rpc
+        case getLatestConfiguration
+        case disconnect
+        case pollResponse
+        case acknowledgeResponse
+        case showApproval
+        case getApprovalState
+        case retryApproval
+        case rejectRequest
+        case approveRequest
+        case setTransactionSpeed
+        case applyTransactionEdits
+        case retryTransaction
+        case maintainProfile
+        case takeConfigurationNotifications
+        case acknowledgeConfigurationNotifications
+        case confirmResponse
+        case releaseResponse
+    }
+
+    struct NativeCommand: Sendable {
+        let id: Int
+        let workflowVersion: Int
+        let body: Body
+
+        enum Body: Sendable {
+            case openApp
+            case getRecoveryRequests
+            case getPendingRequests(payload: GetPendingRequestsPayload?)
+            case rpc(body: String, chainId: String)
+            case getLatestConfiguration(configurationKey: String)
+            case disconnect(configurationKey: String, provider: Provider, attempt: String, authority: AuthorityVersion)
+            case pollResponse(configurationKey: String, requestToken: UUID, maintenance: PollResponseMaintenance)
+            case acknowledgeResponse(configurationKey: String, requestToken: UUID)
+            case showApproval(configurationKey: String, requestToken: UUID)
+            case getApprovalState(requestToken: UUID, payload: GetApprovalStatePayload?, reviewToken: UUID?)
+            case retryApproval(requestToken: UUID)
+            case rejectRequest(requestToken: UUID)
+            case approveRequest(requestToken: UUID, reviewToken: UUID, payload: ApprovalPayload)
+            case setTransactionSpeed(requestToken: UUID, reviewToken: UUID, payload: TransactionSpeedPayload)
+            case applyTransactionEdits(requestToken: UUID, reviewToken: UUID, payload: TransactionEditsPayload)
+            case retryTransaction(requestToken: UUID, reviewToken: UUID)
+            case maintainProfile
+            case takeConfigurationNotifications(cycleToken: String, includeRetries: Bool)
+            case acknowledgeConfigurationNotifications(tokens: [UUID])
+            case confirmResponse(configurationKey: String, requestToken: UUID)
+            case releaseResponse(configurationKey: String, requestToken: UUID)
+        }
+
+        struct GetPendingRequestsPayload: Sendable {
+            let id: Int
+            let requestToken: UUID
+
+            fileprivate init(fields: JSONObject) throws {
+                self.id = try fields.required("id").scalar(Int.self)
+                self.requestToken = try fields.required("requestToken").uuid()
+            }
+        }
+
+        enum Provider: String, Sendable {
+            case ethereum
+            case solana
+        }
+
+        struct Revisions: Sendable {
+            let ethereum: Int
+            let solana: Int
+
+            init(wire: ValidatedObject) throws {
+                try self.init(fields: wire.fields(for: .revisions))
+            }
+
+            fileprivate init(fields: JSONObject) throws {
+                self.ethereum = try fields.required("ethereum").scalar(Int.self)
+                self.solana = try fields.required("solana").scalar(Int.self)
+            }
+        }
+
+        struct AuthorityVersion: Sendable {
+            let context: String
+            let revisions: Revisions
+            let ethereumNonceEpoch: String?
+
+            init(wire: ValidatedObject) throws {
+                try self.init(fields: wire.fields(for: .authorityVersion))
+            }
+
+            fileprivate init(fields: JSONObject) throws {
+                self.context = try fields.required("context").scalar(String.self)
+                self.revisions = try Revisions(fields: JSONObject(nested: fields.required("revisions")))
+                self.ethereumNonceEpoch = try fields.optional("ethereumNonceEpoch").map { try $0.scalar(String.self) }
+            }
+        }
+
+        enum PollResponseMaintenance: String, Sendable {
+            case none
+            case interactive
+            case expire
+        }
+
+        struct GetApprovalStatePayload: Sendable {
+            let accountPage: Int
+            let networkPage: Int?
+            let messagePage: Int?
+
+            fileprivate init(fields: JSONObject) throws {
+                self.accountPage = try fields.required("accountPage").scalar(Int.self)
+                self.networkPage = try fields.optional("networkPage").map { try $0.scalar(Int.self) }
+                self.messagePage = try fields.optional("messagePage").map { try $0.scalar(Int.self) }
+            }
+        }
+
+        enum SolanaCluster: String, Sendable {
+            case mainnetBeta
+            case devnet
+            case testnet
+        }
+
+        struct ApprovalPayload: Sendable {
+            let selectedAccounts: [Int]?
+            let chainId: String?
+            let cluster: SolanaCluster?
+
+            init(wire: ValidatedObject) throws {
+                try self.init(fields: wire.fields(for: .approvalPayload))
+            }
+
+            fileprivate init(fields: JSONObject) throws {
+                self.selectedAccounts = try fields.optional("selectedAccounts").map { try $0.items().map { try $0.scalar(Int.self) } }
+                self.chainId = try fields.optional("chainId").map { try $0.scalar(String.self) }
+                self.cluster = try fields.optional("cluster").map { try $0.choice(SolanaCluster.self) }
+            }
+        }
+
+        enum TransactionSpeedPayloadInteraction: String, Sendable {
+            case ended
+            case cancelled
+        }
+
+        struct TransactionSpeedPayload: Sendable {
+            let interaction: TransactionSpeedPayloadInteraction
+            let value: Double
+
+            init(wire: ValidatedObject) throws {
+                try self.init(fields: wire.fields(for: .transactionSpeedPayload))
+            }
+
+            fileprivate init(fields: JSONObject) throws {
+                self.interaction = try fields.required("interaction").choice(TransactionSpeedPayloadInteraction.self)
+                self.value = try fields.required("value").scalar(Double.self)
+            }
+        }
+
+        enum TransactionEditsPayload: Sendable {
+            case suggested
+            case resetNonce
+            case custom(nonce: String?, gasPriceGwei: String?, maxPriorityFeePerGasGwei: String?, maxFeePerGasGwei: String?)
+
+            init(wire: ValidatedObject) throws {
+                try self.init(fields: wire.fields(for: .transactionEditsPayload))
+            }
+
+            fileprivate init(fields: JSONObject) throws {
+                switch try fields.required("mode").scalar(String.self) {
+                case "suggested":
+                    self = .suggested
+                case "resetNonce":
+                    self = .resetNonce
+                case "custom":
+                    self = .custom(
+                        nonce: try fields.optional("nonce").map { try $0.scalar(String.self) },
+                        gasPriceGwei: try fields.optional("gasPriceGwei").map { try $0.scalar(String.self) },
+                        maxPriorityFeePerGasGwei: try fields.optional("maxPriorityFeePerGasGwei").map { try $0.scalar(String.self) },
+                        maxFeePerGasGwei: try fields.optional("maxFeePerGasGwei").map { try $0.scalar(String.self) }
+                    )
+                default: throw invalidCommandField("mode")
+                }
+            }
+        }
+
+        init(wire: ValidatedObject) throws {
+            let fields = try wire.fields(for: .nativeCommand)
+            id = try fields.required("id").scalar(Int.self)
+            workflowVersion = try fields.required("workflowVersion").scalar(Int.self)
+            switch try fields.required("subject").choice(NativeCommandSubject.self) {
+            case .openApp:
+                body = .openApp
+            case .getRecoveryRequests:
+                body = .getRecoveryRequests
+            case .getPendingRequests:
+                body = .getPendingRequests(
+                    payload: try fields.optional("payload").map { try GetPendingRequestsPayload(fields: JSONObject(nested: $0)) }
+                )
+            case .rpc:
+                body = .rpc(
+                    body: try fields.required("body").scalar(String.self),
+                    chainId: try fields.required("chainId").scalar(String.self)
+                )
+            case .getLatestConfiguration:
+                body = .getLatestConfiguration(
+                    configurationKey: try fields.required("configurationKey").scalar(String.self)
+                )
+            case .disconnect:
+                body = .disconnect(
+                    configurationKey: try fields.required("configurationKey").scalar(String.self),
+                    provider: try fields.required("provider").choice(Provider.self),
+                    attempt: try fields.required("attempt").scalar(String.self),
+                    authority: try AuthorityVersion(fields: JSONObject(nested: fields.required("authority")))
+                )
+            case .pollResponse:
+                body = .pollResponse(
+                    configurationKey: try fields.required("configurationKey").scalar(String.self),
+                    requestToken: try fields.required("requestToken").uuid(),
+                    maintenance: try fields.required("maintenance").choice(PollResponseMaintenance.self)
+                )
+            case .acknowledgeResponse:
+                body = .acknowledgeResponse(
+                    configurationKey: try fields.required("configurationKey").scalar(String.self),
+                    requestToken: try fields.required("requestToken").uuid()
+                )
+            case .showApproval:
+                body = .showApproval(
+                    configurationKey: try fields.required("configurationKey").scalar(String.self),
+                    requestToken: try fields.required("requestToken").uuid()
+                )
+            case .getApprovalState:
+                body = .getApprovalState(
+                    requestToken: try fields.required("requestToken").uuid(),
+                    payload: try fields.optional("payload").map { try GetApprovalStatePayload(fields: JSONObject(nested: $0)) },
+                    reviewToken: try fields.optional("reviewToken").map { try $0.uuid() }
+                )
+            case .retryApproval:
+                body = .retryApproval(
+                    requestToken: try fields.required("requestToken").uuid()
+                )
+            case .rejectRequest:
+                body = .rejectRequest(
+                    requestToken: try fields.required("requestToken").uuid()
+                )
+            case .approveRequest:
+                body = .approveRequest(
+                    requestToken: try fields.required("requestToken").uuid(),
+                    reviewToken: try fields.required("reviewToken").uuid(),
+                    payload: try ApprovalPayload(fields: JSONObject(nested: fields.required("payload")))
+                )
+            case .setTransactionSpeed:
+                body = .setTransactionSpeed(
+                    requestToken: try fields.required("requestToken").uuid(),
+                    reviewToken: try fields.required("reviewToken").uuid(),
+                    payload: try TransactionSpeedPayload(fields: JSONObject(nested: fields.required("payload")))
+                )
+            case .applyTransactionEdits:
+                body = .applyTransactionEdits(
+                    requestToken: try fields.required("requestToken").uuid(),
+                    reviewToken: try fields.required("reviewToken").uuid(),
+                    payload: try TransactionEditsPayload(fields: JSONObject(nested: fields.required("payload")))
+                )
+            case .retryTransaction:
+                body = .retryTransaction(
+                    requestToken: try fields.required("requestToken").uuid(),
+                    reviewToken: try fields.required("reviewToken").uuid()
+                )
+            case .maintainProfile:
+                body = .maintainProfile
+            case .takeConfigurationNotifications:
+                body = .takeConfigurationNotifications(
+                    cycleToken: try fields.required("cycleToken").scalar(String.self),
+                    includeRetries: try fields.required("includeRetries").scalar(Bool.self)
+                )
+            case .acknowledgeConfigurationNotifications:
+                body = .acknowledgeConfigurationNotifications(
+                    tokens: try fields.required("tokens").items().map { try $0.uuid() }
+                )
+            case .confirmResponse:
+                body = .confirmResponse(
+                    configurationKey: try fields.required("configurationKey").scalar(String.self),
+                    requestToken: try fields.required("requestToken").uuid()
+                )
+            case .releaseResponse:
+                body = .releaseResponse(
+                    configurationKey: try fields.required("configurationKey").scalar(String.self),
+                    requestToken: try fields.required("requestToken").uuid()
+                )
+            }
+        }
+    }
+}
+
+private func invalidCommandField(_ key: String) -> DecodingError {
+    .dataCorrupted(.init(codingPath: [], debugDescription: "Invalid native command field: \(key)"))
+}
+
+private extension WireProtocol.ValidatedObject {
+    func fields(for expected: WireProtocol.Message) throws -> WireProtocol.JSONObject {
+        guard contract == expected else { throw invalidCommandField("contract") }
+        return object
+    }
+}
+
+private extension WireProtocol.JSONObject {
+    init(nested value: WireProtocol.JSONValue) throws {
+        guard case .object(let values) = value else { throw invalidCommandField("object") }
+        self.init(values: values)
+    }
+
+    func required(_ key: String) throws -> WireProtocol.JSONValue {
+        guard let value = values[key] else { throw invalidCommandField(key) }
+        return value
+    }
+
+    func optional(_ key: String) -> WireProtocol.JSONValue? { values[key] }
+}
+
+private extension WireProtocol.JSONValue {
+    func scalar<T>(_ type: T.Type) throws -> T {
+        guard let value = json as? T else { throw invalidCommandField(String(describing: type)) }
+        return value
+    }
+
+    func choice<T: RawRepresentable>(_ type: T.Type) throws -> T where T.RawValue == String {
+        guard case .string(let raw) = self, let value = T(rawValue: raw) else {
+            throw invalidCommandField(String(describing: type))
+        }
+        return value
+    }
+
+    func uuid() throws -> UUID {
+        guard case .string(let raw) = self, let value = UUID(uuidString: raw) else { throw invalidCommandField("UUID") }
+        return value
+    }
+
+    func items() throws -> [WireProtocol.JSONValue] {
+        guard case .array(let items) = self else { throw invalidCommandField("array") }
+        return items
+    }
+}

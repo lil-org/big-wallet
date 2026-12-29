@@ -9,14 +9,20 @@ public struct InternalSafariRequest: Decodable, Sendable {
         public let cluster: Solana.Cluster?
 
         public init(from decoder: Decoder) throws {
-            try self.init(validatedJSON: WireProtocol.object(.approvalPayload, from: decoder).json)
+            let wire = try WireProtocol.object(.approvalPayload, from: decoder)
+            try self.init(WireProtocol.NativeCommand.ApprovalPayload(wire: wire))
         }
 
-        fileprivate init(validatedJSON: [String: Any]) throws {
-            let fields = NativeRequestFields(validatedJSON)
-            selectedAccounts = try fields.optional("selectedAccounts")
-            chainId = try fields.optional("chainId")
-            cluster = try fields.optionalEnumValue("cluster")
+        fileprivate init(_ payload: WireProtocol.NativeCommand.ApprovalPayload) {
+            selectedAccounts = payload.selectedAccounts
+            chainId = payload.chainId
+            cluster = payload.cluster.map {
+                switch $0 {
+                case .mainnetBeta: .mainnetBeta
+                case .devnet: .devnet
+                case .testnet: .testnet
+                }
+            }
         }
     }
 
@@ -27,13 +33,16 @@ public struct InternalSafariRequest: Decodable, Sendable {
         public let value: Double
 
         public init(from decoder: Decoder) throws {
-            try self.init(validatedJSON: WireProtocol.object(.transactionSpeedPayload, from: decoder).json)
+            let wire = try WireProtocol.object(.transactionSpeedPayload, from: decoder)
+            try self.init(WireProtocol.NativeCommand.TransactionSpeedPayload(wire: wire))
         }
 
-        fileprivate init(validatedJSON: [String: Any]) throws {
-            let fields = NativeRequestFields(validatedJSON)
-            interaction = try fields.enumValue("interaction")
-            value = try fields.value("value")
+        fileprivate init(_ payload: WireProtocol.NativeCommand.TransactionSpeedPayload) {
+            interaction = switch payload.interaction {
+            case .ended: .ended
+            case .cancelled: .cancelled
+            }
+            value = payload.value
         }
     }
 
@@ -57,23 +66,16 @@ public struct InternalSafariRequest: Decodable, Sendable {
         }
 
         public init(from decoder: Decoder) throws {
-            try self.init(validatedJSON: WireProtocol.object(.transactionEditsPayload, from: decoder).json)
+            let wire = try WireProtocol.object(.transactionEditsPayload, from: decoder)
+            try self.init(WireProtocol.NativeCommand.TransactionEditsPayload(wire: wire))
         }
 
-        fileprivate init(validatedJSON: [String: Any]) throws {
-            let fields = NativeRequestFields(validatedJSON)
-            let mode: String = try fields.value("mode")
-            switch mode {
-            case "suggested": self = .suggested
-            case "resetNonce": self = .resetNonce
-            case "custom":
-                self = .custom(try Custom(
-                    nonce: fields.optional("nonce"),
-                    gasPriceGwei: fields.optional("gasPriceGwei"),
-                    maxPriorityFeePerGasGwei: fields.optional("maxPriorityFeePerGasGwei"),
-                    maxFeePerGasGwei: fields.optional("maxFeePerGasGwei")
-                ))
-            default: throw fields.invalid("mode")
+        fileprivate init(_ payload: WireProtocol.NativeCommand.TransactionEditsPayload) {
+            switch payload {
+            case .suggested: self = .suggested
+            case .resetNonce: self = .resetNonce
+            case let .custom(nonce: nonce, gasPriceGwei: gasPrice, maxPriorityFeePerGasGwei: priority, maxFeePerGasGwei: cap):
+                self = .custom(Custom(nonce: nonce, gasPriceGwei: gasPrice, maxPriorityFeePerGasGwei: priority, maxFeePerGasGwei: cap))
             }
         }
     }
@@ -184,135 +186,82 @@ public struct InternalSafariRequest: Decodable, Sendable {
     }
 
     public init(wire: WireProtocol.ValidatedObject) throws {
-        let fields = NativeRequestFields(wire.json)
-        guard wire.contract == .nativeCommand else { throw fields.invalid("contract") }
-        id = try fields.value("id")
-        workflowVersion = try fields.value("workflowVersion")
-        let subject: String = try fields.value("subject")
-        switch subject {
-        case "openApp":
+        let request = try WireProtocol.NativeCommand(wire: wire)
+        id = request.id
+        workflowVersion = request.workflowVersion
+
+        func response(_ key: String, _ token: UUID) -> ResponseIdentity {
+            ResponseIdentity(configurationKey: key, token: RequestToken(value: token))
+        }
+        func popup(_ token: UUID, _ review: UUID? = nil) -> PopupIdentity {
+            PopupIdentity(token: RequestToken(value: token), reviewToken: review)
+        }
+
+        switch request.body {
+        case .openApp:
             command = .openApp
-        case "rpc":
-            command = .page(try .rpc(body: fields.value("body"), chainId: fields.value("chainId")))
-        case "getLatestConfiguration":
-            command = .page(try .getLatestConfiguration(configurationKey: fields.value("configurationKey")))
-        case "disconnect":
-            guard let authority = RequestAuthorityVersion(validatedJSON: try fields.value("authority")) else {
-                throw fields.invalid("authority")
+        case let .rpc(body: body, chainId: chainId):
+            command = .page(.rpc(body: body, chainId: chainId))
+        case let .getLatestConfiguration(configurationKey: key):
+            command = .page(.getLatestConfiguration(configurationKey: key))
+        case let .disconnect(configurationKey: key, provider: provider, attempt: attempt, authority: authority):
+            let source: InpageProvider = switch provider {
+            case .ethereum: .ethereum
+            case .solana: .solana
             }
-            command = .page(.disconnect(try DisconnectIdentity(
-                configurationKey: fields.value("configurationKey"),
-                provider: fields.enumValue("provider"),
-                attempt: fields.value("attempt"),
-                authority: authority
-            )))
-        case "pollResponse":
-            command = .worker(.pollResponse(try ResponsePollIdentity(
-                response: fields.responseIdentity(), maintenance: fields.enumValue("maintenance")
-            )))
-        case "getRecoveryRequests":
+            let version = RequestAuthorityVersion(context: authority.context, revisions: ProviderRevisions(authority.revisions),
+                                                  ethereumNonceEpoch: authority.ethereumNonceEpoch)
+            command = .page(.disconnect(.init(configurationKey: key, provider: source, attempt: attempt, authority: version)))
+        case let .acknowledgeResponse(configurationKey: key, requestToken: token):
+            command = .page(.acknowledgeResponse(response(key, token)))
+        case let .releaseResponse(configurationKey: key, requestToken: token):
+            command = .page(.releaseResponse(response(key, token)))
+        case let .showApproval(configurationKey: key, requestToken: token):
+            command = .page(.showApproval(response(key, token)))
+        case let .pollResponse(configurationKey: key, requestToken: token, maintenance: maintenance):
+            let mode: ResponseMaintenance = switch maintenance {
+            case .none: .none
+            case .interactive: .interactive
+            case .expire: .expire
+            }
+            command = .worker(.pollResponse(.init(response: response(key, token), maintenance: mode)))
+        case let .confirmResponse(configurationKey: key, requestToken: token):
+            command = .worker(.confirmResponse(response(key, token)))
+        case .getRecoveryRequests:
             command = .worker(.getRecoveryRequests)
-        case "maintainProfile":
+        case .maintainProfile:
             command = .worker(.maintainProfile)
-        case "takeConfigurationNotifications":
-            command = .worker(try .takeConfigurationNotifications(
-                includeRetries: fields.value("includeRetries"), cycleToken: fields.value("cycleToken")
-            ))
-        case "acknowledgeConfigurationNotifications":
-            let raw: [String] = try fields.value("tokens")
-            let tokens = raw.compactMap(WireIdentity.lowercaseUUID)
-            guard Set(tokens).count == raw.count else { throw fields.invalid("tokens") }
+        case let .takeConfigurationNotifications(cycleToken: cycle, includeRetries: retries):
+            command = .worker(.takeConfigurationNotifications(includeRetries: retries, cycleToken: cycle))
+        case let .acknowledgeConfigurationNotifications(tokens: tokens):
+            guard Set(tokens).count == tokens.count else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Duplicate notification tokens"))
+            }
             command = .worker(.acknowledgeConfigurationNotifications(tokens))
-        case "confirmResponse", "releaseResponse", "acknowledgeResponse", "showApproval":
-            let identity = try fields.responseIdentity()
-            switch subject {
-            case "confirmResponse": command = .worker(.confirmResponse(identity))
-            case "releaseResponse": command = .page(.releaseResponse(identity))
-            case "showApproval": command = .page(.showApproval(identity))
-            default: command = .page(.acknowledgeResponse(identity))
-            }
-        case "getPendingRequests":
-            let payload: [String: Any]? = try fields.optional("payload")
-            let current: (id: Int, token: RequestToken)? = try payload.map {
-                let identity = NativeRequestFields($0)
-                return try (identity.value("id"), identity.token())
-            }
-            command = .popup(.getPendingRequests(current: current))
-        case "rejectRequest":
-            command = .popup(.rejectRequest(try fields.popupIdentity()))
-        case "getApprovalState":
-            let payload: [String: Any]? = try fields.optional("payload")
-            let page: Int = try payload.map { try NativeRequestFields($0).value("accountPage") } ?? 0
-            let networkPage: Int = try payload.flatMap { try NativeRequestFields($0).optional("networkPage") } ?? 0
-            let messagePage: Int = try payload.flatMap { try NativeRequestFields($0).optional("messagePage") } ?? 0
-            command = .popup(.getApprovalState(try fields.popupIdentity(), accountPage: page,
-                networkPage: networkPage, messagePage: messagePage))
-        case "retryApproval":
-            command = .popup(.retryApproval(try fields.popupIdentity()))
-        case "approveRequest":
-            command = .popup(try .approveRequest(
-                fields.popupIdentity(), ApprovalPayload(validatedJSON: fields.value("payload"))
-            ))
-        case "setTransactionSpeed":
-            command = .popup(try .setTransactionSpeed(
-                fields.popupIdentity(), TransactionSpeedPayload(validatedJSON: fields.value("payload"))
-            ))
-        case "applyTransactionEdits":
-            command = .popup(try .applyTransactionEdits(
-                fields.popupIdentity(), TransactionEditsPayload(validatedJSON: fields.value("payload"))
-            ))
-        case "retryTransaction":
-            command = .popup(.retryTransaction(try fields.popupIdentity()))
-        default:
-            throw fields.invalid("subject")
+        case let .getPendingRequests(payload: current):
+            command = .popup(.getPendingRequests(current: current.map { ($0.id, RequestToken(value: $0.requestToken)) }))
+        case let .getApprovalState(requestToken: token, payload: pages, reviewToken: review):
+            command = .popup(.getApprovalState(popup(token, review), accountPage: pages?.accountPage ?? 0,
+                                               networkPage: pages?.networkPage ?? 0, messagePage: pages?.messagePage ?? 0))
+        case let .retryApproval(requestToken: token):
+            command = .popup(.retryApproval(popup(token)))
+        case let .rejectRequest(requestToken: token):
+            command = .popup(.rejectRequest(popup(token)))
+        case let .approveRequest(requestToken: token, reviewToken: review, payload: payload):
+            command = .popup(.approveRequest(popup(token, review), ApprovalPayload(payload)))
+        case let .setTransactionSpeed(requestToken: token, reviewToken: review, payload: payload):
+            command = .popup(.setTransactionSpeed(popup(token, review), TransactionSpeedPayload(payload)))
+        case let .applyTransactionEdits(requestToken: token, reviewToken: review, payload: payload):
+            command = .popup(.applyTransactionEdits(popup(token, review), TransactionEditsPayload(payload)))
+        case let .retryTransaction(requestToken: token, reviewToken: review):
+            command = .popup(.retryTransaction(popup(token, review)))
         }
     }
 }
 
-private struct NativeRequestFields {
-    private let json: [String: Any]
-
-    init(_ json: [String: Any]) { self.json = json }
-
-    func value<Value>(_ key: String) throws -> Value {
-        guard let value = json[key] as? Value else { throw invalid(key) }
-        return value
-    }
-
-    func optional<Value>(_ key: String) throws -> Value? {
-        guard json[key] != nil else { return nil }
-        return try value(key)
-    }
-
-    func enumValue<Value: RawRepresentable>(_ key: String) throws -> Value where Value.RawValue == String {
-        guard let result = Value(rawValue: try value(key)) else { throw invalid(key) }
-        return result
-    }
-
-    func optionalEnumValue<Value: RawRepresentable>(_ key: String) throws -> Value? where Value.RawValue == String {
-        guard json[key] != nil else { return nil }
-        return try enumValue(key)
-    }
-
-    func token() throws -> RequestToken {
-        guard let token = RequestToken(rawValue: try value("requestToken")) else {
-            throw invalid("requestToken")
-        }
-        return token
-    }
-
-    func responseIdentity() throws -> InternalSafariRequest.ResponseIdentity {
-        try .init(configurationKey: value("configurationKey"), token: token())
-    }
-
-    func popupIdentity() throws -> InternalSafariRequest.PopupIdentity {
-        let rawReviewToken: String? = try optional("reviewToken")
-        let reviewToken = rawReviewToken.flatMap(UUID.init(uuidString:))
-        guard rawReviewToken == nil || reviewToken != nil else { throw invalid("reviewToken") }
-        return try .init(token: token(), reviewToken: reviewToken)
-    }
-
-    func invalid(_ key: String) -> DecodingError {
-        .dataCorrupted(.init(codingPath: [], debugDescription: "invalid native request field: \(key)"))
+private extension ProviderRevisions {
+    init(_ revisions: WireProtocol.NativeCommand.Revisions) {
+        ethereum = revisions.ethereum
+        solana = revisions.solana
     }
 }

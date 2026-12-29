@@ -181,6 +181,29 @@ test("generated RPC read policy preserves exact names and matches the definition
     assert.throws(() => methods.push("eth_sendPrivateTransaction"), TypeError);
 });
 
+test("a new native command generates its Swift subject and typed associated values", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "big-wallet-commands-"));
+    try {
+        const definition = JSON.parse(await readFile(join(root, definitionPath), "utf8"));
+        definition.types.NativeCommand.oneOf.push({
+            type: "object",
+            required: {
+                id: {ref: "RequestID"}, workflowVersion: {ref: "WorkflowVersion"},
+                subject: {const: "exampleCommand"}, enabled: {type: "boolean"},
+            },
+            optional: {count: {ref: "NonnegativeInteger"}},
+        });
+        const path = join(directory, "definition.json");
+        await writeFile(path, JSON.stringify(definition));
+        await execute(process.execPath, [generator, "--write", "--root", directory, "--definition", path]);
+        const swift = await readFile(join(directory, artifacts[1]), "utf8");
+        assert.match(swift, /public enum NativeCommandSubject\b[^}]*\bcase exampleCommand\b/);
+        assert.match(swift, /case exampleCommand\(enabled: Bool, count: Int\?\)/);
+    } finally {
+        await rm(directory, {recursive: true, force: true});
+    }
+});
+
 test("generator is deterministic, detects stale output without writes, and validates definitions first", async () => {
     const directory = await mkdtemp(join(tmpdir(), "big-wallet-protocol-"));
     try {
@@ -210,6 +233,22 @@ test("generator is deterministic, detects stale output without writes, and valid
             value => { value.types.Message = {type: "object", required: {}, optional: {}}; },
             value => { value.types.String = {type: "string"}; },
             value => { value.types.URL = {type: "string"}; value.types.Url = {type: "string"}; },
+            value => {
+                value.types.Type = {enum: ["fast", "slow"]};
+                value.types.NativeCommand.oneOf[0].optional.speed = {ref: "Type"};
+            },
+            value => { value.types.NativeCommand.oneOf.push(value.types.NativeCommand.oneOf[0]); },
+            value => { delete value.types.NativeCommand.oneOf[0].required.subject; },
+            value => { delete value.types.NativeCommand.oneOf[0].required.id; },
+            value => { delete value.types.NativeCommand.oneOf[0].required.workflowVersion; },
+            value => { value.types.NativeCommand.oneOf[0].required.subject.const = "switch"; },
+            value => { value.types.NativeCommand.oneOf[0].required.subject.const = "allCases"; },
+            value => { value.types.NativeCommand.oneOf[0].required.subject.const = "maximumLength"; },
+            value => { value.types.NativeCommand.oneOf[0].required.subject.const = "a".repeat(65); },
+            value => { value.types.NativeCommand.oneOf[0].optional.class = {type: "boolean"}; },
+            value => { value.types.NativeCommand.oneOf[0].required.extra = {type: "json"}; },
+            value => { value.types.TransactionSpeedPayload.required.interaction.enum.push("return"); },
+            value => { value.types.TransactionEditsPayload.oneOf[0].required.mode.enum.push("custom"); },
             value => { value.constants.WORKFLOW_VERSION = "invalid"; },
             value => { value.constants.WORKFLOW_POLICY.maximumRequests = -1; },
             value => { value.constants.WORKFLOW_POLICY.maximumOrigins = 0; },
