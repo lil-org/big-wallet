@@ -9,12 +9,12 @@ import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify, isDeepStrictEqual} from "node:util";
+import {readWireProtocolFixtures} from "./wire_protocol_fixtures.mjs";
 import {generateCases} from "./wire_protocol_fuzz_cases.mjs";
 
 const require = createRequire(import.meta.url);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const productionProtocol = require("../Safari Shared/Resources/protocol.generated.js");
-const fixturePath = join(root, "Safari Shared/Tests/fixtures/wire_protocol_contract.json");
 const regressionPath = join(root, "Safari Shared/Tests/fixtures/protocol_fuzz_regressions.json");
 
 export function parseOptions(arguments_) {
@@ -280,7 +280,7 @@ export async function main(arguments_ = process.argv.slice(2), execute = promisi
         join(root, "Scripts/vm/guest_session.sh")], {cwd: root, timeout: 30000});
     await execute(process.execPath, [join(root, "Scripts/generate_wire_protocol.mjs"), "--check"], {timeout: 30000});
     const definition = JSON.parse(await readFile(join(root, "Safari Shared/Protocol/wire-protocol.json"), "utf8"));
-    const fixtures = JSON.parse(await readFile(fixturePath, "utf8"));
+    const fixtures = await readWireProtocolFixtures();
     const contracts = Object.keys(definition.types).sort();
     assert.deepEqual([...new Set(fixtures.filter(fixture => fixture.valid).map(fixture => fixture.type))].sort(), contracts,
         "Every contract needs an independently labeled positive fixture");

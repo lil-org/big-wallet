@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
+import {readWireProtocolFixtures} from "../../Scripts/wire_protocol_fixtures.mjs";
 import {generateCases} from "../../Scripts/wire_protocol_fuzz_cases.mjs";
 
 const definition = JSON.parse(await readFile(new URL("../Protocol/wire-protocol.json", import.meta.url), "utf8"));
-const fixtures = JSON.parse(await readFile(new URL("fixtures/wire_protocol_contract.json", import.meta.url), "utf8"));
+const fixtures = await readWireProtocolFixtures();
 const generate = options => generateCases({definition, fixtures, ...options});
 
 test("fuzz cases reproduce a uint32 seed without changing inputs", () => {

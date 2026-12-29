@@ -37,7 +37,11 @@ When adding a command, regenerate the codecs and handle the new case in
 [`InternalSafariRequest`](../../Packages/WalletRuntime/Sources/WalletDomain/InternalSafariRequest.swift)
 and [`NativeIngressGate`](../../Packages/WalletRuntime/Sources/WalletFlows/NativeIngressGate.swift).
 Keep routing, page defaults and checks such as notification token uniqueness
-in Swift. Add a valid example to both copies of the shared contract fixtures.
+in Swift. Add a valid example to the
+[wire protocol fixtures](../../Packages/WalletRuntime/Tests/Support/Fixtures/wire_protocol_contract.json).
+JavaScript and Swift tests share that file and the
+[native response fixtures](../../Packages/WalletRuntime/Tests/Support/Fixtures/native_response_contract.json).
+The wire fuzzer also reads the wire protocol fixtures.
 
 ## Native ingress admission
 

@@ -239,14 +239,9 @@ export function checkRuntimeBoundaries(root) {
     const packageRoot = join(root, "Packages/WalletRuntime");
     validateRuntimeManifestSource(readFileSync(join(packageRoot, "Package.swift"), "utf8"));
     validateRuntimePackage(inspectSwiftPackage(root, packageRoot), root);
-    for (const [source, fixture] of [
-        ["Shared/Ethereum/NetworkCatalog.json", "NetworkCatalog.json"],
-        ["Safari Shared/Tests/fixtures/wire_protocol_contract.json", "wire_protocol_contract.json"],
-        ["Safari Shared/Tests/fixtures/native_response_contract.json", "native_response_contract.json"],
-    ]) {
-        if (!readFileSync(join(root, source)).equals(readFileSync(join(packageRoot, "Tests/Support/Fixtures", fixture)))) {
-            throw new Error(`Runtime test resource differs from its source: ${fixture}`);
-        }
+    const catalog = readFileSync(join(root, "Shared/Ethereum/NetworkCatalog.json"));
+    if (!catalog.equals(readFileSync(join(packageRoot, "Tests/Support/Fixtures/NetworkCatalog.json")))) {
+        throw new Error("Runtime test resource differs from its source: NetworkCatalog.json");
     }
     let count = 0;
     for (const module of productionTargets.filter(name => name !== "CWalletCrypto")) {

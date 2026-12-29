@@ -18,9 +18,10 @@ Unreleased development builds can leave incompatible files in `~/Library/Group C
 ## Safari transport and storage changes
 
 Change the [wire definition](Safari%20Shared/Protocol/wire-protocol.json),
-browser and native consumers, generated codecs, shared contract fixtures
+browser and native consumers, generated codecs,
+[shared contract fixtures](Packages/WalletRuntime/Tests/Support/Fixtures)
 and crash scenarios together. Follow the [provider rebuild steps](Safari%20Shared/Protocol/README.md).
-Keep both fixture copies in sync and use the [VM runner](Scripts/vm/README.md)
+Use the [VM runner](Scripts/vm/README.md)
 for the repository, test, approval, Safari and upgrade stages.
 
 Compare passive and interactive polling with

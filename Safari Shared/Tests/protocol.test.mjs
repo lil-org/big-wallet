@@ -8,6 +8,7 @@ import test from "node:test";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import vm from "node:vm";
+import {readWireProtocolFixtures} from "../../Scripts/wire_protocol_fixtures.mjs";
 
 const require = createRequire(import.meta.url);
 const protocol = require("../Resources/protocol.generated.js");
@@ -16,7 +17,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const generator = join(root, "Scripts/generate_wire_protocol.mjs");
 const definitionPath = "Safari Shared/Protocol/wire-protocol.json";
 const artifacts = ["Safari Shared/Resources/protocol.generated.js", "Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift"];
-const fixtures = JSON.parse(await readFile(new URL("fixtures/wire_protocol_contract.json", import.meta.url), "utf8"));
+const fixtures = await readWireProtocolFixtures();
 const source = await readFile(join(root, artifacts[0]), "utf8");
 const normalize = value => JSON.parse(JSON.stringify(value));
 

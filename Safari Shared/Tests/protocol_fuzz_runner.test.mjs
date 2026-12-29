@@ -16,8 +16,9 @@ import {
     startOracle,
     writeFailureArtifacts,
 } from "../../Scripts/fuzz_wire_protocol.mjs";
+import {readWireProtocolFixtures} from "../../Scripts/wire_protocol_fixtures.mjs";
 
-const fixtures = JSON.parse(await readFile(new URL("fixtures/wire_protocol_contract.json", import.meta.url), "utf8"));
+const fixtures = await readWireProtocolFixtures();
 const candidateFor = fixture => ({type: fixture.type, json: JSON.stringify(fixture.value), expectedValid: fixture.valid});
 const objectFixture = fixtures.find(fixture => fixture.valid && fixture.value !== null &&
     typeof fixture.value === "object" && !Array.isArray(fixture.value));

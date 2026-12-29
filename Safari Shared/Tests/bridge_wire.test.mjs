@@ -7,6 +7,7 @@ import {basename, join, relative} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
 import vm from "node:vm";
+import {readNativeResponseFixtures} from "../../Scripts/wire_protocol_fixtures.mjs";
 import {filesInPhase, readProject} from "../../Scripts/xcode_project.mjs";
 import {nativeResult, nativeError, nativeAdmissionRejection, normalized} from "./test_helpers.mjs";
 
@@ -813,7 +814,7 @@ test("keeps the real platform manifests on their intended MV3 routes", async () 
 });
 
 test("native responses match the shared Swift contract", async () => {
-    const fixtures = JSON.parse(await readFile(new URL("./fixtures/native_response_contract.json", import.meta.url), "utf8"));
+    const fixtures = await readNativeResponseFixtures();
     for (const {name, response} of fixtures.valid) {
         assert.deepEqual(normalized(wire.decodeNativeResponse(response, response.id)), response, name);
     }
