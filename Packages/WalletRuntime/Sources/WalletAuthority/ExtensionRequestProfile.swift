@@ -37,7 +37,7 @@ struct ExtensionRequestProfile: Sendable {
         return request
     }
 
-    mutating func complete(at index: Int, response: Data, date: Date, retention: ExtensionRequestStoreFiles.ReceiptRetention? = nil) {
+    mutating func complete(at index: Int, response: Data, date: Date, retention: EthereumNonceJournal.ReceiptRetention? = nil) {
         state.records[index].complete(response: response, at: date)
         state.records[index].recoveredReceipt = retention
     }
@@ -364,7 +364,7 @@ struct ExtensionRequestProfile: Sendable {
         }
 
         struct PendingEthereumSettlement: Codable, Sendable {
-            let settlement: ExtensionRequestStoreFiles.EthereumBroadcastSettlement
+            let settlement: EthereumNonceJournal.Settlement
             var protectedAtUptime: TimeInterval
         }
 
@@ -472,7 +472,7 @@ struct ExtensionRequestProfile: Sendable {
         var replacementNonce: ReplacementNonce?
         var claimedReviewNonce: ReplacementNonce?
         var pendingEthereumSettlement: PendingEthereumSettlement?
-        var recoveredReceipt: ExtensionRequestStoreFiles.ReceiptRetention?
+        var recoveredReceipt: EthereumNonceJournal.ReceiptRetention?
         let nativeDeliveryNonce: NativeDeliveryNonce
 
         func remainingApprovalLifetime(at continuousTime: TimeInterval) -> TimeInterval {
@@ -1235,7 +1235,7 @@ struct ExtensionRequestProfile: Sendable {
     mutating func maintain(
         startedAt: ClockSample,
         checkedAt: ClockSample,
-        recoveredReceiptExpired: (inout ExtensionRequestStoreFiles.ReceiptRetention, Record, Date) throws -> Bool,
+        recoveredReceiptExpired: (inout EthereumNonceJournal.ReceiptRetention, Record, Date) throws -> Bool,
         abandonedHandles: Set<RequestHandle>,
         responses: ExtensionResponseEncoder
     ) -> Maintenance? {

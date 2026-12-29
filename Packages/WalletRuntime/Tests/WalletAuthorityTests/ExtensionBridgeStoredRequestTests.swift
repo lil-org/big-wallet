@@ -4994,7 +4994,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
         }
 
-        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon
+        uptime.value += EthereumNonceJournal.reservationHorizon
         clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-1))
         bridge = makeNonceReservationBridge(uptime: uptime)
         await bridge.performMaintenance()
@@ -5126,7 +5126,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let completed = await completeReviewedExecution(execution, result: result)
         XCTAssertEqual(completed, .persisted)
 
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         uptime.value += horizon
         clock.setDate(clock.date.addingTimeInterval(horizon))
         await bridge.performMaintenance()
@@ -5265,7 +5265,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         await bridge.performMaintenance(profileIdentifier: nil)
         let blocked = try await authorizeAutomaticNonce("0x0", id: 77_554)
         XCTAssertEqual(blocked, .retryablePersistenceFailure)
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         if !ownerReleased {
             uptime.value += horizon
             let whileHeld = try await authorizeAutomaticNonce("0x0", id: 77_555)
@@ -5342,7 +5342,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
         execution.releaseLease()
         await bridge.performMaintenance()
-        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon + 1
+        uptime.value += EthereumNonceJournal.reservationHorizon + 1
         clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(-1))
         let indexReads = LockedTestValue(0)
         bridge = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: { uptime.value }, configureIO: { io in
@@ -5398,7 +5398,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         try FileManager.default.removeItem(at: index.deletingPathExtension().appendingPathExtension("sha256"))
         bridge = makeNonceReservationBridge(uptime: uptime)
         await bridge.performMaintenance(profileIdentifier: nil)
-        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon - 1
+        uptime.value += EthereumNonceJournal.reservationHorizon - 1
         guard case .unavailable = await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil) else {
             return XCTFail("A used journal must enter quarantine even after its last request and lock are gone")
         }
@@ -11592,7 +11592,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertEqual(completed, .persisted)
             try beforeAdmission.write(to: defaultProfileURL, options: .atomic)
 
-            let deadline = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+            let deadline = EthereumNonceJournal.responseRecoveryDeadline(fixture.request.admissionDeadline)
             let expiryUptime = uptime.value + ExtensionBridge.responseExpiry
             func poll() async -> ExtensionBridge.ResponseReadResult {
                 await pollerForMissingTransfer(bridge).poll(handle: handle, configurationKey: fixture.request.configurationKey,
@@ -11985,7 +11985,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         func poll(_ mode: ResponseMaintenance) async -> ExtensionBridge.ResponseReadResult {
             await poller.poll(handle: handle, configurationKey: fixture.request.configurationKey, maintenance: mode, document: document)
         }
-        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        let expiry = EthereumNonceJournal.responseRecoveryDeadline(fixture.request.admissionDeadline)
         clock.setDate(expiry)
         uptime.value += ExtensionBridge.responseExpiry - 1
         guard case .journalReceipt = await poll(.none) else { return XCTFail("The receipt is still within its uptime window") }
@@ -12055,7 +12055,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(completed, .persisted)
         let expected = try XCTUnwrap(result.response(for: execution.permit)).json(messages: .testingEnglish)
 
-        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        let expiry = EthereumNonceJournal.responseRecoveryDeadline(fixture.request.admissionDeadline)
         clock.setDate(expiry.addingTimeInterval(-1))
         uptime.value = 7_210
         bridge = makeNonceReservationBridge(uptime: uptime)
@@ -12152,7 +12152,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertTrue(deferred.isEmpty)
         }
 
-        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        let expiry = EthereumNonceJournal.responseRecoveryDeadline(fixture.request.admissionDeadline)
         clock.setDate(expiry)
         uptime.value = 7_210
         bridge = makeNonceReservationBridge(uptime: uptime)
@@ -12221,7 +12221,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 default: XCTFail("Both clocks are required to retire the receipt")
                 }
             }
-            let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+            let expiry = EthereumNonceJournal.responseRecoveryDeadline(fixture.request.admissionDeadline)
             let reboot = index == 2
             let expiryUptime = (reboot ? 0 : uptime.value) + ExtensionBridge.responseExpiry
             clock.setDate(expiry)
@@ -12649,7 +12649,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         try Data([0xff]).write(to: journal)
         bridge = makeNonceReservationBridge(uptime: uptime)
         await bridge.performMaintenance(profileIdentifier: nil)
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         uptime.value += horizon
         clock.setDate(clock.date.addingTimeInterval(horizon))
         await bridge.performMaintenance(profileIdentifier: nil)
@@ -12661,7 +12661,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
         XCTAssertEqual(error["message"] as? String, "insufficient funds")
 
-        let expiry = ExtensionRequestStoreFiles.responseRecoveryDeadline(fixture.request.admissionDeadline)
+        let expiry = EthereumNonceJournal.responseRecoveryDeadline(fixture.request.admissionDeadline)
         clock.setDate(expiry)
         uptime.value = initialUptime + ExtensionBridge.responseExpiry - 1
         guard case .found = await bridge.load(handle: handle) else { return XCTFail("Wall time alone retired the receipt") }
@@ -12990,7 +12990,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(completion, .retryablePersistenceFailure)
         _ = try firstStoredState("broadcastPrepared")
 
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         uptime.value += horizon
         clock.setDate(clock.date.addingTimeInterval(horizon))
         bridge = makeNonceReservationBridge(uptime: uptime)
@@ -14037,7 +14037,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return XCTFail("Expected an independent live reservation")
         }
 
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         uptime.value += horizon - 1
         await bridge.performMaintenance()
         XCTAssertEqual(try requestIDs(), [77_420, 77_421])
@@ -14067,8 +14067,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let execution = try await reviewedExecution(claim, automaticNonce: "0x0")
         let prepared = await prepareReviewedBroadcast(execution)
         XCTAssertEqual(prepared, .persisted)
-        uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon + 1
-        clock.setDate(clock.date.addingTimeInterval(ExtensionRequestStoreFiles.ethereumNonceHorizon + 1))
+        uptime.value += EthereumNonceJournal.reservationHorizon + 1
+        clock.setDate(clock.date.addingTimeInterval(EthereumNonceJournal.reservationHorizon + 1))
         guard case .authorized(let other) = try await authorizeAutomaticNonce("0x1", id: 76_251) else {
             return XCTFail("An unrelated nonce should remain available")
         }
@@ -14118,7 +14118,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     @MainActor
     func testMissingAdmissionPollStartsNonceHoldOnceAfterBroadcasterExits() async throws {
         let uptime = LockedTestValue<TimeInterval>(100)
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         bridge = makeNonceReservationBridge(uptime: uptime)
         let fixture = try makeTransactionFixture(id: 78_831)
         guard case .document(let document) = fixture.ingress.responseOwner else { throw Failure.expectedValue }
@@ -14166,7 +14166,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     @MainActor
     func testCrashAfterDelayedBroadcastProtectsNonceFromFirstObservationOfLostOwner() async throws {
         let uptime = LockedTestValue<TimeInterval>(100)
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
         for (index, corrupt) in [false, true].enumerated() {
             let id = 76_360 + index * 5
@@ -14243,7 +14243,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     @MainActor
     func testSubmittedNonceReservationsSurviveClockJumpsUntilElapsedUptimeExpires() async throws {
         let uptime = LockedTestValue<TimeInterval>(100)
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         for (index, reboot) in [false, true].enumerated() {
             let id = 76_310 + index * 6
             let nonce = String.hex(index, withPrefix: true)
@@ -14380,7 +14380,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             try Data(SHA256.hash(data: witnessedState)).write(to: witness, options: .atomic)
             try pending.write(to: marker, options: .atomic)
             try state.write(to: index, options: .atomic)
-            let observation = try observer.withRequiredLock { try observer.observedNonceJournalLocked() }
+            let observation = try observer.withRequiredLock { try XCTUnwrap(observer.nonceStorage).observeLocked() }
             XCTAssertEqual(observation.data, state)
             XCTAssertEqual(observation.witnessed, state == witnessedState)
             XCTAssertEqual(try Data(contentsOf: marker), pending)
@@ -14462,7 +14462,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             bridge = makeNonceReservationBridge(uptime: uptime)
             let competing = try await authorizeAutomaticNonce(nonce, id: id + 1)
             XCTAssertEqual(competing, .retryablePersistenceFailure)
-            uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon
+            uptime.value += EthereumNonceJournal.reservationHorizon
             await bridge.performMaintenance(profileIdentifier: profileID)
             guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("The transfer returned to review") }
             let delivery = try await deliveredAuthority(handle)
@@ -14503,7 +14503,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let stamp = try XCTUnwrap(current.version.ethereumNonceEpoch)
         XCTAssertNotEqual(stamp, before.ingress.authority.ethereumNonceEpoch)
         let quarantine = try Data(contentsOf: index)
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         let observer = makeBridge(clock: { [clock = clock!] in clock.date }, systemUptime: { uptime.value + 2 * horizon })
         guard case .snapshot(let observed) = await observer.configurationSnapshot(configurationKey: key, profileIdentifier: nil) else {
             return XCTFail("Expected the verified quarantine epoch")
@@ -14614,7 +14614,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     func testCorruptEthereumNonceIndexWithOldModificationDateStartsFullUptimeQuarantine() async throws {
         let uptime = LockedTestValue<TimeInterval>(1)
         bridge = makeNonceReservationBridge(uptime: uptime)
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
         try Data([0xff, 0x00]).write(to: url)
         try FileManager.default.setAttributes([.modificationDate: clock.date], ofItemAtPath: url.path)
@@ -14639,7 +14639,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     @MainActor
     func testFutureDatedCorruptNonceIndexWaitsOneHorizonAcrossRestartAndForLiveClaims() async throws {
         let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         let uptime = LockedTestValue<TimeInterval>(5_000)
         bridge = makeNonceReservationBridge(uptime: uptime)
         for (index, size) in [2, 2 * 1_024 * 1_024 + 1].enumerated() {
@@ -14698,7 +14698,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             try pending.write(to: url, options: .atomic)
             try Data([0xff]).write(to: indexURL)
             guard case .unavailable = await bridge.load(handle: handle) else { return XCTFail("Expected quarantine") }
-            uptime.value += ExtensionRequestStoreFiles.ethereumNonceHorizon + 1
+            uptime.value += EthereumNonceJournal.reservationHorizon + 1
             clock.setDate(fixture.request.admissionDeadline.addingTimeInterval(deadlineStillOpen ? -1 : 1))
             bridge = makeNonceReservationBridge(uptime: uptime)
             await bridge.performMaintenance(profileIdentifier: UUID())
@@ -14729,7 +14729,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
     @MainActor
     func testCorruptNonceQuarantineSurvivesWallClockReboundAndReboot() async throws {
         let url = rootURL.appendingPathComponent("ethereum-nonce-reservations.state")
-        let horizon = ExtensionRequestStoreFiles.ethereumNonceHorizon
+        let horizon = EthereumNonceJournal.reservationHorizon
         let uptime = LockedTestValue<TimeInterval>(100)
         for (index, reboot) in [false, true].enumerated() {
             uptime.value = 100

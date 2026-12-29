@@ -1262,10 +1262,12 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
     func checkpointApprovalWasCommitted(handle: RequestHandle) -> Bool {
         committedCheckpoints.contains(handle)
     }
-    nonisolated func nonceOutcome(for handle: RequestHandle) -> ExtensionRequestStoreFiles.EthereumNonceEvidence.Outcome? {
-        let files = ExtensionRequestStoreFiles(rootURL: rootURL, directoryBoundary: rootURL, dependencies: .init(messages: .testingEnglish))
+    nonisolated func nonceOutcome(for handle: RequestHandle) -> EthereumNonceJournal.Entry.Outcome? {
+        let dependencies = ExtensionRequestFileStore.Dependencies(messages: .testingEnglish)
+        let files = ExtensionRequestStoreFiles(rootURL: rootURL, directoryBoundary: rootURL, dependencies: dependencies)
+        let journal = EthereumNonceJournal(files: files, dependencies: dependencies)
         return files.withExistingStoreLock(unavailable: nil, missing: nil) {
-            files.recoveryNonceIndexLocked(at: clock())?.reservation(for: handle)?.outcome
+            journal.recoveryIndexLocked(at: clock())?.reservation(for: handle)?.outcome
         }
     }
     nonisolated(nonsending) func response(handle: RequestHandle) async -> [String: Any]? {

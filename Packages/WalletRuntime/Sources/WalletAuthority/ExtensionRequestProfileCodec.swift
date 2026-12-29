@@ -308,7 +308,7 @@ struct ExtensionResponseEncoder: Sendable {
     static let maximumJournalRejectionBytes = 4 * 1024
     let messages: AuthorityMessages
 
-    func ethereumReceiptData(_ receipt: ExtensionRequestStoreFiles.EthereumReceipt, id: Int, record: ExtensionRequestProfile.Record?) -> Data? {
+    func ethereumReceiptData(_ receipt: EthereumNonceJournal.Receipt, id: Int, record: ExtensionRequestProfile.Record?) -> Data? {
         switch receipt {
         case .stored(let data): return data
         case .journal(let outcome): return ethereumJournalResponse(outcome, id: id)
@@ -327,7 +327,7 @@ struct ExtensionResponseEncoder: Sendable {
         return exactResponseData(.init(recoveredEthereumTransaction: record.id, payload: .error(.ethereumSubmissionUnknown(hash: nil)), approvalCommitted: false))
     }
 
-    func ethereumJournalResponse(_ outcome: ExtensionRequestStoreFiles.EthereumNonceEvidence.Outcome, id: Int) -> Data? {
+    func ethereumJournalResponse(_ outcome: EthereumNonceJournal.Entry.Outcome, id: Int) -> Data? {
         let payload: ResponseToExtension.Payload
         switch outcome {
         case .reserved: return nil

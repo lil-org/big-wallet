@@ -262,7 +262,7 @@ final class HarnessFixtureStorage: Sendable {
 final class HarnessPersistence: Sendable {
     private struct NonceJournal: Decodable {
         struct Entry: Decodable, Equatable, Sendable {
-            let key: ExtensionRequestStoreFiles.EthereumNonceKey
+            let key: EthereumNonceJournal.Key
             let requestID: Int
             let token: RequestToken
             let profileIdentifier: UUID?
@@ -294,7 +294,7 @@ final class HarnessPersistence: Sendable {
         let files = ExtensionRequestStoreFiles(rootURL: directoryBoundary.appendingPathComponent("bridge", isDirectory: true),
             directoryBoundary: directoryBoundary, dependencies: .init(messages: .testingEnglish))
         return try files.withRequiredLock {
-            let proof = try files.observedNonceJournalLocked()
+            guard let proof = try files.nonceStorage?.observeLocked() else { throw HarnessError.invalid("Missing journal storage") }
             let journal = try PropertyListDecoder().decode(NonceJournal.self, from: proof.data)
             guard proof.witnessed, let row = journal.reservations.first(where: {
                 $0.requestID == handle.id && $0.token == handle.token && $0.profileIdentifier == handle.profileIdentifier && $0.enqueueAttempt == attempt
@@ -357,7 +357,7 @@ final class HarnessPersistence: Sendable {
         guard let transaction = context.transaction, let network = context.network else { return [:] }
         guard let nonce = transaction.nonce.flatMap({ EthereumQuantity.parseUInt256($0, allowPrefixless: true) }),
               let address = WalletEncoding.hexData(transaction.from) else { return ["nonceReservations": .null] }
-        let key = ExtensionRequestStoreFiles.EthereumNonceKey(chainID: network.network.chainId, address: address, nonce: nonce.toData(minLength: 32))
+        let key = EthereumNonceJournal.Key(chainID: network.network.chainId, address: address, nonce: nonce.toData(minLength: 32))
         let root = directoryBoundary.appendingPathComponent("bridge", isDirectory: true)
         let dependencies = ExtensionRequestFileStore.Dependencies(messages: .testingEnglish)
         let files = ExtensionRequestStoreFiles(rootURL: root, directoryBoundary: directoryBoundary, dependencies: dependencies)
@@ -366,7 +366,7 @@ final class HarnessPersistence: Sendable {
         let unavailable: [String: HarnessValue] = ["ethereumTransaction": .object(slot), "nonceReservations": .null]
         enum Read { case busy, evidence([String: HarnessValue]) }
         func readEvidence() -> Read {
-            guard let proof = try? files.observedNonceJournalLocked(),
+            guard let proof = try? files.nonceStorage?.observeLocked(),
                   let journal = try? PropertyListDecoder().decode(NonceJournal.self, from: proof.data),
                   let heldLocks = try? files.observedHeldOperationLockNamesLocked()
             else { return .evidence(unavailable) }

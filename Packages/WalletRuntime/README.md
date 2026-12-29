@@ -140,6 +140,17 @@ confirmed height before and after estimation. An unconfirmed predecessor prevent
 that estimate. If an endpoint requires latest state, the wallet checks the latest
 sender nonce before and after estimation.
 
+### Ethereum nonce journal
+
+[`EthereumNonceJournal`](Sources/WalletAuthority/EthereumNonceJournal.swift)
+owns reservations, broadcast checkpoints, settlement and retention across
+Safari profiles. Its [evidence types](Sources/WalletAuthority/EthereumNonceJournal+Evidence.swift)
+define conflict and settlement rules. [Storage](Sources/WalletAuthority/EthereumNonceJournal+Storage.swift)
+publishes the index, checksum and witness. [Recovery](Sources/WalletAuthority/EthereumNonceJournal+Recovery.swift)
+reconciles them with profile records. The request store holds the shared
+lock across journal and profile operations and publishes the resulting profile.
+The crash harness observes the journal without completing interrupted writes.
+
 Before signing, Authority reserves the sender, chain ID, and nonce under the
 shared request-store lock. Before a broadcast checkpoint, the reservation
 requires the original claim ID and its live operation lock, including across
