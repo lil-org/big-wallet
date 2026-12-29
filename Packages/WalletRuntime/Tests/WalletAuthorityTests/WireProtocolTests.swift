@@ -273,6 +273,14 @@ final class WireProtocolTests: XCTestCase {
             XCTAssertEqual(poll.response.configurationKey, json["configurationKey"] as? String, name)
             XCTAssertEqual(poll.response.token.rawValue, json["requestToken"] as? String, name)
             XCTAssertEqual(poll.maintenance.rawValue, json["maintenance"] as? String, name)
+        case ("applyCompletedResponses", .worker(.applyCompletedResponses(let items))):
+            let expected = try XCTUnwrap(json["items"] as? [[String: Any]], name)
+            XCTAssertEqual(items.count, expected.count, name)
+            for (item, identity) in zip(items, expected) {
+                XCTAssertEqual(item.id, identity["id"] as? Int, name)
+                XCTAssertEqual(item.configurationKey, identity["configurationKey"] as? String, name)
+                XCTAssertEqual(item.token.rawValue, identity["requestToken"] as? String, name)
+            }
         case ("takeConfigurationNotifications", .worker(.takeConfigurationNotifications(let retries, let cycle))):
             XCTAssertEqual(retries, json["includeRetries"] as? Bool, name)
             XCTAssertEqual(cycle, json["cycleToken"] as? String, name)

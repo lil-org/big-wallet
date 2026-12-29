@@ -63,6 +63,7 @@ function makeHarness({
     storage = new Map,
     storageGet,
     native,
+    observeNativeReply,
     recoveryNative,
     pollNative,
     localizedMessages = {},
@@ -260,6 +261,14 @@ function makeHarness({
             for (const name of names) {
                 assert.ok(Object.hasOwn(sources, name), name);
                 new vm.Script(sources[name]).runInContext(context);
+                if (name === "protocol.generated.js" && observeNativeReply) {
+                    const protocol = context.BigWalletProtocol;
+                    context.BigWalletProtocol = {...protocol, decodeNativeReply(subject, value, id) {
+                        const reply = protocol.decodeNativeReply(subject, value, id);
+                        observeNativeReply(subject, reply);
+                        return reply;
+                    }};
+                }
             }
         },
         Map,
@@ -479,9 +488,14 @@ function popupConfigurationRequest(tabId = 9, configurationKey = "https://wallet
         __bwContext: {source: "popup", privateBrowsing: false}};
 }
 function responseRequest(subject = "getResponse") {
-    return {subject, id: 7, requestToken, workflowVersion: 5,
-        ...(subject === "applyCompletedResponse" ? {configurationKey: "https://wallet.example",
-            __bwContext: {source: "popup", privateBrowsing: false}} : {})};
+    return {subject, id: 7, requestToken, workflowVersion: 5};
+}
+function completionRequest(items = [{id: 7, requestToken, configurationKey: "https://wallet.example"}]) {
+    return {subject: "applyCompletedResponses", id: 91, items, workflowVersion: 5,
+        __bwContext: {source: "popup", privateBrowsing: false}};
+}
+function completionReply({id, items}, statuses = []) {
+    return {id, results: items.map(({requestToken}, index) => ({requestToken, status: statuses[index] ?? "applied"}))};
 }
 function delivery(id = 7, state = snapshot(), result = []) {
     return {id, state, response: nativeResult({id, name: "requestAccounts", provider: "ethereum", result})};
@@ -1057,11 +1071,9 @@ test("site broadcast receipts are delivered while acknowledgement is pending and
     }
 });
 
-test("popup and authority-changing completions still require acknowledgement", async () => {
+test("authority-changing completions still require acknowledgement", async () => {
     const transfer = {id: 7, provider: "ethereum", name: "signTransaction", approvalCommitted: true};
     const accepted = nativeResult({...transfer, result: "0x" + "ab".repeat(32)});
-    const harness = makeHarness({pollNative: () => ({id: 7, state: snapshot(), response: accepted}), acknowledgeResponse: () => undefined});
-    assert.equal(await harness.dispatch(responseRequest("applyCompletedResponse"), popupSender()), undefined);
     for (const terminal of [delivery().response, {...accepted, approvalCommitted: false}, nativeError({...transfer,
         authorizationFailure: true, error: {code: 4100, message: "Changed"}})]) {
         const site = makeHarness({pollNative: () => ({id: 7, state: snapshot(), response: terminal}), acknowledgeResponse: () => undefined});
@@ -1076,23 +1088,29 @@ test("only the requesting site receives a journal receipt without configuration 
     const rejected = nativeError({...transfer, error: {code: -32000, message: "invalid sender"}});
     const unknown = nativeError({...transfer, approvalCommitted: false, error: {code: -32603, message: "Transaction submission status is unknown."}});
     for (const receipt of [accepted, rejected, unknown]) {
-        const harness = makeHarness({pollNative: () => receipt});
+        const envelope = {id: receipt.id, journalReceipt: receipt};
+        const harness = makeHarness({pollNative: () => envelope, native: () => envelope});
         const response = await harness.dispatch(responseRequest());
         assert.equal(response.state, null);
         assert.equal(response.kind, receipt.kind);
         assert.deepEqual(clone(response.error ?? response.result), receipt.error ?? receipt.result);
         assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["pollResponse"]);
         assert.equal(harness.tabQueries(), 0);
-        assert.equal(await harness.dispatch(responseRequest("applyCompletedResponse"), popupSender()), undefined);
+        assert.equal(await harness.dispatch({...completionRequest(), id: receipt.id}, popupSender()), undefined);
+        assert.equal(harness.tabQueries(), 0);
     }
-    for (const change of [{id: 8}, {approvalCommitted: false}, {provider: "solana"}, {name: "personalSign"}, {result: []}]) {
-        const harness = makeHarness({pollNative: () => ({...accepted, ...change})});
-        assert.equal(await harness.dispatch(responseRequest()), undefined);
-    }
-    for (const invalid of [{...unknown, authorizationFailure: true}, {...unknown, error: {...unknown.error, data: {transactionHash: hash}}},
-        {...unknown, error: {code: 4001, message: "Canceled"}}]) {
+    const invalidReceipts = [
+        {...accepted, id: 8}, {...accepted, approvalCommitted: false}, {...accepted, provider: "solana"},
+        {...accepted, name: "personalSign"}, {...accepted, result: []}, {...accepted, result: hash.slice(0, -1)},
+        {...unknown, authorizationFailure: true}, {...unknown, error: {...unknown.error, data: {transactionHash: hash}}},
+        {...unknown, error: {code: 4001, message: "Canceled"}},
+    ];
+    for (const invalid of [accepted, {id: 8, journalReceipt: {...accepted, id: 8}},
+        {id: 7, journalReceipt: accepted, state: snapshot()}, {id: 7, journalReceipt: accepted, pending: true},
+        ...invalidReceipts.map(journalReceipt => ({id: 7, journalReceipt}))]) {
         const harness = makeHarness({pollNative: () => invalid});
         assert.equal(await harness.dispatch(responseRequest()), undefined);
+        assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject), ["pollResponse"]);
     }
 });
 
@@ -1231,14 +1249,27 @@ test("stale native disconnect returns current state without inventing authority"
     assert.equal(harness.nativeMessages.length, 1);
 });
 
-test("popup completion does not accept browser revision or deadline authority", async () => {
-    const harness = makeHarness({native: message => ({id: message.id, ready: true})});
-    const command = responseRequest("applyCompletedResponse");
-    assert.deepEqual(clone(await harness.dispatch(command, popupSender())), {applied: true});
-    assert.equal(harness.pollMessages.length, 0);
-    assert.deepEqual(harness.nativeMessages.map(value => value.message.subject), ["confirmResponse", "acknowledgeResponse"]);
-    assert.equal(await harness.dispatch({...command, revisions: {ethereum: 0, solana: 0}}, popupSender()), undefined);
+test("only canonical, bounded popup completion batches reach native without revision or deadline authority", async () => {
+    const harness = makeHarness({native: completionReply});
+    const command = completionRequest();
+    const [item] = command.items;
+    const items = Array.from({length: 17}, (_, index) =>
+        ({...item, requestToken: "123e4567-e89b-42d3-a456-" + String(index).padStart(12, "0")}));
+    for (const changed of [
+        {items: []}, {items}, {items: [item, {...item, id: 8}]}, {items: [{...item, requestToken: "invalid"}]},
+        {items: [item, {...items[1], configurationKey: "https://other.example/path"}]},
+        {items: [{...item, configurationKey: "file:///tmp/a.html#fragment"}]},
+        {items: [{...item, approvalWindow: {deadline: admissionDeadline, remaining: 10}}]},
+        {revisions: {ethereum: 0, solana: 0}}, {workflowVersion: 3}, {__bwContext: {source: "popup", privateBrowsing: true}},
+    ]) {
+        assert.equal(await harness.dispatch({...command, ...changed}, popupSender()), undefined);
+    }
+    assert.equal(await harness.dispatch(command, popupSender({incognito: true})), undefined);
     assert.equal(await harness.dispatch({subject: "approveRequestWithCurrentRevisions"}, popupSender()), undefined);
+    assert.deepEqual(harness.nativeMessages, []);
+    const maximum = completionRequest(items.slice(0, 16));
+    assert.deepEqual(clone(await harness.dispatch(maximum, popupSender())), completionReply(maximum));
+    assert.deepEqual(harness.nativeMessages.map(({message}) => message), [maximum]);
 });
 
 test("recovery uses one status and one maintenance call regardless of active queue length", async () => {
@@ -1326,7 +1357,7 @@ test("a busy expiry can still deliver a receipt through reserved completion capa
     const receipt = nativeResult({id: 7, provider: "ethereum", name: "signTransaction",
         result: "0x" + "ab".repeat(32), approvalCommitted: true});
     const harness = makeHarness({pollNative: message => message.maintenance === "none"
-        ? receipt : nativeAdmissionRejection(message.id)});
+        ? {id: message.id, journalReceipt: receipt} : nativeAdmissionRejection(message.id)});
     const response = await harness.dispatch(responseRequest("expireResponse"));
     assert.deepEqual(clone(response), {...receipt, state: null});
     const polls = harness.pollMessages.map(({message}) => message);
@@ -1890,13 +1921,13 @@ test("tab timeouts do not hold the document reply or the popup acknowledgement",
     let finish;
     const harness = makeHarness({...queue,
         tabs: [{id: 1, incognito: false, url: firstChange.configurationKey}],
-        native: message => message.subject === "confirmResponse" ? {id: message.id, ready: true} : queue.native(message),
+        native: message => message.subject === "applyCompletedResponses" ? completionReply(message) : queue.native(message),
         pollNative: () => delivery(),
         sendTabMessage: () => finish ? true : new Promise(resolve => { finish = resolve; }),
     });
     await settle();
     assert.equal((await harness.dispatch(responseRequest())).kind, "result");
-    assert.deepEqual(clone(await harness.dispatch(responseRequest("applyCompletedResponse"), popupSender())), {applied: true});
+    assert.deepEqual(clone(await harness.dispatch(completionRequest(), popupSender())), completionReply(completionRequest()));
     assert.equal(await harness.runTimer(1000), true);
     finish();
     await settle();
@@ -1945,43 +1976,65 @@ test("invalid notification batches cannot wake tabs or acknowledge changes", asy
     }
 });
 
-test("a confirmed popup completion wakes only normal tabs for its site without waiting for tab discovery", async () => {
+test("one popup batch wakes each normal tab for applied sites once without waiting for tab discovery", async () => {
     const tabs = deferred();
-    const command = responseRequest("applyCompletedResponse");
-    const harness = makeHarness({native: ({id}) => ({id, ready: true}), queryTabs: () => tabs.promise});
-    assert.deepEqual(clone(await harness.dispatch(command, popupSender())), {applied: true});
+    const site = "https://wallet.example";
+    const file = "file:///tmp/a.html";
+    const origins = [site, site, file, "https://missing.example", "https://pending.example", "https://unavailable.example"];
+    const command = completionRequest(origins.map((configurationKey, index) =>
+        ({id: 7, requestToken: "123e4567-e89b-42d3-a456-" + String(index).padStart(12, "0"), configurationKey})));
+    const reply = completionReply(command, ["applied", "applied", "applied", "missing", "pending", "unavailable"]);
+    const harness = makeHarness({native: () => reply, queryTabs: () => tabs.promise});
+    assert.deepEqual(clone(await harness.dispatch(command, popupSender())), reply);
+    assert.deepEqual(harness.nativeMessages.map(({message}) => message), [command]);
     assert.equal(harness.tabQueries(), 1);
     tabs.resolve([
-        {id: 1, incognito: false, url: command.configurationKey + "/dapp"},
-        {id: 2, incognito: true, url: command.configurationKey},
+        {id: 1, incognito: false, url: site + "/dapp"},
+        {id: 2, incognito: true, url: site},
         {id: 3, incognito: false, url: "https://other.example"},
-        {id: 4, url: command.configurationKey},
+        {id: 4, url: site},
+        {id: 5, incognito: false, url: file + "#fragment"},
+        {id: 6, incognito: false, url: site + "/second"},
+        ...origins.slice(3).map((url, index) => ({id: index + 7, incognito: false, url})),
     ]);
     await settle();
-    assert.deepEqual(harness.tabMessages, [{id: 1, message: {
-        subject: "responsesReady", configurationKey: command.configurationKey, workflowVersion: 5,
-    }}]);
-    assert.deepEqual(harness.nativeMessages.map(entry => entry.message.subject), ["confirmResponse", "acknowledgeResponse"]);
+    assert.deepEqual(harness.tabMessages, [[1, site], [5, file], [6, site]].map(([id, configurationKey]) =>
+        ({id, message: {subject: "responsesReady", configurationKey, workflowVersion: 5}})));
 });
 
-test("only a confirmed popup completion can be acknowledged", async () => {
-    const command = responseRequest("applyCompletedResponse");
+test("only a fully correlated popup batch reply can trigger a wakeup", async () => {
+    const command = completionRequest([manualCompletion, {id: 9, requestToken: secondChange.token, configurationKey: secondChange.configurationKey}]);
     const {id} = command;
-    for (const response of [undefined, {id, unavailable: true}, {id, pending: true}, {id: id + 1, ready: true},
-        {id, ready: true, missing: true}]) {
+    const [first, second] = completionReply(command).results;
+    for (const response of [undefined, {id, unavailable: true}, {id: id + 1, results: [first, second]},
+        {id, results: [first]}, {id, results: [first, second, first]}, {id, results: [first, first]},
+        {id, results: [second, first]}, {id, results: [first, {...second, status: "ready"}]},
+        {id, results: [first, {...second, response: delivery().response}]}, nativeAdmissionRejection(id + 1)]) {
         const harness = makeHarness({native: () => response});
         assert.equal(await harness.dispatch(command, popupSender()), undefined);
-        assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject), ["confirmResponse"]);
+        assert.deepEqual(harness.nativeMessages.map(({message}) => message), [command]);
         assert.equal(harness.tabQueries(), 0);
     }
-    for (const response of [{id, missing: true}, nativeAdmissionRejection(id)]) {
+    for (const response of [completionReply(command, ["missing", "unavailable"]),
+        completionReply(command, ["pending", "missing"]), nativeAdmissionRejection(id)]) {
         const harness = makeHarness({native: () => response});
         assert.deepEqual(clone(await harness.dispatch(command, popupSender())), response);
         assert.equal(harness.tabQueries(), 0);
     }
-    const harness = makeHarness({native: () => ({id, ready: true}), acknowledgeResponse: () => undefined});
-    assert.equal(await harness.dispatch(command, popupSender()), undefined);
-    assert.deepEqual(harness.nativeMessages.map(({message}) => message.subject), ["confirmResponse", "acknowledgeResponse"]);
+});
+
+test("a lost batch reply never triggers worker retries or late wakeups", async () => {
+    const command = completionRequest();
+    const late = deferred();
+    const harness = makeHarness({native: () => late.promise});
+    await settle();
+    const pending = harness.dispatch(command, popupSender());
+    await settle();
+    assert.equal(await harness.runTimer(5000), true);
+    assert.equal(await pending, undefined);
+    late.resolve(completionReply(command));
+    await settle();
+    assert.deepEqual(harness.nativeMessages.map(({message}) => message), [command]);
     assert.equal(harness.tabQueries(), 0);
 });
 
@@ -2386,6 +2439,61 @@ function rpcSender(origin, tabId = 9) {
     return {id: "extension-id", url, frameId: 0, tab: {id: tabId, url, incognito: false}};
 }
 
+for (const [kind, nativeReply, payload, envelopeDepth] of [
+    ["result", result => ({id: 7, result}), reply => reply.result, 1],
+    ["error", data => ({id: 7, error: {code: -32000, message: "revert", data}}), reply => reply.error.data, 2],
+]) {
+    test(`worker reuses the detached native RPC ${kind} payload`, async () => {
+        const source = {logs: [{data: "0xab"}]};
+        const decoded = [];
+        const harness = makeHarness({
+            native: () => nativeReply(source),
+            observeNativeReply(subject, reply) {
+                if (subject === "rpc") { decoded.push(reply); }
+            },
+        });
+        const response = await harness.dispatch(rpcCommand(7));
+        assert.equal(response.kind, kind);
+        assert.ok(wireContext.BigWalletProtocol.isValid("PageResponse", response));
+        assert.ok(Object.isFrozen(response));
+        if (kind === "error") { assert.ok(Object.isFrozen(response.error)); }
+        assert.equal(decoded.length, 1);
+        const value = payload(response);
+        assert.equal(value, payload(decoded[0]));
+        assert.notEqual(value, source);
+        assert.ok(Object.isFrozen(value));
+        source.logs[0].data = "changed";
+        assert.equal(value.logs[0].data, "0xab");
+    });
+
+    test(`worker enforces JSON depth and validity for RPC ${kind} payloads`, async () => {
+        const limit = wireContext.BigWalletProtocol.maximumJSONDepth("RPCResponse");
+        let nested = "leaf";
+        for (let depth = envelopeDepth; depth < limit; depth++) { nested = [nested]; }
+        let reply = nativeReply(nested);
+        const harness = makeHarness({native: () => reply});
+        assert.deepEqual(clone(payload(await harness.dispatch(rpcCommand(7)))), nested);
+        for (const invalid of [[nested], {value: Infinity}]) {
+            reply = nativeReply(invalid);
+            const failure = await harness.dispatch(rpcCommand(7));
+            assert.equal(failure.error.code, -32603);
+            assert.equal(Object.hasOwn(failure.error, "data"), false);
+        }
+    });
+}
+
+test("worker preserves wide RPC error codes and rejects invalid finite codes", async () => {
+    const error = {code: 2 ** 53, message: "revert", data: "0xab"};
+    const harness = makeHarness({native: () => ({id: 7, error})});
+    assert.deepEqual(clone((await harness.dispatch(rpcCommand(7))).error), error);
+    for (const code of [1.5, 2 ** 64]) {
+        error.code = code;
+        const failure = await harness.dispatch(rpcCommand(7));
+        assert.equal(failure.error.code, -32603);
+        assert.equal(Object.hasOwn(failure.error, "data"), false);
+    }
+});
+
 test("worker RPC capacity is shared across same-origin tabs and bounded globally", async () => {
     const pending = new Map;
     const harness = makeHarness({native: message => message.subject === "rpc"
@@ -2710,7 +2818,7 @@ test("all runtime routes enforce their sender matrix before effects", async () =
     const commands = [
         [request(), ["content"]], [configurationRequest(), ["content", "popup"]],
         [responseRequest(), ["content"]], [responseRequest("consumeResponse"), []],
-        [responseRequest("applyCompletedResponse"), ["popup"]],
+        [completionRequest(), ["popup"]],
         [responseRequest("releaseResponse"), ["content"]],
         [responseRequest("expireResponse"), ["content"]],
         [{subject: "updatePendingRequestBadge", workflowVersion: 5}, ["popup"]],
@@ -2850,7 +2958,8 @@ test("toolbar derives the request identity from the tab URL", async () => {
 });
 
 test("RPC rejects malformed input and ambiguous native replies", async () => {
-    for (const response of [undefined, {id: 8, result: true}, {id: 7, result: true, error: "also error"}, {id: 7}]) {
+    for (const response of [undefined, {id: 8, result: true}, {id: 7, result: true, error: "also error"}, {id: 7},
+        {id: 7, result: true, jsonrpc: "1.0"}, {id: 7, result: true, state: snapshot()}]) {
         const harness = makeHarness({native: () => response});
         const command = {subject: "rpc", id: 7, body: "{}", chainId: "0x1", workflowVersion: 5};
         assert.equal((await harness.dispatch(command)).kind, "error");

@@ -276,11 +276,11 @@ final class SafariApprovalVaultTests: XCTestCase {
         XCTAssertEqual(unchanged.version, granted.version)
         guard case .response(let delivery) = await bridge.prepareResponseDelivery(
             handle: permit.handle, configurationKey: permit.request.configurationKey, document: testDocumentIdentity
-        ), let response = delivery.json["response"] as? [String: Any] else {
+        ) else {
             return XCTFail("Expected successful grant response")
         }
-        XCTAssertEqual(response["approvalCommitted"] as? Bool, true)
-        XCTAssertNil(response["error"])
+        XCTAssertEqual(delivery.response["approvalCommitted"] as? Bool, true)
+        XCTAssertNil(delivery.response["error"])
     }
 
     func testConnectedChainSwitchCanRetryVaultContentionWithoutTerminalResponse() async throws {
@@ -314,13 +314,13 @@ final class SafariApprovalVaultTests: XCTestCase {
             configurationKey: origin, profileIdentifier: nil
         ), case .response(let delivery) = await bridge.prepareResponseDelivery(
             handle: snapshot.handle, configurationKey: origin, document: testDocumentIdentity
-        ), let response = delivery.json["response"] as? [String: Any] else {
+        ) else {
             return XCTFail("Expected the same request to finish after contention")
         }
         XCTAssertEqual(switched.ethereumAccount, setup.account)
         XCTAssertEqual(switched.ethereumChainId, "0xa")
-        XCTAssertTrue(response["result"] is NSNull)
-        XCTAssertNil(response["error"])
+        XCTAssertTrue(delivery.response["result"] is NSNull)
+        XCTAssertNil(delivery.response["error"])
     }
 
     func testGrantStopsWaitingForVaultCoordinationAfterCancellationOrRevocation() async throws {
@@ -370,14 +370,13 @@ final class SafariApprovalVaultTests: XCTestCase {
             if revoke {
                 guard case .response(let delivery) = await bridge.prepareResponseDelivery(
                     handle: permit.handle, configurationKey: permit.request.configurationKey, document: testDocumentIdentity
-                ), let response = delivery.json["response"] as? [String: Any],
-                   let error = response["error"] as? [String: Any] else {
+                ), let error = delivery.response["error"] as? [String: Any] else {
                     return XCTFail("Expected the persisted revocation rejection")
                 }
                 XCTAssertEqual(error["code"] as? Int, 4100)
                 XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[.providerNotReady])
-                XCTAssertEqual(response["approvalCommitted"] as? Bool, false)
-                XCTAssertNil(response["result"])
+                XCTAssertEqual(delivery.response["approvalCommitted"] as? Bool, false)
+                XCTAssertNil(delivery.response["result"])
             }
         }
     }
@@ -583,7 +582,7 @@ final class SafariApprovalVaultTests: XCTestCase {
             guard case .response(let value) = await observer.prepareResponseDelivery(
                 handle: handle, configurationKey: origin, document: testDocumentIdentity
             ) else { throw CocoaError(.coderInvalidValue) }
-            return try XCTUnwrap(value.json["response"] as? [String: Any])
+            return value.response.json
         }
 
         if race == .chainCommit {

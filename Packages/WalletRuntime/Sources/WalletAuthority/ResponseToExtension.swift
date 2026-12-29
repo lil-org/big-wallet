@@ -252,13 +252,18 @@ public struct ResponseToExtension: Sendable {
     }
 
     public init?(json: [String: Any]) {
-        guard let wire = WireProtocol.object(.nativeResponse, value: json),
-              let id = wire.json["id"] as? Int,
-              let name = wire.json["name"] as? String,
-              let rawProvider = wire.json["provider"] as? String,
-              let provider = InpageProvider(rawValue: rawProvider),
-              let committed = wire.json["approvalCommitted"] as? Bool else { return nil }
+        guard let wire = WireProtocol.object(.nativeResponse, value: json) else { return nil }
+        self.init(wire: wire)
+    }
+
+    init?(wire: WireProtocol.ValidatedObject) {
+        guard wire.contract == .nativeResponse else { return nil }
         let json = wire.json
+        guard let id = json["id"] as? Int,
+              let name = json["name"] as? String,
+              let rawProvider = json["provider"] as? String,
+              let provider = InpageProvider(rawValue: rawProvider),
+              let committed = json["approvalCommitted"] as? Bool else { return nil }
         let payload: Payload
         let authorizationFailure: Bool
         switch json["kind"] as? String {

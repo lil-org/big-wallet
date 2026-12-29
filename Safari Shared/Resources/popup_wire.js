@@ -17,9 +17,9 @@
         return String(account.accountIndex);
     }
 
-    function decodeQueue(value) {
-        const queue = wire.decodeMessage("PopupQueue", value);
-        if (!queue || queue.pendingCount > wire.WORKFLOW_POLICY.maximumRequests) { return null; }
+    function decodeQueue(value, expectedRequestID) {
+        const queue = wire.decodeNativeReply("getPendingRequests", value, expectedRequestID);
+        if (!queue || queue.status === "unavailable" || queue.pendingCount > wire.WORKFLOW_POLICY.maximumRequests) { return null; }
         if (queue.currentReviewPending) {
             return queue.pendingCount > 0 && !queue.currentRequest ? queue : null;
         }
@@ -78,9 +78,9 @@
             : decoded.actions.length === 0);
     }
 
-    function decodeCommandResult(value, expectedRequestID) {
-        const decoded = wire.decodeMessage("PopupCommandResult", value);
-        if (!decoded) { return null; }
+    function decodeCommandResult(subject, value, expectedRequestID) {
+        const decoded = wire.decodeNativeReply(subject, value, expectedRequestID);
+        if (decoded?.approval === undefined) { return null; }
         if (decoded.approval === null) { return decoded; }
         return validDecodedApprovalState(decoded.approval, expectedRequestID) ? decoded : null;
     }

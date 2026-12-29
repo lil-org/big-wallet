@@ -3505,6 +3505,111 @@
     }
   },
   {
+    "name": "journal receipt for accepted transaction",
+    "type": "NativeJournalReceipt",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": true,
+      "kind": "result",
+      "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+  },
+  {
+    "name": "response poll journal receipt for accepted transaction",
+    "type": "NativeResponsePollReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "approvalCommitted": true,
+        "kind": "result",
+        "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    }
+  },
+  {
+    "name": "journal receipt for rejected transaction",
+    "type": "NativeJournalReceipt",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": true,
+      "kind": "error",
+      "authorizationFailure": false,
+      "error": {
+        "code": -32000,
+        "message": "Rejected",
+        "data": "failure"
+      }
+    }
+  },
+  {
+    "name": "response poll journal receipt for rejected transaction",
+    "type": "NativeResponsePollReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "approvalCommitted": true,
+        "kind": "error",
+        "authorizationFailure": false,
+        "error": {
+          "code": -32000,
+          "message": "Rejected",
+          "data": "failure"
+        }
+      }
+    }
+  },
+  {
+    "name": "journal receipt for unknown submission without a hash",
+    "type": "NativeJournalReceipt",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": false,
+      "kind": "error",
+      "authorizationFailure": false,
+      "error": {
+        "code": -32603,
+        "message": "Submission status unknown"
+      }
+    }
+  },
+  {
+    "name": "response poll journal receipt for unknown submission without a hash",
+    "type": "NativeResponsePollReply",
+    "valid": true,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "approvalCommitted": false,
+        "kind": "error",
+        "authorizationFailure": false,
+        "error": {
+          "code": -32603,
+          "message": "Submission status unknown"
+        }
+      }
+    }
+  },
+  {
     "name": "response poll pending",
     "type": "NativeResponsePollReply",
     "valid": true,
@@ -4007,7 +4112,7 @@
   },
   {
     "name": "popup response queue",
-    "type": "PopupResponse",
+    "type": "PopupQueueReply",
     "valid": true,
     "value": {
       "pendingCount": 1,
@@ -4044,19 +4149,6 @@
     }
   },
   {
-    "name": "popup response missing",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "missing",
-        "actions": []
-      }
-    }
-  },
-  {
     "name": "popup approval missing",
     "type": "PopupApprovalState",
     "valid": true,
@@ -4069,19 +4161,6 @@
   {
     "name": "popup working",
     "type": "PopupCommandResult",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "working",
-        "actions": []
-      }
-    }
-  },
-  {
-    "name": "popup response working",
-    "type": "PopupResponse",
     "valid": true,
     "value": {
       "status": "ok",
@@ -4116,19 +4195,6 @@
     }
   },
   {
-    "name": "popup response authenticating",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "authenticating",
-        "actions": []
-      }
-    }
-  },
-  {
     "name": "popup approval authenticating",
     "type": "PopupApprovalState",
     "valid": true,
@@ -4141,22 +4207,6 @@
   {
     "name": "popup retryError",
     "type": "PopupCommandResult",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "error",
-        "error": "Failed to load",
-        "actions": [
-          "retry"
-        ]
-      }
-    }
-  },
-  {
-    "name": "popup response retryError",
-    "type": "PopupResponse",
     "valid": true,
     "value": {
       "status": "ok",
@@ -4200,22 +4250,6 @@
     }
   },
   {
-    "name": "popup response rejectError",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "error",
-        "error": "Review unavailable",
-        "actions": [
-          "reject"
-        ]
-      }
-    }
-  },
-  {
     "name": "popup approval rejectError",
     "type": "PopupApprovalState",
     "valid": true,
@@ -4231,59 +4265,6 @@
   {
     "name": "popup selectAccount",
     "type": "PopupCommandResult",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject"
-        ],
-        "review": {
-          "kind": "accountSelection",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Connect Wallet",
-          "accounts": [
-            {
-              "name": "Primary",
-              "croppedAddress": "0x1111…1111",
-              "coin": "ethereum",
-              "address": "0x1111111111111111111111111111111111111111",
-              "accountIndex": 0
-            }
-          ],
-          "canSelectNetwork": true,
-          "allowsEmptySelection": false,
-          "networks": [
-            {
-              "chainId": "0x1",
-              "name": "Ethereum",
-              "isSelected": true,
-              "isCustom": false
-            }
-          ],
-          "primaryTitle": "Connect",
-          "accountPage": 0,
-          "accountPageCount": 1,
-          "selectedAccounts": [
-            {
-              "address": "0x1111111111111111111111111111111111111111",
-              "coin": "ethereum",
-              "accountIndex": 0
-            }
-          ],
-          "networkPage": 0,
-          "networkPageCount": 1,
-          "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
-        }
-      }
-    }
-  },
-  {
-    "name": "popup response selectAccount",
-    "type": "PopupResponse",
     "valid": true,
     "value": {
       "status": "ok",
@@ -4481,37 +4462,6 @@
     }
   },
   {
-    "name": "popup response switchAccount",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject"
-        ],
-        "review": {
-          "kind": "accountSelection",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Switch Account",
-          "accounts": [],
-          "canSelectNetwork": false,
-          "allowsEmptySelection": true,
-          "emptyMessage": "No accounts",
-          "accountPage": 0,
-          "accountPageCount": 1,
-          "selectedAccounts": [],
-          "networkPage": 0,
-          "networkPageCount": 1,
-          "networkCatalogRevision": "00000000-0000-4000-8000-000000000093"
-        }
-      }
-    }
-  },
-  {
     "name": "popup approval switchAccount",
     "type": "PopupApprovalState",
     "valid": true,
@@ -4562,35 +4512,6 @@
   {
     "name": "popup signMessage",
     "type": "PopupCommandResult",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject"
-        ],
-        "review": {
-          "kind": "signMessage",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Sign Message",
-          "account": {
-            "name": "Primary",
-            "croppedAddress": "0x1111…1111",
-            "icon": "data:image/png;base64,AA=="
-          },
-          "meta": "Hello",
-          "messagePage": 0,
-          "messagePageCount": 1
-        }
-      }
-    }
-  },
-  {
-    "name": "popup response signMessage",
-    "type": "PopupResponse",
     "valid": true,
     "value": {
       "status": "ok",
@@ -4674,52 +4595,6 @@
   {
     "name": "popup solanaSignMessage",
     "type": "PopupCommandResult",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject"
-        ],
-        "review": {
-          "kind": "signMessage",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Sign Message",
-          "account": {
-            "name": "Solana",
-            "croppedAddress": "1111…1111"
-          },
-          "meta": "Transaction",
-          "clusters": [
-            {
-              "value": "mainnetBeta",
-              "label": "Mainnet",
-              "isSelected": false
-            },
-            {
-              "value": "devnet",
-              "label": "Devnet",
-              "isSelected": false
-            },
-            {
-              "value": "testnet",
-              "label": "Testnet",
-              "isSelected": false
-            }
-          ],
-          "requiresClusterSelection": true,
-          "messagePage": 0,
-          "messagePageCount": 1
-        }
-      }
-    }
-  },
-  {
-    "name": "popup response solanaSignMessage",
-    "type": "PopupResponse",
     "valid": true,
     "value": {
       "status": "ok",
@@ -4907,32 +4782,6 @@
     }
   },
   {
-    "name": "popup response addChain",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject"
-        ],
-        "review": {
-          "kind": "addChain",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Add Network",
-          "chainName": "Custom",
-          "rpcURL": "https://rpc.example",
-          "chainId": "0x1234",
-          "currencySymbol": "TETH",
-          "currencyDecimals": 18
-        }
-      }
-    }
-  },
-  {
     "name": "popup approval addChain",
     "type": "PopupApprovalState",
     "valid": true,
@@ -4984,19 +4833,6 @@
     }
   },
   {
-    "name": "popup response ok",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "missing",
-        "actions": []
-      }
-    }
-  },
-  {
     "name": "popup approval ok",
     "type": "PopupApprovalState",
     "valid": true,
@@ -5016,15 +4852,6 @@
     }
   },
   {
-    "name": "popup response ignored",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ignored",
-      "approval": null
-    }
-  },
-  {
     "name": "popup unavailable",
     "type": "PopupCommandResult",
     "valid": true,
@@ -5034,65 +4861,8 @@
     }
   },
   {
-    "name": "popup response unavailable",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "unavailable",
-      "approval": null
-    }
-  },
-  {
     "name": "popup legacyTransaction",
     "type": "PopupCommandResult",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject",
-          "editTransaction",
-          "setTransactionSpeed"
-        ],
-        "review": {
-          "kind": "sendTransaction",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Send Transaction",
-          "account": {
-            "name": "Primary",
-            "croppedAddress": "0x1111…1111"
-          },
-          "networkName": "Ethereum",
-          "destination": "0x2222222222222222222222222222222222222222",
-          "manualNonce": "2",
-          "feeLines": [
-            "Fee: 0.001 ETH"
-          ],
-          "slider": {
-            "visible": true,
-            "position": 100,
-            "maximum": 200
-          },
-          "balance": "1 ETH",
-          "valueLine": "0.1 ETH",
-          "dataInterpretation": "Transfer",
-          "editor": {
-            "usesEIP1559": false,
-            "nonce": "2",
-            "gasPriceGwei": "10",
-            "suggestedGasPriceGwei": "11"
-          },
-          "canBackOffRefresh": true
-        }
-      }
-    }
-  },
-  {
-    "name": "popup response legacyTransaction",
-    "type": "PopupResponse",
     "valid": true,
     "value": {
       "status": "ok",
@@ -5251,56 +5021,6 @@
   {
     "name": "popup type2Transaction",
     "type": "PopupCommandResult",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject",
-          "editTransaction",
-          "setTransactionSpeed"
-        ],
-        "review": {
-          "kind": "sendTransaction",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Send Transaction",
-          "account": {
-            "name": "Primary",
-            "croppedAddress": "0x1111…1111"
-          },
-          "networkName": "Ethereum",
-          "destination": "",
-          "feeLines": [
-            "Fee: 0.001 ETH"
-          ],
-          "slider": {
-            "visible": true,
-            "position": 100,
-            "maximum": 200
-          },
-          "editor": {
-            "usesEIP1559": true,
-            "nonce": "2",
-            "maxPriorityFeePerGasGwei": "1",
-            "maxFeePerGasGwei": "20",
-            "suggestedMaxPriorityFeePerGasGwei": "2",
-            "suggestedMaxFeePerGasGwei": "22"
-          },
-          "canBackOffRefresh": true,
-          "notice": {
-            "title": "Fees updated",
-            "message": "Review the fees"
-          }
-        }
-      }
-    }
-  },
-  {
-    "name": "popup response type2Transaction",
-    "type": "PopupResponse",
     "valid": true,
     "value": {
       "status": "ok",
@@ -5522,54 +5242,6 @@
     }
   },
   {
-    "name": "popup response invalidTransactionEdits",
-    "type": "PopupResponse",
-    "valid": true,
-    "value": {
-      "status": "ok",
-      "approval": {
-        "id": 91,
-        "state": "review",
-        "actions": [
-          "approve",
-          "reject",
-          "editTransaction",
-          "setTransactionSpeed"
-        ],
-        "review": {
-          "kind": "sendTransaction",
-          "reviewToken": "00000000-0000-4000-8000-000000000092",
-          "title": "Send Transaction",
-          "account": {
-            "name": "Primary",
-            "croppedAddress": "0x1111…1111"
-          },
-          "networkName": "Ethereum",
-          "destination": "0x2222222222222222222222222222222222222222",
-          "feeLines": [
-            "Fee: 0.001 ETH"
-          ],
-          "slider": {
-            "visible": true,
-            "position": 100,
-            "maximum": 200
-          },
-          "balance": "1 ETH",
-          "valueLine": "0.1 ETH",
-          "dataInterpretation": "Transfer",
-          "editor": {
-            "usesEIP1559": false,
-            "nonce": "2",
-            "gasPriceGwei": "10",
-            "suggestedGasPriceGwei": "11"
-          },
-          "canBackOffRefresh": true
-        }
-      },
-      "editsError": true
-    }
-  },
-  {
     "name": "popup approval invalidTransactionEdits",
     "type": "PopupApprovalState",
     "valid": true,
@@ -5699,7 +5371,7 @@
   },
   {
     "name": "popup queue unavailable",
-    "type": "PopupResponse",
+    "type": "PopupQueueReply",
     "valid": true,
     "value": {
       "status": "unavailable"
@@ -6298,15 +5970,25 @@
     }
   },
   {
-    "name": "popup RuntimeApplyCompletedResponse",
-    "type": "RuntimeApplyCompletedResponse",
+    "name": "popup RuntimeApplyCompletedResponses",
+    "type": "RuntimeApplyCompletedResponses",
     "valid": true,
     "value": {
-      "id": 91,
+      "id": 120,
       "workflowVersion": 5,
-      "subject": "applyCompletedResponse",
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ],
       "__bwContext": {
         "source": "popup",
         "privateBrowsing": false
@@ -6314,15 +5996,99 @@
     }
   },
   {
-    "name": "popup hop RuntimeApplyCompletedResponse",
+    "name": "popup hop RuntimeApplyCompletedResponses",
     "type": "PopupToWorker",
     "valid": true,
     "value": {
-      "id": 91,
+      "id": 120,
       "workflowVersion": 5,
-      "subject": "applyCompletedResponse",
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ],
+      "__bwContext": {
+        "source": "popup",
+        "privateBrowsing": false
+      }
+    }
+  },
+  {
+    "name": "popup completion batch needs a caller context",
+    "type": "RuntimeApplyCompletedResponses",
+    "valid": false,
+    "value": {
+      "id": 120,
+      "workflowVersion": 5,
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ]
+    }
+  },
+  {
+    "name": "popup completion batch rejects a worker context",
+    "type": "PopupToWorker",
+    "valid": false,
+    "value": {
+      "id": 120,
+      "workflowVersion": 5,
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ],
+      "__bwContext": {
+        "source": "worker",
+        "privateBrowsing": false
+      }
+    }
+  },
+  {
+    "name": "content cannot apply a popup completion batch",
+    "type": "ContentToWorker",
+    "valid": false,
+    "value": {
+      "id": 120,
+      "workflowVersion": 5,
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ],
       "__bwContext": {
         "source": "popup",
         "privateBrowsing": false
@@ -7115,15 +6881,25 @@
     }
   },
   {
-    "name": "WorkerRequest popup hop RuntimeApplyCompletedResponse",
+    "name": "WorkerRequest popup hop RuntimeApplyCompletedResponses",
     "type": "WorkerRequest",
     "valid": true,
     "value": {
-      "id": 91,
+      "id": 120,
       "workflowVersion": 5,
-      "subject": "applyCompletedResponse",
-      "configurationKey": "https://wallet.example",
-      "requestToken": "00000000-0000-4000-8000-000000000091",
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ],
       "__bwContext": {
         "source": "popup",
         "privateBrowsing": false
@@ -7351,64 +7127,150 @@
     "value": -9223372036854777856
   },
   {
-    "name": "completed response applied",
-    "type": "RuntimeApplyCompletedReply",
+    "name": "single popup completion",
+    "type": "CompletionBatchItems",
+    "valid": true,
+    "value": [
+      {
+        "id": 91,
+        "configurationKey": "https://wallet.example",
+        "requestToken": "00000000-0000-4000-8000-000000000091"
+      }
+    ]
+  },
+  {
+    "name": "empty popup completion batch",
+    "type": "CompletionBatchItems",
+    "valid": false,
+    "value": []
+  },
+  {
+    "name": "popup completion requires a UUID",
+    "type": "CompletionBatchItems",
+    "valid": false,
+    "value": [
+      {
+        "id": 91,
+        "configurationKey": "https://wallet.example",
+        "requestToken": "invalid"
+      }
+    ]
+  },
+  {
+    "name": "popup completion excludes response data",
+    "type": "CompletionBatchItems",
+    "valid": false,
+    "value": [
+      {
+        "id": 91,
+        "configurationKey": "https://wallet.example",
+        "requestToken": "00000000-0000-4000-8000-000000000091",
+        "response": "unexpected"
+      }
+    ]
+  },
+  {
+    "name": "single applied popup completion",
+    "type": "CompletionBatchReply",
     "valid": true,
     "value": {
-      "applied": true
+      "id": 120,
+      "results": [
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000091",
+          "status": "applied"
+        }
+      ]
     }
   },
   {
-    "name": "completed response missing",
-    "type": "RuntimeApplyCompletedReply",
+    "name": "popup completion batch with mixed outcomes",
+    "type": "CompletionBatchReply",
     "valid": true,
     "value": {
-      "id": 91,
-      "missing": true
+      "id": 120,
+      "results": [
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000091",
+          "status": "applied"
+        },
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000092",
+          "status": "missing"
+        },
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000093",
+          "status": "pending"
+        },
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000094",
+          "status": "unavailable"
+        }
+      ]
     }
   },
   {
-    "name": "completed response applied numeric",
-    "type": "RuntimeApplyCompletedReply",
+    "name": "completion results cannot be empty",
+    "type": "CompletionBatchReply",
     "valid": false,
     "value": {
-      "applied": 1
+      "id": 120,
+      "results": []
     }
   },
   {
-    "name": "completed response applied false",
-    "type": "RuntimeApplyCompletedReply",
+    "name": "completion results require a batch ID",
+    "type": "CompletionBatchReply",
     "valid": false,
     "value": {
-      "applied": false
+      "results": [
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000091",
+          "status": "applied"
+        }
+      ]
     }
   },
   {
-    "name": "completed response applied extra",
-    "type": "RuntimeApplyCompletedReply",
+    "name": "completion result requires a request token",
+    "type": "CompletionBatchReply",
     "valid": false,
     "value": {
-      "applied": true,
-      "unexpected": true
+      "id": 120,
+      "results": [
+        {
+          "status": "applied"
+        }
+      ]
     }
   },
   {
-    "name": "completed response missing numeric ID",
-    "type": "RuntimeApplyCompletedReply",
+    "name": "completion result rejects unknown status",
+    "type": "CompletionBatchReply",
     "valid": false,
     "value": {
-      "id": true,
-      "missing": true
+      "id": 120,
+      "results": [
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000091",
+          "status": "ready"
+        }
+      ]
     }
   },
   {
-    "name": "completed response mixed outcomes",
-    "type": "RuntimeApplyCompletedReply",
+    "name": "completion result excludes response data",
+    "type": "CompletionBatchReply",
     "valid": false,
     "value": {
-      "applied": true,
-      "id": 91,
-      "missing": true
+      "id": 120,
+      "results": [
+        {
+          "requestToken": "00000000-0000-4000-8000-000000000091",
+          "status": "applied",
+          "response": "unexpected"
+        }
+      ]
     }
   },
   {
@@ -7632,6 +7494,311 @@
       "requestToken": "00000000-0000-4000-8000-000000000091",
       "maintenance": "none",
       "profileIdentifier": "00000000-0000-4000-8000-000000000091"
+    }
+  },
+  {
+    "name": "native delivery rejects mismatched response ID",
+    "type": "NativeDelivery",
+    "valid": false,
+    "value": {
+      "id": 92,
+      "response": {
+        "id": 91,
+        "name": "signPersonalMessage",
+        "provider": "ethereum",
+        "kind": "result",
+        "result": "signature",
+        "approvalCommitted": true
+      },
+      "state": {
+        "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revisions": {
+          "ethereum": 2,
+          "solana": 3
+        },
+        "ethereum": {
+          "address": "0x1212121212121212121212121212121212121212",
+          "chainId": "0x1"
+        },
+        "solana": {
+          "publicKey": "11111111111111111111111111111111"
+        }
+      }
+    }
+  },
+  {
+    "name": "response poll rejects mismatched delivery ID",
+    "type": "NativeResponsePollReply",
+    "valid": false,
+    "value": {
+      "id": 92,
+      "response": {
+        "id": 91,
+        "name": "signPersonalMessage",
+        "provider": "ethereum",
+        "kind": "result",
+        "result": "signature",
+        "approvalCommitted": true
+      },
+      "state": {
+        "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revisions": {
+          "ethereum": 2,
+          "solana": 3
+        },
+        "ethereum": {
+          "address": "0x1212121212121212121212121212121212121212",
+          "chainId": "0x1"
+        },
+        "solana": {
+          "publicKey": "11111111111111111111111111111111"
+        }
+      }
+    }
+  },
+  {
+    "name": "response poll rejects mismatched journal receipt ID",
+    "type": "NativeResponsePollReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 92,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "approvalCommitted": true,
+        "kind": "result",
+        "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    }
+  },
+  {
+    "name": "response poll rejects a bare journal receipt",
+    "type": "NativeResponsePollReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": true,
+      "kind": "result",
+      "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+  },
+  {
+    "name": "response poll rejects a journal receipt mixed with pending",
+    "type": "NativeResponsePollReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "approvalCommitted": true,
+        "kind": "result",
+        "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "pending": true
+    }
+  },
+  {
+    "name": "response poll rejects a configuration alongside a journal receipt",
+    "type": "NativeResponsePollReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "approvalCommitted": true,
+        "kind": "result",
+        "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "state": {
+        "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revisions": {
+          "ethereum": 2,
+          "solana": 3
+        },
+        "ethereum": {
+          "address": "0x1212121212121212121212121212121212121212",
+          "chainId": "0x1"
+        },
+        "solana": {
+          "publicKey": "11111111111111111111111111111111"
+        }
+      }
+    }
+  },
+  {
+    "name": "response poll rejects a non-broadcast journal receipt",
+    "type": "NativeResponsePollReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signPersonalMessage",
+        "approvalCommitted": true,
+        "kind": "result",
+        "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    }
+  },
+  {
+    "name": "response poll rejects a malformed transaction hash",
+    "type": "NativeResponsePollReply",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "journalReceipt": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "approvalCommitted": true,
+        "kind": "result",
+        "result": "0x1234"
+      }
+    }
+  },
+  {
+    "name": "journal receipt rejects a different provider",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "solana",
+      "name": "signAndSendTransaction",
+      "approvalCommitted": true,
+      "kind": "result",
+      "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+  },
+  {
+    "name": "journal receipt rejects an uncommitted transaction result",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": false,
+      "kind": "result",
+      "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+  },
+  {
+    "name": "journal receipt rejects a non-hex transaction hash",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": true,
+      "kind": "result",
+      "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1az"
+    }
+  },
+  {
+    "name": "journal receipt rejects a transaction hash with trailing whitespace",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": true,
+      "kind": "result",
+      "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\n"
+    }
+  },
+  {
+    "name": "journal receipt rejects an authorization failure",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": true,
+      "kind": "error",
+      "authorizationFailure": true,
+      "error": {
+        "code": -32000,
+        "message": "Rejected",
+        "data": "failure"
+      }
+    }
+  },
+  {
+    "name": "journal receipt rejects an uncommitted provider rejection",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": false,
+      "kind": "error",
+      "authorizationFailure": false,
+      "error": {
+        "code": -32000,
+        "message": "Rejected",
+        "data": "failure"
+      }
+    }
+  },
+  {
+    "name": "hashless journal receipt requires the unknown submission code",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": false,
+      "kind": "error",
+      "authorizationFailure": false,
+      "error": {
+        "code": 4001,
+        "message": "Cancelled"
+      }
+    }
+  },
+  {
+    "name": "hashless journal receipt excludes error data",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": false,
+      "kind": "error",
+      "authorizationFailure": false,
+      "error": {
+        "code": -32603,
+        "message": "Submission status unknown",
+        "data": null
+      }
+    }
+  },
+  {
+    "name": "journal receipt excludes additional transaction details",
+    "type": "NativeJournalReceipt",
+    "valid": false,
+    "value": {
+      "id": 91,
+      "provider": "ethereum",
+      "name": "signTransaction",
+      "approvalCommitted": true,
+      "kind": "result",
+      "result": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "data": "unexpected"
     }
   },
   {
@@ -9413,6 +9580,86 @@
       "requestToken": "00000000-0000-4000-8000-000000000091"
     },
     "valid": true
+  },
+  {
+    "name": "native command applyCompletedResponses",
+    "type": "NativeCommand",
+    "valid": true,
+    "value": {
+      "id": 120,
+      "workflowVersion": 5,
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ]
+    }
+  },
+  {
+    "name": "native completion batch cannot be empty",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 120,
+      "workflowVersion": 5,
+      "subject": "applyCompletedResponses",
+      "items": []
+    }
+  },
+  {
+    "name": "native completion batch excludes the caller context",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 120,
+      "workflowVersion": 5,
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example",
+          "requestToken": "00000000-0000-4000-8000-000000000092"
+        }
+      ],
+      "__bwContext": {
+        "source": "popup",
+        "privateBrowsing": false
+      }
+    }
+  },
+  {
+    "name": "native completion batch needs a token for every item",
+    "type": "NativeCommand",
+    "valid": false,
+    "value": {
+      "id": 120,
+      "workflowVersion": 5,
+      "subject": "applyCompletedResponses",
+      "items": [
+        {
+          "id": 91,
+          "configurationKey": "https://wallet.example",
+          "requestToken": "00000000-0000-4000-8000-000000000091"
+        },
+        {
+          "id": 92,
+          "configurationKey": "https://other.example"
+        }
+      ]
+    }
   },
   {
     "name": "worker takes new configuration notifications",

@@ -378,6 +378,7 @@ final class NativeIngressGateTests: XCTestCase {
             command("acknowledgeConfigurationNotifications", fields: ["tokens": [Self.requestToken]], source: "worker"),
             command("confirmResponse", fields: responseIdentity, source: "popup"),
             command("confirmResponse", fields: responseIdentity, source: "worker"),
+            command("applyCompletedResponses", fields: ["items": [completionIdentity]], source: "popup"),
             command("releaseResponse", fields: responseIdentity),
         ] {
             let completion = try gate.admit(request, profileIdentifier: nil)
@@ -385,6 +386,34 @@ final class NativeIngressGateTests: XCTestCase {
             completion.finish()
         }
         XCTAssertEqual(gate.statistics.ordinary, 1)
+    }
+
+    func testCompletedResponsesRequireNonprivatePopupAndDistinctTokens() throws {
+        let gate = NativeIngressGate()
+        let item = completionIdentity
+        let fields = ["items": [item]]
+        for source in ["worker", "site"] {
+            assertInvalid(gate, command("applyCompletedResponses", fields: fields, source: source))
+        }
+        var raw = command("applyCompletedResponses", fields: fields, source: "popup")
+        raw[WireProtocol.nativeContextKey] = context(source: "popup", privateBrowsing: true)
+        assertInvalid(gate, raw)
+        var duplicate = item
+        duplicate["id"] = 11
+        duplicate["configurationKey"] = "https://other.example"
+        assertInvalid(gate, command("applyCompletedResponses", fields: ["items": [item, duplicate]], source: "popup"))
+        assertDrained(gate)
+
+        let items = (0..<WireProtocol.maximumRetainedRequests).map { _ -> [String: Any] in
+            ["id": 42, "configurationKey": Self.origin, "requestToken": UUID().uuidString.lowercased()]
+        }
+        let batch = try gate.admit(command("applyCompletedResponses", fields: ["items": items], source: "popup"), profileIdentifier: nil)
+        XCTAssertEqual(gate.statistics.completion, 1)
+        batch.finish()
+        for invalid in [[], items + [item]] {
+            assertInvalid(gate, command("applyCompletedResponses", fields: ["items": invalid], source: "popup"))
+        }
+        assertDrained(gate)
     }
 
     func testCompletionCommandsUseBoundedProcessProfileAndScopeCapacity() throws {
@@ -648,6 +677,10 @@ final class NativeIngressGateTests: XCTestCase {
 
     private var responseIdentity: [String: Any] {
         ["configurationKey": Self.origin, "requestToken": Self.requestToken]
+    }
+
+    private var completionIdentity: [String: Any] {
+        ["id": 42, "configurationKey": Self.origin, "requestToken": Self.requestToken]
     }
 
     private var disconnectFields: [String: Any] {

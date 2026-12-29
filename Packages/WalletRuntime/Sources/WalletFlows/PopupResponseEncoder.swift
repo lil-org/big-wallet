@@ -7,53 +7,35 @@ enum PopupResponseEncoder: Sendable {
 
     static func encode(_ response: PopupResponse, for request: InternalSafariRequest, messages: AuthorityMessages) throws -> WireProtocol.ValidatedObject {
         let encoder = JSONEncoder()
-        if let object = bounded(response, using: encoder) { return object }
-        let withoutImages = response.removingDecorativeImages
-        if let object = bounded(withoutImages, using: encoder) { return object }
-        if let rawTransaction = withoutImages.usingRawTransactionData(label: messages[.data]),
-           let object = bounded(rawTransaction, using: encoder) { return object }
-        guard case .popup(let command) = request.command,
-              returnsApprovalState(command) else {
-            return try validated(PopupResponse.queueUnavailable, using: encoder)
+        let contract = request.replyContract
+        func bounded(_ candidate: PopupResponse) -> WireProtocol.ValidatedObject? {
+            guard let data = try? encoder.encode(candidate), data.count <= maximumResponseBytes else { return nil }
+            return WireProtocol.object(contract, from: data)
         }
-        let original = response.approvalState
-        guard case .command(let command) = response else {
-            return try validated(PopupResponse.queueUnavailable, using: encoder)
-        }
-        let fallback = PopupApprovalState(
-            id: request.id,
-            content: .error(
-                message: messages[.somethingWentWrong],
-                actions: original?.canReject == true ? [.reject] : [.retry]
+        let fallback: PopupResponse
+        switch (contract, response) {
+        case (.popupQueueReply, .queue), (.popupQueueReply, .queueUnavailable):
+            if let object = bounded(response) { return object }
+            fallback = .queueUnavailable
+        case (.popupCommandResult, .command(let command)):
+            if let state = command.approvalState, state.id != request.id { throw NativeMessageDispatcher.Error.invalidMessage }
+            if let object = bounded(response) { return object }
+            let withoutImages = response.removingDecorativeImages
+            if let object = bounded(withoutImages) { return object }
+            if let raw = withoutImages.usingRawTransactionData(label: messages[.data]),
+               let object = bounded(raw) { return object }
+            let state = PopupApprovalState(
+                id: request.id,
+                content: .error(
+                    message: messages[.somethingWentWrong],
+                    actions: command.approvalState?.canReject == true ? [.reject] : [.retry]
+                )
             )
-        )
-        return try validated(PopupResponse.command(command.replacingApprovalState(fallback)), using: encoder)
-    }
-
-    private static func bounded(_ response: PopupResponse, using encoder: JSONEncoder) -> WireProtocol.ValidatedObject? {
-        guard let data = try? encoder.encode(response),
-              data.count <= maximumResponseBytes,
-              let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        return WireProtocol.object(.popupResponse, value: json)
-    }
-
-    private static func validated(_ response: PopupResponse, using encoder: JSONEncoder) throws -> WireProtocol.ValidatedObject {
-        guard let object = bounded(response, using: encoder) else {
-            throw EncodingError.invalidValue(response, .init(
-                codingPath: [], debugDescription: "Invalid or oversized popup response"
-            ))
+            fallback = .command(command.replacingApprovalState(state))
+        default:
+            throw NativeMessageDispatcher.Error.invalidMessage
         }
+        guard let object = bounded(fallback) else { throw NativeMessageDispatcher.Error.invalidMessage }
         return object
-    }
-
-    private static func returnsApprovalState(_ command: InternalSafariRequest.PopupCommand) -> Bool {
-        switch command {
-        case .getApprovalState, .retryApproval, .applyTransactionEdits,
-             .retryTransaction, .setTransactionSpeed, .approveRequest,
-             .rejectRequest:
-            return true
-        case .getPendingRequests:
-            return false
-        }
     }
 }

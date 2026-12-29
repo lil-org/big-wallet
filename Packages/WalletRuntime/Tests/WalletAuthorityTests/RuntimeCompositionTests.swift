@@ -213,8 +213,7 @@ final class RuntimeCompositionTests: XCTestCase {
         guard case .response(let delivered) = await runtime.requests.prepareResponseDelivery(
             handle: handle, configurationKey: origin, document: testDocumentIdentity
         ) else { return XCTFail("Expected persisted unknown-chain response") }
-        let response = try XCTUnwrap(delivered.json["response"] as? [String: Any])
-        XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, 4902)
+        XCTAssertEqual((delivered.response["error"] as? [String: Any])?["code"] as? Int, 4902)
         guard case .snapshot(let current) = await runtime.requests.configurationSnapshot(
             configurationKey: origin, profileIdentifier: nil
         ) else { return XCTFail("Expected retained authority") }
@@ -473,9 +472,8 @@ final class RuntimeCompositionTests: XCTestCase {
         ), case .snapshot(let selected) = await bridge.configurationSnapshot(
             configurationKey: origin, profileIdentifier: nil
         ) else { return XCTFail("Recovered routing must complete the original request") }
-        let response = try XCTUnwrap(delivery.json["response"] as? [String: Any])
-        XCTAssertTrue(response["result"] is NSNull)
-        XCTAssertNil(response["error"])
+        XCTAssertTrue(delivery.response["result"] is NSNull)
+        XCTAssertNil(delivery.response["error"])
         XCTAssertEqual(selected.ethereumChainId, "0xa")
     }
 

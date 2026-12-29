@@ -561,7 +561,7 @@ test("content rejects unauthorized runtime messages without effects or a respons
     denied.push(...messages.slice(2).map(message => ({sender: popupSender, message})));
     denied.push(...[
         "rpc", "message-to-wallet", "getResponse", "getLatestConfiguration", "disconnect",
-        "approveRequestWithCurrentRevisions", "applyCompletedResponse", "updatePendingRequestBadge",
+        "approveRequestWithCurrentRevisions", "applyCompletedResponses", "updatePendingRequestBadge",
         "pendingRequestAvailable", "unknown",
     ].map(subject => ({sender: workerSender, message: {subject, workflowVersion: 5}})));
     denied.push({sender: workerSender, message: null});

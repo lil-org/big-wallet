@@ -3,6 +3,8 @@ import WalletDomain
 import WalletAuthority
 
 public struct NativeMessageDispatcher: Sendable {
+    private typealias Replies = WireProtocol.Replies
+
     public enum ApprovalPolicy: Equatable, Sendable {
         case native, popup
     }
@@ -100,18 +102,20 @@ public struct NativeMessageDispatcher: Sendable {
     public func dispatch(_ admission: NativeIngressGate.Admission) async throws -> WireProtocol.ValidatedObject {
         switch admission.request {
         case .command(let request):
-            return try await handleInternal(
+            let reply = try await handleInternal(
                 request: request,
                 context: admission.context,
                 rpcAdmissionDecision: { admission.rpcAdmissionDecided() }
             )
+            guard reply.contract == request.replyContract else { throw Error.invalidMessage }
+            return reply
         case .dapp(let ingress):
             return try await handleDapp(ingress: ingress, context: admission.context)
         case .addressRecovery(let recovery):
             guard let (response, authority) = await recovery.resolve(using: dependencies.bridge) else { throw Error.bridgeUnavailable }
             let terminal = try boundedDappResponse(response, for: recovery.request)
             guard let authority else { return terminal }
-            return try Self.encode(["id": recovery.request.id, "response": terminal.json, "state": authority.json], as: .nativeDelivery)
+            return try Self.delivery(terminal, authority: authority, id: recovery.request.id)
         }
     }
 
@@ -124,7 +128,7 @@ public struct NativeMessageDispatcher: Sendable {
         case .openApp:
             guard policy == .native else { throw Error.unsupportedOperation }
             guard await dependencies.openApp() else { throw Error.bridgeUnavailable }
-            return try Self.encode(["id": request.id, "opened": true], as: .nativeOpenReply)
+            return try Replies.NativeOpenReply.opened(true).encode(id: request.id)
         case .page(let command):
             guard !context.privateBrowsing else { throw Error.unsupportedOperation }
             return try await handle(command, request: request, context: context, rpcAdmissionDecision: rpcAdmissionDecision)
@@ -136,10 +140,7 @@ public struct NativeMessageDispatcher: Sendable {
             let response = context.privateBrowsing
                 ? await dependencies.privatePopup(request)
                 : await dependencies.popup(request, context.profileIdentifier)
-            guard let object = try? PopupResponseEncoder.encode(response, for: request, messages: messages) else {
-                throw Error.invalidMessage
-            }
-            return object
+            return try PopupResponseEncoder.encode(response, for: request, messages: messages)
         }
     }
 
@@ -162,11 +163,11 @@ public struct NativeMessageDispatcher: Sendable {
                         guard request.phase == .approving, request.handle.profileIdentifier == profileIdentifier else { return nil }
                         return request.nativeDeliveryReceipt?.owner
                     }
-                case .unavailable: return try Self.status(.unavailable, id: request.id)
+                case .unavailable: return try Replies.NativeRecoveryReply.unavailable.encode(id: request.id)
                 }
                 if !owners.isEmpty {
                     let ownerExited = await dependencies.hasAbsentExecutionOwner(owners)
-                    guard !Task.isCancelled else { return try Self.status(.unavailable, id: request.id) }
+                    guard !Task.isCancelled else { return try Replies.NativeRecoveryReply.unavailable.encode(id: request.id) }
                     if ownerExited {
                         // Only locked recovery can retire a claim after rechecking its operation lock.
                         result = await dependencies.bridge.listRecoveryRequests(profileIdentifier: profileIdentifier, maintaining: false)
@@ -180,13 +181,29 @@ public struct NativeMessageDispatcher: Sendable {
                 includeRetries: includeRetries,
                 cycleToken: cycleToken
             ) else {
-                return try Self.status(.unavailable, id: request.id)
+                return try Replies.NativeConfigurationNotificationsReply.unavailable.encode(id: request.id)
             }
-            let notifications = batch.map { ["configurationKey": $0.configurationKey, "token": $0.token.uuidString.lowercased()] }
-            return try Self.encode(["id": request.id, "notifications": notifications], as: .nativeConfigurationNotificationsReply)
+            return try Replies.NativeConfigurationNotificationsReply.notifications(
+                batch.map { .init(configurationKey: $0.configurationKey, token: $0.token) }
+            ).encode(id: request.id)
         case .acknowledgeConfigurationNotifications(let tokens):
             let result = await dependencies.bridge.acknowledgeConfigurationNotifications(tokens, profileIdentifier: profileIdentifier)
             return try Self.acknowledgement(result, id: request.id)
+        case .applyCompletedResponses(let items):
+            guard policy == .popup else { throw Error.unsupportedOperation }
+            guard let results = await dependencies.bridge.applyCompletedResponses(items, profileIdentifier: profileIdentifier),
+                  results.count == items.count else { throw Error.bridgeUnavailable }
+            if results.contains(.appliedWithNetworkChange) { dependencies.invalidateNetworkCache() }
+            let reply = Replies.CompletionBatchReply.results(zip(items, results).map { item, result in
+                let status: Replies.CompletionBatchReply.Status = switch result {
+                case .applied, .appliedWithNetworkChange: .applied
+                case .missing: .missing
+                case .pending: .pending
+                case .unavailable: .unavailable
+                }
+                return .init(requestToken: item.token.value, status: status)
+            })
+            return try reply.encode(id: request.id)
         case .confirmResponse(let identity):
             let handle = RequestHandle(id: request.id, token: identity.token, profileIdentifier: profileIdentifier)
             let status = await dependencies.bridge.confirmResponseStatus(
@@ -202,21 +219,17 @@ public struct NativeMessageDispatcher: Sendable {
             let result = await dependencies.pollResponse(
                 handle, identity.response.configurationKey, identity.maintenance, document
             )
-            let response: [String: Any]
+            let reply: Replies.NativeResponsePollReply
             switch result {
             case .response(let delivery):
-                if let terminal = delivery["response"] as? [String: Any],
-                   ResponseToExtension(json: terminal)?.addsEthereumChain == true {
-                    dependencies.invalidateNetworkCache()
-                }
-                response = delivery.json
-            case .journalReceipt(let receipt):
-                return try Self.encode(receipt.json, as: .nativeResponse)
-            case .pending: response = ["id": request.id, "pending": true]
-            case .expired, .missing: response = ["id": request.id, "missing": true]
-            case .unavailable: response = ["id": request.id, "unavailable": true]
+                if delivery.addsEthereumChain { dependencies.invalidateNetworkCache() }
+                reply = .delivery(response: delivery.response, state: try Self.state(delivery.state))
+            case .journalReceipt(let receipt): reply = .journalReceipt(receipt)
+            case .pending: reply = .pending
+            case .expired, .missing: reply = .missing
+            case .unavailable: reply = .unavailable
             }
-            return try Self.encode(response, as: .nativeResponsePollReply)
+            return try reply.encode(id: request.id)
         }
     }
 
@@ -224,31 +237,32 @@ public struct NativeMessageDispatcher: Sendable {
         _ result: ExtensionBridge.RecoveryRequestsResult, id: Int
     ) throws -> WireProtocol.ValidatedObject {
         let requests: [RecoveryRequest]
-        var reply: [String: Any] = ["id": id]
+        let deferred: Bool
+        let notifications: Bool
         switch result {
         case .available(let items, let hasNotifications), .partial(let items, let hasNotifications):
             requests = items
-            if case .partial = result { reply["hasDeferredRequests"] = true }
-            if hasNotifications { reply["hasNotifications"] = true }
-        case .unavailable: return try status(.unavailable, id: id)
+            if case .partial = result { deferred = true } else { deferred = false }
+            notifications = hasNotifications
+        case .unavailable: return try Replies.NativeRecoveryReply.unavailable.encode(id: id)
         }
         var origins = Set<String>()
-        var manual = [[String: Any]]()
+        var manual = [Replies.NativeRecoveryReply.ManualItem]()
         var active = false
         for item in requests {
             if item.phase != .responded {
                 active = true
             } else if item.manual {
-                manual.append(["id": item.handle.id, "requestToken": item.handle.requestToken,
-                               "configurationKey": item.configurationKey])
+                manual.append(.init(id: item.handle.id, configurationKey: item.configurationKey,
+                                    requestToken: item.handle.token.value))
             } else {
                 origins.insert(item.configurationKey)
             }
         }
-        reply["active"] = active
-        reply["completedOrigins"] = origins.sorted()
-        reply["manual"] = manual
-        return try encode(reply, as: .nativeRecoveryReply)
+        return try Replies.NativeRecoveryReply.value(
+            active: active, completedOrigins: origins.sorted(), manual: manual,
+            hasDeferredRequests: deferred, hasNotifications: notifications
+        ).encode(id: id)
     }
 
     private func handleDapp(
@@ -317,11 +331,8 @@ public struct NativeMessageDispatcher: Sendable {
             case .unavailable: throw Error.bridgeUnavailable
             }
         case .unauthorized(let authority, let staleNonceEpoch):
-            let reply = try Self.encode([
-                "id": request.id,
-                "response": failure(.init(message: messages[.providerNotReady], code: 4100)).json,
-                "state": authority.json,
-            ], as: .nativeDelivery)
+            let terminal = try failure(.init(message: messages[.providerNotReady], code: 4100))
+            let reply = try Self.delivery(terminal, authority: authority, id: request.id)
             return try refusal(staleNonceEpoch ? .staleNonceEpoch : .unauthorized, reply: reply)
         case .rejected where ingress.replayOnly, .expired:
             return try refusal(.expired, reply: failure(userRejected))
@@ -364,9 +375,9 @@ public struct NativeMessageDispatcher: Sendable {
                 configurationKey: configurationKey, profileIdentifier: profileIdentifier, includeNonceEpoch: true
             ) {
             case .snapshot(let snapshot):
-                return try Self.encode(["id": request.id, "state": snapshot.json], as: .nativeConfigurationReply)
+                return try Replies.NativeConfigurationReply.state(Self.state(snapshot)).encode(id: request.id)
             case .unavailable:
-                return try Self.status(.unavailable, id: request.id)
+                return try Replies.NativeConfigurationReply.unavailable.encode(id: request.id)
             }
         case .disconnect(let identity):
             switch await dependencies.bridge.revoke(
@@ -377,11 +388,11 @@ public struct NativeMessageDispatcher: Sendable {
                 profileIdentifier: profileIdentifier
             ) {
             case .revoked(let snapshot):
-                return try Self.encode(["id": request.id, "state": snapshot.json, "revoked": true], as: .nativeDisconnectReply)
+                return try Replies.NativeDisconnectReply.revoked(Self.state(snapshot)).encode(id: request.id)
             case .stale(let snapshot):
-                return try Self.encode(["id": request.id, "state": snapshot.json, "stale": true], as: .nativeDisconnectReply)
+                return try Replies.NativeDisconnectReply.stale(Self.state(snapshot)).encode(id: request.id)
             case .unavailable:
-                return try Self.status(.unavailable, id: request.id)
+                return try Replies.NativeDisconnectReply.unavailable.encode(id: request.id)
             }
         case .rpc(let body, let chainId):
             guard case .site(let site, _) = context.source else { throw Error.invalidMessage }
@@ -406,13 +417,13 @@ public struct NativeMessageDispatcher: Sendable {
             let isToolbarAction = context.source == .worker && observation.isManualSwitch
             switch await dependencies.reconcile(.init(observation, isToolbarAction: isToolbarAction), .focus) {
             case .opened:
-                return try Self.encode(["id": request.id, "opened": true], as: .nativeOpenReply)
+                return try Replies.NativeOpenReply.opened(true).encode(id: request.id)
             case .pending:
-                return try Self.status(.pending, id: request.id)
+                return try Replies.NativeOpenReply.pending.encode(id: request.id)
             case .responseReady:
-                return try Self.status(.ready, id: request.id)
+                return try Replies.NativeOpenReply.ready.encode(id: request.id)
             case .missing, .unavailable:
-                return try Self.encode(["id": request.id, "opened": false], as: .nativeOpenReply)
+                return try Replies.NativeOpenReply.opened(false).encode(id: request.id)
             }
         case .acknowledgeResponse(let identity), .releaseResponse(let identity):
             let handle = RequestHandle(id: request.id, token: identity.token, profileIdentifier: profileIdentifier)
@@ -435,9 +446,9 @@ public struct NativeMessageDispatcher: Sendable {
     ) throws -> WireProtocol.ValidatedObject {
         switch result {
         case .persisted:
-            return try encode(["id": id, "acknowledged": true], as: .nativeAcknowledgementReply)
+            return try Replies.NativeAcknowledgementReply.acknowledged.encode(id: id)
         case .ownershipLost:
-            return try status(.missing, id: id)
+            return try Replies.NativeAcknowledgementReply.missing.encode(id: id)
         case .retryablePersistenceFailure:
             throw Error.bridgeUnavailable
         }
@@ -447,40 +458,50 @@ public struct NativeMessageDispatcher: Sendable {
         id: Int, chainId: String, body: String, scope: RPCScope,
         rpcAdmissionDecision: @escaping @Sendable () -> Void
     ) async throws -> WireProtocol.ValidatedObject {
-        await dependencies.rpc.forward(id: id, chainId: chainId, body: body, scope: scope,
-                                       onAdmissionDecision: rpcAdmissionDecision).wire
+        let reply = await dependencies.rpc.forward(id: id, chainId: chainId, body: body, scope: scope,
+                                                   onAdmissionDecision: rpcAdmissionDecision)
+        guard reply.id == id else { throw Error.invalidMessage }
+        return reply.wire
     }
+
+    private static func state(_ snapshot: RequestAuthoritySnapshot) throws -> WireProtocol.JSONObject {
+        guard let state = WireProtocol.JSONObject(snapshot.json) else { throw Error.invalidMessage }
+        return state
+    }
+
+    private static func delivery(
+        _ terminal: WireProtocol.ValidatedObject, authority: RequestAuthoritySnapshot, id: Int
+    ) throws -> WireProtocol.ValidatedObject {
+        try Replies.NativeDelivery.delivery(response: terminal.object, state: state(authority)).encode(id: id)
+    }
+
     private static func admissionResponse(
         handle: RequestHandle,
         approvalRequired: Bool,
         authority: RequestAuthoritySnapshot,
         admissionKind: ExtensionBridge.AdmissionKind
     ) throws -> WireProtocol.ValidatedObject {
-        let kind: String
-        switch admissionKind {
-        case .new: kind = "new"
-        case .replay: kind = "replay"
-        case .coalesced: kind = "coalesced"
+        let kind: Replies.NativeEnqueueAcknowledgement.AdmissionKind = switch admissionKind {
+        case .new: .new
+        case .replay: .replay
+        case .coalesced: .coalesced
         }
-        return try encode([
-            "id": handle.id, "requestToken": handle.requestToken,
-            "approvalRequired": approvalRequired, "admissionKind": kind,
-            "state": authority.json,
-        ], as: .nativeEnqueueAcknowledgement)
+        return try Replies.NativeEnqueueAcknowledgement.value(
+            requestToken: handle.token.value, approvalRequired: approvalRequired, admissionKind: kind,
+            state: state(authority)
+        ).encode(id: handle.id)
     }
 
     private static func status(
-        _ status: ExtensionBridge.ResponseStatusResult,
-        id: Int
+        _ status: ExtensionBridge.ResponseStatusResult, id: Int
     ) throws -> WireProtocol.ValidatedObject {
-        let key: String
-        switch status {
-        case .pending, .ethereumTransfer: key = "pending"
-        case .ready, .readyWithNetworkChange: key = "ready"
-        case .missing: key = "missing"
-        case .unavailable: key = "unavailable"
+        let reply: Replies.NativeStatus = switch status {
+        case .pending, .ethereumTransfer: .pending
+        case .ready, .readyWithNetworkChange: .ready
+        case .missing: .missing
+        case .unavailable: .unavailable
         }
-        return try encode(["id": id, key: true], as: .nativeStatus)
+        return try reply.encode(id: id)
     }
 
     private static func encode(_ response: [String: Any], as contract: WireProtocol.Message) throws -> WireProtocol.ValidatedObject {

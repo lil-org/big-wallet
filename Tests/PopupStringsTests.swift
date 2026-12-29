@@ -97,11 +97,14 @@ final class PopupStringsTests: XCTestCase {
         for request: InternalSafariRequest
     ) throws -> [String: Any] {
         let object = try encode(response, for: request)
-        XCTAssertEqual(object.contract, .popupResponse)
         let json = object.json
         let data = try JSONSerialization.data(withJSONObject: json)
         XCTAssertLessThanOrEqual(data.count, PopupResponseEncoder.maximumResponseBytes)
-        if case .popup(.getPendingRequests) = request.command { return json }
+        if case .popup(.getPendingRequests) = request.command {
+            XCTAssertEqual(object.contract, .popupQueueReply)
+            return json
+        }
+        XCTAssertEqual(object.contract, .popupCommandResult)
         XCTAssertEqual(Set(json.keys), ["status", "approval"])
         return try XCTUnwrap(json["approval"] as? [String: Any])
     }
@@ -758,7 +761,7 @@ final class PopupStringsTests: XCTestCase {
         let state = try XCTUnwrap(oversizedResponse().approvalState)
         let request = try popupRequest(subject: "approveRequest", payload: [:])
         let object = try encode(.command(.init(status: .ignored, approvalState: state)), for: request)
-        XCTAssertEqual(object.contract, .popupResponse)
+        XCTAssertEqual(object.contract, .popupCommandResult)
         let reply = object.json
         let data = try JSONSerialization.data(withJSONObject: reply)
         XCTAssertLessThanOrEqual(data.count, PopupResponseEncoder.maximumResponseBytes)
@@ -798,6 +801,16 @@ final class PopupStringsTests: XCTestCase {
         let bounded = try boundedResponse(response, for: popupRequest(subject: "getPendingRequests"))
         XCTAssertEqual(bounded["status"] as? String, "unavailable")
         XCTAssertEqual(Set(bounded.keys), ["status"])
+    }
+
+    func testPopupEncoderChecksTheRequestedReplyAndApprovalID() throws {
+        let queue = try popupRequest(subject: "getPendingRequests")
+        let approval = try approvalStateRequest()
+        let command = PopupResponse.command(.init(status: .ok(), approvalState: .init(id: approval.id, content: .working)))
+        XCTAssertThrowsError(try encode(command, for: queue))
+        XCTAssertThrowsError(try encode(.queueUnavailable, for: approval))
+        XCTAssertThrowsError(try encode(command, for: approvalStateRequest(id: approval.id + 1)))
+        XCTAssertEqual(try encode(command, for: approval).contract, .popupCommandResult)
     }
 
     func testStatusOnlySliderMutationIsRejectedByExactDecoder() {

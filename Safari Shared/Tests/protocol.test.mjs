@@ -116,6 +116,48 @@ test("response polls exclude bare readiness without narrowing other native statu
     assert.equal(protocol.maximumJSONDepth("NativeResponsePollReply"), 64);
 });
 
+test("each native subject decodes its declared reply and checks the request ID", async () => {
+    const {nativeReplies} = JSON.parse(await readFile(join(root, definitionPath), "utf8"));
+    for (const [subject, contract] of Object.entries(nativeReplies)) {
+        const replies = fixtures.filter(fixture => fixture.valid && fixture.type === contract);
+        assert.ok(replies.length, subject);
+        for (const {value} of replies) {
+            const id = value.id ?? value.approval?.id ?? 1;
+            assert.deepEqual(normalize(protocol.decodeNativeReply(subject, value, id)), value, subject);
+            if (value.id !== undefined || value.approval) {
+                assert.equal(protocol.decodeNativeReply(subject, value, id === 1 ? 2 : 1), null, subject);
+            }
+        }
+    }
+    const queue = {pendingCount: 0, currentReviewPending: false, completedResponses: []};
+    const command = {status: "ok", approval: {id: 17, state: "working", actions: []}};
+    assert.equal(protocol.decodeNativeReply("getPendingRequests", command, 17), null);
+    assert.equal(protocol.decodeNativeReply("approveRequest", queue, 17), null);
+    const ready = {id: 17, ready: true};
+    for (const subject of ["pollResponse", "applyCompletedResponses", "constructor", "__proto__"]) {
+        assert.equal(protocol.decodeNativeReply(subject, ready, 17), null);
+    }
+});
+
+test("the queue, completion commands and results share the retained request limit", () => {
+    const limit = protocol.constants.WORKFLOW_POLICY.maximumRetainedRequests;
+    for (const count of [0, 1, limit, limit + 1]) {
+        const items = Array.from({length: count}, (_, id) => ({
+            id, configurationKey: "https://wallet.example", requestToken: `123e4567-e89b-12d3-a456-${String(id).padStart(12, "0")}`,
+        }));
+        const queue = {currentReviewPending: false, pendingCount: 0, completedResponses: items};
+        const batch = {subject: "applyCompletedResponses", workflowVersion: protocol.constants.WORKFLOW_VERSION, id: 42, items};
+        const results = items.map(({requestToken}) => ({requestToken, status: "applied"}));
+        const permitted = count > 0 && count <= limit;
+        assert.equal(protocol.isValid("PopupQueueReply", queue), count <= limit);
+        assert.equal(protocol.isValid("NativeCommand", batch), permitted);
+        assert.equal(protocol.isValid("RuntimeApplyCompletedResponses", {
+            ...batch, __bwContext: {source: "popup", privateBrowsing: false},
+        }), permitted);
+        assert.equal(protocol.isValid("CompletionBatchReply", {id: batch.id, results}), permitted);
+    }
+});
+
 test("worker response hints are site-scoped and distinct from configuration changes", () => {
     const hint = {subject: "responsesReady", workflowVersion: protocol.constants.WORKFLOW_VERSION,
         configurationKey: "https://wallet.example"};
@@ -182,7 +224,7 @@ test("generated RPC read policy preserves exact names and matches the definition
     assert.throws(() => methods.push("eth_sendPrivateTransaction"), TypeError);
 });
 
-test("a new native command generates its Swift subject and typed associated values", async () => {
+test("a new native command generates its Swift command, typed reply and JavaScript decoder", async () => {
     const directory = await mkdtemp(join(tmpdir(), "big-wallet-commands-"));
     try {
         const definition = JSON.parse(await readFile(join(root, definitionPath), "utf8"));
@@ -194,12 +236,104 @@ test("a new native command generates its Swift subject and typed associated valu
             },
             optional: {count: {ref: "NonnegativeInteger"}},
         });
+        definition.types.ExampleReply = {
+            type: "object", required: {id: {ref: "RequestID"}, enabled: {type: "boolean"}}, optional: {},
+        };
+        definition.nativeReplies.exampleCommand = "ExampleReply";
         const path = join(directory, "definition.json");
         await writeFile(path, JSON.stringify(definition));
         await execute(process.execPath, [generator, "--write", "--root", directory, "--definition", path]);
         const swift = await readFile(join(directory, artifacts[1]), "utf8");
         assert.match(swift, /public enum NativeCommandSubject\b[^}]*\bcase exampleCommand\b/);
         assert.match(swift, /case exampleCommand\(enabled: Bool, count: Int\?\)/);
+        assert.match(swift, /public enum ExampleReply\b[^}]*case enabled\(Bool\)/);
+        assert.match(swift, /case \.exampleCommand: \.exampleReply/);
+        const generated = require(join(directory, artifacts[0]));
+        const reply = {id: 1, enabled: true};
+        assert.deepEqual(normalize(generated.decodeNativeReply("exampleCommand", reply, 1)), reply);
+        assert.equal(generated.decodeNativeReply("exampleCommand", {...reply, enabled: 1}, 1), null);
+    } finally {
+        await rm(directory, {recursive: true, force: true});
+    }
+});
+
+test("Swift replies preserve unions, empty objects and fields named json alongside Core Foundation names", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "big-wallet-replies-"));
+    try {
+        const definition = JSON.parse(await readFile(join(root, definitionPath), "utf8"));
+        definition.types.ExampleReply = {
+            type: "object",
+            required: {
+                id: {ref: "RequestID"}, result: {ref: "NativeResult"}, object: {ref: "NativeOpenReply"},
+                json: {type: "string"},
+                nested: {
+                    type: "object",
+                    required: {json: {type: "boolean"}, empty: {type: "object", required: {}, optional: {}}},
+                    optional: {},
+                },
+            },
+            optional: {encode: {const: true}},
+        };
+        definition.nativeReplies.openApp = "ExampleReply";
+        definition.types.CFGetTypeID = {ref: "NativeOpenReply"};
+        definition.nativeReplies.showApproval = "CFGetTypeID";
+        definition.types.CFBooleanGetTypeID = {ref: "NativeAcknowledgementReply"};
+        definition.nativeReplies.acknowledgeResponse = "CFBooleanGetTypeID";
+        const path = join(directory, "definition.json");
+        await writeFile(path, JSON.stringify(definition));
+        await execute(process.execPath, [generator, "--write", "--root", directory, "--definition", path]);
+        const swift = await readFile(join(directory, artifacts[1]), "utf8");
+        assert.match(swift, /case value\(result: JSONValue, object: JSONObject, json: String, nested: Nested, encode: Bool\)/);
+        assert.match(swift, /public struct Nested\b[^}]*public let json: Bool/);
+        assert.match(swift, /fileprivate var _json: \[String: Any\] \{\s*\[:\]\s*\}/);
+
+        const generated = require(join(directory, artifacts[0]));
+        const decode = reply => normalize(generated.decodeNativeReply("openApp", reply, 1));
+        const fields = {id: 1, object: {id: 2, ready: true}, json: "text", nested: {json: false, empty: {}}, encode: true};
+        const results = [null, "hex", ["account"], {publicKey: "key"}];
+        const replies = {
+            openApp: results.map(result => ({...fields, result})),
+            showApproval: [{id: 1, opened: false}],
+            acknowledgeResponse: [{id: 1, acknowledged: true}],
+        };
+        function assertReplies(encoded) {
+            for (const [subject, expected] of Object.entries(replies)) {
+                const decoded = encoded[subject].map(reply => generated.decodeNativeReply(subject, reply, 1));
+                assert.deepEqual(normalize(decoded), expected, subject);
+            }
+        }
+        assertReplies(replies);
+        assert.equal(decode({...fields, result: false}), null);
+        assert.equal(decode({...fields, result: null, object: "text"}), null);
+        assert.equal(decode({...fields, result: null, nested: {json: false, empty: []}}), null);
+
+        if (!process.env.BW_TEST_VM_RUN_ID) { return; }
+        await execute("/bin/sh", ["-c", '. "$1"; test_vm_require_guest_session', "wire-reply-test",
+            join(root, "Scripts/vm/guest_session.sh")], {cwd: root, timeout: 30000});
+        const main = join(directory, "main.swift");
+        const executable = join(directory, "wire-reply-test");
+        await writeFile(main, `
+            import Foundation
+
+            func reply(_ result: WireProtocol.JSONValue) -> WireProtocol.Replies.ExampleReply {
+                let object = WireProtocol.JSONObject(["id": 2, "ready": true] as [String: Any])!
+                return .value(result: result, object: object, json: "text", nested: .init(json: false, empty: .init()), encode: true)
+            }
+
+            let input = Data(CommandLine.arguments[1].utf8)
+            let results = try JSONDecoder().decode([WireProtocol.JSONValue].self, from: input)
+            let replies = [
+                "openApp": try results.map { try reply($0).encode(id: 1).json },
+                "showApproval": [try WireProtocol.Replies.CFGetTypeID.opened(false).encode(id: 1).json],
+                "acknowledgeResponse": [try WireProtocol.Replies.CFBooleanGetTypeID.acknowledged.encode(id: 1).json],
+            ]
+            precondition((try? reply(.boolean(false)).encode(id: 1)) == nil)
+            FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: replies))
+        `);
+        await execute("xcrun", ["swiftc", "-swift-version", "6", join(directory, artifacts[1]), main, "-o", executable],
+            {timeout: 120000});
+        const {stdout} = await execute(executable, [JSON.stringify(results)], {timeout: 10000});
+        assertReplies(JSON.parse(stdout));
     } finally {
         await rm(directory, {recursive: true, force: true});
     }
@@ -239,6 +373,16 @@ test("generator is deterministic, detects stale output without writes, and valid
                 value.types.NativeCommand.oneOf[0].optional.speed = {ref: "Type"};
             },
             value => { value.types.NativeCommand.oneOf.push(value.types.NativeCommand.oneOf[0]); },
+            value => { delete value.nativeReplies.pollResponse; },
+            value => { value.nativeReplies.unknown = "NativeStatus"; },
+            value => { value.nativeReplies.pollResponse = "MissingReply"; },
+            value => { value.nativeReplies.pollResponse = "RequestID"; },
+            ...["NativeCommandSubject", "ValidatedObject", "Replies", "Array", "NSDictionary"].map(name => value => {
+                value.types[name] = value.types.NativeOpenReply;
+                value.nativeReplies.openApp = name;
+            }),
+            value => { value.types.NativeDelivery.matchingResponseID = "state"; },
+            value => { value.types.CompletionBatchReply.required.results.items.required.status.enum.push("throw"); },
             value => { delete value.types.NativeCommand.oneOf[0].required.subject; },
             value => { delete value.types.NativeCommand.oneOf[0].required.id; },
             value => { delete value.types.NativeCommand.oneOf[0].required.workflowVersion; },

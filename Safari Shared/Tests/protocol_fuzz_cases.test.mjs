@@ -82,7 +82,7 @@ test("depth boundaries account for response envelopes and reserved delivery nest
     const depth = value => !value || typeof value !== "object" ? 0
         : 1 + Math.max(0, ...Object.values(value).map(depth));
     const cases = generate({iterations: 0}).filter(value => value.name.startsWith("boundary:depth:"));
-    assert.equal(cases.length, 27);
+    assert.equal(cases.length, 36);
     for (const candidate of cases) {
         const actualDepth = depth(candidate.value);
         const limit = definition.constants.MAX_JSON_DEPTH - definition.depthReservations[candidate.type];

@@ -236,7 +236,7 @@
           "releaseResponse"
         ],
         "popup": [
-          "applyCompletedResponse",
+          "applyCompletedResponses",
           "getLatestConfiguration",
           "updatePendingRequestBadge"
         ]
@@ -965,6 +965,24 @@
             }
           },
           "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "subject": {
+              "const": "applyCompletedResponses"
+            },
+            "id": {
+              "ref": "RequestID"
+            },
+            "workflowVersion": {
+              "ref": "WorkflowVersion"
+            },
+            "items": {
+              "ref": "CompletionBatchItems"
+            }
+          },
+          "optional": {}
         }
       ]
     },
@@ -1597,7 +1615,8 @@
           "ref": "ConfigurationSnapshot"
         }
       },
-      "optional": {}
+      "optional": {},
+      "matchingResponseID": "response"
     },
     "NativeResponsePollReply": {
       "oneOf": [
@@ -1639,6 +1658,19 @@
             }
           },
           "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "journalReceipt": {
+              "ref": "NativeJournalReceipt"
+            }
+          },
+          "optional": {},
+          "matchingResponseID": "journalReceipt"
         }
       ]
     },
@@ -2475,7 +2507,8 @@
           "type": "array",
           "items": {
             "ref": "PopupQueueItem"
-          }
+          },
+          "maxItems": 16
         }
       },
       "optional": {
@@ -2547,13 +2580,10 @@
         }
       ]
     },
-    "PopupResponse": {
+    "PopupQueueReply": {
       "oneOf": [
         {
           "ref": "PopupQueue"
-        },
-        {
-          "ref": "PopupCommandResult"
         },
         {
           "ref": "PopupQueueUnavailable"
@@ -2984,31 +3014,6 @@
       },
       "optional": {}
     },
-    "RuntimeApplyCompletedResponse": {
-      "type": "object",
-      "required": {
-        "workflowVersion": {
-          "ref": "WorkflowVersion"
-        },
-        "subject": {
-          "const": "applyCompletedResponse"
-        },
-        "id": {
-          "ref": "RequestID"
-        },
-        "configurationKey": {
-          "type": "string",
-          "minLength": 1
-        },
-        "requestToken": {
-          "ref": "RequestToken"
-        },
-        "__bwContext": {
-          "ref": "NativePopupContext"
-        }
-      },
-      "optional": {}
-    },
     "ContentToWorker": {
       "oneOf": [
         {
@@ -3034,7 +3039,7 @@
     "PopupToWorker": {
       "oneOf": [
         {
-          "ref": "RuntimeApplyCompletedResponse"
+          "ref": "RuntimeApplyCompletedResponses"
         },
         {
           "ref": "RuntimePopupConfigurationRequest"
@@ -3112,31 +3117,6 @@
       "type": "wholeNumber",
       "minimum": -9223372036854775808,
       "maximum": 9223372036854775808
-    },
-    "RuntimeApplyCompletedReply": {
-      "oneOf": [
-        {
-          "type": "object",
-          "required": {
-            "applied": {
-              "const": true
-            }
-          },
-          "optional": {}
-        },
-        {
-          "type": "object",
-          "required": {
-            "id": {
-              "ref": "RequestID"
-            },
-            "missing": {
-              "const": true
-            }
-          },
-          "optional": {}
-        }
-      ]
     },
     "TransportSiteIdentity": {
       "type": "object",
@@ -3536,12 +3516,189 @@
     },
     "PageAdmissionRefusal": {
       "broadcastRefusal": "page"
+    },
+    "RuntimeApplyCompletedResponses": {
+      "type": "object",
+      "required": {
+        "workflowVersion": {
+          "ref": "WorkflowVersion"
+        },
+        "subject": {
+          "const": "applyCompletedResponses"
+        },
+        "id": {
+          "ref": "RequestID"
+        },
+        "items": {
+          "ref": "CompletionBatchItems"
+        },
+        "__bwContext": {
+          "ref": "NativePopupContext"
+        }
+      },
+      "optional": {}
+    },
+    "CompletionBatchItems": {
+      "type": "array",
+      "items": {
+        "ref": "PopupQueueItem"
+      },
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "CompletionBatchReply": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "RequestID"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": {
+              "requestToken": {
+                "ref": "RequestToken"
+              },
+              "status": {
+                "enum": [
+                  "applied",
+                  "missing",
+                  "pending",
+                  "unavailable"
+                ]
+              }
+            },
+            "optional": {}
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "optional": {}
+    },
+    "NativeJournalReceipt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "provider": {
+              "const": "ethereum"
+            },
+            "name": {
+              "const": "signTransaction"
+            },
+            "approvalCommitted": {
+              "const": true
+            },
+            "kind": {
+              "const": "result"
+            },
+            "result": {
+              "type": "string",
+              "format": "ethereumTransactionHash"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "provider": {
+              "const": "ethereum"
+            },
+            "name": {
+              "const": "signTransaction"
+            },
+            "approvalCommitted": {
+              "const": true
+            },
+            "kind": {
+              "const": "error"
+            },
+            "authorizationFailure": {
+              "const": false
+            },
+            "error": {
+              "ref": "ProviderError"
+            }
+          },
+          "optional": {}
+        },
+        {
+          "type": "object",
+          "required": {
+            "id": {
+              "ref": "RequestID"
+            },
+            "provider": {
+              "const": "ethereum"
+            },
+            "name": {
+              "const": "signTransaction"
+            },
+            "approvalCommitted": {
+              "const": false
+            },
+            "kind": {
+              "const": "error"
+            },
+            "authorizationFailure": {
+              "const": false
+            },
+            "error": {
+              "type": "object",
+              "required": {
+                "code": {
+                  "const": -32603
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "optional": {}
+            }
+          },
+          "optional": {}
+        }
+      ]
     }
   },
   "depthReservations": {
     "NativeResponse": 1,
     "RPCResponse": 1,
     "PageResponse": 1,
-    "PublicPageResponse": 1
+    "PublicPageResponse": 1,
+    "NativeJournalReceipt": 1
+  },
+  "nativeReplies": {
+    "openApp": "NativeOpenReply",
+    "getRecoveryRequests": "NativeRecoveryReply",
+    "getPendingRequests": "PopupQueueReply",
+    "rpc": "RPCResponse",
+    "getLatestConfiguration": "NativeConfigurationReply",
+    "disconnect": "NativeDisconnectReply",
+    "pollResponse": "NativeResponsePollReply",
+    "acknowledgeResponse": "NativeAcknowledgementReply",
+    "showApproval": "NativeOpenReply",
+    "getApprovalState": "PopupCommandResult",
+    "retryApproval": "PopupCommandResult",
+    "rejectRequest": "PopupCommandResult",
+    "approveRequest": "PopupCommandResult",
+    "setTransactionSpeed": "PopupCommandResult",
+    "applyTransactionEdits": "PopupCommandResult",
+    "retryTransaction": "PopupCommandResult",
+    "maintainProfile": "NativeRecoveryReply",
+    "takeConfigurationNotifications": "NativeConfigurationNotificationsReply",
+    "acknowledgeConfigurationNotifications": "NativeAcknowledgementReply",
+    "confirmResponse": "NativeStatus",
+    "releaseResponse": "NativeAcknowledgementReply",
+    "applyCompletedResponses": "CompletionBatchReply"
   }
 }

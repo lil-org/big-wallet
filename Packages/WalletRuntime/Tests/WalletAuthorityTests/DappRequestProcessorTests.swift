@@ -2992,8 +2992,7 @@ final class DappRequestProcessorTests: XCTestCase {
                 guard case .response(let delivery) = fixture.store.delivery.prepareResponseDelivery(
                     handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
                 ) else { return XCTFail("Rejected typed data must finish before an approval is needed") }
-                let response = try XCTUnwrap(delivery.json["response"] as? [String: Any])
-                XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int,
+                XCTAssertEqual((delivery.response["error"] as? [String: Any])?["code"] as? Int,
                                ProviderResponseError.internalErrorCode)
                 guard case .found(let completed) = fixture.store.execution.load(handle: snapshot.handle) else {
                     return XCTFail("Expected the completed request")

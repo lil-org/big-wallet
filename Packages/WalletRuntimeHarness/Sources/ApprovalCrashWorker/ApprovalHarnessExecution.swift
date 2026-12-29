@@ -233,6 +233,29 @@ final class HarnessObservedStore: NativeApprovalStore, NativeDeliveryStore, Nati
         return await bridge.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access)
     }
 
+    func applyCompletedResponses(_ items: [InternalSafariRequest.CompletionIdentity], profileIdentifier: UUID?) async -> [ExtensionBridge.CompletionResult]? {
+        let handles = items.map { harnessHandle(RequestHandle(id: $0.id, token: $0.token, profileIdentifier: profileIdentifier)) }
+        guard !handles.isEmpty else { return nil }
+        do {
+            return try await HarnessOperation.$name.withValue("acknowledgement") {
+                let results = try await HarnessOperation.$identity.withValue(.object(["batch": .array(handles)])) {
+                    try await ipc.checkpoint("acknowledgement.before")
+                    return await bridge.applyCompletedResponses(items, profileIdentifier: profileIdentifier)
+                }
+                guard let results, results.count == handles.count else { return nil }
+                let applied = zip(handles, results).compactMap { handle, result in
+                    result == .applied || result == .appliedWithNetworkChange ? handle : nil
+                }
+                if !applied.isEmpty {
+                    try await HarnessOperation.$identity.withValue(.object(["batch": .array(applied)])) {
+                        try await ipc.checkpoint("acknowledgement.after")
+                    }
+                }
+                return results
+            }
+        } catch { return nil }
+    }
+
     func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult {
         return await bridge.releaseResponse(handle: handle, configurationKey: configurationKey, access: access)
     }

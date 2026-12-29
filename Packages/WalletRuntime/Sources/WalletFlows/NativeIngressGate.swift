@@ -306,7 +306,7 @@ public final class NativeIngressGate: Sendable {
         case .rpc: return .rpc
         case .rejectRequest: return .rejection
         case .disconnect: return .revocation
-        case .acknowledgeResponse, .confirmResponse, .releaseResponse, .getPendingRequests, .getRecoveryRequests,
+        case .acknowledgeResponse, .confirmResponse, .applyCompletedResponses, .releaseResponse, .getPendingRequests, .getRecoveryRequests,
              .takeConfigurationNotifications, .acknowledgeConfigurationNotifications: return .completion
         case .pollResponse:
             let passive = ResponseMaintenance.none.rawValue
@@ -339,7 +339,7 @@ public final class NativeIngressGate: Sendable {
         let lane: Lane = switch request.command {
         case .page(.rpc): .rpc
         case .page(.disconnect): .revocation
-        case .page(.acknowledgeResponse), .page(.releaseResponse), .worker(.confirmResponse),
+        case .page(.acknowledgeResponse), .page(.releaseResponse), .worker(.confirmResponse), .worker(.applyCompletedResponses),
              .worker(.takeConfigurationNotifications), .worker(.acknowledgeConfigurationNotifications),
              .worker(.getRecoveryRequests), .popup(.getPendingRequests): .completion
         case .worker(.pollResponse(let identity)) where identity.maintenance == .none: .completion

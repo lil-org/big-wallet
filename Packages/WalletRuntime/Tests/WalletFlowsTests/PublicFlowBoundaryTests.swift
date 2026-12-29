@@ -40,7 +40,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         raw["subject"] = "openApp"
         raw[WireProtocol.nativeContextKey] = ["source": "worker", "privateBrowsing": false]
         let reply = try await dispatcher.dispatch(request)
-        XCTAssertEqual(reply.contract, .popupResponse)
+        XCTAssertEqual(reply.contract, .popupQueueReply)
         let recorded = await calls.values
         XCTAssertEqual(recorded, ["privatePopup"])
     }
@@ -64,6 +64,28 @@ final class PublicFlowBoundaryTests: XCTestCase {
         }
         let recorded = await calls.values
         XCTAssertTrue(recorded.isEmpty)
+    }
+
+    func testPollEncodesJournalReceiptWithoutConfigurationAndRejectsMismatchedReceipts() async throws {
+        let gate = NativeIngressGate()
+        var raw = transport(subject: "pollResponse", source: "site")
+        raw["requestToken"] = UUID().uuidString.lowercased()
+        raw["configurationKey"] = "https://wallet.example"
+        raw["maintenance"] = "none"
+        let admission = try gate.admit(raw, profileIdentifier: nil)
+        defer { admission.finish() }
+        let hash = "0x" + String(repeating: "a", count: 64)
+        let receipt: [String: Any] = ["id": 1, "name": "signTransaction", "provider": "ethereum",
+                                      "approvalCommitted": true, "kind": "result", "result": hash]
+        let dispatcher = makeDispatcher(policy: .popup, calls: Calls(),
+                                        poll: .journalReceipt(try XCTUnwrap(WireProtocol.JSONObject(receipt))))
+        let reply = try await dispatcher.dispatch(admission)
+        XCTAssertEqual(reply.contract, .nativeResponsePollReply)
+        XCTAssertEqual(reply.json as NSDictionary, ["id": 1, "journalReceipt": receipt] as NSDictionary)
+        for invalid in [["id": 2], ["name": "signPersonalMessage"], ["result": "0x01"]] as [[String: Any]] {
+            let object = try XCTUnwrap(WireProtocol.JSONObject(receipt.merging(invalid) { _, value in value }))
+            XCTAssertThrowsError(try WireProtocol.Replies.NativeResponsePollReply.journalReceipt(object).encode(id: 1))
+        }
     }
 
     func testDappDispatchKeepsTheAdmittedRequestAndTransportContextAfterInputMutation() async throws {
@@ -329,13 +351,14 @@ final class PublicFlowBoundaryTests: XCTestCase {
         calls: Calls,
         bridge: any NativeMessageBridge = UnavailableBridge(),
         rpc: any PublicRPCForwarding = UnavailableRPC(),
+        poll: ExtensionBridge.ResponseReadResult = .unavailable,
         openApp: (@Sendable () async -> Bool)? = nil
     ) -> NativeMessageDispatcher {
         NativeMessageDispatcher(policy: policy, dependencies: .init(
             bridge: bridge,
             materialize: { _ in await calls.record("materialize"); return .unavailable },
             reconcile: { _, _ in await calls.record("reconcile"); return .unavailable },
-            pollResponse: { _, _, _, _ in await calls.record("poll"); return .unavailable },
+            pollResponse: { _, _, _, _ in await calls.record("poll"); return poll },
             rpc: rpc,
             popup: { _, _ in await calls.record("popup"); return .queueUnavailable },
             privatePopup: { _ in await calls.record("privatePopup"); return .queueUnavailable },
@@ -396,6 +419,7 @@ private struct UnavailableBridge: NativeMessageBridge {
     func revoke(configurationKey: String, provider: InpageProvider, attempt: String, expected: RequestAuthorityVersion,
                 profileIdentifier: UUID?) async -> ExtensionBridge.AuthorityMutationResult { .unavailable }
     func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult { .unavailable }
+    func applyCompletedResponses(_ items: [InternalSafariRequest.CompletionIdentity], profileIdentifier: UUID?) async -> [ExtensionBridge.CompletionResult]? { nil }
     func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult { .retryablePersistenceFailure }
     func takeConfigurationNotifications(
         profileIdentifier: UUID?,

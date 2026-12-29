@@ -3740,7 +3740,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
               ) else {
             throw Failure.expectedValue
         }
-        return (try XCTUnwrap(envelope["response"] as? [String: Any]), try XCTUnwrap(envelope["state"] as? [String: Any]))
+        return (envelope.response.json, envelope.state.json)
     }
 
     private func notSubmittedResponse(for request: SafariRequest) -> ResponseToExtension {
@@ -5095,7 +5095,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         guard case .responded = await bridge.claim(handle: first) else { return XCTFail("The first handle reopened") }
         guard case .response(let firstDelivery) = await delivery(first, to: firstDocument) else { throw Failure.expectedValue }
         let unknown = EthereumDappRequestProcessor.transactionSubmissionUnknownResponse(to: fixture.request)
-        XCTAssertEqual(firstDelivery["response"] as? NSDictionary, unknown.json(messages: .testingEnglish) as NSDictionary)
+        XCTAssertEqual(firstDelivery.response.json as NSDictionary, unknown.json(messages: .testingEnglish) as NSDictionary)
 
         try terminal.write(to: defaultProfileURL, options: .atomic)
         guard case .missing = await delivery(second, to: firstDocument),
@@ -5103,7 +5103,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return XCTFail("Only the document owning the checkpoint can receive its RPC result")
         }
         let expected = try XCTUnwrap(result.response(for: secondExecution.permit))
-        XCTAssertEqual(secondDelivery["response"] as? NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+        XCTAssertEqual(secondDelivery.response.json as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
         XCTAssertEqual(sender.calls, 1)
     }
 
@@ -5536,10 +5536,10 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(recovered.revisions, original.revisions)
         XCTAssertEqual(recovered.admissionKind, .replay)
         XCTAssertFalse(recovered.approvalRequired)
-        guard case .response(let response) = await bridge.prepareResponseDelivery(
+        guard case .response(let delivery) = await bridge.prepareResponseDelivery(
             handle: recovered.handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
         ) else { return XCTFail("Expected the stored result") }
-        XCTAssertEqual((response["response"] as? [String: Any])?["result"] as? String, "signed")
+        XCTAssertEqual(delivery.response["result"] as? String, "signed")
     }
 
     func testExpiryByHandleClosesAnUncommittedClaimAfterAbandonment() async throws {
@@ -7127,6 +7127,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertTrue(queue.isEmpty)
         XCTAssertTrue(try recoveryRequests(store.listRecoveryRequests(profileIdentifier: nil)).isEmpty)
         XCTAssertEqual(store.delivery.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup), .missing)
+        XCTAssertEqual(store.delivery.applyCompletedResponses([
+            .init(id: handle.id, configurationKey: key, token: handle.token)
+        ], profileIdentifier: nil), [.missing])
         guard case .expired = store.delivery.prepareResponseDelivery(handle: handle, configurationKey: key, document: testDocumentIdentity) else {
             return XCTFail("The retained admission must not expose the expired reply")
         }
@@ -9128,6 +9131,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         competingLock.release()
         XCTAssertEqual(store.delivery.confirmResponseStatus(handle: permit.handle, configurationKey: permit.request.configurationKey, access: .popup),
                        .readyWithNetworkChange)
+        let item = InternalSafariRequest.CompletionIdentity(id: permit.handle.id, configurationKey: permit.request.configurationKey,
+                                                            token: permit.handle.token)
+        XCTAssertEqual(store.delivery.applyCompletedResponses([item], profileIdentifier: nil), [.appliedWithNetworkChange])
+        XCTAssertEqual(store.delivery.applyCompletedResponses([item], profileIdentifier: nil), [.appliedWithNetworkChange])
+        XCTAssertEqual(additions.value, 1)
         let delivery = try await deliveredAuthority(permit.handle)
         XCTAssertTrue(delivery.response["result"] is NSNull)
         XCTAssertEqual((delivery.state["ethereum"] as? [String: String])?["chainId"], "0x7ffffffffffffffe")
@@ -9171,13 +9179,13 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 configurationKey: permit.request.configurationKey, profileIdentifier: nil
             ), case .response(let delivery) = await writer.prepareResponseDelivery(
                 handle: permit.handle, configurationKey: permit.request.configurationKey, document: testDocumentIdentity
-            ), let response = delivery.json["response"] as? [String: Any] else {
+            ) else {
                 return XCTFail("Expected committed chain addition")
             }
             XCTAssertEqual(authority.ethereumChainId, "0x7ffffffffffffffe")
-            XCTAssertTrue(response["result"] is NSNull)
-            XCTAssertNil(response["error"])
-            XCTAssertEqual(response["approvalCommitted"] as? Bool, true)
+            XCTAssertTrue(delivery.response["result"] is NSNull)
+            XCTAssertNil(delivery.response["error"])
+            XCTAssertEqual(delivery.response["approvalCommitted"] as? Bool, true)
             let archive = try XCTUnwrap(defaults.data(forKey: SharedDefaults.customEthereumNetworksKey))
             XCTAssertEqual(try JSONDecoder().decode([EthereumNetworkFromDapp].self, from: archive).count, 1)
         }
@@ -11699,7 +11707,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                     maintenance: mode, document: document) else {
                     return XCTFail("The acknowledged transfer must deliver its saved outcome after restart")
                 }
-                XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
+                XCTAssertEqual(delivery.response.json as NSDictionary, expected as NSDictionary)
             }
             let foreign = NativeRequestContext.DocumentIdentity(tabID: document.tabID, frameID: document.frameID,
                 documentID: document.documentID, documentSession: attempt(for: 77_699))
@@ -11753,8 +11761,8 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             XCTAssertNotEqual(fresh.version.context, fixture.ingress.authority.context)
             var expectedState = fresh.json
             XCTAssertNotNil(expectedState.removeValue(forKey: "ethereumNonceEpoch"))
-            XCTAssertEqual(recovered["state"] as? NSDictionary, expectedState as NSDictionary)
-            XCTAssertEqual(recovered["response"] as? NSDictionary, expected as NSDictionary)
+            XCTAssertEqual(recovered.state.json as NSDictionary, expectedState as NSDictionary)
+            XCTAssertEqual(recovered.response.json as NSDictionary, expected as NSDictionary)
 
             try admitted.write(to: url, options: .atomic)
             bridge = makeBridge(clock: { [clock = clock!] in clock.date })
@@ -11899,7 +11907,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         for mode in [ResponseMaintenance.none, .interactive] {
             switch await poller.poll(handle: handle, configurationKey: key, maintenance: mode, document: document) {
             case .journalReceipt(let receipt): XCTAssertEqual(receipt.json as NSDictionary, expected)
-            case .response(let delivery): XCTAssertEqual(delivery["response"] as? NSDictionary, expected)
+            case .response(let delivery): XCTAssertEqual(delivery.response.json as NSDictionary, expected)
             default: return XCTFail("A failed retention write must still deliver the verified hash")
             }
         }
@@ -11997,7 +12005,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             guard case .journalReceipt(let receipt) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .none, document: document),
                   case .response(let delivery) = await healthy.poll(handle: handle, configurationKey: key, maintenance: .interactive, document: document)
             else { return XCTFail("Maintenance should persist the receipt that the document already observed") }
-            XCTAssertEqual(delivery["response"] as? NSDictionary, receipt.json as NSDictionary)
+            XCTAssertEqual(delivery.response.json as NSDictionary, receipt.json as NSDictionary)
         }
         guard case .responded = await bridge.claim(handle: handle) else { return XCTFail("A rolled-back broadcast must stay closed") }
         XCTAssertEqual(sender.calls, 1)
@@ -12064,7 +12072,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         try await assertUnknownReceiptAfterProfileRestore(execution: execution, document: document, checkpoint: checkpoint, pending: pending)
         try checkpoint.write(to: defaultProfileURL, options: .atomic)
         guard case .response(let recovered) = await interactivePoll() else { return XCTFail("The restored checkpoint should be recoverable before expiry") }
-        XCTAssertEqual(recovered["response"] as? NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+        XCTAssertEqual(recovered.response.json as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
         clock.setDate(expiry.addingTimeInterval(-1))
         guard case .response = await interactivePoll(), case .journalReceipt = await poll(.none)
         else { return XCTFail("The restored receipt must remain available until its original cutoff") }
@@ -12193,6 +12201,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 return XCTFail("Unknown receipt expiry must defer notification")
             }
             XCTAssertTrue(deferred.isEmpty)
+            let results = await unavailable.applyCompletedResponses([
+                .init(id: handle.id, configurationKey: key, token: handle.token),
+                .init(id: handle.id, configurationKey: key, token: .init(value: UUID()))
+            ], profileIdentifier: nil)
+            XCTAssertEqual(results, [.unavailable, .missing])
         }
 
         let expiry = EthereumNonceJournal.responseRecoveryDeadline(fixture.request.admissionDeadline)
@@ -12209,6 +12222,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         let pending = try accepted(await bridge.enqueue(ingress: other.ingress, profileIdentifier: nil)).handle
         let status = await bridge.confirmResponseStatus(handle: handle, configurationKey: key, access: .popup)
         XCTAssertEqual(status, .missing)
+        let results = await bridge.applyCompletedResponses([
+            .init(id: handle.id, configurationKey: key, token: handle.token),
+            .init(id: pending.id, configurationKey: other.request.configurationKey, token: pending.token)
+        ], profileIdentifier: nil)
+        XCTAssertEqual(results, [.missing, .pending])
         guard case .available(let queue) = await bridge.list(profileIdentifier: nil) else {
             return XCTFail("An expired receipt must leave the popup queue available")
         }
@@ -12259,7 +12277,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             }
             func checkReceipt() async {
                 switch await poll(.interactive) {
-                case .response(let delivery): XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
+                case .response(let delivery): XCTAssertEqual(delivery.response.json as NSDictionary, expected as NSDictionary)
                 case .journalReceipt(let receipt): XCTAssertEqual(receipt.json as NSDictionary, expected as NSDictionary)
                 default: XCTFail("Both clocks are required to retire the receipt")
                 }
@@ -13955,7 +13973,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         execution.releaseLease()
         guard case .response(let delivery) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: owner)
         else { return XCTFail("The orphaned checkpoint must identify the possibly submitted transaction") }
-        XCTAssertEqual(delivery["response"] as? NSDictionary, expected as NSDictionary)
+        XCTAssertEqual(delivery.response.json as NSDictionary, expected as NSDictionary)
     }
 
     @MainActor
@@ -14189,14 +14207,14 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: journal), broadcasting)
         guard case .response(let first) = await poller.poll(handle: handle, configurationKey: key, maintenance: .none, document: document)
         else { return XCTFail("The original document must recover the broadcast outcome") }
-        XCTAssertEqual(first["response"] as? NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
+        XCTAssertEqual(first.response.json as NSDictionary, execution.recoveryResponse.json(messages: .testingEnglish) as NSDictionary)
 
         uptime.value += horizon - 1
         bridge = makeNonceReservationBridge(uptime: uptime)
         let restarted = pollerForMissingTransfer(bridge)
         guard case .response(let repeated) = await restarted.poll(handle: handle, configurationKey: key, maintenance: .interactive, document: document)
         else { return XCTFail("The document must still recover its response after restart") }
-        XCTAssertEqual(repeated["response"] as? NSDictionary, first["response"] as? NSDictionary)
+        XCTAssertEqual(repeated.response.json as NSDictionary, first.response.json as NSDictionary)
         let blocked = try await authorizeAutomaticNonce("0x0", id: 78_832)
         XCTAssertEqual(blocked, .nonceConflict)
         uptime.value += 1
@@ -15011,7 +15029,9 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             guard case .response(let envelope) = await observer.prepareResponseDelivery(
                 handle: handle, configurationKey: fixture.request.configurationKey, document: testDocumentIdentity
             ) else { return XCTFail("Expected durable response delivery") }
-            let wire = try XCTUnwrap(WireProtocol.object(.nativeDelivery, value: envelope.json))
+            let wire = try WireProtocol.Replies.NativeDelivery.delivery(
+                response: envelope.response, state: XCTUnwrap(WireProtocol.JSONObject(envelope.state.json))
+            ).encode(id: handle.id)
             let delivered = try XCTUnwrap(wire.json["response"] as? [String: Any])
             XCTAssertEqual(delivered["approvalCommitted"] as? Bool, true)
             if depth == 61 || broadcast {
@@ -18680,11 +18700,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws -> [String: Any] {
-        guard case .response(let response) = result else {
+        guard case .response(let delivery) = result else {
             XCTFail("Expected response", file: file, line: line)
             throw Failure.expectedValue
         }
-        return try XCTUnwrap(response["response"] as? [String: Any], file: file, line: line)
+        return delivery.response.json
     }
 
     private var defaultProfileURL: URL {

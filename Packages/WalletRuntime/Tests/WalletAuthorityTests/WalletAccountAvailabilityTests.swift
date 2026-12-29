@@ -624,14 +624,13 @@ final class WalletAccountAvailabilityTests: XCTestCase {
                 configurationKey: fixture.configurationKey, profileIdentifier: nil
             ), case .response(let delivery) = await fixture.bridge.prepareResponseDelivery(
                 handle: fixture.handle, configurationKey: fixture.configurationKey, document: testDocumentIdentity
-            ), let response = delivery.json["response"] as? [String: Any],
-                  let error = response["error"] as? [String: Any] else {
+            ), let error = delivery.response["error"] as? [String: Any] else {
                 return XCTFail("Expected the revocation response")
             }
             XCTAssertNil(authority.ethereumAccount)
             XCTAssertEqual(authority.ethereumChainId, "0x1")
             XCTAssertEqual(error["code"] as? Int, 4100)
-            XCTAssertEqual(response["approvalCommitted"] as? Bool, false)
+            XCTAssertEqual(delivery.response["approvalCommitted"] as? Bool, false)
         }
     }
 

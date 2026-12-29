@@ -394,7 +394,7 @@ test("runtime sender policy permits only the complete sender receiver subject ma
         "content:worker:getLatestConfiguration",
         "content:worker:disconnect",
 
-        "popup:worker:applyCompletedResponse",
+        "popup:worker:applyCompletedResponses",
         "popup:worker:getLatestConfiguration",
         "popup:worker:updatePendingRequestBadge",
         "content:worker:releaseResponse",
@@ -548,7 +548,7 @@ test("runtime authorization rejects missing foreign or malformed sender metadata
     }
     for (const kind of ["popup", "worker"]) {
         const receiver = kind === "popup" ? "worker" : "popup";
-        const subject = kind === "popup" ? "applyCompletedResponse" : "pendingRequestAvailable";
+        const subject = kind === "popup" ? "applyCompletedResponses" : "pendingRequestAvailable";
         for (const sender of [
             {...runtimeSenders[kind], url: `${runtimeSenders[kind].url}?query=1`},
             {...runtimeSenders[kind], url: `${runtimeSenders[kind].url}#fragment`},
@@ -574,7 +574,7 @@ test("runtime authorization denies malformed requests and unavailable runtime id
     for (const invalidRuntime of [null, undefined, {}, {...runtime, id: ""}, {...runtime, id: 1}, {...runtime, id: "foreign-extension"}]) {
         assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "rpc"}, runtimeSenders.content, invalidRuntime), null);
     }
-    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "applyCompletedResponse"}, runtimeSenders.popup, {id: runtime.id}), null);
+    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "applyCompletedResponses"}, runtimeSenders.popup, {id: runtime.id}), null);
 });
 
 test("runtime authorization fails closed on accessors and runtime failures", () => {
@@ -594,7 +594,7 @@ test("runtime authorization fails closed on accessors and runtime failures", () 
     const hostileRequest = Object.defineProperty({}, "subject", {get: fail});
     assert.equal(wire.authorizeRuntimeMessage("worker", hostileRequest, sender, runtime), null);
     assert.equal(wire.authorizeRuntimeMessage("worker", request, sender, {get id() { throw new Error("unavailable"); }}), null);
-    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "applyCompletedResponse"}, runtimeSenders.popup, {...runtime, getURL: fail}), null);
+    assert.equal(wire.authorizeRuntimeMessage("worker", {subject: "applyCompletedResponses"}, runtimeSenders.popup, {...runtime, getURL: fail}), null);
     assert.equal(wire.authorizeRuntimeMessage("worker", request, new Proxy(sender, {getOwnPropertyDescriptor: fail}), runtime), null);
 });
 

@@ -107,8 +107,7 @@ final class SolanaEndpointBindingTests: XCTestCase {
             guard case .response(let delivery) = fixture.store.delivery.prepareResponseDelivery(
                 handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
             ) else { return XCTFail("Expected a persisted timeout response") }
-            let response = try XCTUnwrap(delivery["response"] as? [String: Any])
-            let error = try XCTUnwrap(response["error"] as? [String: Any])
+            let error = try XCTUnwrap(delivery.response["error"] as? [String: Any])
             XCTAssertEqual(error["code"] as? Int, confirming ? -32_005 : -32_603)
             XCTAssertEqual(error["message"] as? String, AuthorityMessages.testingEnglish[
                 confirming ? .solanaConfirmationTimedOut : .transactionSubmissionStatusUnknown

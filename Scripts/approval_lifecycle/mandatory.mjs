@@ -168,6 +168,32 @@ async function success(session) {
         assert.equal(stored?.broadcastCheckpointed, true, "A delivered broadcast must retain submission evidence");
         assert.equal(stored.terminalResponse?.result, stored.transactionID);
     }
+    if (session.mode === "popup") { await replayCompletionBatch(session, deliveredMessages[0], broadcasts); }
+}
+
+async function replayCompletionBatch(session, released, broadcasts) {
+    const bridge = session.child("bridge");
+    const handles = [released, ...broadcasts];
+    const target = broadcasts.at(-1);
+    const names = ["acknowledgement.before", "acknowledgement.after"];
+    await bridge.command("checkpoints", {rules: names.map(name => ({name, requestToken: target.token, action: "hold"}))});
+    const after = bridge.sequence;
+    const configurationKey = new URL(session.tabs[0].url).origin;
+    const items = handles.map(({id, token}) => ({id, requestToken: token, configurationKey}));
+    const pending = bridge.command("native", {profileIdentifier: target.profileIdentifier, message: {
+        subject: "applyCompletedResponses", id: 1, items, workflowVersion: bridge.ready.workflowVersion,
+        __bwContext: {source: "popup", privateBrowsing: false},
+    }});
+    session.track(pending);
+    for (const name of names) {
+        const gate = await bridge.waitEvent(event => event.gate && event.details.name === name, {after});
+        bridge.release(gate.gate);
+        session.gates.delete(`${bridge.epoch}:${gate.gate}`);
+        assert.deepEqual(gate.details.handle, target);
+        assert.deepEqual(gate.details.batch, name === "acknowledgement.before" ? handles : broadcasts);
+    }
+    assert.deepEqual(await pending, {id: 1, results: items.map(({requestToken}, index) =>
+        ({requestToken, status: index === 0 ? "missing" : "applied"}))});
 }
 
 function expectedCrashOutcome(provider, operation, checkpoint) {

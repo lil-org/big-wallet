@@ -119,6 +119,18 @@ struct ExtensionResponseDelivery: Sendable {
     private enum StoredResponse {
         case ready(ExtensionRequestProfile.State, ExtensionRequestProfile.Record.Purpose, Data)
         case pending, expired, missing, unavailable
+
+        func status(id: Int) -> ExtensionBridge.ResponseStatusResult {
+            switch self {
+            case .ready(_, let purpose, let stored):
+                guard purpose == .networkAddition else { return .ready }
+                guard let response = ExtensionRequestProfileCodec.decodeResponseData(stored, id: id) else { return .unavailable }
+                return response.addsEthereumChain ? .readyWithNetworkChange : .ready
+            case .pending: return .pending
+            case .expired, .missing: return .missing
+            case .unavailable: return .unavailable
+            }
+        }
     }
 
     private func storedResponse(
@@ -136,17 +148,24 @@ struct ExtensionResponseDelivery: Sendable {
     private func storedResponse(
         _ storage: borrowing LockedRequestStorage, in profile: ExtensionRequestProfile, for target: Target
     ) -> StoredResponse {
-        let handle = target.handle
         guard let record = target.record(in: profile) else { return .missing }
+        let response = checkedResponse(storage, in: profile, record: record)
+        if case .ready = response, !storage.synchronizeProfile(target.handle.profileIdentifier) { return .unavailable }
+        return response
+    }
+
+    private func checkedResponse(
+        _ storage: borrowing LockedRequestStorage, in profile: ExtensionRequestProfile, record: ExtensionRequestProfile.Record
+    ) -> StoredResponse {
+        guard !profile.deferredEthereumRequests.contains(record.handle) else { return .unavailable }
         guard case .completed(_, let stored, _) = record.state else { return .pending }
         if var retention = record.recoveredReceipt {
             guard let expired = try? storage.recoveredReceiptExpired(&retention, record: record, now: store.clock()) else { return .unavailable }
             if expired { return .missing }
-        } else if profile.expiredResponses.contains(handle) {
+        } else if profile.expiredResponses.contains(record.handle) {
             // A missing profile reply lets the poller check the journal's longer receipt window.
             return record.nonceIssuanceGeneration == nil ? .expired : .missing
         }
-        guard storage.synchronizeProfile(handle.profileIdentifier) else { return .unavailable }
         return .ready(profile.state, record.purpose, stored)
     }
 
@@ -162,15 +181,62 @@ struct ExtensionResponseDelivery: Sendable {
             case .worker, .popup: manualOnly = false
             }
             let target = Target(handle: handle, configurationKey: configurationKey, access: access)
-            switch storedResponse(storage, for: target, manualOnly: manualOnly) {
-            case .ready(_, let purpose, let stored):
-                guard purpose == .networkAddition else { return .ready }
-                guard let response = ExtensionRequestProfileCodec.decodeResponseData(stored, id: handle.id) else { return .unavailable }
-                return response.addsEthereumChain ? .readyWithNetworkChange : .ready
-            case .pending: return .pending
-            case .expired, .missing: return .missing
-            case .unavailable: return .unavailable
+            return storedResponse(storage, for: target, manualOnly: manualOnly).status(id: handle.id)
+        }
+    }
+
+    func applyCompletedResponses(
+        _ items: [InternalSafariRequest.CompletionIdentity], profileIdentifier: UUID?
+    ) -> [ExtensionBridge.CompletionResult]? {
+        guard !items.isEmpty, items.count <= ExtensionBridge.maximumRetainedRequests else { return nil }
+        var offsets = [UUID: Int]()
+        for (offset, item) in items.enumerated() {
+            guard offsets.updateValue(offset, forKey: item.token.value) == nil else { return nil }
+        }
+        func match(_ record: ExtensionRequestProfile.Record) -> Int? {
+            guard let offset = offsets[record.requestToken] else { return nil }
+            let item = items[offset]
+            let handle = RequestHandle(id: item.id, token: item.token, profileIdentifier: profileIdentifier)
+            let target = Target(handle: handle, configurationKey: item.configurationKey, access: .popup)
+            return target.authorizes(record) ? offset : nil
+        }
+        return store.withLock(or: nil) { storage in
+            var profile: ExtensionRequestProfile
+            let read = storage.recoverProfile(profileIdentifier: profileIdentifier) { snapshot in
+                guard let snapshot else { return false }
+                return snapshot.state.records.contains { match($0) != nil }
             }
+            switch read {
+            case .state(let current): profile = current
+            case .missing: return Array(repeating: .missing, count: items.count)
+            case .corrupt, .unavailable: return nil
+            }
+            var changed = false
+            var replayed = false
+            var results = Array(repeating: ExtensionBridge.CompletionResult.missing, count: items.count)
+            for index in profile.state.records.indices {
+                let record = profile.state.records[index]
+                guard let offset = match(record) else { continue }
+                let status = checkedResponse(storage, in: profile, record: record).status(id: record.id)
+                switch status {
+                case .ready, .readyWithNetworkChange:
+                    switch profile.state.records[index].acknowledgeResponse() {
+                    case .recorded: changed = true
+                    case .alreadyRecorded: replayed = true
+                    case .notCompleted: return nil
+                    }
+                    results[offset] = status == .readyWithNetworkChange ? .appliedWithNetworkChange : .applied
+                case .pending, .ethereumTransfer: results[offset] = .pending
+                case .missing: break
+                case .unavailable: results[offset] = .unavailable
+                }
+            }
+            if changed {
+                guard storage.writeProfile(profile) else { return nil }
+            } else if replayed {
+                guard storage.synchronizeProfile(profileIdentifier) else { return nil }
+            }
+            return results
         }
     }
 
@@ -183,11 +249,10 @@ struct ExtensionResponseDelivery: Sendable {
     private func delivery(from storedResponse: StoredResponse, id: Int, configurationKey: String) -> ExtensionBridge.ResponseReadResult {
         switch storedResponse {
         case .ready(let profile, _, let stored):
-            guard let response = ExtensionRequestProfileCodec.responseJSON(stored, id: id),
-                  let delivery = WireProtocol.JSONObject(["id": id, "response": response,
-                      "state": ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: configurationKey).json])
-            else { return .unavailable }
-            return .response(delivery)
+            guard let terminal = ExtensionRequestProfileCodec.validatedResponse(stored, id: id) else { return .unavailable }
+            return .response(.init(response: terminal.wire.object,
+                state: ExtensionRequestProfile.authoritySnapshot(profile, configurationKey: configurationKey),
+                addsEthereumChain: terminal.response.addsEthereumChain))
         case .pending: return .pending
         case .expired: return .expired
         case .missing: return .missing
@@ -242,15 +307,14 @@ struct ExtensionResponseDelivery: Sendable {
                 receipt = verified
             }
             guard let data = store.responses.ethereumReceiptData(receipt, id: handle.id, record: matching),
-                  let response = ExtensionRequestProfileCodec.responseJSON(data, id: handle.id) else { return .unavailable }
+                  let terminal = ExtensionRequestProfileCodec.validatedResponse(data, id: handle.id) else { return .unavailable }
             if canRecoverProfile, case .state(let profile) = storage.recoverProfile(profileIdentifier: handle.profileIdentifier),
-               storage.persistProfileIdentityIfMissing(profile),
-               let delivery = WireProtocol.JSONObject(["id": handle.id, "response": response,
-                   "state": ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey).json]) {
-                return .response(delivery)
+               storage.persistProfileIdentityIfMissing(profile) {
+                return .response(.init(response: terminal.wire.object,
+                    state: ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey),
+                    addsEthereumChain: terminal.response.addsEthereumChain))
             }
-            guard let terminal = WireProtocol.JSONObject(response) else { return .unavailable }
-            return .journalReceipt(terminal)
+            return .journalReceipt(terminal.wire.object)
         }
         return store.withExistingStoreLock(unavailable: .unavailable, missing: .missing, withoutProfileDirectory: { storage, status in
             recover(storage, from: status == .missing ? .missing : .unavailable)

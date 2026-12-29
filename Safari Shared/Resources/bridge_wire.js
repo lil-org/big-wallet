@@ -290,9 +290,19 @@
         return decoded;
     }
 
-    function isCorrelatedRPCResponse(response, id) {
-        return isRecord(response) && response.id === id &&
-            (hasOwn(response, "result") || hasOwn(response, "error"));
+    function isCanonicalConfigurationKey(key) {
+        return typeof key === "string" && configurationIdentityForURL(key)?.configurationKey === key;
+    }
+
+    function isValidCompletionBatch(items) {
+        return items.every(item => isCanonicalConfigurationKey(item.configurationKey)) &&
+            new Set(items.map(item => item.requestToken)).size === items.length;
+    }
+
+    function decodeCompletionBatchReply(value, expectedID, items) {
+        const reply = protocol.decodeNativeReply("applyCompletedResponses", value, expectedID);
+        return reply && reply.results.length === items.length &&
+            reply.results.every((result, index) => result.requestToken === items[index].requestToken) ? reply : null;
     }
 
     function isCanonicalEthereumChainId(value) { return isMessage("EthereumChainID", value); }
@@ -431,7 +441,7 @@
         const decoded = decodeMessage("ManualSwitchAcknowledgement", value);
         return decoded !== null && decoded.id === id &&
             decoded.configurationKey === configurationKey &&
-            configurationIdentityForURL(configurationKey)?.configurationKey === configurationKey &&
+            isCanonicalConfigurationKey(configurationKey) &&
             hasBoundedJSON(decoded);
     }
 
@@ -446,8 +456,7 @@
 
     function isConfigurationInvalidated(request) {
         const decoded = decodeMessage("ConfigurationInvalidated", request);
-        return decoded !== null &&
-            configurationIdentityForURL(decoded.configurationKey)?.configurationKey === decoded.configurationKey;
+        return decoded !== null && isCanonicalConfigurationKey(decoded.configurationKey);
     }
 
     function genId() {
@@ -537,6 +546,8 @@
         decodeConfigurationSnapshot,
         decodePageResponse,
         decodeNativeResponse,
+        decodeNativeReply: protocol.decodeNativeReply,
+        decodeCompletionBatchReply,
         decodeNativeAdmissionRejection,
         nativeAdmissionError,
         createTrustedNativeMessageSender,
@@ -554,8 +565,9 @@
         decodeAdmissionRefusal,
         isConfigurationInvalidated,
         isAuthorityVersion,
+        isCanonicalConfigurationKey,
         isCanonicalEthereumChainId,
-        isCorrelatedRPCResponse,
+        isValidCompletionBatch,
         isManualSwitchAcknowledgement,
         isManualSwitchTerminalResponse,
         isNativeEnqueueAcknowledgement,

@@ -380,8 +380,15 @@ public actor ExtensionBridge {
         case prepared(BroadcastDispatchPermit), notSubmitted, ownershipLost, retryablePersistenceFailure
     }
 
-    public enum ResponseReadResult: Sendable { case response(WireProtocol.JSONObject), journalReceipt(WireProtocol.JSONObject), pending, expired, missing, unavailable }
+    public struct ResponseDelivery: Sendable {
+        public let response: WireProtocol.JSONObject
+        public let state: RequestAuthoritySnapshot
+        package let addsEthereumChain: Bool
+    }
+
+    public enum ResponseReadResult: Sendable { case response(ResponseDelivery), journalReceipt(WireProtocol.JSONObject), pending, expired, missing, unavailable }
     public enum ResponseStatusResult: Equatable, Sendable { case pending, ethereumTransfer, ready, readyWithNetworkChange, missing, unavailable }
+    public enum CompletionResult: Equatable, Sendable { case applied, appliedWithNetworkChange, missing, pending, unavailable }
     public enum ResponseAccessResult: Equatable, Sendable { case authorized, missing, unavailable }
 
     public static let workflowVersion = WireProtocol.workflowVersion
@@ -610,6 +617,12 @@ public actor ExtensionBridge {
         handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess
     ) -> ResponseStatusResult {
         store.delivery.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access)
+    }
+
+    public func applyCompletedResponses(
+        _ items: [InternalSafariRequest.CompletionIdentity], profileIdentifier: UUID?
+    ) -> [CompletionResult]? {
+        store.delivery.applyCompletedResponses(items, profileIdentifier: profileIdentifier)
     }
 
     public func releaseResponse(

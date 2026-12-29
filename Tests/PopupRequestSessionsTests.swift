@@ -11297,8 +11297,8 @@ extension PopupRequestSessionsTests {
             let response = await observer.prepareResponseDelivery(
                 handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
             )
-            guard case .response(let json) = response,
-                  let terminal = ResponseToExtension(json: json["response"] as? [String: Any] ?? [:]) else {
+            guard case .response(let delivery) = response,
+                  let terminal = ResponseToExtension(json: delivery.response.json) else {
                 return XCTFail("Expected a terminal response for \(failure)")
             }
             if failure == "checkpointAfter" {
@@ -11434,11 +11434,11 @@ extension PopupRequestSessionsTests {
             let response = await observer.prepareResponseDelivery(
                 handle: snapshot.handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
             )
-            guard case .response(let json) = response else {
+            guard case .response(let delivery) = response else {
                 return XCTFail("Expected orphaned execution recovery")
             }
             let expected = failure == "checkpointAfter" ? notSubmitted : request.response(error: .approvalInterrupted)
-            XCTAssertEqual(json["response"] as? NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
+            XCTAssertEqual(delivery.response.json as NSDictionary, expected.json(messages: .testingEnglish) as NSDictionary)
             let authorization = try XCTUnwrap(captured)
             let repeated = await finalizer.attempt(consent: authorization)
             XCTAssertEqual(repeated, .responseReady)

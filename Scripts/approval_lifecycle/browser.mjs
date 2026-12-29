@@ -165,7 +165,7 @@ export class BrowserLifecycle {
     queue(owner, channel, phase, message, callback, replyTo) {
         const subject = message?.subject || message?.message?.name || message?.name || message?.kind;
         const transientID = ["getLatestConfiguration", "getRecoveryRequests", "maintainProfile", "getPendingRequests",
-            "takeConfigurationNotifications", "acknowledgeConfigurationNotifications",
+            "takeConfigurationNotifications", "acknowledgeConfigurationNotifications", "applyCompletedResponses",
             "workflowProbe", "configurationInvalidated", "responsesReady", "response", "pendingRequestAvailable"].includes(subject);
         const terminalPageReply = channel === "page" && phase === "reply" && message?.kind === "response" &&
             ["result", "error"].includes(message.response?.kind);

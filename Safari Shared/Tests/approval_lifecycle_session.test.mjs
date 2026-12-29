@@ -958,15 +958,12 @@ test("popup recovery refreshes a failed queue through Check Status before reject
                 if (failure === "queue" && !failed) { failed = true; return {unavailable: true}; }
                 return popupQueueSnapshot(request.phase === "queued" ? [queueItem(request)] : [], hasCompleted ? [completed] : []);
             }
-            if (message.subject === "confirmResponse") {
-                assert.equal(message.requestToken, completed.requestToken);
-                if (!failed) { failed = true; return {id: message.id, unavailable: true}; }
-                return {id: message.id, ready: true};
-            }
-            if (message.subject === "acknowledgeResponse") {
-                assert.equal(message.requestToken, completed.requestToken);
-                hasCompleted = false;
-                return {id: message.id, acknowledged: true};
+            if (message.subject === "applyCompletedResponses") {
+                assert.deepEqual(message.items, [completed]);
+                const status = failed ? "applied" : "unavailable";
+                failed = true;
+                hasCompleted = status !== "applied";
+                return {id: message.id, results: [{requestToken: completed.requestToken, status}]};
             }
             if (message.subject === "getApprovalState") {
                 return {status: "ok", approval: {id: request.handle.id, state: "review", actions: ["approve", "reject"],
@@ -1000,8 +997,8 @@ test("popup recovery refreshes a failed queue through Check Status before reject
             assert.equal(refreshes, 1, failure);
             assert.equal(request.phase, "responded", failure);
             assert.equal(session.browser.profile(profileIdentifier).popupSerial, 1, "Recovery must use the visible control without replacing the popup");
-            assert.deepEqual(messages.filter(message => message.requestToken === completed.requestToken).map(message => message.subject),
-                failure === "completion" ? ["confirmResponse", "confirmResponse", "acknowledgeResponse"] : []);
+            assert.deepEqual(messages.filter(message => message.subject === "applyCompletedResponses").map(message => message.items),
+                failure === "completion" ? [[completed], [completed]] : []);
             assert.equal(messages.filter(message => message.subject === "rejectRequest").length, 1);
             assert.equal(messages.some(message => ["approveRequest", "retryTransaction"].includes(message.subject)), false);
             assert.equal(session.oracle.approvals.size, 0);

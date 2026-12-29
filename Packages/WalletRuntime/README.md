@@ -443,7 +443,12 @@ are discarded without resetting permissions or request history.
 
 The popup receives the pending count and confirmation that its current review
 is still pending, or the next request to show. It receives completion references
-separately. Helper routing checks the phase, site, delivery nonce and receipt.
+separately. `ExtensionResponseDelivery.applyCompletedResponses` checks a batch
+of up to 16 references in one locked profile recovery. It returns an ordered
+status per reference after durably acknowledging the ready items. Deferred
+Ethereum receipts remain unavailable and expired items appear missing.
+Only the original document can collect and release a response.
+Helper routing checks the phase, site, delivery nonce and receipt.
 Loading a request for review or execution constructs its binding.
 
 `ExtensionResponseDelivery.pollResponse` checks ownership and prepares an

@@ -398,9 +398,16 @@ final class HarnessIPC: Sendable {
     }
 
     private func checkpointDetails(_ details: HarnessValue, decision: Rule? = nil) -> HarnessValue {
-        var fields: [String: HarnessValue] = ["operation": .string(HarnessOperation.name), "identity": HarnessOperation.identity]
+        let identity = HarnessOperation.identity
+        var fields: [String: HarnessValue] = ["operation": .string(HarnessOperation.name), "identity": identity]
+        let target = decision?.requestToken
+        if let primary = identity["batch"].array.first(where: { target == nil || $0["token"].string == target }) {
+            fields["handle"] = primary
+            fields["identity"] = identity.merging(primary.object)
+            fields["batch"] = identity["batch"]
+        }
         if let file = HarnessOperation.requestProfileFile { fields["requestProfileFile"] = .string(file) }
-        let handle = (try? harnessDecodeHandle(details["handle"])) ?? AuthorityExecutionContext.current?.handle
+        let handle = (try? harnessDecodeHandle(fields["handle"] ?? details["handle"])) ?? AuthorityExecutionContext.current?.handle
         let taskID = HarnessOperation.taskID ?? handle.flatMap { handle in state.withLock { $0.requestTasks[handle] } }
         if let taskID { fields["taskID"] = .string(taskID) }
         if let decision, let label = decision.label {
@@ -412,11 +419,13 @@ final class HarnessIPC: Sendable {
     private func checkpointDecision(_ name: String, details: HarnessValue) -> Rule? {
         let token = details["handle"]["token"].string ?? HarnessOperation.identity["token"].string ??
             HarnessOperation.identity["handle"]["token"].string
+        let batch = HarnessOperation.identity["batch"].array
         return state.withLock { state in
             for index in state.rules.indices where state.rules[index].name == name &&
                 (state.rules[index].operation == nil || state.rules[index].operation == HarnessOperation.name) &&
-                (state.rules[index].requestProfileFile == nil || state.rules[index].requestProfileFile == HarnessOperation.requestProfileFile) &&
-                (state.rules[index].requestToken == nil || state.rules[index].requestToken == token) {
+                (state.rules[index].requestProfileFile == nil || state.rules[index].requestProfileFile == HarnessOperation.requestProfileFile) {
+                if let target = state.rules[index].requestToken, target != token,
+                   !batch.contains(where: { $0["token"].string == target }) { continue }
                 state.rules[index].matches += 1
                 if state.rules[index].matches == state.rules[index].occurrence { return state.rules[index] }
             }

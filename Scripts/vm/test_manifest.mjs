@@ -245,7 +245,7 @@ export function createManifest(job) {
     add("provider.bundle", "repository", "npm", ["run", "build"], {cwd: provider, dependencies: ["provider.install", "protocol.check"], unchanged: ["Safari Shared/Resources/inpage.js"]});
     if (!focusedTestOnly) {
         add("provider.test", "test", "node", ["--test", "--test-concurrency=1", "--test-reporter=tap", "../Tests/*.test.mjs"], {
-            cwd: provider, dependencies: ["provider.install", "protocol.check"],
+            cwd: provider, dependencies: ["provider.install", "protocol.check"], requirements: ["node", "xcode"],
         });
     }
     for (const file of SHELL_TESTS) {

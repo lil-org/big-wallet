@@ -218,7 +218,7 @@ struct ExtensionRequestProfileCodec: Sendable {
     }
 
     static func responseJSON(_ data: Data, id: Int) -> [String: Any]? {
-        validatedResponse(data, id: id)?.json
+        validatedResponse(data, id: id)?.wire.json
     }
 
     static func checkpointHash(in response: [String: Any], allowResult: Bool = true) -> String? {
@@ -242,12 +242,12 @@ struct ExtensionRequestProfileCodec: Sendable {
         validatedResponse(data, id: id)?.response
     }
 
-    private static func validatedResponse(_ data: Data, id: Int) -> (json: [String: Any], response: ResponseToExtension)? {
+    static func validatedResponse(_ data: Data, id: Int) -> (wire: WireProtocol.ValidatedObject, response: ResponseToExtension)? {
         guard data.count <= ExtensionBridge.maximumPayloadBytes,
-              let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let decoded = ResponseToExtension(json: response),
+              let wire = WireProtocol.object(.nativeResponse, from: data),
+              let decoded = ResponseToExtension(wire: wire),
               decoded.id == id else { return nil }
-        return (response, decoded)
+        return (wire, decoded)
     }
 
     static func encode<Value: Encodable>(_ value: Value) throws -> Data {

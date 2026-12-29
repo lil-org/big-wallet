@@ -58,6 +58,7 @@ function formattedString(format, random) {
     switch (format) {
     case "privateToken": return hex(32);
     case "authorityContext": return hex(64);
+    case "ethereumTransactionHash": return `0x${hex(64)}`;
     case "uuid": return [8, 4, 4, 4, 12].map(hex).join("-");
     case "ethereumChain": return `0x${(Math.floor(random() * 0xffffffff) + 1).toString(16)}`;
     case "solanaPublicKey": return base58(Array.from({length: 32}, () => Math.floor(random() * 256)));
@@ -141,6 +142,7 @@ function sample(rule, definition, random) {
         for (const [key, child] of Object.entries(rule.optional)) {
             if (random() < 0.5) { put(value, key, sample(child, definition, random)); }
         }
+        if (rule.matchingResponseID) { value[rule.matchingResponseID].id = value.id; }
         return value;
     }
     case "json": return arbitraryJSON(random);
@@ -370,15 +372,16 @@ export function generateCases({definition, fixtures, seed = 0xb16b00b5, iteratio
             }
         }
     }
-    for (const type of ["RPCResponse", "NativeResponse", "PageResponse"]) {
+    for (const type of ["RPCResponse", "NativeResponse", "NativeJournalReceipt", "PageResponse"]) {
         if (!Object.hasOwn(definition.types, type)) { continue; }
         const limit = definition.constants.MAX_JSON_DEPTH - (definition.depthReservations?.[type] ?? 0);
         for (const depth of [limit - 1, limit, limit + 1]) {
             for (const kind of ["object", "array", "mixed"]) {
                 let value;
-                if (type === "NativeResponse") {
-                    value = {id: 1, name: "requestAccounts", provider: "ethereum", kind: "error",
-                        approvalCommitted: false, authorizationFailure: false,
+                if (type === "NativeResponse" || type === "NativeJournalReceipt") {
+                    const journal = type === "NativeJournalReceipt";
+                    value = {id: 1, name: journal ? "signTransaction" : "requestAccounts", provider: "ethereum", kind: "error",
+                        approvalCommitted: journal, authorizationFailure: false,
                         error: {code: -32603, message: "fuzz", data: nestedJSON(depth - 2, kind)}};
                 } else {
                     value = {id: 1, result: nestedJSON(depth - 1, kind)};

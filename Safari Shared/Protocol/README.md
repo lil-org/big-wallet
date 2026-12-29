@@ -23,7 +23,7 @@ JavaScript exposes `BigWalletProtocol.constants`, `decode(name, value)`, `isVali
 
 Swift exposes `WireProtocol.Message`, `validate(_:value:)`, and `decode(_:value:)`. `object(_:value:)` produces a detached `ValidatedObject` containing its contract and `json` dictionary. The raw `Data` overloads `decode(_:from:)` and `object(_:from:)` check the original Foundation object tree before bridging dictionaries. Application models map these values to their domain types; consumers accepting a validated object check its contract. Safari ingress snapshots the original message before dictionary conversion and maps internal commands directly from validated objects. The generic `Decoder` overload supports already-decoded domain/storage values; it cannot recover keys already merged by a decoder, so raw untrusted JSON must use the `Data` or original-Foundation-value entry points.
 
-## Native commands
+## Native commands and replies
 
 Each `NativeCommand` branch declares a unique constant `subject`, an `id`
 and a `workflowVersion`. Subjects must be Swift identifiers of at most 64
@@ -33,7 +33,30 @@ case with labeled, typed values for each branch. The Swift projection reads
 the validated snapshot directly. It preserves absent fields, converts UUID
 strings to `UUID` and models transaction edit modes as separate cases.
 
-When adding a command, regenerate the codecs and handle the new case in
+`nativeReplies` maps every command subject to its reply contract. The generator
+rejects missing or unknown subjects and emits `NativeCommandSubject.replyContract`
+and `BigWalletProtocol.decodeNativeReply(subject, value, expectedID)`. Swift
+reply enums live under `WireProtocol.Replies` so their names cannot shadow
+functions used by the outer codec. They supply the wire keys and constant
+flags through `encode(id:)`.
+The dispatcher checks the result against the admitted command. RPC and popup
+replies use their existing typed models with the same contract check. Popup
+queue replies carry no command ID. Approval replies correlate the nested
+approval ID when present. Admission rejections are checked separately.
+
+Swift reply fields use `JSONObject` for unions made entirely of objects and
+`JSONValue` for mixed unions such as `NativeResult`. Encoding still checks
+the selected contract. The VM provider suite compiles an example reply with
+top-level and nested `json` fields and decodes its Swift output in JavaScript.
+
+`NativeResponsePollReply` covers a delivery with configuration, a journal
+receipt, or a pending, missing or unavailable status. The outer ID must match
+the ID inside `response` or `journalReceipt`. The latter contains only an
+Ethereum transaction result, a committed rejection or an unknown submission
+without a hash. It carries no configuration and reserves one level of nesting
+for the poll envelope.
+
+When adding a command, declare its reply in `nativeReplies`, regenerate the codecs and handle the new case in
 [`InternalSafariRequest`](../../Packages/WalletRuntime/Sources/WalletDomain/InternalSafariRequest.swift)
 and [`NativeIngressGate`](../../Packages/WalletRuntime/Sources/WalletFlows/NativeIngressGate.swift).
 Keep routing, page defaults and checks such as notification token uniqueness
@@ -283,6 +306,11 @@ Internal transport currentness checks only read installation state; they do not 
 
 ## RPC forwarding
 
+The worker takes one immutable snapshot of each native RPC reply. It reuses
+the result or error data when building the page reply, checks the error code
+against `ErrorCode`, and freezes the new envelope. Both contracts give the
+payload the same nesting budget.
+
 Legacy Ethereum `send(method, params)` returns a promise and snapshots its
 parameters just like `request({method, params})`. With a callback as the
 second argument, `send` uses the `sendAsync` response format.
@@ -415,15 +443,23 @@ permissions and package the response. Native code checks again following
 asynchronous Mac helper work. Explicit configuration reads supply the
 Ethereum nonce epoch. An ordinary reply can update permissions without
 issuing a new stamp.
-The worker relays the reply to that document. Popup completion and manual
-switch handling use `confirmResponse` to check readiness without receiving a
-signature, terminal error or account snapshot. Native code verifies ownership
-before recovery and again before delivery. It checks receipt expiry and
-synchronizes storage before confirming a completed result. Once popup
-acknowledgement succeeds, the worker sends a separate `responsesReady`
-hint to normal tabs at the confirmed site. This also wakes a document
-waiting for a signature that changed no configuration. Popup progress
-does not wait for tab discovery or delivery.
+The worker relays the reply to that document. Manual switch handling uses
+`confirmResponse` to check readiness and `acknowledgeResponse` to mark it seen.
+
+The normal popup sends `applyCompletedResponses` through the worker with one
+to 16 distinct request tokens, each paired with its request ID and configuration
+key. Native code recovers the OS-selected profile once under the store lock,
+checks each identity and receipt expiry, and publishes new acknowledgements
+together. A replay with only previously acknowledged results synchronizes the
+profile without rewriting it. A failed publication or synchronization fails
+the batch. The reply contains the batch ID and an ordered list of tokens with
+`applied`, `missing`, `pending` or `unavailable` status. It contains no signatures,
+terminal errors or account snapshots.
+
+Both browser hops check the reply ID, count and token order. For applied items
+the worker queries tabs once and sends one `responsesReady` hint per matching
+normal tab. This also wakes a document waiting for a signature that changed
+no configuration. Popup progress does not wait for tab discovery or delivery.
 
 The popup handles each completion token at most once per refresh. When
 acknowledgement is busy, it can present a pending review from a fresh

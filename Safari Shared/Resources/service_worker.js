@@ -30,6 +30,16 @@ const sendNativeMessage = WIRE.createTrustedNativeMessageSender({
     sendRawNativeMessage: message => browser.runtime.sendNativeMessage(APPLICATION_ID, message),
 });
 
+async function sendNativeCommand(command, nativeContext, timeout = TRANSPORT_TIMEOUT) {
+    const response = await WIRE.withTimeout(sendNativeMessage(command, nativeContext), timeout);
+    const rejection = WIRE.decodeNativeAdmissionRejection(response, command.id);
+    if (rejection) { return {rejection}; }
+    const reply = command.subject === "applyCompletedResponses"
+        ? WIRE.decodeCompletionBatchReply(response, command.id, command.items)
+        : WIRE.decodeNativeReply(command.subject, response, command.id);
+    return {reply};
+}
+
 function privateBrowsingUnsupportedMessage() {
     try {
         const message = browser.i18n.getMessage("private_browsing_unsupported");
@@ -62,7 +72,7 @@ function pageConfigurationFailure() {
 
 function decodedNativeDelivery(response, id) {
     const delivery = WIRE.decodeMessage("NativeDelivery", response);
-    if (delivery?.id === id && delivery.response.id === id) {
+    if (delivery?.id === id) {
         return {terminal: delivery.response, state: delivery.state};
     }
     const terminal = WIRE.decodeNativeResponse(response, id);
@@ -80,14 +90,10 @@ function pageResponse({terminal, state}) {
 }
 
 async function readNativeConfiguration(configurationKey, nativeContext, timeout = TRANSPORT_TIMEOUT) {
-    const id = WIRE.genId();
-    const response = await WIRE.withTimeout(sendNativeMessage({
-        subject: "getLatestConfiguration", id, configurationKey, workflowVersion: WORKFLOW_VERSION,
-    }, nativeContext), timeout);
-    const rejection = WIRE.decodeNativeAdmissionRejection(response, id);
-    if (rejection) { return rejection; }
-    const decoded = WIRE.decodeMessage("NativeConfigurationReply", response);
-    return decoded?.id === id ? decoded.state ?? null : null;
+    const {reply, rejection} = await sendNativeCommand({
+        subject: "getLatestConfiguration", id: WIRE.genId(), configurationKey, workflowVersion: WORKFLOW_VERSION,
+    }, nativeContext, timeout);
+    return rejection ?? reply?.state ?? null;
 }
 
 async function readSiteConfiguration(nativeContext) {
@@ -218,12 +224,10 @@ async function handleGetResponse(request, nativeContext) {
 }
 
 async function acknowledgeCompletedResponse(request, nativeContext) {
-    const response = await WIRE.withTimeout(sendNativeMessage({
+    const {reply, rejection} = await sendNativeCommand({
         ...nativeRequestIdentity(request), subject: "acknowledgeResponse",
-    }, nativeContext), TRANSPORT_TIMEOUT);
-    return WIRE.decodeNativeAdmissionRejection(response, request.id) ||
-        (WIRE.isMessage("NativeAcknowledgementReply", response) && response.id === request.id &&
-            (response.acknowledged === true || response.missing === true));
+    }, nativeContext);
+    return rejection ?? (reply?.acknowledged === true || reply?.missing === true);
 }
 
 function isBroadcastReceipt(receipt) {
@@ -238,21 +242,13 @@ function isBroadcastReceipt(receipt) {
 }
 
 async function pollStoredResponse(request, nativeContext, maintenance) {
-    const response = await WIRE.withTimeout(sendNativeMessage({
+    const {reply, rejection} = await sendNativeCommand({
         ...nativeRequestIdentity(request), subject: "pollResponse", maintenance,
-    }, nativeContext), TRANSPORT_TIMEOUT);
-    const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
+    }, nativeContext);
     if (rejection) { return {rejection}; }
-    const reply = WIRE.decodeMessage("NativeResponsePollReply", response);
-    if (!reply) {
-        const terminal = WIRE.decodeNativeResponse(response, request.id);
-        if (terminal?.provider === "ethereum" && isBroadcastReceipt(terminal)) {
-            return {delivery: {terminal, state: null}};
-        }
-    }
-    if (reply?.id !== request.id) { return undefined; }
+    if (!reply) { return undefined; }
+    if (reply.journalReceipt) { return {delivery: {terminal: reply.journalReceipt, state: null}}; }
     if (!reply.response) { return {status: reply}; }
-    if (reply.response.id !== request.id) { return undefined; }
     return {delivery: {terminal: reply.response, state: reply.state}};
 }
 
@@ -283,29 +279,28 @@ async function consumeStoredResponse(request, nativeContext, maintenance) {
 }
 
 async function confirmCompletion(request, nativeContext) {
-    const response = await WIRE.withTimeout(sendNativeMessage({
+    const {reply: status, rejection} = await sendNativeCommand({
         ...nativeRequestIdentity(request), subject: "confirmResponse",
-    }, nativeContext), TRANSPORT_TIMEOUT);
-    const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
+    }, nativeContext);
     if (rejection) { return rejection; }
-    const status = WIRE.decodeMessage("NativeStatus", response);
-    if (status?.id !== request.id) { return undefined; }
-    if (status.missing) { return status; }
-    if (!status.ready) { return undefined; }
+    if (status?.missing) { return status; }
+    if (!status?.ready) { return undefined; }
     const acknowledged = await acknowledgeCompletedResponse(request, nativeContext);
     if (acknowledged?.nativeAdmissionRejected) { return acknowledged; }
     if (!acknowledged) { return undefined; }
     return {applied: true};
 }
 
-async function applyCompletedResponse(request, nativeContext) {
-    if (nativeContext?.source !== "popup" || nativeContext.privateBrowsing ||
-        WIRE.configurationIdentityForURL(request.configurationKey)?.configurationKey !== request.configurationKey) { return undefined; }
-    const result = await confirmCompletion(request, nativeContext);
-    if (result?.applied) {
-        void notifyOrigins({completedOrigins: [request.configurationKey]}).catch(() => {});
+async function applyCompletedResponses({subject, id, items}, nativeContext) {
+    if (nativeContext?.source !== "popup" || nativeContext.privateBrowsing || !WIRE.isValidCompletionBatch(items)) {
+        return undefined;
     }
-    return result;
+    const {reply, rejection} = await sendNativeCommand({subject, id, items, workflowVersion: WORKFLOW_VERSION}, nativeContext);
+    if (!reply) { return rejection; }
+    const completedOrigins = items.filter((_, index) => reply.results[index].status === "applied")
+        .map(item => item.configurationKey);
+    void notifyOrigins({completedOrigins}).catch(() => {});
+    return reply;
 }
 
 async function releaseResponse(request, nativeContext) {
@@ -316,9 +311,8 @@ async function releaseResponse(request, nativeContext) {
     };
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
-            const response = await WIRE.withTimeout(sendNativeMessage(release, nativeContext), TRANSPORT_TIMEOUT);
-            const status = WIRE.decodeMessage("NativeAcknowledgementReply", response);
-            if (status?.id === request.id && (status.acknowledged || status.missing)) { return; }
+            const {reply} = await sendNativeCommand(release, nativeContext);
+            if (reply?.acknowledged || reply?.missing) { return; }
         } catch {}
     }
 }
@@ -326,22 +320,20 @@ async function releaseResponse(request, nativeContext) {
 async function disconnect(request, nativeContext) {
     if (nativeContext?.source !== "site" || nativeContext.privateBrowsing) { return undefined; }
     const configurationKey = nativeContext.site.configurationKey;
-    const response = await WIRE.withTimeout(sendNativeMessage({
+    const {reply, rejection} = await sendNativeCommand({
         subject: "disconnect", id: request.id, provider: request.provider,
         configurationKey, attempt: request.attempt, authority: request.authority,
         workflowVersion: WORKFLOW_VERSION,
-    }, nativeContext), TRANSPORT_TIMEOUT);
-    const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
+    }, nativeContext);
     if (rejection) { return rejection; }
-    const decoded = WIRE.decodeMessage("NativeDisconnectReply", response);
-    const state = decoded?.state;
-    if (decoded?.id !== request.id || !state) { return pageFailure(request.id, request.provider, "revokePermissions"); }
-    if (decoded.revoked === true) {
+    const state = reply?.state;
+    if (!state) { return pageFailure(request.id, request.provider, "revokePermissions"); }
+    if (reply.revoked === true) {
         void recoverRequests().catch(() => {});
         return {id: request.id, provider: request.provider, name: "revokePermissions",
             kind: "result", result: null, approvalCommitted: false, state};
     }
-    if (decoded.stale === true) {
+    if (reply.stale === true) {
         return {...pageFailure(request.id, request.provider, "revokePermissions", "Authorization changed while the request was pending", 4100), state};
     }
     return pageFailure(request.id, request.provider, "revokePermissions");
@@ -358,27 +350,26 @@ async function handleRPC(request, nativeContext) {
             error: WIRE.rpcAdmissionError(bytes === null ? "request_too_large" : "busy")};
     }
     try {
-        const response = await WIRE.withTimeout(sendNativeMessage({
+        const {reply, rejection} = await sendNativeCommand({
             subject: request.subject, id: request.id, chainId: request.chainId,
             body: request.body, workflowVersion: request.workflowVersion,
-        }, nativeContext), NATIVE_OPERATION_TIMEOUT);
-        const rejection = WIRE.decodeNativeAdmissionRejection(response, request.id);
+        }, nativeContext, NATIVE_OPERATION_TIMEOUT);
         if (rejection) {
             return {...pageFailure(request.id, "ethereum", null), error: WIRE.nativeAdmissionError(rejection)};
         }
-        if (!WIRE.isCorrelatedRPCResponse(response, request.id)) { return pageFailure(request.id, "ethereum", null); }
-        const base = {id: request.id, provider: "ethereum", name: null, state: null};
-        if (Object.prototype.hasOwnProperty.call(response, "error")) {
-            if (Object.prototype.hasOwnProperty.call(response, "result")) { return pageFailure(request.id, "ethereum", null); }
-            const raw = response.error;
-            return WIRE.decodePageResponse({...base, kind: "error", error: {
-                code: Number.isFinite(raw?.code) ? raw.code : -32603,
-                message: typeof raw?.message === "string" ? raw.message : typeof raw === "string" ? raw : "Failed to process RPC response",
-                ...(raw && typeof raw === "object" && Object.prototype.hasOwnProperty.call(raw, "data") ? {data: raw.data} : {}),
-            }}, request.id) || pageFailure(request.id, "ethereum", null);
+        if (!reply) { return pageFailure(request.id, "ethereum", null); }
+        const base = {id: reply.id, provider: "ethereum", name: null, state: null};
+        if (Object.hasOwn(reply, "result")) {
+            return Object.freeze({__proto__: null, ...base, kind: "result", result: reply.result, approvalCommitted: false});
         }
-        return WIRE.decodePageResponse({...base, kind: "result", result: response.result, approvalCommitted: false}, request.id)
-            || pageFailure(request.id, "ethereum", null);
+        const raw = reply.error;
+        const code = Number.isFinite(raw?.code) ? raw.code : -32603;
+        if (!WIRE.isMessage("ErrorCode", code)) { return pageFailure(request.id, "ethereum", null); }
+        const message = typeof raw?.message === "string" ? raw.message :
+            typeof raw === "string" ? raw : "Failed to process RPC response";
+        const error = {__proto__: null, code, message};
+        if (raw && Object.hasOwn(raw, "data")) { error.data = raw.data; }
+        return Object.freeze({__proto__: null, ...base, kind: "error", error: Object.freeze(error)});
     } catch { return pageFailure(request.id, "ethereum", null); }
     finally { release(); }
 }
@@ -409,17 +400,14 @@ async function sendNativeAdmission(message, nativeContext, timeout = TRANSPORT_T
 }
 
 async function recoveryStatus(nativeContext, subject) {
-    const id = WIRE.genId();
-    const raw = await WIRE.withTimeout(sendNativeMessage({
-        subject, id, workflowVersion: WORKFLOW_VERSION,
-    }, nativeContext), TRANSPORT_TIMEOUT);
-    const status = WIRE.decodeMessage("NativeRecoveryReply", raw);
-    if (status?.id !== id || status.unavailable) { return null; }
-    const validOrigin = key => WIRE.configurationIdentityForURL(key)?.configurationKey === key;
+    const {reply: status} = await sendNativeCommand({
+        subject, id: WIRE.genId(), workflowVersion: WORKFLOW_VERSION,
+    }, nativeContext);
+    if (!status || status.unavailable) { return null; }
     return {
         ...status,
-        completedOrigins: status.completedOrigins.filter(validOrigin),
-        manual: status.manual.filter(item => validOrigin(item.configurationKey)),
+        completedOrigins: status.completedOrigins.filter(WIRE.isCanonicalConfigurationKey),
+        manual: status.manual.filter(item => WIRE.isCanonicalConfigurationKey(item.configurationKey)),
     };
 }
 
@@ -587,11 +575,11 @@ function hasConfiguredPopup() {
 
 async function openNativeWallet(nativeContext) {
     try {
-        await WIRE.withTimeout(sendNativeMessage({
+        await sendNativeCommand({
             subject: "openApp",
             id: WIRE.genId(),
             workflowVersion: WORKFLOW_VERSION,
-        }, nativeContext), NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
+        }, nativeContext, NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
     } catch {}
 }
 
@@ -631,11 +619,10 @@ async function showManualSwitchApproval(response, configurationKey, nativeContex
     for (let attempt = 0; attempt < 2; attempt += 1) {
         if (!isCurrent()) { return false; }
         try {
-            const opened = await WIRE.withTimeout(sendNativeMessage(request, nativeContext), NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
+            const {reply: status, rejection} = await sendNativeCommand(request, nativeContext, NATIVE_APPROVAL_TRANSPORT_TIMEOUT);
             if (!isCurrent()) { return false; }
-            if (WIRE.decodeNativeAdmissionRejection(opened, response.id)) { return false; }
-            const status = WIRE.decodeMessage("NativeOpenReply", opened);
-            if (status?.id !== response.id) { continue; }
+            if (rejection) { return false; }
+            if (!status) { continue; }
             if (status.opened === true) {
                 return true;
             }
@@ -708,12 +695,10 @@ async function boundedTabsQuery() {
 }
 
 async function takeConfigurationNotifications(nativeContext, includeRetries, cycleToken) {
-    const id = WIRE.genId();
-    const raw = await WIRE.withTimeout(sendNativeMessage({
-        subject: "takeConfigurationNotifications", id, includeRetries, cycleToken, workflowVersion: WORKFLOW_VERSION,
-    }, nativeContext), TRANSPORT_TIMEOUT);
-    const reply = WIRE.decodeMessage("NativeConfigurationNotificationsReply", raw);
-    if (reply?.id !== id || reply.unavailable) { return []; }
+    const {reply} = await sendNativeCommand({
+        subject: "takeConfigurationNotifications", id: WIRE.genId(), includeRetries, cycleToken, workflowVersion: WORKFLOW_VERSION,
+    }, nativeContext);
+    if (!reply || reply.unavailable) { return []; }
     const items = reply.notifications;
     if (new Set(items.map(item => item.token)).size !== items.length ||
         new Set(items.map(item => item.configurationKey)).size !== items.length) {
@@ -731,8 +716,7 @@ async function collectConfigurationNotifications(nativeContext, includeRetries, 
         if (batch.some(item => seen.has(item.token))) { break; }
         for (const item of batch) {
             seen.add(item.token);
-            if (item.configurationKey === LOCAL_FILES_NOTIFICATION ||
-                WIRE.configurationIdentityForURL(item.configurationKey)?.configurationKey === item.configurationKey) {
+            if (item.configurationKey === LOCAL_FILES_NOTIFICATION || WIRE.isCanonicalConfigurationKey(item.configurationKey)) {
                 changes.set(item.configurationKey, item);
             }
         }
@@ -759,9 +743,8 @@ async function acknowledgeConfigurationNotifications(tokens, nativeContext) {
         };
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                const raw = await WIRE.withTimeout(sendNativeMessage(command, nativeContext), TRANSPORT_TIMEOUT);
-                const reply = WIRE.decodeMessage("NativeAcknowledgementReply", raw);
-                if (reply?.id === id && (reply.acknowledged || reply.missing)) { break; }
+                const {reply} = await sendNativeCommand(command, nativeContext);
+                if (reply?.acknowledged || reply?.missing) { break; }
             } catch (error) {
                 if (error?.name === "TimeoutError" && ++timeouts >= 2) { return; }
             }
@@ -883,7 +866,7 @@ async function handleMessage(request, context) {
         return {kind: "configuration", ethereumAddress: reply.state.ethereum.address,
             solanaPublicKey: reply.state.solana?.publicKey ?? null};
     }
-    case "applyCompletedResponse": return applyCompletedResponse(request, nativeContext);
+    case "applyCompletedResponses": return applyCompletedResponses(request, nativeContext);
     case "disconnect": return disconnect(request, nativeContext);
     case "updatePendingRequestBadge": await updateBadge(context); return undefined;
     default: return undefined;

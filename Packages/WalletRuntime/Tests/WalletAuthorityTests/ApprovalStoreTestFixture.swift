@@ -1258,10 +1258,10 @@ actor ApprovalStoreTestFixture: NativeApprovalStore {
     }
     nonisolated(nonsending) func response(handle: RequestHandle) async -> [String: Any]? {
         guard let snapshot = try? await snapshot(handle: handle),
-              case .response(let response) = await bridge.prepareResponseDelivery(
+              case .response(let delivery) = await bridge.prepareResponseDelivery(
                 handle: handle, configurationKey: snapshot.configurationKey, document: testDocumentIdentity
               ) else { return nil }
-        return response["response"] as? [String: Any]
+        return delivery.response.json
     }
 
     func observeNextClaim(_ observer: @escaping @MainActor (ExtensionBridge.ApprovalClaim) -> Void) {

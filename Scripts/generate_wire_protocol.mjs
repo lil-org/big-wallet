@@ -28,7 +28,7 @@ function keys(value, allowed, required = allowed) {
     if (!object(value) || Object.keys(value).some(key => !allowed.includes(key)) ||
         required.some(key => !Object.hasOwn(value, key))) { throw new Error("Invalid definition keys"); }
 }
-keys(definition, ["definitionVersion", "constants", "types", "depthReservations"]);
+keys(definition, ["definitionVersion", "constants", "types", "depthReservations", "nativeReplies"]);
 if (definition.definitionVersion !== 1 || !object(definition.constants) || !object(definition.types)) {
     throw new Error("Unsupported protocol definition");
 }
@@ -119,7 +119,7 @@ function broadcastRefusal(layout) {
             let reply;
             if (layout === "native") {
                 const response = record({...fields, approvalCommitted: {const: false}, authorizationFailure: {const: false}});
-                reply = rule.requiresState ? {...record({id, response, state}), matchingResponseID: true} : response;
+                reply = rule.requiresState ? {...record({id, response, state}), matchingResponseID: "response"} : response;
             } else {
                 reply = record({...fields, state: rule.requiresState ? state : {type: "null"}});
             }
@@ -140,7 +140,7 @@ for (const [name, reserved] of Object.entries(depthReservations)) {
         throw new Error(`Invalid depth reservation ${name}`);
     }
 }
-const formats = ["privateToken", "uuid", "authorityContext", "ethereumChain", "solanaPublicKey"];
+const formats = ["privateToken", "uuid", "authorityContext", "ethereumChain", "ethereumTransactionHash", "solanaPublicKey"];
 function validateRule(rule) {
     if (!object(rule)) { throw new Error("Invalid rule"); }
     if (Object.hasOwn(rule, "constant")) {
@@ -165,10 +165,6 @@ function validateRule(rule) {
         case "object":
             keys(rule, ["type", "required", "optional", "matchingResponseID"], ["type", "required", "optional"]);
             if (!object(rule.required) || !object(rule.optional) || Object.keys(rule.required).some(key => Object.hasOwn(rule.optional, key))) { throw new Error("Invalid fields"); }
-            if (rule.matchingResponseID !== undefined && (rule.matchingResponseID !== true ||
-                rule.required.id?.ref !== "RequestID" || rule.required.response?.required?.id?.ref !== "RequestID")) {
-                throw new Error("Response ID comparison requires two request IDs");
-            }
             for (const [name, child] of Object.entries({...rule.required, ...rule.optional})) {
                 if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) && name !== constants.NATIVE_CONTEXT_KEY) { throw new Error(`Invalid field ${name}`); }
                 validateRule(child);
@@ -219,9 +215,31 @@ function checkReferences(name, active = new Set()) {
 }
 Object.keys(types).forEach(name => checkReferences(name));
 
+function objectBranches(rule) {
+    if (rule.ref) { return objectBranches(types[rule.ref]); }
+    return rule.oneOf ? rule.oneOf.flatMap(objectBranches) : [rule];
+}
+
+function requiresID(rule) {
+    return rule && objectBranches(rule).every(branch => branch.required?.id?.ref === "RequestID");
+}
+
+const nativeReplies = definition.nativeReplies;
+keys(nativeReplies, types.NativeCommand.oneOf.map(branch => branch.required?.subject?.const));
+for (const name of Object.values(nativeReplies)) {
+    if (typeof name !== "string" || !Object.hasOwn(types, name) ||
+        !["PopupQueueReply", "PopupCommandResult"].includes(name) && !requiresID(types[name])) {
+        throw new Error(`Invalid native reply contract ${name}`);
+    }
+}
+
 const nodes = [];
 const nodeIDs = new Map();
 function node(rule) {
+    if (rule.matchingResponseID !== undefined && (typeof rule.matchingResponseID !== "string" ||
+        !requiresID(rule) || !requiresID(rule.required[rule.matchingResponseID]))) {
+        throw new Error("Response ID comparison requires two request IDs");
+    }
     const serialized = JSON.stringify(rule);
     if (nodeIDs.has(serialized)) { return nodeIDs.get(serialized); }
     const id = nodes.length;
@@ -235,7 +253,13 @@ function node(rule) {
 Object.values(types).forEach(node);
 const quote = JSON.stringify;
 const lowerCamel = name => name.replace(/^[A-Z]+(?=[A-Z][a-z]|$)/, value => value.toLowerCase()).replace(/^[A-Z]/, value => value.toLowerCase());
-const reservedNames = new Set(["Message", "JSONValue", "Key", "WireProtocol", "String", "Double", "Bool", "Int", "Int64", "UInt64", "Decimal", "NSNumber", "NSDecimalNumber", "NSNull", "Set", "Any", "Decoder", "Encoder", "CodingKey", "Codable", "DecodingError", "EncodingError", "ProtocolJSONValue", "ProtocolTypeName"]);
+const reservedNames = new Set([
+    "Message", "JSONValue", "JSONObject", "ValidatedObject", "Key", "WireProtocol", "NativeCommandSubject", "Replies",
+    "String", "Double", "Bool", "Int", "Int64", "UInt64", "Decimal", "NSNumber", "NSDecimalNumber", "NSNull",
+    "Data", "JSONSerialization", "NSDictionary", "Array", "Set", "Any", "Type", "UUID", "Sendable", "RawRepresentable", "CaseIterable",
+    "Decoder", "Encoder", "CodingKey", "Codable", "Decodable", "DecodingError", "EncodingError",
+    "ProtocolJSONValue", "ProtocolTypeName",
+]);
 const swiftCases = new Set();
 const swiftKeywords = new Set([
     "associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func", "import", "init", "inout",
@@ -276,7 +300,7 @@ function jsNode(rule, id) {
         const lines = [`record(value, ${quote(required)}, ${quote(optional)});`, "const previous = enter(value, context);", "try {", "    const result = create(null);"];
         for (const [key, child] of Object.entries(rule.required)) { lines.push(`    put(result, ${quote(key)}, ${jsCall(child, `read(value, ${quote(key)})`)});`); }
         for (const [key, child] of Object.entries(rule.optional)) { lines.push(`    if (descriptor(value, ${quote(key)})) { put(result, ${quote(key)}, ${jsCall(child, `read(value, ${quote(key)})`)}); }`); }
-        if (rule.matchingResponseID) { lines.push("    if (result.id !== result.response.id) { invalid(); }"); }
+        if (rule.matchingResponseID) { lines.push(`    if (result.id !== result.${rule.matchingResponseID}.id) { invalid(); }`); }
         lines.push("    return freeze(result);", "} finally { context.path = previous; }");
         body = lines.join("\n        "); break;
     }
@@ -307,6 +331,7 @@ const jsRuntime = String.raw`
         uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
         authorityContext: /^[0-9a-f]{64}$/,
         ethereumChain: /^0x[1-9a-f][0-9a-f]*$/,
+        ethereumTransactionHash: /^0x[0-9a-f]{64}$/i,
     });
     function invalid() { throw new ErrorType("Invalid Big Wallet protocol value"); }
     function read(value, key) {
@@ -320,6 +345,20 @@ const jsRuntime = String.raw`
     function isBroadcastRequest(provider, method) {
         return ${broadcasts.map(([provider, method]) =>
             `(provider === ${quote(provider)} && method === ${quote(method)})`).join(" ||\n            ")};
+    }
+    function decodeNativeReply(subject, value, expectedID) {
+        if (!integer(expectedID)) { return null; }
+        let contract;
+        switch (subject) {
+${Object.entries(nativeReplies).map(([subject, name]) => `        case ${quote(subject)}: contract = ${quote(name)}; break;`).join("\n")}
+        default: return null;
+        }
+        const reply = decode(contract, value);
+        if (contract === "PopupQueueReply") { return reply; }
+        if (contract === "PopupCommandResult") {
+            return reply?.approval && reply.approval.id !== expectedID ? null : reply;
+        }
+        return reply?.id === expectedID ? reply : null;
     }
     function maximumJSONDepth(typeName) {
         switch (typeName) {
@@ -407,6 +446,7 @@ ${Object.entries(depthReservations).map(([name, reserved]) => `        case ${qu
     function formatprivateToken(value) { return matches(patterns.privateToken, value); }
     function formatuuid(value) { return matches(patterns.uuid, value); }
     function formatauthorityContext(value) { return matches(patterns.authorityContext, value); }
+    function formatethereumTransactionHash(value) { return matches(patterns.ethereumTransactionHash, value); }
     function formatethereumChain(value) {
         if (!matches(patterns.ethereumChain, value)) { return false; }
         const digits = apply(slice, value, [2]);
@@ -449,7 +489,7 @@ function jsType(rule) {
 }
 
 function javascript() {
-    return `// Generated by Scripts/generate_wire_protocol.mjs.\n(function (root, factory) {\n    const protocol = factory();\n    if (typeof module === "object" && module.exports) { module.exports = protocol; }\n    else { root.BigWalletProtocol = protocol; }\n})(typeof globalThis !== "undefined" ? globalThis : this, function () {\n    "use strict";\n${jsRuntime}\n${nodes.map(jsNode).join("\n\n")}\n\n    const constants = json(${quote(definition.constants)}, {__proto__: null, path: null, nodes: 0, maximumDepth: ${constants.MAX_JSON_DEPTH}});\n    /** @typedef {null|boolean|number|string|Array<ProtocolJSONValue>|Object<string, ProtocolJSONValue>} ProtocolJSONValue */\n${Object.entries(types).map(([name, rule]) => `    /** @typedef {${jsType(rule).replaceAll("*/", "*\\/")}} ${name} */`).join("\n")}\n    /** @typedef {${Object.keys(types).map(quote).join("|")}} ProtocolTypeName */\n\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue|null}\n     */\n    function decode(typeName, value) {\n        try {\n            const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n            switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `            case ${quote(name)}: return ${jsCall(rule, "value")};`).join("\n")}\n            default: return null;\n            }\n        } catch { return null; }\n    }\n    /** @param {ProtocolTypeName} typeName @param {unknown} value @returns {boolean} */\n    function isValid(typeName, value) {\n        if (value === null) {\n            try {\n                const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n                switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `                case ${quote(name)}: ${jsCall(rule, "value")}; return true;`).join("\n")}\n                default: return false;\n                }\n            } catch { return false; }\n        }\n        return decode(typeName, value) !== null;\n    }\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue}\n     * @throws {TypeError} When the value does not match the named contract.\n     */\n    function build(typeName, value) {\n        const result = decode(typeName, value);\n        if (result === null && !isValid(typeName, value)) { invalid(); }\n        return result;\n    }\n    return freeze({constants, isBroadcastRequest, maximumJSONDepth, decode, isValid, build});\n});\n`;
+    return `// Generated by Scripts/generate_wire_protocol.mjs.\n(function (root, factory) {\n    const protocol = factory();\n    if (typeof module === "object" && module.exports) { module.exports = protocol; }\n    else { root.BigWalletProtocol = protocol; }\n})(typeof globalThis !== "undefined" ? globalThis : this, function () {\n    "use strict";\n${jsRuntime}\n${nodes.map(jsNode).join("\n\n")}\n\n    const constants = json(${quote(definition.constants)}, {__proto__: null, path: null, nodes: 0, maximumDepth: ${constants.MAX_JSON_DEPTH}});\n    /** @typedef {null|boolean|number|string|Array<ProtocolJSONValue>|Object<string, ProtocolJSONValue>} ProtocolJSONValue */\n${Object.entries(types).map(([name, rule]) => `    /** @typedef {${jsType(rule).replaceAll("*/", "*\\/")}} ${name} */`).join("\n")}\n    /** @typedef {${Object.keys(types).map(quote).join("|")}} ProtocolTypeName */\n\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue|null}\n     */\n    function decode(typeName, value) {\n        try {\n            const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n            switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `            case ${quote(name)}: return ${jsCall(rule, "value")};`).join("\n")}\n            default: return null;\n            }\n        } catch { return null; }\n    }\n    /** @param {ProtocolTypeName} typeName @param {unknown} value @returns {boolean} */\n    function isValid(typeName, value) {\n        if (value === null) {\n            try {\n                const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n                switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `                case ${quote(name)}: ${jsCall(rule, "value")}; return true;`).join("\n")}\n                default: return false;\n                }\n            } catch { return false; }\n        }\n        return decode(typeName, value) !== null;\n    }\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue}\n     * @throws {TypeError} When the value does not match the named contract.\n     */\n    function build(typeName, value) {\n        const result = decode(typeName, value);\n        if (result === null && !isValid(typeName, value)) { invalid(); }\n        return result;\n    }\n    return freeze({constants, isBroadcastRequest, maximumJSONDepth, decodeNativeReply, decode, isValid, build});\n});\n`;
 }
 
 function swiftLiteral(value) {
@@ -496,7 +536,7 @@ function swiftNode(rule, id) {
         for (const [key, child] of Object.entries(rule.required)) { lines.push(`guard let field${required.indexOf(key)} = value[${quote(key)}], ${swiftCall(child, `field${required.indexOf(key)}`)} else { return false }`); }
         for (const [key, child] of Object.entries(rule.optional)) { lines.push(`if let field = value[${quote(key)}], !${swiftCall(child, "field")} { return false }`); }
         if (rule.matchingResponseID) {
-            lines.push('guard let id = value["id"], let response = value["response"] as? [String: Any],',
+            lines.push(`guard let id = value["id"], let response = value["${rule.matchingResponseID}"] as? [String: Any],`,
                 '      let responseID = response["id"], number(id) == number(responseID) else { return false }');
         }
         lines.push("return true"); body = lines.join("\n        "); break;
@@ -544,6 +584,7 @@ ${refusalReasons.map(reason => `        case ${reason}`).join("\n")}
     private static func formatprivateToken(_ value: String) -> Bool { matches(value, "^[0-9a-f]{32}$") }
     private static func formatuuid(_ value: String) -> Bool { matches(value, "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") }
     private static func formatauthorityContext(_ value: String) -> Bool { matches(value, "^[0-9a-f]{64}$") }
+    private static func formatethereumTransactionHash(_ value: String) -> Bool { matches(value, "^0[xX][0-9a-fA-F]{64}$") }
     private static func formatethereumChain(_ value: String) -> Bool {
         guard matches(value, "^0x[1-9a-f][0-9a-f]*$") else { return false }
         let digits = String(value.dropFirst(2))
@@ -697,7 +738,7 @@ function swift() {
 
     struct ValidatedObject: Sendable {
         let contract: Message
-        private let object: JSONObject
+        public let object: JSONObject
         var json: [String: Any] { object.json }
 
         fileprivate init(contract: Message, object: JSONObject) {
@@ -746,20 +787,19 @@ function swift() {
     return `// Generated by Scripts/generate_wire_protocol.mjs.\n\nimport Foundation\nimport CoreFoundation\n\nenum WireProtocol {\n    static let workflowVersion = ${c.WORKFLOW_VERSION}\n    static let maximumPayloadBytes = ${c.MAX_PAYLOAD_BYTES}\n    static let maximumJSONDepth = ${c.MAX_JSON_DEPTH}\n    static let maximumPopupResponseBytes = ${c.MAX_POPUP_RESPONSE_BYTES}\n    static let maximumOrigins = ${c.WORKFLOW_POLICY.maximumOrigins}\n    static let maximumRequests = ${c.WORKFLOW_POLICY.maximumRequests}\n    static let maximumRequestsPerHost = ${c.WORKFLOW_POLICY.maximumRequestsPerHost}\n    static let maximumRetainedRequests = ${c.WORKFLOW_POLICY.maximumRetainedRequests}\n    static let requestTTLMilliseconds = ${c.WORKFLOW_POLICY.requestTTLMilliseconds}\n    static let responseExpiryMilliseconds = ${c.WORKFLOW_POLICY.responseExpiryMilliseconds}\n    static let nativeContextKey = ${swiftLiteral(c.NATIVE_CONTEXT_KEY)}\n${rpcPolicyNumbers.map(key => `    static let rpc${key[0].toUpperCase()}${key.slice(1)} = ${c.RPC_POLICY[key]}`).join("\n")}\n    static let transactionAccessListFields: Set<String> = [${policy.approvalFields.ethereum.signTransaction.accessListEntry.map(swiftLiteral).join(", ")}]\n    static let unsupportedTransactionFields: Set<String> = [${policy.approvalFields.ethereum.signTransaction.unsupported.map(swiftLiteral).join(", ")}]\n    static let nativeCurrencyFields: Set<String> = [${policy.approvalFields.ethereum.addEthereumChain.nativeCurrency.map(swiftLiteral).join(", ")}]\n    static func approvalFields(provider: String, method: String) -> Set<String> {\n        switch (provider, method) {\n${approvalCases.join("\n")}\n        default: return []\n        }\n    }\n\n    static let solanaSendOptionKeys: Set<String> = [\n${c.WORKFLOW_POLICY.solanaSendOptionKeys.map(key => `        ${swiftLiteral(key)},`).join("\n")}\n    ]\n    static let rpcKnownReadMethods: Set<String> = [\n${c.RPC_POLICY.knownReadMethods.map(method => `        ${swiftLiteral(method)},`).join("\n")}\n    ]\n\n    enum Message: String, CaseIterable, Sendable {\n${Object.keys(types).map(name => `        case ${lowerCamel(name)} = ${quote(name)}`).join("\n")}\n    }\n\n    static func maximumJSONDepth(for message: Message) -> Int {\n        switch message {\n${Object.entries(depthReservations).map(([name, reserved]) => `        case .${lowerCamel(name)}: return maximumJSONDepth - ${reserved}`).join("\n")}\n        default: return maximumJSONDepth\n        }\n    }\n\n    private static func validShape(_ message: Message, value: Any) -> Bool {\n        switch message {\n${Object.entries(types).map(([name, rule]) => `        case .${lowerCamel(name)}: return ${swiftCall(rule, "value")}`).join("\n")}\n        }\n    }\n\n    static func validate(_ message: Message, value: Any) -> Bool {\n        decode(message, value: value) != nil\n    }\n\n    static func decode(_ message: Message, value: Any) -> Any? {\n        guard let snapshot = JSONValue(value, maximumDepth: maximumJSONDepth(for: message))?.json, validShape(message, value: snapshot) else { return nil }\n        return snapshot\n    }\n\n${objectAdapter}\n${swiftRuntime}\n${nodes.map(swiftNode).join("\n\n")}\n}\n`;
 }
 
+const capitalized = value => value[0].toUpperCase() + value.slice(1);
+function swiftIdentifier(value) {
+    if (typeof value !== "string" || !/^[a-z][A-Za-z0-9_]*$/.test(value) ||
+        swiftKeywords.has(value) || value === "rawValue") {
+        throw new Error(`Invalid Swift identifier ${value}`);
+    }
+    return value;
+}
+
 function swiftNativeCommands() {
     const declarations = new Map();
-    const names = new Set([...reservedNames, "Type", "UUID", "Sendable", "JSONObject", "ValidatedObject", "Body",
-        "NativeCommand", "NativeCommandSubject", "RawRepresentable"]);
+    const names = new Set([...reservedNames, "Body", "NativeCommand"]);
     const maximumSubjectLength = 64;
-    const capitalized = value => value[0].toUpperCase() + value.slice(1);
-    function identifier(value) {
-        if (typeof value !== "string" || !/^[a-z][A-Za-z0-9_]*$/.test(value) ||
-            swiftKeywords.has(value) || value === "rawValue") {
-            throw new Error(`Invalid Swift command identifier ${value}`);
-        }
-        return value;
-    }
-
     function projection(rule, name) {
         if (rule.ref) { return projection(types[rule.ref], rule.ref); }
         if (rule.type === "string" && rule.format === "uuid") {
@@ -788,7 +828,7 @@ function swiftNativeCommands() {
     function fields(rule, prefix, excluded = []) {
         return Object.entries({...rule.required, ...rule.optional}).filter(([key]) => !excluded.includes(key))
             .map(([key, child]) => {
-                identifier(key);
+                swiftIdentifier(key);
                 const {type, read} = projection(child, prefix + capitalized(key));
                 const optional = Object.hasOwn(rule.optional, key);
                 const expression = optional
@@ -806,11 +846,11 @@ function swiftNativeCommands() {
             if (branch.type !== "object" || !discriminator) { throw new Error(`Missing Swift command ${tag}`); }
             if (command && (branch.required.id?.ref !== "RequestID" || branch.required.workflowVersion?.ref !== "WorkflowVersion" ||
                 typeof discriminator.const !== "string" || discriminator.const.length > maximumSubjectLength ||
-                ["allCases", "maximumLength"].includes(discriminator.const))) {
+                ["allCases", "maximumLength", "replyContract"].includes(discriminator.const))) {
                 throw new Error("Invalid native command envelope or subject");
             }
             for (const value of discriminator.enum ?? [discriminator.const]) {
-                identifier(value);
+                swiftIdentifier(value);
                 if (cases.has(value)) { throw new Error(`Duplicate Swift command ${tag} ${value}`); }
                 cases.set(value, fields(branch, capitalized(value), command ? [tag, "id", "workflowVersion"] : [tag]));
             }
@@ -837,7 +877,7 @@ function swiftNativeCommands() {
     function declaration(name, rule) {
         if (rule.enum) {
             return `        enum ${name}: String, Sendable {
-${rule.enum.map(value => `            case ${identifier(value)}`).join("\n")}
+${rule.enum.map(value => `            case ${swiftIdentifier(value)}`).join("\n")}
         }`;
         }
         const initializer = types[name] === rule ? `
@@ -880,9 +920,16 @@ extension WireProtocol {
         public static let maximumLength = ${maximumSubjectLength}
 
 ${Array.from(commands.keys(), name => `        case ${name}`).join("\n")}
+
+        public var replyContract: Message {
+            switch self {
+${Object.entries(nativeReplies).map(([subject, name]) => `            case .${subject}: .${lowerCamel(name)}`).join("\n")}
+            }
+        }
     }
 
     struct NativeCommand: Sendable {
+        let replyContract: Message
         let id: Int
         let workflowVersion: Int
         let body: Body
@@ -897,7 +944,9 @@ ${Array.from(declarations.values(), value => value.source).join("\n\n")}
             let fields = try wire.fields(for: .nativeCommand)
             id = try fields.required("id").scalar(Int.self)
             workflowVersion = try fields.required("workflowVersion").scalar(Int.self)
-            switch try fields.required("subject").choice(NativeCommandSubject.self) {
+            let subject = try fields.required("subject").choice(NativeCommandSubject.self)
+            replyContract = subject.replyContract
+            switch subject {
 ${assignments(commands, "body")}
             }
         }
@@ -955,6 +1004,126 @@ private extension WireProtocol.JSONValue {
 `;
 }
 
+function swiftReply(name) {
+    const contract = lowerCamel(name);
+    const declarations = new Map();
+    const cases = new Map();
+
+    function declare(type, source) {
+        if (reservedNames.has(type) || type === name ||
+            declarations.has(type) && declarations.get(type) !== source) {
+            throw new Error(`Conflicting Swift reply type ${name}.${type}`);
+        }
+        declarations.set(type, source);
+    }
+
+    function field(rule, type) {
+        if (rule.ref && types[rule.ref].type === "object") {
+            return {type: "JSONObject", write: value => `${value}.json`};
+        }
+        if (rule.ref) { return field(types[rule.ref], rule.ref); }
+        if (rule.oneOf) {
+            const objects = objectBranches(rule).every(branch => branch.type === "object" || branch.type === "dictionary");
+            return {type: objects ? "JSONObject" : "JSONValue", write: value => `${value}.json`};
+        }
+        if (rule.type === "string" && rule.format === "uuid") {
+            return {type: "UUID", write: value => `${value}.uuidString.lowercased()`};
+        }
+        const scalar = {integer: "Int", number: "Double", string: "String", boolean: "Bool"}[rule.type];
+        if (scalar) { return {type: scalar, write: value => value}; }
+        if (rule.enum) {
+            declare(type, `        public enum ${type}: String, Sendable { case ${rule.enum.map(swiftIdentifier).join(", ")} }`);
+            return {type, write: value => `${value}.rawValue`};
+        }
+        if (rule.type === "array") {
+            const item = field(rule.items, type + "Item");
+            return {type: `[${item.type}]`, write: value => item.write("$0") === "$0"
+                ? value : `${value}.map { ${item.write("$0")} }`};
+        }
+        if (rule.type === "object" && !Object.keys(rule.optional).length) {
+            const fields = Object.entries(rule.required).map(([key, child]) =>
+                ({key: swiftIdentifier(key), ...field(child, capitalized(key))}));
+            const entries = fields.map(({key, write}) => `${swiftLiteral(key)}: ${write(key)}`);
+            declare(type, `        public struct ${type}: Sendable {
+${fields.map(({key, type}) => `            public let ${key}: ${type}`).join("\n")}
+
+            public init(${fields.map(({key, type}) => `${key}: ${type}`).join(", ")}) {
+${fields.map(({key}) => `                self.${key} = ${key}`).join("\n")}
+            }
+
+            fileprivate var _json: [String: Any] {
+                ${entries.length ? `[${entries.join(", ")}]` : "[:]"}
+            }
+        }`);
+            return {type, write: value => `${value}._json`};
+        }
+        throw new Error(`Unsupported Swift reply field ${name}.${type}`);
+    }
+
+    const branches = objectBranches(types[name]);
+    for (const branch of branches) {
+        const fields = [];
+        const entries = ['"id": id'];
+        const flags = [];
+        let tag;
+        for (const [key, rule] of Object.entries(branch.required)) {
+            if (key === "id") { continue; }
+            swiftIdentifier(key);
+            if (rule.const === true) {
+                tag = key;
+                entries.push(`"${key}": true`);
+            } else {
+                const projected = field(rule, capitalized(key));
+                fields.push({key, type: projected.type});
+                entries.push(`"${key}": ${projected.write(key)}`);
+            }
+        }
+        for (const [key, rule] of Object.entries(branch.optional)) {
+            if (rule.const !== true) { throw new Error(`Unsupported optional Swift reply field ${name}.${key}`); }
+            fields.push({key: swiftIdentifier(key), type: "Bool"});
+            flags.push(`                if ${key} { _json["${key}"] = true }`);
+        }
+        const variant = tag ?? (branch === types.NativeDelivery ? "delivery" : fields.length === 1 ? fields[0].key : "value");
+        if (cases.has(variant)) { throw new Error(`Conflicting Swift reply case ${name}.${variant}`); }
+        const args = fields.map(({key, type}) => fields.length === 1 ? type : `${key}: ${type}`);
+        const parameters = args.length ? `(${args.join(", ")})` : "";
+        const pattern = fields.length ? `let .${variant}(${fields.map(value => value.key).join(", ")})` : `.${variant}`;
+        cases.set(variant, {
+            declaration: `        case ${variant}${parameters}`,
+            body: [`            case ${pattern}:`, `                _json = [${entries.join(", ")}]`, ...flags].join("\n"),
+        });
+    }
+    return `    public enum ${name}: Sendable {
+${[...cases.values()].map(value => value.declaration).join("\n")}
+
+${[...declarations.values()].map(source => source + "\n\n").join("")}        public func encode(id: Int) throws -> ValidatedObject {
+            ${branches.some(branch => Object.keys(branch.optional).length) ? "var" : "let"} _json: [String: Any]
+            switch self {
+${[...cases.values()].map(value => value.body).join("\n")}
+            }
+            guard let object = WireProtocol.object(.${contract}, value: _json) else {
+                throw EncodingError.invalidValue(id, .init(codingPath: [], debugDescription: "Invalid ${name}"))
+            }
+            return object
+        }
+    }`;
+}
+
+function swiftNativeReplies() {
+    const contracts = new Set([...Object.values(nativeReplies), "NativeEnqueueAcknowledgement", "NativeDelivery"]);
+    contracts.delete("RPCResponse");
+    contracts.delete("PopupQueueReply");
+    contracts.delete("PopupCommandResult");
+    const replies = [...contracts].map(swiftReply).join("\n\n");
+    return `
+extension WireProtocol {
+    public enum Replies {
+${replies.replace(/^(?=.)/gm, "    ")}
+    }
+}
+`;
+}
+
 function publicSwiftModule(source) {
     return source
         .replace(/^enum WireProtocol /m, "public enum WireProtocol ")
@@ -964,7 +1133,7 @@ function publicSwiftModule(source) {
 
 const outputs = [
     ["Safari Shared/Resources/protocol.generated.js", javascript()],
-    ["Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift", publicSwiftModule(swift()) + swiftNativeCommands()],
+    ["Packages/WalletRuntime/Sources/WalletDomain/WireProtocol.generated.swift", publicSwiftModule(swift()) + swiftNativeCommands() + swiftNativeReplies()],
 ];
 let stale = false;
 for (const [relativePath, contents] of outputs) {

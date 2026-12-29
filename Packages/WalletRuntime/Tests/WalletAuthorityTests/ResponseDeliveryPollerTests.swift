@@ -44,7 +44,7 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         }
         let expired = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: .expire, document: testDocumentIdentity)
         guard case .response(let reply) = expired else { return XCTFail("Expected terminal expiry") }
-        XCTAssertEqual((reply["response"] as? [String: Any])?["kind"] as? String, "error")
+        XCTAssertEqual(reply.response["kind"] as? String, "error")
         let duplicate = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: .expire, document: testDocumentIdentity)
         assertResult(duplicate, equals: expired)
         XCTAssertEqual(calls.value, 1)
@@ -206,9 +206,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 syncs.value = 0
                 let result = await poller.poll(handle: handle, configurationKey: configurationKey, maintenance: mode, document: document)
                 if completed {
-                    guard case .response(let delivery) = result,
-                          let state = delivery["state"] as? [String: Any] else { return XCTFail() }
-                    XCTAssertNil(state["ethereumNonceEpoch"])
+                    guard case .response(let delivery) = result else { return XCTFail() }
+                    XCTAssertNil(delivery.state.version.ethereumNonceEpoch)
                 } else {
                     assertResult(result, equals: .pending)
                 }
@@ -218,6 +217,131 @@ final class ResponseDeliveryPollerTests: XCTestCase {
                 XCTAssertEqual(syncs.value, completed ? 1 : 0)
             }
         }
+    }
+
+    func testPopupCompletionBatchMatchesEachIdentityAndPreservesDocumentDelivery() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let (_, store) = try makeStore(clock: { now })
+        let bridge = ExtensionBridge(store: store)
+        let first = try enqueue(store: store, now: now)
+        let second = try enqueue(store: store, now: now)
+        for handle in [first, second] {
+            let result = await bridge.completeImmediate(handle: handle, resolution: .failure(.userRejected))
+            XCTAssertEqual(result, .persisted)
+        }
+        let pending = try enqueue(store: store, now: now)
+        let items: [InternalSafariRequest.CompletionIdentity] = [
+            .init(id: second.id, configurationKey: "https://other.example", token: second.token),
+            .init(id: pending.id, configurationKey: configurationKey, token: pending.token),
+            .init(id: first.id, configurationKey: configurationKey, token: first.token),
+            .init(id: first.id, configurationKey: configurationKey, token: .init(value: UUID())),
+        ]
+        let wrongProfile = await bridge.applyCompletedResponses(items, profileIdentifier: UUID())
+        XCTAssertEqual(wrongProfile, [.missing, .missing, .missing, .missing])
+        let wrongID = await bridge.applyCompletedResponses([
+            .init(id: first.id + 1, configurationKey: configurationKey, token: first.token)
+        ], profileIdentifier: nil)
+        XCTAssertEqual(wrongID, [.missing])
+        let results = await bridge.applyCompletedResponses(items, profileIdentifier: nil)
+        XCTAssertEqual(results, [.missing, .pending, .applied, .missing])
+        guard case .available(let remaining) = await bridge.list(profileIdentifier: nil) else { return XCTFail() }
+        XCTAssertEqual(Set(remaining.keys), [second, pending])
+        let response = await bridge.prepareResponseDelivery(handle: first, configurationKey: configurationKey, document: testDocumentIdentity)
+        guard case .response = response else { return XCTFail("The original document must still be able to collect the response") }
+    }
+
+    func testPopupCompletionBatchStorageBudgetAndReplay() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reads = LockedTestValue(0)
+        let writes = LockedTestValue(0)
+        let syncs = LockedTestValue(0)
+        let (root, store) = try makeStore(clock: { now }) { io in
+            let base = io
+            io.readSnapshot = { url, limit in
+                if url.lastPathComponent == "default.state" { reads.increment() }
+                return base.readSnapshot(url, limit)
+            }
+            io.replace = { data, url in
+                if url.lastPathComponent == "default.state" { writes.increment() }
+                try base.replace(data, url)
+            }
+            io.synchronizePublishedFile = { url in
+                if url.lastPathComponent == "default.state" { syncs.increment() }
+                try base.synchronizePublishedFile(url)
+            }
+        }
+        let bridge = ExtensionBridge(store: store)
+        var items = [InternalSafariRequest.CompletionIdentity]()
+        for _ in 0..<ExtensionBridge.maximumRetainedRequests {
+            let handle = try enqueue(store: store, now: now)
+            let result = await bridge.completeImmediate(handle: handle, resolution: .failure(.userRejected))
+            XCTAssertEqual(result, .persisted)
+            items.append(.init(id: handle.id, configurationKey: configurationKey, token: handle.token))
+        }
+        reads.value = 0
+        writes.value = 0
+        syncs.value = 0
+        XCTAssertNil(store.delivery.applyCompletedResponses([], profileIdentifier: nil))
+        XCTAssertNil(store.delivery.applyCompletedResponses([items[0], items[0]], profileIdentifier: nil))
+        XCTAssertNil(store.delivery.applyCompletedResponses(items + [
+            .init(id: 1, configurationKey: configurationKey, token: .init(value: UUID()))
+        ], profileIdentifier: nil))
+        XCTAssertEqual(reads.value, 0)
+        let expected = Array(repeating: ExtensionBridge.CompletionResult.applied, count: items.count)
+        let applied = await bridge.applyCompletedResponses(items, profileIdentifier: nil)
+        XCTAssertEqual(applied, expected)
+        XCTAssertEqual([reads.value, writes.value, syncs.value], [1, 1, 0])
+        let file = root.appendingPathComponent("profiles-v10/default.state")
+        let acknowledged = try Data(contentsOf: file)
+        let replay = await bridge.applyCompletedResponses(items, profileIdentifier: nil)
+        XCTAssertEqual(replay, expected)
+        XCTAssertEqual([reads.value, writes.value, syncs.value], [2, 1, 1])
+        XCTAssertEqual(try Data(contentsOf: file), acknowledged)
+        guard case .available(let remaining) = await bridge.list(profileIdentifier: nil) else { return XCTFail() }
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testPopupCompletionBatchOnlyReportsDurableAcknowledgements() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        enum Fault: Sendable { case none, read, write, afterWrite, sync }
+        let fault = LockedTestValue(Fault.none)
+        let (_, store) = try makeStore(clock: { now }) { io in
+            let base = io
+            io.readSnapshot = { url, limit in
+                if fault.value == .read { return .unavailable }
+                return base.readSnapshot(url, limit)
+            }
+            io.replace = { data, url in
+                if fault.value == .write { throw CocoaError(.fileWriteUnknown) }
+                try base.replace(data, url)
+                if fault.value == .afterWrite { throw CocoaError(.fileWriteUnknown) }
+            }
+            io.synchronizePublishedFile = { url in
+                if fault.value == .sync { throw CocoaError(.fileWriteUnknown) }
+                try base.synchronizePublishedFile(url)
+            }
+        }
+        let bridge = ExtensionBridge(store: store)
+        var items = [InternalSafariRequest.CompletionIdentity]()
+        for _ in 0..<2 {
+            let handle = try enqueue(store: store, now: now)
+            let result = await bridge.completeImmediate(handle: handle, resolution: .failure(.userRejected))
+            XCTAssertEqual(result, .persisted)
+            items.append(.init(id: handle.id, configurationKey: configurationKey, token: handle.token))
+        }
+        for failure in [Fault.read, .write] {
+            fault.value = failure
+            XCTAssertNil(store.delivery.applyCompletedResponses(items, profileIdentifier: nil))
+            fault.value = .none
+            guard case .available(let remaining) = store.list(profileIdentifier: nil) else { return XCTFail() }
+            XCTAssertEqual(remaining.count, 2)
+        }
+        fault.value = .afterWrite
+        XCTAssertEqual(store.delivery.applyCompletedResponses(items, profileIdentifier: nil), [.applied, .applied])
+        fault.value = .sync
+        XCTAssertNil(store.delivery.applyCompletedResponses(items, profileIdentifier: nil))
+        fault.value = .none
+        XCTAssertEqual(store.delivery.applyCompletedResponses(items, profileIdentifier: nil), [.applied, .applied])
     }
 
     func testCompletedPollRequiresDurabilityAndLeavesAcknowledgementExplicit() async throws {
@@ -250,9 +374,9 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         let delivered = await poller.poll(
             handle: handle, configurationKey: configurationKey, maintenance: .none, document: document
         )
-        guard case .response(let response) = delivered else { return XCTFail("Expected durable response") }
+        guard case .response(let delivery) = delivered else { return XCTFail("Expected durable response") }
         XCTAssertEqual(synchronizations.value, 2)
-        XCTAssertEqual((response["response"] as? [String: Any])?["kind"] as? String, "error")
+        XCTAssertEqual(delivery.response["kind"] as? String, "error")
         guard case .available(let unacknowledged) = store.list(profileIdentifier: nil) else {
             return XCTFail("Expected response listing")
         }
@@ -395,12 +519,10 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         )
 
         guard case .response(let envelope) = result else { return XCTFail("Expected completed grant response") }
-        let response = try XCTUnwrap(envelope["response"] as? [String: Any])
-        let state = try XCTUnwrap(envelope["state"] as? [String: Any])
-        XCTAssertEqual(response["result"] as? [String], [account.normalizedAddress])
-        XCTAssertEqual(response["approvalCommitted"] as? Bool, true)
-        XCTAssertEqual((state["ethereum"] as? [String: String])?["address"], "")
-        XCTAssertEqual((state["revisions"] as? [String: Int])?["ethereum"], revokedRevision.value)
+        XCTAssertEqual(envelope.response["result"] as? [String], [account.normalizedAddress])
+        XCTAssertEqual(envelope.response["approvalCommitted"] as? Bool, true)
+        XCTAssertNil(envelope.state.ethereumAccount)
+        XCTAssertEqual(envelope.state.version.revisions.ethereum, revokedRevision.value)
         guard case .snapshot(let current) = fixture.store.configurationSnapshot(
             configurationKey: configurationKey, profileIdentifier: nil
         ) else { return XCTFail("Expected current authority") }
@@ -418,7 +540,8 @@ final class ResponseDeliveryPollerTests: XCTestCase {
         case (.pending, .pending), (.missing, .missing), (.unavailable, .unavailable):
             break
         case (.response(let actual), .response(let expected)):
-            XCTAssertEqual(actual.json as NSDictionary, expected.json as NSDictionary, file: file, line: line)
+            XCTAssertEqual(actual.response.json as NSDictionary, expected.response.json as NSDictionary, file: file, line: line)
+            XCTAssertEqual(actual.state.json as NSDictionary, expected.state.json as NSDictionary, file: file, line: line)
         default:
             XCTFail("Unexpected poll result", file: file, line: line)
         }

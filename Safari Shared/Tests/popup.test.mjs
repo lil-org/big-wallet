@@ -535,15 +535,15 @@ test("popup retains the active site without its browsing URL outside update reco
 test("pending and completed queue entries require exact trusted identities", () => {
     const harness = popupHarness();
     const request = pendingRequest();
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([request]))), true);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, configurationKey: undefined}]))), false);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, provider: "other"}]))), false);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, sequence: undefined}]))), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([request]), 91)), true);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, configurationKey: undefined}]), 91)), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, provider: "other"}]), 91)), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([{...request, sequence: undefined}]), 91)), false);
 
     const completed = completedResponse(8);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [completed]))), true);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [{...completed, extra: true}]))), false);
-    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [{...completed, revisions: undefined}]))), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [completed]), 91)), true);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [{...completed, extra: true}]), 91)), false);
+    assert.equal(Boolean(harness.call("BigWalletPopupWire.decodeQueue", popupQueueSnapshot([], [{...completed, revisions: undefined}]), 91)), false);
 });
 
 test("approval envelope validates capabilities and requires canonical review content", () => {
@@ -793,25 +793,56 @@ function completedResponse(id) {
     };
 }
 
-test("completed-response apply uses the exact worker contract", async () => {
-    let workerResponse = {applied: true};
-    const harness = popupHarness({worker: () => workerResponse});
-    const request = completedResponse(7);
-    assert.equal(await harness.call("applyCompletedResponse", request), "applied");
-    workerResponse = {id: 7, missing: true};
-    assert.equal(await harness.call("applyCompletedResponse", request), "missing");
-    workerResponse = {id: 8, missing: true};
-    assert.equal(await harness.call("applyCompletedResponse", request), "failure");
-    for (const invalid of [{applied: false}, {id: 7, missing: false}, {id: 7, missing: true, applied: true}]) {
-        workerResponse = invalid;
-        assert.equal(await harness.call("applyCompletedResponse", request), "failure");
-    }
+function completionBatchReply({id, items}, statuses = []) {
+    return {id, results: items.map(({requestToken}, index) => ({requestToken, status: statuses[index] ?? "applied"}))};
+}
+
+test("popup completions use an ordered batch with its own correlation ID", async () => {
+    const items = [completedResponse(7), completedResponse(8)];
+    const harness = popupHarness({worker: message => completionBatchReply(message, ["applied", "missing"])});
+    const reply = await harness.call("applyCompletedResponses", items);
+    assert.ok(Number.isSafeInteger(reply.id));
+    assert.ok(items.every(item => item.id !== reply.id));
+    assert.deepEqual(normalized(reply), completionBatchReply({id: reply.id, items}, ["applied", "missing"]));
     assert.deepEqual(harness.workerMessages[0], {
-        subject: "applyCompletedResponse",
-        id: request.id, configurationKey: request.configurationKey, requestToken: request.requestToken,
+        subject: "applyCompletedResponses",
+        id: reply.id, items,
         __bwContext: {source: "popup", privateBrowsing: false},
         workflowVersion: 5,
     });
+    harness.handlers.worker = ({id}) => nativeAdmissionRejection(id);
+    const rejection = await harness.call("applyCompletedResponses", items);
+    assert.deepEqual(normalized(rejection), nativeAdmissionRejection(harness.workerMessages.at(-1).id));
+});
+
+test("popup rejects malformed or mismatched completion batch replies", async () => {
+    const items = [completedResponse(7), completedResponse(8)];
+    const harness = popupHarness();
+    for (const invalid of [
+        ({id}) => nativeAdmissionRejection(id + 1),
+        reply => ({...reply, id: reply.id + 1}),
+        reply => ({...reply, results: reply.results.slice(1)}),
+        reply => ({...reply, results: [...reply.results, {requestToken: requestToken(9), status: "applied"}]}),
+        reply => ({...reply, results: reply.results.reverse()}),
+        reply => ({...reply, results: [reply.results[0], reply.results[0]]}),
+        reply => ({...reply, results: [reply.results[0], {requestToken: requestToken(9), status: "missing"}]}),
+        reply => ({...reply, results: [reply.results[0], {...reply.results[1], status: "invalid"}]}),
+        reply => ({...reply, results: [reply.results[0], {...reply.results[1], extra: true}]}),
+    ]) {
+        harness.handlers.worker = message => invalid(completionBatchReply(message));
+        assert.equal(await harness.call("applyCompletedResponses", items), null);
+    }
+});
+
+test("popup rejects malformed, duplicate and oversized completion batches before transport", async () => {
+    const harness = popupHarness();
+    const first = completedResponse(7);
+    for (const items of [[], [first, {...first, id: 8}], [{...first, requestToken: "invalid"}],
+        [{...first, configurationKey: "https://wallet.example/path"}],
+        Array.from({length: 17}, (_, i) => completedResponse(i + 1))]) {
+        assert.equal(await harness.call("applyCompletedResponses", items), null);
+    }
+    assert.deepEqual(harness.workerMessages, []);
 });
 
 test("popup wallet operations recheck privacy after a normal boot", async () => {
@@ -835,7 +866,7 @@ test("unknown popup privacy blocks wallet transport without a window fallback", 
     harness.browser.windows = {getCurrent() { assert.fail("Unknown privacy must not trigger a fallback lookup"); }};
     await assert.rejects(harness.call("nativeMessage", "getPendingRequests", 7), /context is unavailable/);
     assert.equal(await harness.call("readLatestConfiguration", harness.tab), null);
-    assert.equal(await harness.call("applyCompletedResponse", completedResponse(7)), "failure");
+    assert.equal(await harness.call("applyCompletedResponses", [completedResponse(7)]), null);
     assert.deepEqual(harness.nativeMessages, []);
     assert.deepEqual(harness.workerMessages, []);
 });
@@ -858,7 +889,9 @@ test("popup commands and targets are captured before the privacy lookup", async 
     const expectedCompleted = {...completed};
     const approval = harness.call("nativeMessage", "approveRequest", 7, payload, requestToken(7), requestToken(101));
     const configuration = harness.call("readLatestConfiguration", target);
-    const completion = harness.call("applyCompletedResponse", completed);
+    const items = [completed];
+    const completion = harness.call("applyCompletedResponses", items);
+    items.push(completedResponse(8));
     payload.cluster = "testnet";
     target.configurationKey = "https://changed.example";
     completed.id = 99;
@@ -869,10 +902,8 @@ test("popup commands and targets are captured before the privacy lookup", async 
     assert.deepEqual(harness.nativeMessages[0].payload, {cluster: "devnet"});
     assert.deepEqual(harness.workerMessages.find(message => message.subject === "getLatestConfiguration").target,
         {tabId: 3, configurationKey: "https://wallet.example"});
-    const applied = harness.workerMessages.find(message => message.subject === "applyCompletedResponse");
-    assert.equal(applied.id, expectedCompleted.id);
-    assert.equal(applied.configurationKey, expectedCompleted.configurationKey);
-    assert.equal(applied.requestToken, expectedCompleted.requestToken);
+    const applied = harness.workerMessages.find(message => message.subject === "applyCompletedResponses");
+    assert.deepEqual(applied.items, [expectedCompleted]);
 });
 
 test("popup privacy is captured once after the current browser lookup", async () => {
@@ -901,30 +932,31 @@ test("known normal privacy permits the queue on an unsupported active URL", asyn
     assert.ok(harness.nativeMessages.every(message => message.__bwContext.privateBrowsing === false));
 });
 
-test("completed-response apply waits for the full native delivery round trip", async () => {
-    const harness = popupHarness({worker: () => new Promise(resolve => {
-        harness.context.setTimeout(() => resolve({applied: true}), 11_000);
+test("completion batches wait for the full native delivery round trip", async () => {
+    const harness = popupHarness({worker: message => new Promise(resolve => {
+        harness.context.setTimeout(() => resolve(completionBatchReply(message)), 11_000);
     })});
-    const pending = harness.call("applyCompletedResponse", completedResponse(7));
+    const pending = harness.call("applyCompletedResponses", [completedResponse(7)]);
     await flushPopup();
     const next = [...harness.timers.values()].sort((left, right) => left.delay - right.delay)[0];
     await harness.fire(next.id);
-    assert.equal(await pending, "applied");
+    assert.deepEqual(normalized(await pending), completionBatchReply(harness.workerMessages[0]));
     assert.equal(harness.workerMessages.length, 1);
     assert.equal(harness.timers.size, 0);
 });
 
-function recoveredQueueHarness({failedID, includeCompletions = true, missingID} = {}) {
+function recoveredQueueHarness({includeCompletions = true, secondStatus = "applied"} = {}) {
     const firstApply = deferred();
     const applied = [];
     const pending = pendingRequest(3, 3);
     const harness = popupHarness({requests: [pending], worker: async (message, fallback) => {
-        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
-        applied.push(message.id);
-        if (message.id === 1) { await firstApply.promise; }
-        if (message.id === failedID) { throw new Error("apply failed"); }
-        const result = fallback(message);
-        return message.id === missingID ? {id: message.id, missing: true} : result;
+        if (message.subject !== "applyCompletedResponses") { return fallback(message); }
+        applied.push(...message.items.map(item => item.id));
+        await firstApply.promise;
+        const reply = completionBatchReply(message, ["applied", secondStatus]);
+        harness.model.completed = harness.model.completed.filter((_, index) =>
+            ["pending", "unavailable"].includes(reply.results[index].status));
+        return reply;
     }});
     vm.runInContext('popupQueue = new PopupQueueController(); popupQueue.presentation = {kind: "loading"};', harness.context);
     harness.model.completed = includeCompletions ? [completedResponse(1), completedResponse(2)] : [];
@@ -935,7 +967,7 @@ test("recovered completions apply in FIFO order before rendering queued work", a
     const harness = recoveredQueueHarness();
     const refresh = harness.queue.refreshQueue();
     await flushPopup();
-    assert.deepEqual(harness.applied, [1]);
+    assert.deepEqual(harness.applied, [1, 2]);
     assert.equal(harness.controller, null);
     assert.equal(harness.get("screen-request").classList.contains("hidden"), true);
     harness.firstApply.resolve();
@@ -943,22 +975,24 @@ test("recovered completions apply in FIFO order before rendering queued work", a
     await flushPopup();
     assert.deepEqual(harness.applied, [1, 2]);
     assert.deepEqual(harness.workerMessages.map(message => message.subject),
-        ["applyCompletedResponse", "applyCompletedResponse", "updatePendingRequestBadge"]);
+        ["applyCompletedResponses", "updatePendingRequestBadge"]);
     assert.equal(harness.controller.request.requestToken, harness.pending.requestToken);
 });
 
-test("a failed recovered completion keeps the queue in failed-load state", async () => {
-    const harness = recoveredQueueHarness({failedID: 2});
-    const refresh = harness.queue.refreshQueue();
-    harness.firstApply.resolve();
-    await refresh;
-    await flushPopup();
-    assert.deepEqual(harness.applied, [1, 2]);
-    assert.deepEqual(harness.workerMessages.map(message => message.subject), ["applyCompletedResponse", "applyCompletedResponse"]);
-    assert.equal(harness.controller, null);
-    assert.equal(harness.queue.snapshot.kind, "failed");
-    assert.equal(harness.get("idle-connection").textContent, "Failed to load");
-    assert.deepEqual(harness.model.completed.map(item => item.id), [2]);
+test("a pending or unavailable recovered completion keeps the queue in failed-load state", async () => {
+    for (const secondStatus of ["pending", "unavailable"]) {
+        const harness = recoveredQueueHarness({secondStatus});
+        const refresh = harness.queue.refreshQueue();
+        harness.firstApply.resolve();
+        await refresh;
+        await flushPopup();
+        assert.deepEqual(harness.applied, [1, 2]);
+        assert.deepEqual(harness.workerMessages.map(message => message.subject), ["applyCompletedResponses"]);
+        assert.equal(harness.controller, null);
+        assert.equal(harness.queue.snapshot.kind, "failed");
+        assert.equal(harness.get("idle-connection").textContent, "Failed to load");
+        assert.deepEqual(harness.model.completed.map(item => item.id), [2]);
+    }
 });
 
 test("an absent missing response disappears through authoritative queue refresh", async () => {
@@ -971,14 +1005,14 @@ test("an absent missing response disappears through authoritative queue refresh"
 });
 
 test("an evicted recovered completion is skipped without hiding queued work", async () => {
-    const harness = recoveredQueueHarness({missingID: 2});
+    const harness = recoveredQueueHarness({secondStatus: "missing"});
     const refresh = harness.queue.refreshQueue();
     harness.firstApply.resolve();
     await refresh;
     await flushPopup();
     assert.deepEqual(harness.applied, [1, 2]);
     assert.deepEqual(harness.workerMessages.map(message => message.subject),
-        ["applyCompletedResponse", "applyCompletedResponse", "updatePendingRequestBadge"]);
+        ["applyCompletedResponses", "updatePendingRequestBadge"]);
     assert.equal(harness.controller.request.requestToken, harness.pending.requestToken);
 });
 
@@ -986,9 +1020,9 @@ test("a completion that stays listed after a missing reply cannot block the next
     const pending = pendingRequest(7, 9);
     let attempts = 0;
     const harness = popupHarness({requests: [pending], worker: (message, fallback) => {
-        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+        if (message.subject !== "applyCompletedResponses") { return fallback(message); }
         if (++attempts > 1) { throw new Error("Repeated completion"); }
-        return {id: message.id, missing: true};
+        return completionBatchReply(message, ["missing"]);
     }});
     harness.model.completed = [completedResponse(7)];
     await harness.boot();
@@ -1004,13 +1038,13 @@ test("the popup drains different completions sharing a numeric ID", async () => 
     const second = {...first, requestToken: requestToken(8)};
     const harness = popupHarness({worker: (message, fallback) => {
         const reply = fallback(message);
-        if (message.requestToken === first.requestToken) { harness.model.completed = [second]; }
+        if (message.items?.[0].requestToken === first.requestToken) { harness.model.completed = [second]; }
         return reply;
     }});
     harness.model.completed = [first];
     await harness.boot();
-    assert.deepEqual(harness.workerMessages.filter(message => message.subject === "applyCompletedResponse")
-        .map(message => message.requestToken), [first.requestToken, second.requestToken]);
+    assert.deepEqual(harness.workerMessages.filter(message => message.subject === "applyCompletedResponses")
+        .map(message => message.items), [[first], [second]]);
     assert.equal(harness.queue.isEmpty, true);
 });
 
@@ -1019,7 +1053,7 @@ test("a busy acknowledgement waits while the latest pending review is displayed"
     const pending = pendingRequest(3, 4);
     const completed = [completedResponse(1), completedResponse(2)];
     const harness = popupHarness({requests: [stale], worker: (message, fallback) => {
-        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+        if (message.subject !== "applyCompletedResponses") { return fallback(message); }
         if (harness.model.requests[0] === pending) { throw new Error("Retried a busy completion during the same refresh"); }
         harness.model.requests = [pending];
         return nativeAdmissionRejection(message.id);
@@ -1027,8 +1061,8 @@ test("a busy acknowledgement waits while the latest pending review is displayed"
     harness.model.completed = completed;
     await harness.boot();
     assert.deepEqual(harness.model.completed, completed);
-    assert.deepEqual(harness.workerMessages.filter(message => message.subject === "applyCompletedResponse")
-        .map(message => message.id), [1]);
+    assert.deepEqual(harness.workerMessages.filter(message => message.subject === "applyCompletedResponses")
+        .map(message => message.items), [completed]);
     assert.equal(harness.controller.request.requestToken, pending.requestToken);
     assert.equal(harness.nativeMessages.at(-1).requestToken, pending.requestToken);
     assert.equal(harness.get("button-approve").disabled, false);
@@ -1048,9 +1082,9 @@ test("completion-only retries are bounded and keep account switching and automat
         harness.model.completed = [completedResponse(1)];
         let attempts = 0;
         harness.handlers.worker = (message, fallback) => {
-            if (message.subject !== "applyCompletedResponse") { return fallback(message); }
+            if (message.subject !== "applyCompletedResponses") { return fallback(message); }
             if (++attempts > 3) { throw new Error("Exceeded notification retry limit"); }
-            return status === "busy" ? nativeAdmissionRejection(message.id) : {id: message.id, missing: true};
+            return status === "busy" ? nativeAdmissionRejection(message.id) : completionBatchReply(message, ["missing"]);
         };
         await harness.controller.reconcile();
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -1078,17 +1112,17 @@ test("each completion gets a turn on every retry pass while the popup drains", a
     harness.model.completed = [completedResponse(1), {...completedResponse(2), configurationKey: "https://other.example"}];
     const attempts = [];
     harness.handlers.worker = (message, fallback) => {
-        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
-        attempts.push(message.id);
-        if (attempts.length <= 4) { return nativeAdmissionRejection(message.id); }
+        if (message.subject !== "applyCompletedResponses") { return fallback(message); }
+        attempts.push(Array.from(message.items, item => item.id));
+        if (attempts.length <= 2) { return nativeAdmissionRejection(message.id); }
         return fallback(message);
     };
     await harness.controller.reconcile();
-    assert.deepEqual(attempts, [1, 2]);
+    assert.deepEqual(attempts, [[1, 2]]);
     await harness.fire(harness.queue.refresh.timer);
-    assert.deepEqual(attempts, [1, 2, 1, 2]);
+    assert.deepEqual(attempts, [[1, 2], [1, 2]]);
     await harness.fire(harness.queue.refresh.timer);
-    assert.deepEqual(attempts, [1, 2, 1, 2, 1, 2]);
+    assert.deepEqual(attempts, [[1, 2], [1, 2], [1, 2]]);
     assert.deepEqual(harness.model.completed, []);
     assert.equal(harness.model.closed, 1);
     assert.equal(approvalMessages(harness).length, 0);
@@ -1102,11 +1136,11 @@ test("a repeated missing token cannot hide a newly listed completion in the same
     harness.model.completed = [first];
     const attempts = [];
     harness.handlers.worker = (message, fallback) => {
-        if (message.subject !== "applyCompletedResponse") { return fallback(message); }
-        attempts.push(message.id);
-        if (message.id === first.id) {
+        if (message.subject !== "applyCompletedResponses") { return fallback(message); }
+        attempts.push(...message.items.map(item => item.id));
+        if (message.items[0].id === first.id) {
             harness.model.completed = [first, second];
-            return {id: first.id, missing: true};
+            return completionBatchReply(message, ["missing"]);
         }
         return fallback(message);
     };
@@ -1117,6 +1151,42 @@ test("a repeated missing token cannot hide a newly listed completion in the same
     harness.model.completed = [];
     await harness.fire(harness.queue.refresh.timer);
     assert.equal(harness.model.closed, 1);
+});
+
+test("the popup drains a full queue of sixteen completions in one worker message", async () => {
+    const harness = popupHarness();
+    const items = Array.from({length: 16}, (_, index) => completedResponse(index + 1));
+    harness.model.completed = items;
+    const queue = await harness.call("fetchPendingResponse");
+    assert.deepEqual(normalized(queue), popupQueueSnapshot());
+    assert.deepEqual(harness.model.completed, []);
+    assert.deepEqual(harness.nativeMessages.map(message => message.subject), ["getPendingRequests", "getPendingRequests"]);
+    assert.equal(harness.workerMessages.length, 1);
+    assert.equal(harness.workerMessages[0].subject, "applyCompletedResponses");
+    assert.deepEqual(harness.workerMessages[0].items, items);
+});
+
+test("switching tabs during a batch leaves the popup open on the new site", async () => {
+    const harness = await reviewedPopup();
+    harness.model.requests = [];
+    harness.model.completed = [completedResponse(1), completedResponse(2)];
+    const gate = deferred();
+    harness.handlers.worker = async (message, fallback) => {
+        if (message.subject === "applyCompletedResponses") { await gate.promise; }
+        return fallback(message);
+    };
+    const reconciliation = harness.controller.reconcile();
+    await flushPopup();
+    assert.equal(harness.workerMessages.at(-1).subject, "applyCompletedResponses");
+    Object.assign(harness.tab, {id: 4, url: "https://other.example/path"});
+    gate.resolve();
+    await reconciliation;
+    await flushPopup();
+    assert.equal(harness.model.closed, 0);
+    assert.deepEqual(harness.model.completed, []);
+    assert.equal(harness.queue.canSwitchAccount, true);
+    assert.equal(harness.get("idle-host").textContent, "https://other.example");
+    assert.deepEqual(harness.workerMessages.at(-1).target, {tabId: 4, configurationKey: "https://other.example"});
 });
 
 test("a reopened popup drains every outstanding completion across batches", async () => {
@@ -1132,11 +1202,11 @@ test("a reopened popup drains every outstanding completion across batches", asyn
             pageSizes.push(completedResponses.length);
             return popupQueueSnapshot([pending], completedResponses);
         }, worker: (message, fallback) => {
-            if (message.subject !== "applyCompletedResponse") { return fallback(message); }
-            if (message.id === failedID) { throw new Error("apply failed"); }
-            applied.push(message.id);
-            outstanding = outstanding.filter(item => item.id !== message.id);
-            return {applied: true};
+            if (message.subject !== "applyCompletedResponses") { return fallback(message); }
+            if (message.items.some(item => item.id === failedID)) { throw new Error("apply failed"); }
+            applied.push(...message.items.map(item => item.id));
+            outstanding = outstanding.slice(message.items.length);
+            return completionBatchReply(message);
         }});
         return Object.assign(harness, {applied, pageSizes});
     }
@@ -1182,7 +1252,7 @@ test("popup runtime policy rejects unauthorized notifications without queue or U
         const denied = senders.map(sender => ({sender, message}));
         denied.push(...[
             "rpc", "message-to-wallet", "getResponse", "getLatestConfiguration", "disconnect",
-            "approveRequest", "applyCompletedResponse", "updatePendingRequestBadge",
+            "approveRequest", "applyCompletedResponses", "updatePendingRequestBadge",
             "responsesReady", "workflowProbe", "manualSwitchIntent", "configurationInvalidated", "unknown",
         ].map(subject => ({sender: worker, message: {subject, workflowVersion: 5}})));
         denied.push(...[null, {...message, extra: true}, {...message, workflowVersion: 2}]
@@ -1923,9 +1993,10 @@ function popupHarness(options = {}) {
         if (message.subject === "getLatestConfiguration") {
             return {kind: "configuration", ethereumAddress: "", solanaPublicKey: null};
         }
-        if (message.subject === "applyCompletedResponse") {
-            model.completed = model.completed.filter(item => item.requestToken !== message.requestToken);
-            return {applied: true};
+        if (message.subject === "applyCompletedResponses") {
+            const tokens = new Set(message.items.map(item => item.requestToken));
+            model.completed = model.completed.filter(item => !tokens.has(item.requestToken));
+            return completionBatchReply(message);
         }
         return {status: "ok"};
     };
@@ -2458,7 +2529,7 @@ test("malformed queue metadata fails closed without draining completed responses
     await harness.boot();
     assert.equal(harness.queue.snapshot.kind, "failed");
     assert.equal(harness.controller, null);
-    assert.equal(harness.workerMessages.some(message => message.subject === "applyCompletedResponse"), false);
+    assert.equal(harness.workerMessages.some(message => message.subject === "applyCompletedResponses"), false);
     assert.equal(harness.model.completed.length, 2);
     assert.equal(harness.get("idle-check-status").textContent, "Refresh");
     assert.equal(harness.document.documentElement.dir, undefined);
@@ -2555,7 +2626,7 @@ test("queue overload and permanent completion refusals preserve queued work with
         const harness = popupHarness({requests: [request],
             native: (message, fallback) => message.subject === "getPendingRequests" && stage === "queue"
                 ? nativeAdmissionRejection(message.id) : fallback(message),
-            worker: (message, fallback) => message.subject === "applyCompletedResponse"
+            worker: (message, fallback) => message.subject === "applyCompletedResponses"
                 ? nativeAdmissionRejection(message.id, "request_too_large") : fallback(message),
         });
         harness.model.completed = [completedResponse(2)];
@@ -2575,7 +2646,7 @@ test("queue overload and permanent completion refusals preserve queued work with
 test("a busy completion rereads the queue and presents the next request without resubmitting a decision", async () => {
     const next = pendingRequest(3, 3);
     const harness = popupHarness({requests: [next], worker: (message, fallback) =>
-        message.subject === "applyCompletedResponse" ? nativeAdmissionRejection(message.id) : fallback(message)});
+        message.subject === "applyCompletedResponses" ? nativeAdmissionRejection(message.id) : fallback(message)});
     harness.model.completed = [completedResponse(2)];
     harness.setState(next, messageState(next));
     await harness.boot();
@@ -2584,7 +2655,7 @@ test("a busy completion rereads the queue and presents the next request without 
     assert.equal(harness.queue.refresh.kind, "idle");
     assert.deepEqual(harness.model.completed, [completedResponse(2)]);
     assert.equal(harness.nativeMessages.filter(message => message.subject === "getPendingRequests").length, 2);
-    assert.equal(harness.workerMessages.filter(message => message.subject === "applyCompletedResponse").length, 1);
+    assert.equal(harness.workerMessages.filter(message => message.subject === "applyCompletedResponses").length, 1);
     assert.equal(approvalMessages(harness).length, 0);
 });
 
@@ -2939,7 +3010,7 @@ test("a completed decision immediately reconciles and acknowledges its durable r
     assert.equal(harness.followUpTimerId(), null);
     assert.ok(harness.nativeMessages.every(message => ["approveRequest", "getPendingRequests"].includes(message.subject)));
     assert.deepEqual(harness.workerMessages.map(message => message.subject),
-        ["applyCompletedResponse", "updatePendingRequestBadge", "getLatestConfiguration"]);
+        ["applyCompletedResponses", "updatePendingRequestBadge", "getLatestConfiguration"]);
 });
 
 test("same-origin navigation after approval preserves automatic closure", async () => {
@@ -2957,7 +3028,7 @@ test("same-origin navigation after approval preserves automatic closure", async 
         };
         harness.handlers.worker = (message, fallback) => {
             const response = fallback(message);
-            if (message.subject === "applyCompletedResponse") { harness.tab.url = url; }
+            if (message.subject === "applyCompletedResponses") { harness.tab.url = url; }
             return response;
         };
 

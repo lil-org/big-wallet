@@ -295,9 +295,11 @@ function popupCompletion({initial, name, result}) {
             return popupQueueSnapshot(active ? [item] : [], completed ? [item] : []);
         }
         if (subject === "getApprovalState") { return {status: "ok", approval: {id, state: "working", actions: []}}; }
-        if (subject === "confirmResponse") {
-            deliveries.push("confirmed");
-            return {id, ready: true};
+        if (subject === "applyCompletedResponses") {
+            assert.deepEqual(message.items, [item]);
+            deliveries.push(message.__bwContext.source);
+            acknowledged = true;
+            return {id, results: [{requestToken: item.requestToken, status: "applied"}]};
         }
         if (subject === "pollResponse") {
             if (!ready) { return {id, pending: true}; }
@@ -349,10 +351,10 @@ test("popup confirmation wakes the document for a signature before its next poll
         browser.check();
         assert.equal(operation.status, "fulfilled");
         assert.equal(operation.result, signature);
-        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        assert.deepEqual(deliveries, ["popup", "polled", "site", "released"]);
         await scheduler.advance(1000);
         browser.check();
-        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        assert.deepEqual(deliveries, ["popup", "polled", "site", "released"]);
         assert.deepEqual(outbox.attempts, []);
     } finally { browser.close(); }
 });
@@ -388,7 +390,7 @@ test("a grant reaches a second document after the popup confirms and the owner r
         browser.check();
         assert.equal(missed, 1);
         assert.equal(operation.status, "fulfilled");
-        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        assert.deepEqual(deliveries, ["popup", "polled", "site", "released"]);
         assert.equal(browser.configurationReady(owner.id, connected), true);
         assert.equal(sibling.document.pageWindow.ethereum.selectedAddress, null);
         await scheduler.advance(1000);
@@ -401,7 +403,7 @@ test("a grant reaches a second document after the popup confirms and the owner r
         assert.equal(browser.configurationReady(sibling.id, connected), true);
         assert.deepEqual(outbox.attempts, [token, token]);
         assert.deepEqual(outbox.acknowledged, [token]);
-        assert.deepEqual(deliveries, ["confirmed", "popup", "polled", "site", "released"]);
+        assert.deepEqual(deliveries, ["popup", "polled", "site", "released"]);
         assert.equal(owner.profile.storage.size, 0);
     } finally { browser.close(); }
 });
@@ -413,6 +415,7 @@ test("unreachable tabs cannot stall popup completion batches or reset the native
     const outstanding = [];
     const acknowledged = [];
     const batchSizes = [];
+    const appliedSizes = [];
     const browser = new BrowserLifecycle({scheduler, mode: "popup", native: message => {
         const {id, subject} = message;
         if (subject === "getRecoveryRequests") {
@@ -423,12 +426,11 @@ test("unreachable tabs cannot stall popup completion batches or reset the native
             batchSizes.push(completedResponses.length);
             return popupQueueSnapshot([], completedResponses);
         }
-        if (subject === "confirmResponse") { return {id, ready: true}; }
-        if (subject === "acknowledgeResponse") {
-            const first = outstanding.shift();
-            assert.equal(message.requestToken, first.requestToken);
-            acknowledged.push(id);
-            return {id, acknowledged: true};
+        if (subject === "applyCompletedResponses") {
+            assert.deepEqual(message.items, outstanding.splice(0, 16));
+            appliedSizes.push(message.items.length);
+            acknowledged.push(...message.items.map(item => item.id));
+            return {id, results: message.items.map(({requestToken}) => ({requestToken, status: "applied"}))};
         }
         return outbox.native(message);
     }});
@@ -453,6 +455,7 @@ test("unreachable tabs cannot stall popup completion batches or reset the native
         await scheduler.drain();
         browser.check();
         assert.deepEqual(batchSizes, [16, 2, 0]);
+        assert.deepEqual(appliedSizes, [16, 2]);
         assert.deepEqual(acknowledged, ids);
         assert.deepEqual(sends, sites);
         assert.equal(browser.popupQueueIdleAndEmpty(), true);
@@ -631,8 +634,8 @@ test("a profile reset can recover a broadcast while expiry is busy", async () =>
             polls.push(message);
             if (message.maintenance !== "none") { return nativeAdmissionRejection(message.id); }
             if (current === initial) { return {id: message.id, pending: true}; }
-            return {id: message.id, name: "signTransaction", provider: "ethereum", kind: "result",
-                result: hash, approvalCommitted: true};
+            return {id: message.id, journalReceipt: {id: message.id, name: "signTransaction", provider: "ethereum", kind: "result",
+                result: hash, approvalCommitted: true}};
         }
         if (message.subject) { return bootstrap(message); }
         admissions++;

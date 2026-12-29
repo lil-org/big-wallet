@@ -503,7 +503,7 @@ class PopupRequestController {
                 subject, this.request.id, payload, this.request.requestToken, reviewToken
             )), subject === "approveRequest");
             reply = BigWalletBridgeWire.decodeNativeAdmissionRejection(response, this.request.id)
-                || BigWalletPopupWire.decodeCommandResult(response, this.request.id);
+                || BigWalletPopupWire.decodeCommandResult(subject, response, this.request.id);
         } catch (error) {
             if (subject === "approveRequest" && error?.name === "TimeoutError") {
                 return this.dispatch({type: "approvalTimeout", operation});
@@ -1260,12 +1260,13 @@ function requestBadgeRefresh() {
 }
 
 async function readPendingQueue(tracked, captureTab) {
+    const id = genId();
     const payload = tracked && {id: tracked.id, requestToken: tracked.requestToken};
     const outcome = await settleExtensionMessage(Promise.resolve().then(() =>
-        nativeMessage("getPendingRequests", genId(), payload, undefined, undefined, captureTab)));
+        nativeMessage("getPendingRequests", id, payload, undefined, undefined, captureTab)));
     if (outcome.status !== "response") { return null; }
-    return BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response) ||
-        BigWalletPopupWire.decodeQueue(outcome.response);
+    return BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response, id) ||
+        BigWalletPopupWire.decodeQueue(outcome.response, id);
 }
 
 async function fetchPendingResponse(captureTab, tracked) {
@@ -1277,27 +1278,27 @@ async function fetchPendingResponse(captureTab, tracked) {
         applyStrings(response.strings);
         applyLayoutDirection(response.layoutDirection);
         if (!response.completedResponses.length) { return response; }
-        if (response.pendingCount && response.completedResponses.some(item => attempts.has(item.requestToken))) {
-            return response;
-        }
-        let progress = false;
+        const batch = [];
         let busy;
         for (const completed of response.completedResponses) {
-            const previous = attempts.get(completed.requestToken);
-            if (previous) {
-                if (previous.nativeAdmissionRejected) { busy = previous; }
-                continue;
-            }
-            const result = await applyCompletedResponse(completed);
-            if (result === "failure") { return null; }
-            attempts.set(completed.requestToken, result);
-            progress = true;
-            if (result.nativeAdmissionRejected) {
-                if (result.reason !== "busy") { return result; }
-                if (response.pendingCount) { break; }
+            if (!attempts.has(completed.requestToken)) {
+                batch.push(completed);
+            } else {
+                if (response.pendingCount) { return response; }
+                busy ??= attempts.get(completed.requestToken);
             }
         }
-        if (!progress) { return busy ?? response; }
+        if (!batch.length) { return busy ?? response; }
+        const reply = await applyCompletedResponses(batch);
+        if (!reply) { return null; }
+        if (reply.nativeAdmissionRejected) {
+            if (reply.reason !== "busy") { return reply; }
+        } else if (reply.results.some(result => result.status !== "applied" && result.status !== "missing")) {
+            return null;
+        }
+        for (const {requestToken} of batch) {
+            attempts.set(requestToken, reply.nativeAdmissionRejected ? reply : null);
+        }
     }
 }
 
@@ -1383,31 +1384,28 @@ function renderAddChain(state) {
     setText("chain-rpc", state.review?.rpcURL || "");
 }
 
-async function applyCompletedResponse(request) {
-    const {id, configurationKey, requestToken} = request;
+async function applyCompletedResponses(requests) {
+    const items = decodeWireMessage("CompletionBatchItems", requests);
+    if (!items || !BigWalletBridgeWire.isValidCompletionBatch(items)) { return null; }
+    const id = genId();
     const nativeContext = await captureNativeContext();
-    if (!nativeContext) { return "failure"; }
+    if (!nativeContext) { return null; }
     let pending;
     try {
         pending = browser.runtime.sendMessage({
-            subject: "applyCompletedResponse",
+            subject: "applyCompletedResponses",
             id,
-            configurationKey,
-            requestToken,
+            items,
             [BigWalletBridgeWire.NATIVE_CONTEXT_KEY]: nativeContext,
             workflowVersion: WORKFLOW_VERSION,
         });
     } catch {
-        return "failure";
+        return null;
     }
     const outcome = await settleExtensionMessage(pending, RESPONSE_DELIVERY_TIMEOUT);
-    if (outcome.status !== "response") { return "failure"; }
-    const rejection = BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response, id);
-    if (rejection) { return rejection; }
-    const reply = decodeWireMessage("RuntimeApplyCompletedReply", outcome.response);
-    if (reply?.applied === true) { return "applied"; }
-    if (reply?.id === id && reply.missing === true) { return "missing"; }
-    return "failure";
+    if (outcome.status !== "response") { return null; }
+    return BigWalletBridgeWire.decodeNativeAdmissionRejection(outcome.response, id) ||
+        BigWalletBridgeWire.decodeCompletionBatchReply(outcome.response, id, items);
 }
 
 function bindDecisionButton(id, decide) {

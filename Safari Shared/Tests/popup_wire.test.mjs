@@ -7,9 +7,9 @@ const require = createRequire(import.meta.url);
 const rawWire = require("../Resources/popup_wire.js");
 const normalized = value => JSON.parse(JSON.stringify(value));
 const wire = {
-    decodeQueue: (...args) => normalized(rawWire.decodeQueue(...args)),
+    decodeQueue: value => normalized(rawWire.decodeQueue(value, 91)),
     decodeApprovalState: (...args) => normalized(rawWire.decodeApprovalState(...args)),
-    decodeCommandResult: (...args) => normalized(rawWire.decodeCommandResult(...args)),
+    decodeCommandResult: (value, id = 91) => normalized(rawWire.decodeCommandResult("getApprovalState", value, id)),
 };
 const wireFixtures = JSON.parse(await readFile(new URL("fixtures/popup_contract.json", import.meta.url), "utf8"));
 

@@ -262,7 +262,7 @@ final class ConsumerServices {
             waitForTimeout: { try? await Task.sleep(for: .seconds(30)) }, operation: { await resolved.value() })
         try result.get()
         guard case .response(let delivery) = await bridge.prepareResponseDelivery(handle: handle, configurationKey: origin, document: document),
-              let json = delivery["response"] as? [String: Any], let response = ResponseToExtension(json: json),
+              let response = ResponseToExtension(json: delivery.response.json),
               response.approvalCommitted else { throw UpgradeFailure.invalid("Native response was not durably approved") }
         try require(attempts.count == 0, "Unexpected network or biometric attempt")
         return response

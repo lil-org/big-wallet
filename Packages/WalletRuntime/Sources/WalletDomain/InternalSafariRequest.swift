@@ -90,6 +90,18 @@ public struct InternalSafariRequest: Decodable, Sendable {
         }
     }
 
+    public struct CompletionIdentity: Sendable {
+        public let id: Int
+        public let configurationKey: String
+        public let token: RequestToken
+
+        public init(id: Int, configurationKey: String, token: RequestToken) {
+            self.id = id
+            self.configurationKey = configurationKey
+            self.token = token
+        }
+    }
+
     public struct DisconnectIdentity: Sendable {
         public let configurationKey: String
         public let provider: InpageProvider
@@ -138,6 +150,7 @@ public struct InternalSafariRequest: Decodable, Sendable {
         case maintainProfile
         case takeConfigurationNotifications(includeRetries: Bool, cycleToken: String)
         case acknowledgeConfigurationNotifications([UUID])
+        case applyCompletedResponses([CompletionIdentity])
         case confirmResponse(ResponseIdentity)
         case pollResponse(ResponsePollIdentity)
     }
@@ -173,6 +186,7 @@ public struct InternalSafariRequest: Decodable, Sendable {
     }
 
     public let id: Int
+    package let replyContract: WireProtocol.Message
     public let workflowVersion: Int
     public let command: Command
 
@@ -188,6 +202,7 @@ public struct InternalSafariRequest: Decodable, Sendable {
     public init(wire: WireProtocol.ValidatedObject) throws {
         let request = try WireProtocol.NativeCommand(wire: wire)
         id = request.id
+        replyContract = request.replyContract
         workflowVersion = request.workflowVersion
 
         func response(_ key: String, _ token: UUID) -> ResponseIdentity {
@@ -227,6 +242,13 @@ public struct InternalSafariRequest: Decodable, Sendable {
             command = .worker(.pollResponse(.init(response: response(key, token), maintenance: mode)))
         case let .confirmResponse(configurationKey: key, requestToken: token):
             command = .worker(.confirmResponse(response(key, token)))
+        case .applyCompletedResponses(let items):
+            guard Set(items.map(\.requestToken)).count == items.count else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Duplicate completion tokens"))
+            }
+            command = .worker(.applyCompletedResponses(items.map {
+                CompletionIdentity(id: $0.id, configurationKey: $0.configurationKey, token: RequestToken(value: $0.requestToken))
+            }))
         case .getRecoveryRequests:
             command = .worker(.getRecoveryRequests)
         case .maintainProfile:

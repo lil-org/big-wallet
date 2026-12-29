@@ -1090,6 +1090,76 @@ final class NativeMessageDispatcherTests: XCTestCase {
         }
     }
 
+    func testPopupCompletionBatchReturnsOrderedStatusesAndPreservesDocumentResponses() async throws {
+        try await withFixture { fixture in
+            let profile = UUID()
+            let origins = [fixture.origin, "https://second.example", "https://pending.example"]
+            var handles = [RequestHandle]()
+            for origin in origins {
+                let message = try await fixture.connectionMessage(origin: origin, profile: profile)
+                let admission = try await fixture.dispatch(message, policy: .popup, profile: profile, siteOrigin: origin)
+                let token = try XCTUnwrap(RequestToken(rawValue: admission["requestToken"] as? String ?? ""))
+                handles.append(RequestHandle(id: 1, token: token, profileIdentifier: profile))
+            }
+            for handle in handles.prefix(2) {
+                let completion = await fixture.bridge.completeImmediate(handle: handle, resolution: .failure(.userRejected))
+                XCTAssertEqual(completion, .persisted)
+            }
+            let missing = UUID().uuidString.lowercased()
+            let items: [[String: Any]] = [
+                ["id": 1, "requestToken": handles[1].requestToken, "configurationKey": origins[1]],
+                ["id": 1, "requestToken": handles[2].requestToken, "configurationKey": origins[2]],
+                ["id": 1, "requestToken": missing, "configurationKey": origins[0]],
+                ["id": 1, "requestToken": handles[0].requestToken, "configurationKey": origins[0]],
+            ]
+            var batch = fixture.command("applyCompletedResponses", fields: ["items": items])
+            batch["id"] = 99
+            fixture.calls.value = []
+            fixture.bridgeCalls.value = []
+            let foreign = try await fixture.dispatch(batch, policy: .popup, source: "popup", profile: UUID())
+            let foreignResults = try XCTUnwrap(foreign["results"] as? [[String: String]])
+            XCTAssertEqual(foreignResults.compactMap { $0["status"] }, Array(repeating: "missing", count: items.count))
+            let results = [
+                ["requestToken": handles[1].requestToken, "status": "applied"],
+                ["requestToken": handles[2].requestToken, "status": "pending"],
+                ["requestToken": missing, "status": "missing"],
+                ["requestToken": handles[0].requestToken, "status": "applied"],
+            ]
+            for _ in 0..<2 {
+                let reply = try await fixture.dispatch(batch, policy: .popup, source: "popup", profile: profile)
+                XCTAssertEqual(try canonical(reply), try canonical(["id": 99, "results": results] as [String: Any]))
+            }
+            XCTAssertEqual(fixture.bridgeCalls.value, Array(repeating: "applyCompletedResponses", count: 3))
+            guard case .available(let queue) = await fixture.bridge.list(profileIdentifier: profile) else { return XCTFail() }
+            XCTAssertEqual(Array(queue.keys), [handles[2]])
+            for index in 0..<2 {
+                let poll = fixture.command("pollResponse", fields: [
+                    "configurationKey": origins[index], "requestToken": handles[index].requestToken, "maintenance": "none",
+                ])
+                let reply = try await fixture.dispatch(poll, policy: .popup, profile: profile, siteOrigin: origins[index])
+                let response = try XCTUnwrap(reply["response"] as? [String: Any])
+                XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? Int, 4001)
+            }
+            XCTAssertTrue(fixture.calls.value.isEmpty)
+        }
+    }
+
+    func testCompletionBatchRequiresNormalPopupContextAndPolicy() async throws {
+        try await withFixture { fixture in
+            let item: [String: Any] = ["id": 7, "configurationKey": fixture.origin, "requestToken": UUID().uuidString.lowercased()]
+            let batch = fixture.command("applyCompletedResponses", fields: ["items": [item]])
+            for source in ["worker", "site"] {
+                await assertFailure(.invalidMessage) { try await fixture.dispatch(batch, policy: .popup, source: source) }
+            }
+            await assertFailure(.invalidMessage) {
+                try await fixture.dispatch(batch, policy: .popup, source: "popup", privateBrowsing: true)
+            }
+            await assertFailure(.unsupportedOperation) { try await fixture.dispatch(batch, policy: .native, source: "popup") }
+            XCTAssertTrue(fixture.bridgeCalls.value.isEmpty)
+            XCTAssertTrue(fixture.calls.value.isEmpty)
+        }
+    }
+
     func testWorkerToolbarManualSwitchPresentsOnlyOnFocus() async throws {
         try await withFixture { fixture in
             var message = try await fixture.connectionMessage()
@@ -1330,6 +1400,11 @@ final class NativeMessageDispatcherTests: XCTestCase {
         func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult {
             calls.withValue { $0.append("confirm") }
             return await bridge.confirmResponseStatus(handle: handle, configurationKey: configurationKey, access: access)
+        }
+
+        func applyCompletedResponses(_ items: [InternalSafariRequest.CompletionIdentity], profileIdentifier: UUID?) async -> [ExtensionBridge.CompletionResult]? {
+            calls.withValue { $0.append("applyCompletedResponses") }
+            return await bridge.applyCompletedResponses(items, profileIdentifier: profileIdentifier)
         }
 
         func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult {

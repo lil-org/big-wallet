@@ -202,6 +202,8 @@ public struct NativeRequestContext: Sendable {
             return source == .worker
         case .worker(.confirmResponse(let identity)):
             return matches(configurationKey: identity.configurationKey)
+        case .worker(.applyCompletedResponses):
+            return source == .popup && !privateBrowsing
         case .worker(.pollResponse(let identity)):
             guard case .site = source else { return false }
             return matches(configurationKey: identity.response.configurationKey)
@@ -258,6 +260,7 @@ public protocol NativeMessageBridge: Sendable {
     ) async -> [ConfigurationNotification]?
     func acknowledgeConfigurationNotifications(_ tokens: [UUID], profileIdentifier: UUID?) async -> ExtensionBridge.StoreMutationResult
     func confirmResponseStatus(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseStatusResult
+    func applyCompletedResponses(_ items: [InternalSafariRequest.CompletionIdentity], profileIdentifier: UUID?) async -> [ExtensionBridge.CompletionResult]?
     func releaseResponse(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.StoreMutationResult
     func observeDelivery(handle: RequestHandle) async -> ExtensionBridge.DeliveryObservationResult
     func authorizeResponseAccess(handle: RequestHandle, configurationKey: String, access: NativeRequestContext.ResponseAccess) async -> ExtensionBridge.ResponseAccessResult

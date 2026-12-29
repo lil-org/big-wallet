@@ -91,7 +91,7 @@ final class AuthorityMessageIsolationTests: XCTestCase {
             guard case .response(let delivered) = await reader.prepareResponseDelivery(
                 handle: handle, configurationKey: origin, document: testDocumentIdentity
             ) else { return XCTFail("Expected persisted response") }
-            let response = try XCTUnwrap(delivered.json["response"] as? [String: Any])
+            let response = delivered.response.json
             let concreteError = try XCTUnwrap(response["error"] as? [String: Any])
             XCTAssertEqual(concreteError["message"] as? String, error.message.rendered(using: fixture.composition.configuration.messages))
             XCTAssertEqual(concreteError["code"] as? Int, error.code)
