@@ -1045,9 +1045,13 @@ actor WalletRepository {
         fileprivate let accounts: [WalletAccount]
     }
 
-    private struct PreparedSave {
-        let updated: WalletRecord
-        let records: [WalletRecord]
+    private enum WalletWrite {
+        case insert, updateAccounts, delete
+    }
+
+    private struct MutationRecords {
+        let target: WalletRecord
+        let resultingRecords: [WalletRecord]
         let credential: SecretBytes?
     }
 
@@ -1145,7 +1149,43 @@ actor WalletRepository {
         } catch { return .unavailable }
     }
 
-    private func prepareSave(_ wallet: WalletContainer, data: Data) throws -> PreparedSave {
+    private func commit(
+        _ write: WalletWrite,
+        willMutateSource: @Sendable () throws -> Void,
+        validateAccess: @Sendable () throws -> Void,
+        prepare: () throws -> PreparedWalletSourceMutation<MutationRecords>
+    ) throws -> WalletRecordVersion {
+        let observed = validity.snapshot
+#if os(iOS) || os(visionOS)
+        if write == .updateAccounts { try validateAccess() }
+#endif
+        let committed = try walletSourceMutator.perform(preparing: {
+            try Task.checkCancellation()
+            return try prepare()
+        }, beforeCommit: {
+            try validateAccess()
+            try willMutateSource()
+        }) { mutation in
+            try Task.checkCancellation()
+            try validateAccess()
+            let target = mutation.target
+            switch write {
+            case .insert: try keychain.saveWallet(id: target.wallet.id, data: target.data)
+            case .updateAccounts: try keychain.updateWallet(id: target.wallet.id, data: target.data)
+            case .delete: try keychain.removeWallet(id: target.wallet.id)
+            }
+            let records = mutation.resultingRecords
+            let order = write == .insert && records.count > 1 ? try? keychain.readAllWalletIDs() : nil
+            let inventory = WalletInventory(records, orderedIDs: order)
+            pendingInventoryChanges.removeAll()
+            validity.recordMutation(inventory, observed: observed.externalChangeRevision)
+            return mutation
+        }
+        checkCommittedWallets(committed.resultingRecords, credential: committed.credential, previous: observed)
+        return committed.target.version
+    }
+
+    private func prepareSave(_ wallet: WalletContainer, data: Data) throws -> MutationRecords {
         let current = try readMutationInventory()
         lazy var existing = WalletAccountCatalog(snapshots: current.map(\.snapshot))
         var replacement = current
@@ -1180,7 +1220,7 @@ actor WalletRepository {
 #else
         credential = nil
 #endif
-        return PreparedSave(updated: updated, records: replacement, credential: credential)
+        return MutationRecords(target: updated, resultingRecords: replacement, credential: credential)
     }
 
     func prepareNewWallet(input: String?, inputPassword: String?) async throws -> (PreparedCreation, WalletStoreValidity.Token) {
@@ -1203,9 +1243,7 @@ actor WalletRepository {
 
     func saveNewWallet(_ prepared: PreparedCreation, willMutateSource: @Sendable () throws -> Void,
                       validateAccess: @Sendable () throws -> Void) throws -> WalletRecordVersion {
-        let observed = validity.snapshot
-        let saved = try walletSourceMutator.perform(preparing: {
-            try Task.checkCancellation()
+        try commit(.insert, willMutateSource: willMutateSource, validateAccess: validateAccess) {
             guard let password = try keychain.readPasswordSecret() else { throw WalletsManager.Error.keychainAccessFailure }
             defer { password.invalidate() }
             guard try password.sha256Digest() == prepared.credentialDigest,
@@ -1214,18 +1252,7 @@ actor WalletRepository {
                 throw WalletsManager.Error.keychainAccessFailure
             }
             return PreparedWalletSourceMutation(payload: try prepareSave(wallet, data: prepared.data), authorityRemovals: [])
-        }, beforeCommit: {
-            try validateAccess()
-            try willMutateSource()
-        }) { save in
-            try Task.checkCancellation()
-            try validateAccess()
-            try keychain.saveWallet(id: save.updated.wallet.id, data: save.updated.data)
-            recordMutation(save.records, afterInsertion: true, observedExternalChange: observed.externalChangeRevision)
-            return save
         }
-        checkCommittedWallets(saved.records, credential: saved.credential, previous: observed)
-        return saved.updated.version
     }
 
     func prepareDeletion(wallet: WalletSnapshot) async throws -> PreparedDeletion {
@@ -1241,33 +1268,24 @@ actor WalletRepository {
 
     func delete(_ prepared: PreparedDeletion, requiringSoleAccount account: WalletAccount? = nil, willMutateSource: @Sendable () throws -> Void,
                 validateAccess: @Sendable () throws -> Void) throws -> WalletSnapshot {
-        let observed = validity.snapshot
-        let (retained, credential) = try walletSourceMutator.perform(preparing: {
-            try Task.checkCancellation()
+        _ = try commit(.delete, willMutateSource: willMutateSource, validateAccess: validateAccess) {
             if let account, prepared.wallet.accounts.count != 1 || !prepared.wallet.hasAccountMatching(account) {
                 throw WalletsManager.Error.lastAccountChanged
             }
             let records = try readMutationInventory()
-            let record = records.first { $0.wallet.id == prepared.wallet.id }
-            guard let credential = try matchingCredential(prepared.sourceIdentity, walletData: record?.data) else {
-                guard account == nil, let record, prepared.wallet.matchesDisplayedWallet(record.snapshot) else {
+            guard let record = records.first(where: { $0.wallet.id == prepared.wallet.id }) else {
+                throw WalletsManager.Error.lastAccountChanged
+            }
+            guard let credential = try matchingCredential(prepared.sourceIdentity, walletData: record.data) else {
+                guard account == nil, prepared.wallet.matchesDisplayedWallet(record.snapshot) else {
                     throw WalletsManager.Error.lastAccountChanged
                 }
                 throw WalletsManager.Error.keychainAccessFailure
             }
             let retained = records.filter { $0.wallet.id != prepared.wallet.id }
-            return PreparedWalletSourceMutation(payload: (retained, credential), authorityRemovals: [.wallet(id: prepared.wallet.id)])
-        }, beforeCommit: {
-            try validateAccess()
-            try willMutateSource()
-        }) { inventory in
-            try Task.checkCancellation()
-            try validateAccess()
-            try keychain.removeWallet(id: prepared.wallet.id)
-            recordMutation(inventory.0, observedExternalChange: observed.externalChangeRevision)
-            return inventory
+            let mutation = MutationRecords(target: record, resultingRecords: retained, credential: credential)
+            return PreparedWalletSourceMutation(payload: mutation, authorityRemovals: [.wallet(id: prepared.wallet.id)])
         }
-        checkCommittedWallets(retained, credential: credential, previous: observed)
         return prepared.wallet
     }
 
@@ -1343,12 +1361,7 @@ actor WalletRepository {
     private func update(wallet: WalletSnapshot, willMutateSource: @Sendable () throws -> Void,
                         validateAccess: @Sendable () throws -> Void,
                         accounts: (WalletContainer, Data) throws -> [WalletAccount]) throws -> WalletSnapshot {
-        let observed = validity.snapshot
-#if os(iOS) || os(visionOS)
-        try validateAccess()
-#endif
-        let saved = try walletSourceMutator.perform(preparing: {
-            try Task.checkCancellation()
+        let saved = try commit(.updateAccounts, willMutateSource: willMutateSource, validateAccess: validateAccess) {
             let data = try keychain.requiredWalletData(id: wallet.id, missing: WalletsManager.Error.accountSourceChanged, observing: validity)
             guard let current = walletContainer(id: wallet.id, data: data) else {
                 throw WalletKeyStoreError.accountNotFound
@@ -1366,18 +1379,8 @@ actor WalletRepository {
                 WalletAccountDescriptor(walletID: wallet.id, account: $0)
             }))]
             return PreparedWalletSourceMutation(payload: save, authorityRemovals: removals)
-        }, beforeCommit: {
-            try validateAccess()
-            try willMutateSource()
-        }) { prepared in
-            try Task.checkCancellation()
-            try validateAccess()
-            try keychain.updateWallet(id: prepared.updated.wallet.id, data: prepared.updated.data)
-            recordMutation(prepared.records, observedExternalChange: observed.externalChangeRevision)
-            return prepared
         }
-        checkCommittedWallets(saved.records, credential: saved.credential, previous: observed)
-        return saved.updated.snapshot
+        return saved.wallet
     }
 
     nonisolated func validateRenameTarget(wallet: WalletSnapshot, account: WalletAccount?) throws {
@@ -1791,13 +1794,6 @@ actor WalletRepository {
               let password = try keychain.readPasswordSecret() else { return false }
         defer { password.invalidate() }
         return try password.sha256Digest() == identity.credentialDigest
-    }
-
-    private func recordMutation(_ records: [WalletRecord], afterInsertion: Bool = false, observedExternalChange: UInt64) {
-        let order = afterInsertion && records.count > 1 ? try? keychain.readAllWalletIDs() : nil
-        let inventory = WalletInventory(records, orderedIDs: order)
-        pendingInventoryChanges.removeAll()
-        validity.recordMutation(inventory, observed: observedExternalChange)
     }
 
     fileprivate struct SourceObservations: Sendable {

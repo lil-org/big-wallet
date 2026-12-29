@@ -665,12 +665,21 @@ notifications withhold the approval catalog until a read covers them. On macOS,
 they also clear displayed secrets pending validation. Storage observations do not
 depend on an editor or reveal remaining open.
 
+Creation, import, account edits and deletion share `WalletRepository.commit`.
+Under the store lock, each operation prepares its records and identifies any
+permissions to revoke. The repository checks access before invalidating the
+mobile vault. The store publishes any revocations, then the repository checks
+cancellation and access again before writing to Keychain. Cancellation at
+this point leaves published revocations in place.
+
 Successful writes publish the full inventory read under the mutation lock, with
 the committed change applied. This captures concurrent external changes even if
 notifications were missed. Overlapping completions publish the latest committed
 inventory. A later read failure can disable editing without restoring a deleted
-wallet. On mobile, foreground callers share the resulting Safari reconciliation
-request, including recovery after an earlier failed read.
+wallet. After the lock is released, the repository rechecks mobile wallet
+readability and revalidates open previews. On mobile, foreground callers share
+the resulting Safari reconciliation request, including recovery after an earlier
+failed read.
 
 After creation or import, metadata orders wallets by creation date and ID, with
 missing dates last. If the ordering read fails or disagrees with the committed
