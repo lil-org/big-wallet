@@ -24,6 +24,21 @@ Use Xcode groups and assign files to targets explicitly. The source and
 resource checks reject synchronized folders because Xcode infers target
 membership for their contents.
 
+### Native screens
+
+The app targets share SwiftUI screens and controls in [Shared/Views](Shared/Views).
+[WalletScreen.swift](Shared/Views/WalletScreen.swift) defines the hosting helpers
+and Mac window sizes. UIKit and AppKit handle navigation, field editing, table
+events, and the immediate removal of protected content when the wallet locks.
+The Mac app and its embedded helper share [WalletApplication.swift](App%20macOS/WalletApplication.swift).
+The iOS launch screen uses `UILaunchScreen` and the mobile asset catalog.
+
+Protected screens capture the current access generation at creation. Pass the
+same `NativeWalletAccess` to child screens. Keep password and import text in the
+native editors so retirement can clear their drafts and editing history.
+
+### Testing
+
 Builds and tests run in the dedicated headless macOS VM. From the repository root:
 
 ```sh

@@ -73,6 +73,7 @@ class WalletAccessViewController: WalletPlatformViewController {
     func walletAccessDidLock() {
         viewIfLoaded?.endEditing(true)
         viewIfLoaded?.isUserInteractionEnabled = false
+        viewIfLoaded?.accessibilityElementsHidden = true
         clearPresentedWalletInputs()
         dismissPresentedWalletContent()
     }

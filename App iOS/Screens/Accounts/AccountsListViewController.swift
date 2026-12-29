@@ -140,6 +140,7 @@ final class AccountsListViewController: WalletAccessViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard hasCurrentWalletPresentation else { return }
         isVisible = true
         updateWalletMutationPresentation()
         updateDataState()
@@ -1008,7 +1009,7 @@ extension AccountsListViewController: UITableViewDelegate, UITableViewDataSource
             let title = ApplicationServices.shared.metadata.getWalletName(wallet: wallet) ?? Strings.multicoinWallet
             header.configure(title: title, enabled: walletsManager.canExportWallets) { [weak self, weak header] in
                 guard let self, let header, walletsManager.canExportWallets, sections.indices.contains(section),
-                      let current = sections[section].mnemonicWallet, current.hasSameAccountSource(as: wallet) else { return }
+                      self.tableView.headerView(forSection: section) === header, let current = sections[section].mnemonicWallet, current.hasSameAccountSource(as: wallet) else { return }
                 showActionsForWallet(wallet: current, headerView: header)
             }
         } else {

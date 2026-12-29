@@ -124,6 +124,29 @@ final class WalletScreenTests: XCTestCase {
         XCTAssertNil(navigation.parent)
     }
 
+    func testRecoveryHeaderFitsACompactWidthAndRespondsToResizing() throws {
+        let table = WalletActivityTableView()
+        table.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        let status = WalletListStatus(message: Strings.walletRecoveryAvailable, showsRetry: true, canRetry: true)
+        table.installWalletTitle(Strings.wallets, status: status)
+        let header = try XCTUnwrap(table.tableHeaderView)
+
+        func height(at width: CGFloat) -> CGFloat {
+            table.frame = CGRect(x: 0, y: 0, width: width, height: 600)
+            table.setNeedsLayout()
+            table.layoutIfNeeded()
+            XCTAssertTrue(table.tableHeaderView === header)
+            XCTAssertEqual(header.frame.width, width, accuracy: 1)
+            return header.frame.height
+        }
+
+        let compact = height(at: 320)
+        let wide = height(at: 768)
+        XCTAssertGreaterThan(compact, wide)
+        XCTAssertGreaterThan(wide, 44)
+        XCTAssertEqual(height(at: 320), compact, accuracy: 1)
+    }
+
     func testLaunchLogoIsIncludedOnEveryMobilePlatform() throws {
         let logo = try XCTUnwrap(UIImage(named: "LaunchLogo"))
         XCTAssertEqual(logo.size, CGSize(width: 100, height: 100))

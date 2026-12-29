@@ -95,7 +95,7 @@ class EditAccountsViewController: WalletAccessViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        guard !isRetired, validateCurrentAccess() else { return }
+        guard !isRetired, validateCurrentAccess() else { retire(); return }
         tableView.delegate = self
         tableView.dataSource = self
 #if !os(macOS)
@@ -246,6 +246,7 @@ class EditAccountsViewController: WalletAccessViewController {
             let threshold = count - preloadThreshold
 #if os(macOS)
             tableView.layoutSubtreeIfNeeded()
+            guard !isRetired else { return false }
             let visible = tableView.rows(in: tableView.visibleRect)
             return visible.length > 0 && NSMaxRange(visible) > threshold ||
                 tableView.frame.height <= scroll.contentView.bounds.height
@@ -272,7 +273,7 @@ extension EditAccountsViewController: NativeWalletProtectedContent, WalletDialog
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         guard let content = self.row(at: row) else { return nil }
-        return tableView.walletRow(content)
+        return tableView.walletRow(content, interactive: true)
     }
 
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {

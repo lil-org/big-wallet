@@ -535,8 +535,7 @@
             "Big Wallet/compile-sources",
             "Big Wallet Ambient/compile-sources",
           ],
-        },
-        {
+        }, {
           "kind": "group",
           "path": "Library",
           "children": [
@@ -690,8 +689,7 @@
                 "Big Wallet/compile-sources",
                 "Big Wallet Ambient/compile-sources",
               ],
-            },
-            {
+            }, {
               "path": "AccountsListView.swift",
               "target-membership": [
                 "Big Wallet/compile-sources",
@@ -856,8 +854,13 @@
               ],
             },
           ],
+        }, {
+          "path": "MobileAssets.xcassets",
+          "target-membership": [
+            "Big Wallet iOS/resources",
+            "Big Wallet visionOS/resources",
+          ],
         },
-        { "path": "MobileAssets.xcassets", "target-membership": [ "Big Wallet iOS/resources", "Big Wallet visionOS/resources" ] },
         { "path": "Info.plist" },
       ],
     }, {
@@ -1166,8 +1169,7 @@
             "Tests iOS/compile-sources",
             "Tests visionOS/compile-sources",
           ],
-        },
-        {
+        }, {
           "path": "PasswordStorageTests.swift",
           "target-membership": [
             "Tests macOS/compile-sources",

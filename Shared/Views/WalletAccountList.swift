@@ -141,8 +141,8 @@ struct WalletStatusBanner: View {
                     .frame(minHeight: 44)
 #endif
             }
-                .disabled(!status.canRetry)
-                .accessibilityIdentifier("wallet-load-retry")
+            .disabled(!status.canRetry)
+            .accessibilityIdentifier("wallet-load-retry")
         }
     }
 }

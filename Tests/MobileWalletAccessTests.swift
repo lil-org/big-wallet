@@ -979,6 +979,28 @@ final class MobileWalletAccessTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: object)
     }
 
+    func testRetainedHeaderActionCannotOpenAReplacementWalletAtTheSameIndex() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let controller = host.controller
+        let table = controller.tableView
+        table.layoutIfNeeded()
+        let original = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
+        let editOriginal = try XCTUnwrap(original.editWallet)
+        let replacement = "replacement-wallet"
+        host.reader.attributes = [host.reader.walletAttributes(id: replacement)]
+        host.reader.walletData = [replacement: WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
+        await assertWalletReload(host.manager)
+        table.layoutIfNeeded()
+        let current = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
+        XCTAssertEqual(host.manager.walletsForDisplay.first?.id, replacement)
+        editOriginal()
+        XCTAssertNil(controller.presentedViewController)
+        try XCTUnwrap(current.editWallet)()
+        XCTAssertTrue(controller.presentedViewController is UIAlertController)
+    }
+
     func testWalletHeaderSheetDismissesWhenVerificationLimitWarningChanges() async throws {
         let host = try await MobileWalletOperationHost()
         addTeardownBlock { @MainActor in try await host.tearDown() }
@@ -993,7 +1015,7 @@ final class MobileWalletAccessTests: XCTestCase {
         func showHeaderSheet() throws -> UIAlertController {
             table.layoutIfNeeded()
             let header = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
-            header.editWallet()
+            try XCTUnwrap(header.editWallet)()
             return try XCTUnwrap(controller.presentedViewController as? UIAlertController)
         }
 
@@ -1035,7 +1057,7 @@ final class MobileWalletAccessTests: XCTestCase {
         let table = try XCTUnwrap(controller.tableView)
         table.layoutIfNeeded()
         let header = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
-        header.editWallet()
+        try XCTUnwrap(header.editWallet)()
         let headerSheet = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
         XCTAssertEqual(headerSheet.message, Strings.walletRecoveryAvailable)
         XCTAssertTrue(headerSheet.actions.contains { $0.title == Strings.showSecretWords && $0.isEnabled })

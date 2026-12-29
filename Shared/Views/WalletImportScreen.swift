@@ -97,10 +97,10 @@ struct WalletImportActions: View {
         HStack(spacing: 12) {
             Button(action: paste) {
                 Text(Strings.paste)
+                    .foregroundStyle(Color(uiColor: .label))
                     .frame(maxWidth: .infinity, minHeight: 36)
             }
             .buttonStyle(.bordered)
-            .tint(.primary)
             .buttonBorderShape(.roundedRectangle(radius: 12))
             .disabled(!canPaste)
             .accessibilityIdentifier("wallet.import.paste")

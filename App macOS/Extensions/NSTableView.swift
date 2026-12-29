@@ -9,13 +9,14 @@ extension NSTableView {
         return row
     }
 
-    func walletRow<Content: View>(_ content: Content) -> NSTableRowView {
+    func walletRow<Content: View>(_ content: Content, interactive: Bool = false) -> NSTableRowView {
         let identifier = NSUserInterfaceItemIdentifier(String(describing: Content.self))
         if let row = makeView(withIdentifier: identifier, owner: self) as? HostedTableRow<Content> {
+            row.interactive = interactive
             row.host.rootView = content
             return row
         }
-        let row = HostedTableRow(content: content)
+        let row = HostedTableRow(content: content, interactive: interactive)
         row.identifier = identifier
         return row
     }
@@ -23,8 +24,10 @@ extension NSTableView {
 
 final class HostedTableRow<Content: View>: NSTableRowView {
     let host: NSHostingView<Content>
+    var interactive: Bool
 
-    init(content: Content) {
+    init(content: Content, interactive: Bool) {
+        self.interactive = interactive
         host = NSHostingView(rootView: content)
         super.init(frame: .zero)
         host.sizingOptions = []
@@ -36,7 +39,7 @@ final class HostedTableRow<Content: View>: NSTableRowView {
     required init?(coder: NSCoder) { nil }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if Content.self == AccountOptionRow.self, super.hitTest(point) != nil { return self }
-        return super.hitTest(point)
+        guard let hit = super.hitTest(point) else { return nil }
+        return interactive ? hit : self
     }
 }
