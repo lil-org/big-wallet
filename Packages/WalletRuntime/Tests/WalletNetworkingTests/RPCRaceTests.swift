@@ -184,15 +184,11 @@ final class RPCRaceTests: XCTestCase {
     }
 }
 
-private final class BroadcastRPCProbe: EthereumRPCClient {
+private final class BroadcastRPCProbe: EthereumSubmissionRPCClient {
     private let sent = Mutex([String]())
     var sends: [String] { sent.withLock { $0 } }
-    func getBalance(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String { throw ProbeError.unexpected }
-    func fetchNonce(endpoint: EthereumRPCEndpoint, for address: String) async throws -> String { throw ProbeError.unexpected }
-    func estimateGas(network: EthereumNetwork, transaction: TransactionDraft) async throws -> String { throw ProbeError.unexpected }
     func sendRawTransaction(endpoint: EthereumRPCEndpoint, signedTxData: String) async throws -> String {
         sent.withLock { $0.append(signedTxData) }
         return "0xfixture"
     }
-    private enum ProbeError: Error { case unexpected }
 }

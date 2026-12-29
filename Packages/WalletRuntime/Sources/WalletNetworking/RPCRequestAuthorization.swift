@@ -23,6 +23,12 @@ public struct RPCRequestAuthorization: Sendable {
         return try await provider.authorization(for: url)
     }
 
+    func acquireForEthereum() async throws -> AlchemyAuthorization? {
+        let authorization = try await acquire()
+        guard !allowsAlchemyAuthorization || authorization != nil else { throw EthereumRPCError.unknown }
+        return authorization
+    }
+
     public func reserveUnauthorizedRecovery() -> Bool {
         allowsAlchemyAuthorization && unauthorizedRecovery.claim()
     }

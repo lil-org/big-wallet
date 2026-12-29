@@ -3788,9 +3788,7 @@ final class GasServiceTests: XCTestCase {
             -32_000,
             "FeeTooLow: EffectivePriorityFeePerGas too low 0 < 1, BaseFee: 306"
         )
-        let rpc = EthereumCoreRPCStub(
-            sendResult: .failure(rpcError)
-        )
+        let rpc = EthereumSubmissionRPCStub(sendResult: .failure(rpcError))
         let completed = expectation(description: "type-2 send completed")
         var receivedFailure: EthereumSendFailure?
 
@@ -3814,10 +3812,11 @@ final class GasServiceTests: XCTestCase {
 
         await fulfillment(of: [completed], timeout: 2)
         XCTAssertEqual(receivedFailure, .rpc(rpcError))
-        XCTAssertEqual(rpc.sentRawTransactions.count, 1)
-        XCTAssertTrue(
-            try XCTUnwrap(rpc.sentRawTransactions.first).hasPrefix("0x02")
-        )
+        XCTAssertEqual(rpc.submissions.count, 1)
+        let submitted = try XCTUnwrap(rpc.submissions.first)
+        XCTAssertTrue(submitted.signedTxData.hasPrefix("0x02"))
+        XCTAssertEqual(submitted.signedTxData, signedTransaction)
+        XCTAssertEqual(submitted.endpoint, network.rpcEndpoint)
     }
 
 
@@ -7216,18 +7215,20 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(prepared?.preparedFee, .legacy(gasPrice: 100))
         XCTAssertEqual(prepared?.feeProvenance.gasPrice, .dapp)
 
+        let sender = EthereumSubmissionRPCStub(sendResult: .success("0xtransaction"))
         let sent = expectation(description: "chain-id-less send")
         let signedTransaction = NetworkTestVectors.signedEthereumLegacyTransaction
         Task { @MainActor in
             let result = await ethereumSendResult {
-                try await EthereumBroadcastClient(rpc: rpc).sendSignedTransaction(signedTransaction, network: network)
+                try await EthereumBroadcastClient(rpc: sender).sendSignedTransaction(signedTransaction, network: network)
             }
             XCTAssertEqual(try? result.get(), "0xtransaction")
             sent.fulfill()
         }
 
         await fulfillment(of: [sent], timeout: 2)
-        XCTAssertEqual(rpc.sentRawTransactions.count, 1)
+        XCTAssertEqual(sender.submissions.map { $0.signedTxData }, [signedTransaction])
+        XCTAssertEqual(sender.submissions.first?.endpoint, network.rpcEndpoint)
     }
 
     func testBlockFetchFailureFallsBackToLegacyGasPricing() async {
@@ -7918,7 +7919,7 @@ final class GasServiceTests: XCTestCase {
                 }
 
                 let result = await asyncResult {
-                    try await EthereumRPC(urlSession: session, authorizationProvider: authorization)
+                    try await EthereumSubmissionRPC(urlSession: session, authorizationProvider: authorization)
                         .sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
                 }
                 switch result {
@@ -7980,7 +7981,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(urlSession: session, authorizationProvider: RejectingRPCAuth()).sendRawTransaction(
+                try await EthereumSubmissionRPC(urlSession: session, authorizationProvider: RejectingRPCAuth()).sendRawTransaction(
                     endpoint: endpoint(sourceURL), signedTxData: "0x01")
             }
             if case .success(let hash) = result {
@@ -8072,7 +8073,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(urlSession: session, authorizationProvider: RejectingRPCAuth()).sendRawTransaction(
+                try await EthereumSubmissionRPC(urlSession: session, authorizationProvider: RejectingRPCAuth()).sendRawTransaction(
                     endpoint: endpoint(sendRPCURL), signedTxData: "0x01")
             }
             switch result {
@@ -8385,17 +8386,8 @@ final class GasServiceTests: XCTestCase {
 
     func testEthereumRPCDoesNotSubmitWhenRawSendAuthorizationFails() async {
         let session = makeRPCSession()
-        let completionReceived = expectation(
-            description: "authorization failure returned"
-        )
-        let unexpectedRequest = expectation(
-            description: "raw transaction was not submitted"
-        )
+        let unexpectedRequest = expectation(description: "raw transaction was not submitted")
         unexpectedRequest.isInverted = true
-        let authorizationProvider =
-            SequencedEthereumAuthorizationProviderStub(
-                authorizations: [.failure(StubError.expected)]
-            )
         defer {
             GasServiceURLProtocol.removeRequestHandler(for: alchemyRPCURL)
             session.invalidateAndCancel()
@@ -8409,25 +8401,20 @@ final class GasServiceTests: XCTestCase {
             )
         }
 
-        Task { @MainActor in
-            let result = await asyncResult {
-                try await EthereumRPC(
-                    urlSession: session,
-                    authorizationProvider: authorizationProvider
-                ).sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
-            }
-            switch result {
-            case .success(let hash):
-                XCTFail("Unexpected transaction hash: \(hash)")
-            case .failure(let error):
+        let failures: [Result<String?, Error>] = [.failure(StubError.expected), .success(nil)]
+        for failure in failures {
+            let provider = SequencedEthereumAuthorizationProviderStub(authorizations: [failure])
+            let client = EthereumSubmissionRPC(urlSession: session, authorizationProvider: provider)
+            do {
+                _ = try await client.sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
+                XCTFail("Expected authorization failure")
+            } catch {
                 XCTAssertEqual(error as? EthereumRPCError, .notSubmitted)
             }
-            completionReceived.fulfill()
+            XCTAssertEqual(provider.authorizationCallCount, 1)
+            XCTAssertEqual(provider.replacementCallCount, 0)
         }
-
-        await fulfillment(of: [completionReceived, unexpectedRequest], timeout: 1)
-        XCTAssertEqual(authorizationProvider.authorizationCallCount, 1)
-        XCTAssertEqual(authorizationProvider.replacementCallCount, 0)
+        await fulfillment(of: [unexpectedRequest], timeout: 1)
     }
 
     func testEthereumRPCClassifiesInvalidEndpointAsNotSubmitted() async {
@@ -8439,7 +8426,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(authorizationProvider: RejectingRPCAuth()).sendRawTransaction(endpoint: invalidEndpoint, signedTxData: "0x01")
+                try await EthereumSubmissionRPC(authorizationProvider: RejectingRPCAuth()).sendRawTransaction(endpoint: invalidEndpoint, signedTxData: "0x01")
             }
             switch result {
             case .success(let hash):
@@ -8489,7 +8476,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(
+                try await EthereumSubmissionRPC(
                     urlSession: session,
                     authorizationProvider: authorizationProvider
                 ).sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
@@ -8555,7 +8542,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(
+                try await EthereumSubmissionRPC(
                     urlSession: session,
                     authorizationProvider: authorizationProvider
                 ).sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
@@ -8625,7 +8612,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(
+                try await EthereumSubmissionRPC(
                     urlSession: session,
                     authorizationProvider: authorizationProvider
                 ).sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
@@ -8681,7 +8668,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(
+                try await EthereumSubmissionRPC(
                     urlSession: session,
                     authorizationProvider: authorizationProvider
                 ).sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
@@ -8748,7 +8735,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(
+                try await EthereumSubmissionRPC(
                     urlSession: session,
                     authorizationProvider: authorizationProvider
                 ).sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
@@ -8796,7 +8783,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(
+                try await EthereumSubmissionRPC(
                     urlSession: session,
                     authorizationProvider: authorizationProvider
                 ).sendRawTransaction(endpoint: alchemyEndpoint, signedTxData: "0x01")
@@ -9123,7 +9110,7 @@ final class GasServiceTests: XCTestCase {
 
         Task { @MainActor in
             let result = await asyncResult {
-                try await EthereumRPC(urlSession: session, authorizationProvider: RejectingRPCAuth()).sendRawTransaction(
+                try await EthereumSubmissionRPC(urlSession: session, authorizationProvider: RejectingRPCAuth()).sendRawTransaction(
                     endpoint: endpoint(rpcURL), signedTxData: "0x01")
             }
             if case .success(let transactionHash) = result {
@@ -9458,7 +9445,7 @@ private final class FakeEthereumRPCClient: EthereumFeeRPCClient {
 }
 
 @MainActor
-private final class EthereumCoreRPCStub: EthereumRPCClient {
+private final class EthereumCoreRPCStub: EthereumReadRPCClient {
 
     private let chainIDResult: Result<String, Swift.Error>
     var feeHistoryResult: Result<EthereumFeeHistory, Swift.Error>
@@ -9467,7 +9454,6 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
     private let gasPriceResult: Result<String, Swift.Error>
     var nonceResult: Result<String, Swift.Error>
     private let estimateGasResult: Result<String, Swift.Error>
-    private let sendResult: Result<String, Swift.Error>
 
     var onNonceLookup: (@MainActor () async throws -> Void)?
     var onLatestBlock: (@MainActor () async throws -> Void)?
@@ -9481,7 +9467,6 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
     private(set) var balanceCallCount = 0
     private(set) var nonceCallCount = 0
     private(set) var estimateGasCallCount = 0
-    private(set) var sentRawTransactions = [String]()
 
     init(
         chainIDResult: Result<String, Swift.Error> = .success("0x1"),
@@ -9494,8 +9479,7 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
         gasPriceResult: Result<String, Swift.Error> =
             .failure(StubError.expected),
         nonceResult: Result<String, Swift.Error> = .success("0x0"),
-        estimateGasResult: Result<String, Swift.Error> = .success("0x5208"),
-        sendResult: Result<String, Swift.Error> = .success("0xtransaction")
+        estimateGasResult: Result<String, Swift.Error> = .success("0x5208")
     ) {
         self.chainIDResult = chainIDResult
         self.feeHistoryResult = feeHistoryResult
@@ -9504,7 +9488,6 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
         self.gasPriceResult = gasPriceResult
         self.nonceResult = nonceResult
         self.estimateGasResult = estimateGasResult
-        self.sendResult = sendResult
     }
 
     @MainActor
@@ -9560,16 +9543,26 @@ private final class EthereumCoreRPCStub: EthereumRPCClient {
         onGasEstimate?(transaction)
         return try estimateGasResult.get()
     }
+}
+
+@MainActor
+private final class EthereumSubmissionRPCStub: EthereumSubmissionRPCClient {
+    private let sendResult: Result<String, Error>
+    private(set) var submissions = [(endpoint: EthereumRPCEndpoint, signedTxData: String)]()
+
+    init(sendResult: Result<String, Error>) {
+        self.sendResult = sendResult
+    }
 
     @MainActor
     func sendRawTransaction(endpoint: EthereumRPCEndpoint, signedTxData: String) async throws -> String {
-        sentRawTransactions.append(signedTxData)
+        submissions.append((endpoint, signedTxData))
         return try sendResult.get()
     }
 }
 
 @MainActor
-private final class EthereumPreparationRPCStub: EthereumRPCClient {
+private final class EthereumPreparationRPCStub: EthereumReadRPCClient {
     private let nonceResult: Result<String, Error>
     private let gasPriceResult: Result<String, Error>
     private var estimateGasResults: [Result<String, Error>]
@@ -9638,11 +9631,6 @@ private final class EthereumPreparationRPCStub: EthereumRPCClient {
             await gate.wait()
         }
         return try result.get()
-    }
-
-    @MainActor
-    func sendRawTransaction(endpoint: EthereumRPCEndpoint, signedTxData: String) async throws -> String {
-        throw StubError.expected
     }
 
     @MainActor

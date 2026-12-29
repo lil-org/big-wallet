@@ -38,14 +38,18 @@ struct SafariVMApplicationServices {
             ? .init(canUseBiometrics: { false }, attemptBiometrics: { _ in .failed }) : nil
 #if os(macOS)
         let authorization = SafariVMRPCFixtureAuthorization()
-        let rpc = EthereumRPC(authorizationProvider: authorization, authorizeRequest: environment.routing.authorize)
-        let ethereum = EthereumTransactionPreparation(rpc: rpc)
+        let ethereumSession = WalletHTTPSession.make()
+        let reads = EthereumRPC(urlSession: ethereumSession, authorizationProvider: authorization,
+            authorizeRequest: environment.routing.authorize)
+        let submission = EthereumSubmissionRPC(urlSession: ethereumSession, authorizationProvider: authorization,
+            authorizeRequest: environment.routing.authorize)
+        let ethereum = EthereumTransactionPreparation(rpc: reads)
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,
             messages: .init(failedToSend: Strings.failedToSend, blockhashNotFound: Strings.solanaBlockhashNotFound),
             authorizeRequest: environment.routing.authorize)
         let runtime = AuthorityRuntime(composition: environment.composition, management: management,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled,
-            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: rpc), solana: solana))
+            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: submission), solana: solana))
         return SafariVMApplicationServices(runtime: runtime, ethereum: ethereum)
 #else
         management.makeVault = { _, _ in environment.vault() }

@@ -7,19 +7,19 @@ public struct EthereumTransactionPreparation: TransactionPreparing {
 
     public typealias TransactionInterpreter = @Sendable (String) async throws -> String?
 
-    private let rpc: any EthereumRPCClient
+    private let rpc: any EthereumReadRPCClient
     private let gasService: GasService
     private let interpretTransaction: TransactionInterpreter
     private let timing: HTTPResponseTiming
 
     public init(
-        rpc: any EthereumRPCClient,
+        rpc: any EthereumReadRPCClient,
         interpretTransaction: @escaping TransactionInterpreter = TransactionInspector().interpret
     ) {
         self.init(rpc: rpc, now: { ContinuousClock.now }, interpretTransaction: interpretTransaction)
     }
 
-    init(rpc: any EthereumRPCClient, now: @escaping @Sendable () -> ContinuousClock.Instant,
+    init(rpc: any EthereumReadRPCClient, now: @escaping @Sendable () -> ContinuousClock.Instant,
          sleepUntil: @escaping @Sendable (ContinuousClock.Instant) async throws -> Void = HTTPResponseTiming.live.sleepUntil,
          interpretTransaction: @escaping TransactionInterpreter) {
         self.rpc = rpc

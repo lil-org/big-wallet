@@ -57,15 +57,17 @@ final class SafariExtensionServices {
         authority = NativeTransportRuntime.live(configuration: configuration,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled)
 #else
-        let rpc = EthereumRPC(authorizationProvider: authorization)
-        let ethereum = EthereumTransactionPreparation(rpc: rpc)
+        let ethereumSession = WalletHTTPSession.make()
+        let reads = EthereumRPC(urlSession: ethereumSession, authorizationProvider: authorization)
+        let submission = EthereumSubmissionRPC(urlSession: ethereumSession, authorizationProvider: authorization)
+        let ethereum = EthereumTransactionPreparation(rpc: reads)
         self.ethereum = ethereum
         prices = PriceService(urlSession: WalletHTTPSession.make())
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,
             messages: .init(failedToSend: Strings.failedToSend, blockhashNotFound: Strings.solanaBlockhashNotFound))
         authority = PopupAuthorityRuntime.live(configuration: configuration,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled,
-            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: rpc), solana: solana),
+            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: submission), solana: solana),
             preparation: ethereum.makePreparationOperations())
 #endif
 #endif

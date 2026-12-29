@@ -12,6 +12,36 @@
     "succeeds": true
   },
   {
+    "path": "Negative/SubmitViaEthereumReadClient.swift",
+    "succeeds": false,
+    "diagnostic": "has no member 'sendRawTransaction'"
+  },
+  {
+    "path": "Negative/SubmitViaEthereumRPC.swift",
+    "succeeds": false,
+    "diagnostic": "has no member 'sendRawTransaction'"
+  },
+  {
+    "path": "Negative/ReadViaEthereumSubmissionClient.swift",
+    "succeeds": false,
+    "diagnostic": "has no member 'fetchNonce'"
+  },
+  {
+    "path": "Negative/ReadViaEthereumSubmissionRPC.swift",
+    "succeeds": false,
+    "diagnostic": "has no member 'fetchNonce'"
+  },
+  {
+    "path": "Negative/PrepareWithEthereumSubmissionRPC.swift",
+    "succeeds": false,
+    "diagnostic": "(does not conform|cannot convert).*EthereumReadRPCClient"
+  },
+  {
+    "path": "Negative/BroadcastWithEthereumReadRPC.swift",
+    "succeeds": false,
+    "diagnostic": "(does not conform|cannot convert).*EthereumSubmissionRPCClient"
+  },
+  {
     "path": "Positive/NativeAdmissionContract.swift",
     "succeeds": true
   },

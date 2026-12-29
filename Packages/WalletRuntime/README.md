@@ -917,6 +917,15 @@ the transaction identity and broadcast checkpoint, consumes the dispatch permit,
 and then releases signed bytes to the injected broadcaster. The broadcaster never
 receives consent, a signing source, or a dispatch permit.
 
+Ethereum preparation uses `EthereumReadRPCClient`. Its implementation,
+`EthereumRPC`, retries only a fixed set of read methods. The broadcaster
+uses `EthereumSubmissionRPCClient`. Its implementation, `EthereumSubmissionRPC`,
+starts at most one transfer per call. A 401 invalidates the credential without
+requesting a replacement or replaying the signed bytes. Cancellation before
+dispatch means nothing was submitted. After dispatch, cancellation allows
+up to 30 seconds for a receipt to settle the nonce. Both clients use the same
+HTTP session, request routing and response validation.
+
 Results distinguish acceptance, rejection, definite non-submission, uncertain
 submission, and confirmation failure. Recovery uses the durable transaction
 identity without signing or submitting again. Ethereum submits once. Solana may

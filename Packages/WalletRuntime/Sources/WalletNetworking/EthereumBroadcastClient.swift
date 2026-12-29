@@ -2,9 +2,9 @@ import Foundation
 import WalletDomain
 
 public struct EthereumBroadcastClient: Sendable {
-    private let rpc: any EthereumRPCClient
+    private let rpc: any EthereumSubmissionRPCClient
 
-    public init(rpc: any EthereumRPCClient) { self.rpc = rpc }
+    public init(rpc: any EthereumSubmissionRPCClient) { self.rpc = rpc }
 
     public func sendSignedTransaction(_ signedTransaction: String, network: EthereumNetwork) async throws -> String {
         guard !Task.isCancelled else { throw EthereumSendFailure.rpc(.notSubmitted) }

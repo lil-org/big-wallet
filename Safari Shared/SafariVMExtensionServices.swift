@@ -25,8 +25,12 @@ struct SafariVMExtensionServices {
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled)
         return SafariVMExtensionServices(safariRPC: safariRPC, authority: authority)
 #else
-        let rpc = EthereumRPC(authorizationProvider: authorization, authorizeRequest: environment.routing.authorize)
-        let ethereum = EthereumTransactionPreparation(rpc: rpc)
+        let ethereumSession = WalletHTTPSession.make()
+        let reads = EthereumRPC(urlSession: ethereumSession, authorizationProvider: authorization,
+            authorizeRequest: environment.routing.authorize)
+        let submission = EthereumSubmissionRPC(urlSession: ethereumSession, authorizationProvider: authorization,
+            authorizeRequest: environment.routing.authorize)
+        let ethereum = EthereumTransactionPreparation(rpc: reads)
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,
             messages: .init(failedToSend: Strings.failedToSend, blockhashNotFound: Strings.solanaBlockhashNotFound),
             authorizeRequest: environment.routing.authorize)
@@ -35,7 +39,7 @@ struct SafariVMExtensionServices {
         dependencies.makeMetadata = { environment.metadata(readOnly: true) }
         let authority = PopupAuthorityRuntime(composition: environment.composition,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled,
-            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: rpc), solana: solana),
+            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: submission), solana: solana),
             preparation: ethereum.makePreparationOperations(), dependencies: dependencies)
         return SafariVMExtensionServices(safariRPC: safariRPC, authority: authority,
             ethereum: ethereum, prices: PriceService(fetchPrices: { ["ETH": 2_000] }))

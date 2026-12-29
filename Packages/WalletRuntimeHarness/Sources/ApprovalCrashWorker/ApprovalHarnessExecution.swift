@@ -440,9 +440,8 @@ struct HarnessBroadcastSender: SignedTransactionBroadcasting {
         }
         let transport = HarnessRPCTransport(ipc: ipc, identity: details, endpoints: [endpoint])
         defer { transport.close() }
-        let rpc = EthereumRPC(urlSession: transport.session, authorizationProvider: HarnessRejectAuthorization(),
-            waitForRetry: { [clock] in try await clock.sleep(for: 500_000_000) })
-        let ethereum = EthereumBroadcastClient(rpc: rpc)
+        let submission = EthereumSubmissionRPC(urlSession: transport.session, authorizationProvider: HarnessRejectAuthorization())
+        let ethereum = EthereumBroadcastClient(rpc: submission)
         let solana = SolanaRPCClient(urlSession: transport.session,
             authorizationProvider: HarnessRejectAuthorization(), timing: .init(now: clock.instant, sleepUntil: clock.sleep(until:)),
             messages: .init(failedToSend: AuthorityMessages.testingEnglish[.failedToSend],

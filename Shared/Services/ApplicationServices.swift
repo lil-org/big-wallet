@@ -42,13 +42,15 @@ final class ApplicationServices {
 #if os(macOS)
         let authorization = AlchemyJWTProvider.live(bundle: .main, containerURL: configuration.storage.containerURL)
         runtimeIdentityDirectoryURL = AmbientRuntimeIdentity.defaultDirectoryURL
-        let rpc = EthereumRPC(authorizationProvider: authorization)
-        ethereum = EthereumTransactionPreparation(rpc: rpc)
+        let ethereumSession = WalletHTTPSession.make()
+        let reads = EthereumRPC(urlSession: ethereumSession, authorizationProvider: authorization)
+        let submission = EthereumSubmissionRPC(urlSession: ethereumSession, authorizationProvider: authorization)
+        ethereum = EthereumTransactionPreparation(rpc: reads)
         let solana = SolanaRPCClient(urlSession: WalletHTTPSession.make(), authorizationProvider: authorization,
             messages: .init(failedToSend: Strings.failedToSend, blockhashNotFound: Strings.solanaBlockhashNotFound))
         runtime = AuthorityRuntime.live(configuration: configuration,
             solanaEndpoints: SolanaRPCClient.RPCConfiguration.bundled,
-            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: rpc), solana: solana))
+            broadcaster: SignedBroadcastClient(ethereum: EthereumBroadcastClient(rpc: submission), solana: solana))
 #else
         runtime = AuthorityRuntime.live(configuration: configuration)
 #endif

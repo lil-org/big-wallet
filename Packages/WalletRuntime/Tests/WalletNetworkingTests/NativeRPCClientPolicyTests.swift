@@ -602,14 +602,56 @@ final class NativeRPCClientPolicyTests: XCTestCase {
     func testCancellationDuringEthereumRequestPreparationDoesNotSend() async {
         let session = makeSession { _, _ in .init(chunks: []) }
         defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
-        let rpc = EthereumRPC(urlSession: session, authorizationProvider: NativeClientAuthorization(),
-                              authorizeRequest: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+        let rpc = EthereumSubmissionRPC(urlSession: session, authorizationProvider: NativeClientAuthorization(),
+                                        authorizeRequest: { _ in withUnsafeCurrentTask { $0?.cancel() } })
         let task = Task {
             try await rpc.sendRawTransaction(endpoint: .unauthenticated(endpointURL(.ethereum)), signedTxData: "0x01")
         }
         do { _ = try await task.value; XCTFail("Expected the undispatched send to fail") }
         catch { XCTAssertEqual(error as? EthereumRPCError, .notSubmitted) }
         XCTAssertTrue(NativeClientURLProtocol.requests.isEmpty)
+    }
+
+    func testEthereumSubmissionRoutingFailureIsNotSubmitted() async {
+        let session = makeSession { _, _ in .init(chunks: [Self.success(NativeChain.ethereum.transactionID)]) }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let routes = NativeClientCounter()
+        let rpc = EthereumSubmissionRPC(urlSession: session, authorizationProvider: NativeClientAuthorization()) { _ in
+            routes.increment()
+            throw URLError(.cannotConnectToHost)
+        }
+        do {
+            _ = try await rpc.sendRawTransaction(endpoint: ethereumEndpoint, signedTxData: "0x01")
+            XCTFail("A failed route must stop submission")
+        } catch {
+            XCTAssertEqual(error as? EthereumRPCError, .notSubmitted)
+        }
+        XCTAssertEqual(routes.value, 1)
+        XCTAssertTrue(NativeClientURLProtocol.requests.isEmpty)
+    }
+
+    func testOnlyEthereumReadsRetryTransientErrorsOnASharedSession() async throws {
+        let busy = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"busy","data":{"gateway":"unavailable"}}}"#.utf8)
+        let session = makeSession { _, index in
+            index == 1 ? .init(chunks: [Self.success("0x1")]) : .init(status: 503, chunks: [busy])
+        }
+        defer { session.invalidateAndCancel(); NativeClientURLProtocol.reset() }
+        let authorization = NativeClientAuthorization()
+        let retries = NativeClientCounter()
+        let reads = EthereumRPC(urlSession: session, authorizationProvider: authorization, waitForRetry: { retries.increment() })
+        let chainID = try await reads.fetchChainID(endpoint: ethereumEndpoint)
+        XCTAssertEqual(chainID, "0x1")
+
+        let result = await broadcaster(session, authorization: authorization).broadcast(broadcastRequest(.ethereum))
+        let error = EthereumRPCError.serverError(-32_000, "busy", dataJSON: #"{"gateway":"unavailable"}"#)
+        XCTAssertEqual(result, .submissionUnknown(.ethereum(.rpc(error))))
+        let requests = NativeClientURLProtocol.requests
+        XCTAssertEqual(requests.map(\.rpcMethod), ["eth_chainId", "eth_chainId", "eth_sendRawTransaction"])
+        let submission = try XCTUnwrap(requests.last)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: submission.body) as? [String: Any])
+        XCTAssertEqual(body["params"] as? [String], ["0x0102"])
+        XCTAssertEqual(retries.value, 1)
+        XCTAssertEqual(authorization.replacementCount, 0)
     }
 
     func testSolanaConfirmationOutcomesValidateSubmittedIdentity() async throws {
@@ -1191,7 +1233,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         timing: HTTPResponseTiming = MetadataTestClock().solanaTiming { _ in throw UnexpectedNativeClientPoll() }
     ) -> SignedBroadcastClient {
         SignedBroadcastClient(
-            ethereum: EthereumBroadcastClient(rpc: EthereumRPC(urlSession: session, authorizationProvider: authorization, waitForRetry: {})),
+            ethereum: EthereumBroadcastClient(rpc: EthereumSubmissionRPC(urlSession: session, authorizationProvider: authorization)),
             solana: SolanaRPCClient(urlSession: session, authorizationProvider: authorization,
                                    timing: timing,
                                    messages: .init(failedToSend: "Failed to send", blockhashNotFound: "Blockhash not found"))
