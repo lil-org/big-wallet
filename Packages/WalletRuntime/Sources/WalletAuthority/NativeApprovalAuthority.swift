@@ -427,55 +427,29 @@ public final class NativeApprovalAuthority {
     isolated deinit { currentReview?.invalidate() }
 
     private func prepareScoped(owner: NativeDeliveryOwner, access: WalletAccessSession, revision: UInt64, deadline: TimeInterval) async -> Preparation {
-        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
-        let loaded = await deliveryStore.load(handle: handle)
-        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
-        guard case .found(let initial) = loaded else {
-            if case .unavailable = loaded { return .retry }
-            return .changed
-        }
-        guard let binding = currentBinding(initial, owner: owner) else {
-            return initial.nativeDeliveryReceipt?.owner.runtimeInstanceIdentifier == owner.runtimeInstanceIdentifier
-                ? .unavailable : .changed
-        }
-        guard remainingAdmissionLifetime > 0 else { return .unavailable }
-        var preparation = await environment.prepare(binding, nil)
-        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
-        if case .needsCatalog = preparation {
-            guard await environment.reloadWallets() else { return .retry }
-        }
-        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
-        let refreshed = await deliveryStore.load(handle: handle)
-        guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
-        guard case .found(let current) = refreshed else {
-            if case .unavailable = refreshed { return .retry }
-            return .changed
-        }
-        guard let refreshedBinding = currentBinding(current, owner: owner) else {
-            return current.nativeDeliveryReceipt?.owner.runtimeInstanceIdentifier == owner.runtimeInstanceIdentifier
-                ? .unavailable : .changed
-        }
-        guard refreshedBinding == binding else { return .changed }
-        guard remainingAdmissionLifetime > 0 else { return .unavailable }
-        if case .needsCatalog(let resolve) = preparation {
-            guard let reviewedCatalog = environment.currentReviewCatalog() else { return .retry }
-            preparation = await resolve(reviewedCatalog)
-            guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
-            let reloaded = await deliveryStore.load(handle: handle)
-            guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
-            guard case .found(let afterPreparation) = reloaded else {
-                if case .unavailable = reloaded { return .retry }
-                return .changed
+        let review = ApprovalReviewPreparation(
+            load: { await self.deliveryStore.load(handle: self.handle) },
+            isCurrent: { self.isCurrent(revision, access: access, deadline: deadline) },
+            checkOwnership: { self.checkOwnership($0, owner: owner) }
+        )
+        let binding: ExtensionBridge.RequestBinding
+        let preparation: DappRequestPreparation
+        do {
+            let initial = try await review.currentRequest()
+            guard let requestBinding = initial.requestBinding else { return .unavailable }
+            binding = requestBinding
+            let prepared = try await review.prepare(
+                binding, using: environment.prepare,
+                catalog: .published(reload: environment.reloadWallets, current: environment.currentReviewCatalog)
+            )
+            guard case .prepared(let result, _) = prepared.result else { return .retry }
+            preparation = result
+        } catch {
+            switch error {
+            case .changed: return .changed
+            case .retry: return .retry
+            case .unavailable: return .unavailable
             }
-            guard let finalBinding = currentBinding(afterPreparation, owner: owner) else {
-                return afterPreparation.nativeDeliveryReceipt?.owner.runtimeInstanceIdentifier == owner.runtimeInstanceIdentifier
-                    ? .unavailable : .changed
-            }
-            guard finalBinding == binding else { return .changed }
-            guard let currentCatalog = environment.currentReviewCatalog(),
-                  currentCatalog.identity == reviewedCatalog.identity,
-                  currentCatalog.orderedAccounts == reviewedCatalog.orderedAccounts,
-                  currentCatalog.knownAccounts == reviewedCatalog.knownAccounts else { return .retry }
         }
         guard isCurrent(revision, access: access, deadline: deadline) else { return .unavailable }
         let receipt = NativeDeliveryReceipt(nativeDeliveryNonce: nativeDeliveryNonce, owner: owner)
@@ -508,11 +482,15 @@ public final class NativeApprovalAuthority {
         }
     }
 
-    private func currentBinding(_ snapshot: ExtensionBridge.Snapshot, owner: NativeDeliveryOwner) -> ExtensionBridge.RequestBinding? {
+    private func checkOwnership(_ snapshot: ExtensionBridge.Snapshot, owner: NativeDeliveryOwner) -> ApprovalReviewPreparation.Failure? {
         guard snapshot.handle == handle, snapshot.nativeDeliveryNonce == nativeDeliveryNonce,
               case .queued(_, .delivered(let receipt)) = snapshot.state,
-              receipt.nativeDeliveryNonce == nativeDeliveryNonce, receipt.owner == owner else { return nil }
+              receipt.nativeDeliveryNonce == nativeDeliveryNonce, receipt.owner == owner,
+              snapshot.requestBinding != nil else {
+            return snapshot.nativeDeliveryReceipt?.owner.runtimeInstanceIdentifier == owner.runtimeInstanceIdentifier
+                ? .unavailable : .changed
+        }
         observeAdmission(snapshot)
-        return snapshot.requestBinding
+        return nil
     }
 }

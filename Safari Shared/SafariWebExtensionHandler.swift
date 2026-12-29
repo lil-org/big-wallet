@@ -97,7 +97,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         do {
             ingress = try Self.ingressGate.admit(message, profileIdentifier: item.userInfo?[SFExtensionProfileKey] as? UUID)
         } catch NativeIngressGate.Failure.rejected(let rejection) {
-            if let response = rejection.response { responder.complete(with: .init(response)) }
+            if let response = rejection.response { responder.complete(with: response) }
             else { responder.cancelRequest(withError: NativeMessageDispatcher.Error.invalidMessage) }
             return
         } catch {

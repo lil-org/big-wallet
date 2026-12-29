@@ -131,6 +131,14 @@
         "devnet",
         "testnet"
       ],
+      "broadcastMethods": {
+        "ethereum": [
+          "signTransaction"
+        ],
+        "solana": [
+          "signAndSendTransaction"
+        ]
+      },
       "approvalFields": {
         "ethereum": {
           "signTransaction": {
@@ -1562,8 +1570,19 @@
       },
       "optional": {}
     },
-    "NativeAdmission": {
-      "ref": "NativeEnqueueAcknowledgement"
+    "AdmissionRefusalReason": {
+      "cases": {
+        "expired": {
+          "requiresState": false
+        },
+        "unauthorized": {
+          "requiresState": true
+        },
+        "staleNonceEpoch": {
+          "requiresState": true,
+          "provider": "ethereum"
+        }
+      }
     },
     "NativeDelivery": {
       "type": "object",
@@ -3511,6 +3530,12 @@
           "optional": {}
         }
       ]
+    },
+    "NativeAdmissionRefusal": {
+      "broadcastRefusal": "native"
+    },
+    "PageAdmissionRefusal": {
+      "broadcastRefusal": "page"
     }
   },
   "depthReservations": {

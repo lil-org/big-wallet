@@ -471,8 +471,13 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             }
             let controller = NativeAccountSelectionViewController(accountSelection: session,
                 access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
-            let window = accountSelectionWindow(controller: controller)
-            defer { window.close() }
+            let owner = Window.showNew(closeOthers: false, activates: false)
+            let window = try XCTUnwrap(owner.window)
+            defer { owner.close() }
+            owner.bindAccess(controller.walletAccess.controller, unlock: {})
+            owner.installProtectedContent(controller, access: controller.walletAccess)
+            Window.activateWindow(window)
+            guard await expectEventually({ window.isKeyWindow }) else { return }
             XCTAssertNil(session.network)
             XCTAssertFalse(session.canSubmitSelection())
             XCTAssertTrue(controller.networkButton.isHidden)
@@ -483,7 +488,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
 
             XCTAssertTrue(window.makeFirstResponder(nil))
             try sendKeyToWindow("\r", keyCode: 36, window: window)
-            await expectEventually { window.attachedSheet != nil }
+            guard await expectEventually({ window.attachedSheet != nil }) else { return }
             XCTAssertFalse(session.hasCompleted)
             XCTAssertTrue(decisions.isEmpty)
             controller.completeNetworkSelection(nil)
@@ -492,7 +497,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.primaryButton.title, Strings.selectNetwork)
 
             controller.primaryButton.performClick(nil)
-            XCTAssertNotNil(window.attachedSheet)
+            guard await expectEventually({ window.attachedSheet != nil }) else { return }
             controller.completeNetworkSelection(chosen)
             await expectEventually { window.attachedSheet == nil }
             XCTAssertTrue(decisions.isEmpty)

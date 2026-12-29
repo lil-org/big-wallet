@@ -63,6 +63,19 @@ final class WireProtocolTests: XCTestCase {
         XCTAssertEqual(covered, Set(WireProtocol.Message.allCases))
     }
 
+    func testBroadcastClassificationUsesProviderAndExactMethod() {
+        let methods = ["signTransaction", "signAndSendTransaction", "signAllTransactions",
+                       "signMessage", "switchAccount", "SignTransaction", "signTransaction "]
+        for provider in InpageProvider.allCases {
+            for method in methods {
+                let expected = (provider == .ethereum && method == "signTransaction") ||
+                    (provider == .solana && method == "signAndSendTransaction")
+                XCTAssertEqual(WireProtocol.isBroadcastRequest(provider: provider.rawValue, method: method),
+                               expected, "\(provider).\(method)")
+            }
+        }
+    }
+
     func testValidatedObjectDetachesMutableFoundationContainersAcrossTasks() async throws {
         let item = NSMutableDictionary(dictionary: ["value": "original"])
         let items = NSMutableArray(object: item)

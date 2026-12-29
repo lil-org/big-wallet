@@ -82,10 +82,17 @@ export requires its own source-bound challenge and grant. Initial backup uses a
 short-lived, one-use authorization issued when a wallet is created. Ordinary
 review, preparation, and signing results contain no mnemonic or private key.
 
+[`ApprovalReviewPreparation`](Sources/WalletAuthority/ApprovalReviewPreparation.swift)
+prepares both native and popup reviews. It resolves a requested catalog once
+and rechecks the request binding and delivery ownership before returning.
+The native helper rechecks ownership after reloading wallets and reads the
+published catalog synchronously after each ownership check. The popup finishes
+its asynchronous vault reads before the final request check. Cached popup
+reviews require the same catalog identity and ordered available accounts.
+Full catalog comparisons also include known accounts that are unavailable.
+
 Ethereum typed data is validated off the main actor before signing authentication.
-Catalog resolution reuses the prepared content rather than parsing it again.
-After asynchronous preparation, approval presentation rechecks the current
-request and wallet state before publishing a review. A prepared value
+Catalog resolution reuses the prepared content. A prepared value
 retains the original JSON and its digest through review, consent, and execution;
 signing does not parse or hash typed data while holding the authority store lock.
 Construction accepts only validated JSON, never a caller-supplied digest.

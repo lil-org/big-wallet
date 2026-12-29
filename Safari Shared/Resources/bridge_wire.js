@@ -174,13 +174,6 @@
         return {__proto__: null, body: {...body, object: selected}};
     }
 
-    function hasExactKeys(value, expectedKeys) {
-        if (!isRecord(value)) { return false; }
-        const keys = Object.keys(value);
-        return keys.length === expectedKeys.length &&
-            expectedKeys.every(key => hasOwn(value, key));
-    }
-
     function isValidRequestId(value) { return isMessage("RequestID", value); }
     function isPrivateToken(value) { return isMessage("PrivateToken", value); }
     function isRequestToken(value) { return isMessage("RequestToken", value); }
@@ -253,8 +246,26 @@
     }
 
     function isNativeEnqueueAcknowledgement(response, id) {
-        const decoded = decodeMessage("NativeAdmission", response);
+        const decoded = decodeMessage("NativeEnqueueAcknowledgement", response);
         return decoded !== null && decoded.id === id;
+    }
+
+    function isBroadcastRequest(message) {
+        return protocol.isBroadcastRequest(message?.provider, message?.name);
+    }
+
+    function hasAdmissionRefusal(value) {
+        return isRecord(value) && hasOwn(value, "admissionRefusal");
+    }
+
+    function decodeAdmissionRefusal(contract, value, message) {
+        const envelope = decodeMessage(contract, value);
+        if (!envelope) { return null; }
+        const {admissionRefusal, reply} = envelope;
+        const terminal = reply.response ?? reply;
+        if (terminal.id !== message.id || terminal.provider !== message.provider ||
+            terminal.name !== message.name) { return null; }
+        return {admissionRefusal, terminal, state: reply.state ?? null};
     }
 
     function decodeNativeAdmissionRejection(response, id) {
@@ -538,7 +549,9 @@
         workerNativeContext,
         genId,
         genPrivateToken,
-        hasExactKeys,
+        isBroadcastRequest,
+        hasAdmissionRefusal,
+        decodeAdmissionRefusal,
         isConfigurationInvalidated,
         isAuthorityVersion,
         isCanonicalEthereumChainId,

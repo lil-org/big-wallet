@@ -40,7 +40,7 @@ for (const key of numericConstants) { if (!Number.isSafeInteger(constants[key]) 
 for (const key of stringConstants) { if (typeof constants[key] !== "string" || constants[key].length === 0) { throw new Error(`Invalid constant ${key}`); } }
 const policy = constants.WORKFLOW_POLICY;
 const policyNumbers = ["maximumOrigins", "maximumRequests", "maximumRequestsPerHost", "maximumRetainedRequests", "requestTTLMilliseconds", "responseExpiryMilliseconds"];
-keys(policy, ["maximumNativeChainIdHex", ...policyNumbers, "approvalFields", "selectionAccountCoins", "solanaClusterValues", "solanaSendOptionKeys"]);
+keys(policy, ["maximumNativeChainIdHex", ...policyNumbers, "approvalFields", "broadcastMethods", "selectionAccountCoins", "solanaClusterValues", "solanaSendOptionKeys"]);
 for (const key of policyNumbers) { if (!Number.isSafeInteger(policy[key]) || policy[key] <= 0) { throw new Error(`Invalid workflow policy ${key}`); } }
 const rpcPolicy = constants.RPC_POLICY;
 const rpcPolicyNumbers = ["maximumRequestBytes", "maximumResponseBytes", "maximumActivePerOrigin", "maximumActiveRequests", "maximumOutstandingPerOrigin", "maximumOutstandingRequests", "maximumRetainedRequestBytes", "maximumBufferedResponseBytes", "maximumQueueWaitMilliseconds", "maximumLifetimeMilliseconds"];
@@ -56,6 +56,13 @@ if (!stringList(rpcPolicy.knownReadMethods) || rpcPolicy.knownReadMethods.some(m
 }
 for (const key of ["selectionAccountCoins", "solanaClusterValues", "solanaSendOptionKeys"]) { if (!stringList(policy[key])) { throw new Error(`Invalid workflow policy ${key}`); } }
 keys(policy.approvalFields, ["ethereum", "solana"]);
+keys(policy.broadcastMethods, Object.keys(policy.approvalFields));
+const broadcasts = Object.entries(policy.broadcastMethods).flatMap(([provider, methods]) => {
+    if (!stringList(methods) || methods.some(method => !Object.hasOwn(policy.approvalFields[provider], method))) {
+        throw new Error(`Invalid broadcast methods for ${provider}`);
+    }
+    return methods.map(method => [provider, method]);
+});
 function validateApprovalFields(fields, allowEmpty) {
     if (!Array.isArray(fields) || (!allowEmpty || fields.length) && !stringList(fields) ||
         fields.some(key => !/^[A-Za-z][A-Za-z0-9]*$/.test(key))) {
@@ -86,7 +93,46 @@ keys(routes.worker, ["content", "popup"]);
 keys(routes.content, ["worker", "popup"]);
 keys(routes.popup, ["worker"]);
 for (const receivers of Object.values(routes)) { for (const subjects of Object.values(receivers)) { if (!stringList(subjects)) { throw new Error("Invalid runtime routes"); } } }
-const types = definition.types;
+const types = {...definition.types};
+keys(types.AdmissionRefusalReason, ["cases"]);
+const refusals = types.AdmissionRefusalReason.cases;
+if (!object(refusals)) { throw new Error("Invalid admission refusal cases"); }
+const refusalReasons = Object.keys(refusals);
+for (const rule of Object.values(refusals)) {
+    keys(rule, ["requiresState", "provider"], ["requiresState"]);
+    if (typeof rule.requiresState !== "boolean" ||
+        rule.provider !== undefined && (typeof rule.provider !== "string" || !Object.hasOwn(policy.broadcastMethods, rule.provider))) {
+        throw new Error("Invalid admission refusal policy");
+    }
+}
+types.AdmissionRefusalReason = {enum: refusalReasons};
+
+function broadcastRefusal(layout) {
+    const record = required => ({type: "object", required, optional: {}});
+    const id = {ref: "RequestID"};
+    const state = {ref: "ConfigurationSnapshot"};
+    const oneOf = [];
+    for (const [reason, rule] of Object.entries(refusals)) {
+        for (const [provider, methods] of Object.entries(policy.broadcastMethods)) {
+            if (rule.provider !== undefined && provider !== rule.provider) { continue; }
+            const fields = {id, provider: {const: provider}, name: {enum: methods}, kind: {const: "error"}, error: {ref: "ProviderError"}};
+            let reply;
+            if (layout === "native") {
+                const response = record({...fields, approvalCommitted: {const: false}, authorizationFailure: {const: false}});
+                reply = rule.requiresState ? {...record({id, response, state}), matchingResponseID: true} : response;
+            } else {
+                reply = record({...fields, state: rule.requiresState ? state : {type: "null"}});
+            }
+            oneOf.push(record({admissionRefusal: {const: reason}, reply}));
+        }
+    }
+    return {oneOf};
+}
+for (const [name, layout] of [["NativeAdmissionRefusal", "native"], ["PageAdmissionRefusal", "page"]]) {
+    keys(types[name], ["broadcastRefusal"]);
+    if (types[name].broadcastRefusal !== layout) { throw new Error(`Invalid refusal layout for ${name}`); }
+    types[name] = broadcastRefusal(layout);
+}
 const depthReservations = definition.depthReservations;
 if (!object(depthReservations)) { throw new Error("Invalid depth reservations"); }
 for (const [name, reserved] of Object.entries(depthReservations)) {
@@ -117,8 +163,12 @@ function validateRule(rule) {
     } else {
         switch (rule.type) {
         case "object":
-            keys(rule, ["type", "required", "optional"]);
+            keys(rule, ["type", "required", "optional", "matchingResponseID"], ["type", "required", "optional"]);
             if (!object(rule.required) || !object(rule.optional) || Object.keys(rule.required).some(key => Object.hasOwn(rule.optional, key))) { throw new Error("Invalid fields"); }
+            if (rule.matchingResponseID !== undefined && (rule.matchingResponseID !== true ||
+                rule.required.id?.ref !== "RequestID" || rule.required.response?.required?.id?.ref !== "RequestID")) {
+                throw new Error("Response ID comparison requires two request IDs");
+            }
             for (const [name, child] of Object.entries({...rule.required, ...rule.optional})) {
                 if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) && name !== constants.NATIVE_CONTEXT_KEY) { throw new Error(`Invalid field ${name}`); }
                 validateRule(child);
@@ -187,11 +237,21 @@ const quote = JSON.stringify;
 const lowerCamel = name => name.replace(/^[A-Z]+(?=[A-Z][a-z]|$)/, value => value.toLowerCase()).replace(/^[A-Z]/, value => value.toLowerCase());
 const reservedNames = new Set(["Message", "JSONValue", "Key", "WireProtocol", "String", "Double", "Bool", "Int", "Int64", "UInt64", "Decimal", "NSNumber", "NSDecimalNumber", "NSNull", "Set", "Any", "Decoder", "Encoder", "CodingKey", "Codable", "DecodingError", "EncodingError", "ProtocolJSONValue", "ProtocolTypeName"]);
 const swiftCases = new Set();
-const swiftKeywords = new Set(["class", "struct", "enum", "protocol", "extension", "func", "var", "let", "import", "case", "default", "switch", "if", "else", "guard", "return", "throw", "throws", "try", "catch", "do", "for", "in", "while", "repeat", "break", "continue", "defer", "where", "as", "is", "nil", "true", "false", "self", "super", "associatedtype", "typealias", "init", "deinit", "subscript", "operator", "precedencegroup", "inout", "Any", "Self"]);
+const swiftKeywords = new Set([
+    "associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func", "import", "init", "inout",
+    "internal", "let", "operator", "precedencegroup", "private", "protocol", "public", "rethrows", "static",
+    "struct", "subscript", "typealias", "var", "break", "case", "catch", "continue", "default", "defer", "do",
+    "else", "fallthrough", "for", "guard", "if", "in", "repeat", "return", "switch", "throw", "where", "while",
+    "Any", "as", "false", "is", "nil", "self", "Self", "super", "throws", "true", "try",
+]);
 for (const name of Object.keys(types)) {
     const caseName = lowerCamel(name);
     if (reservedNames.has(name) || swiftCases.has(caseName) || swiftKeywords.has(caseName)) { throw new Error(`Conflicting generated type name ${name}`); }
     swiftCases.add(caseName);
+}
+if (!stringList(refusalReasons) || refusalReasons.some(reason =>
+    !/^[a-z]/.test(reason) || /[^A-Za-z0-9]/.test(reason) || swiftKeywords.has(reason) || reason === "rawValue")) {
+    throw new Error("Invalid admission refusal reason");
 }
 const jsCall = (rule, value) => `n${node(rule)}(${value}, context)`;
 function jsNode(rule, id) {
@@ -216,6 +276,7 @@ function jsNode(rule, id) {
         const lines = [`record(value, ${quote(required)}, ${quote(optional)});`, "const previous = enter(value, context);", "try {", "    const result = create(null);"];
         for (const [key, child] of Object.entries(rule.required)) { lines.push(`    put(result, ${quote(key)}, ${jsCall(child, `read(value, ${quote(key)})`)});`); }
         for (const [key, child] of Object.entries(rule.optional)) { lines.push(`    if (descriptor(value, ${quote(key)})) { put(result, ${quote(key)}, ${jsCall(child, `read(value, ${quote(key)})`)}); }`); }
+        if (rule.matchingResponseID) { lines.push("    if (result.id !== result.response.id) { invalid(); }"); }
         lines.push("    return freeze(result);", "} finally { context.path = previous; }");
         body = lines.join("\n        "); break;
     }
@@ -255,6 +316,10 @@ const jsRuntime = String.raw`
     }
     function put(value, key, item) {
         define(value, key, {__proto__: null, enumerable: true, value: item});
+    }
+    function isBroadcastRequest(provider, method) {
+        return ${broadcasts.map(([provider, method]) =>
+            `(provider === ${quote(provider)} && method === ${quote(method)})`).join(" ||\n            ")};
     }
     function maximumJSONDepth(typeName) {
         switch (typeName) {
@@ -384,7 +449,7 @@ function jsType(rule) {
 }
 
 function javascript() {
-    return `// Generated by Scripts/generate_wire_protocol.mjs.\n(function (root, factory) {\n    const protocol = factory();\n    if (typeof module === "object" && module.exports) { module.exports = protocol; }\n    else { root.BigWalletProtocol = protocol; }\n})(typeof globalThis !== "undefined" ? globalThis : this, function () {\n    "use strict";\n${jsRuntime}\n${nodes.map(jsNode).join("\n\n")}\n\n    const constants = json(${quote(definition.constants)}, {__proto__: null, path: null, nodes: 0, maximumDepth: ${constants.MAX_JSON_DEPTH}});\n    /** @typedef {null|boolean|number|string|Array<ProtocolJSONValue>|Object<string, ProtocolJSONValue>} ProtocolJSONValue */\n${Object.entries(types).map(([name, rule]) => `    /** @typedef {${jsType(rule).replaceAll("*/", "*\\/")}} ${name} */`).join("\n")}\n    /** @typedef {${Object.keys(types).map(quote).join("|")}} ProtocolTypeName */\n\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue|null}\n     */\n    function decode(typeName, value) {\n        try {\n            const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n            switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `            case ${quote(name)}: return ${jsCall(rule, "value")};`).join("\n")}\n            default: return null;\n            }\n        } catch { return null; }\n    }\n    /** @param {ProtocolTypeName} typeName @param {unknown} value @returns {boolean} */\n    function isValid(typeName, value) {\n        if (value === null) {\n            try {\n                const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n                switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `                case ${quote(name)}: ${jsCall(rule, "value")}; return true;`).join("\n")}\n                default: return false;\n                }\n            } catch { return false; }\n        }\n        return decode(typeName, value) !== null;\n    }\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue}\n     * @throws {TypeError} When the value does not match the named contract.\n     */\n    function build(typeName, value) {\n        const result = decode(typeName, value);\n        if (result === null && !isValid(typeName, value)) { invalid(); }\n        return result;\n    }\n    return freeze({constants, maximumJSONDepth, decode, isValid, build});\n});\n`;
+    return `// Generated by Scripts/generate_wire_protocol.mjs.\n(function (root, factory) {\n    const protocol = factory();\n    if (typeof module === "object" && module.exports) { module.exports = protocol; }\n    else { root.BigWalletProtocol = protocol; }\n})(typeof globalThis !== "undefined" ? globalThis : this, function () {\n    "use strict";\n${jsRuntime}\n${nodes.map(jsNode).join("\n\n")}\n\n    const constants = json(${quote(definition.constants)}, {__proto__: null, path: null, nodes: 0, maximumDepth: ${constants.MAX_JSON_DEPTH}});\n    /** @typedef {null|boolean|number|string|Array<ProtocolJSONValue>|Object<string, ProtocolJSONValue>} ProtocolJSONValue */\n${Object.entries(types).map(([name, rule]) => `    /** @typedef {${jsType(rule).replaceAll("*/", "*\\/")}} ${name} */`).join("\n")}\n    /** @typedef {${Object.keys(types).map(quote).join("|")}} ProtocolTypeName */\n\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue|null}\n     */\n    function decode(typeName, value) {\n        try {\n            const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n            switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `            case ${quote(name)}: return ${jsCall(rule, "value")};`).join("\n")}\n            default: return null;\n            }\n        } catch { return null; }\n    }\n    /** @param {ProtocolTypeName} typeName @param {unknown} value @returns {boolean} */\n    function isValid(typeName, value) {\n        if (value === null) {\n            try {\n                const context = {__proto__: null, path: null, nodes: 0, maximumDepth: maximumJSONDepth(typeName)};\n                switch (typeName) {\n${Object.entries(types).map(([name, rule]) => `                case ${quote(name)}: ${jsCall(rule, "value")}; return true;`).join("\n")}\n                default: return false;\n                }\n            } catch { return false; }\n        }\n        return decode(typeName, value) !== null;\n    }\n    /**\n     * @param {ProtocolTypeName} typeName\n     * @param {unknown} value\n     * @returns {ProtocolJSONValue}\n     * @throws {TypeError} When the value does not match the named contract.\n     */\n    function build(typeName, value) {\n        const result = decode(typeName, value);\n        if (result === null && !isValid(typeName, value)) { invalid(); }\n        return result;\n    }\n    return freeze({constants, isBroadcastRequest, maximumJSONDepth, decode, isValid, build});\n});\n`;
 }
 
 function swiftLiteral(value) {
@@ -430,6 +495,10 @@ function swiftNode(rule, id) {
         const lines = [`guard let value = value as? [String: Any], exactKeys(value, required: ${list(required)}, optional: ${list(optional)}) else { return false }`];
         for (const [key, child] of Object.entries(rule.required)) { lines.push(`guard let field${required.indexOf(key)} = value[${quote(key)}], ${swiftCall(child, `field${required.indexOf(key)}`)} else { return false }`); }
         for (const [key, child] of Object.entries(rule.optional)) { lines.push(`if let field = value[${quote(key)}], !${swiftCall(child, "field")} { return false }`); }
+        if (rule.matchingResponseID) {
+            lines.push('guard let id = value["id"], let response = value["response"] as? [String: Any],',
+                '      let responseID = response["id"], number(id) == number(responseID) else { return false }');
+        }
         lines.push("return true"); body = lines.join("\n        "); break;
     }
     }
@@ -437,6 +506,15 @@ function swiftNode(rule, id) {
 }
 
 const swiftRuntime = String.raw`
+    enum AdmissionRefusalReason: String, Sendable {
+${refusalReasons.map(reason => `        case ${reason}`).join("\n")}
+    }
+
+    static func isBroadcastRequest(provider: String, method: String) -> Bool {
+        ${broadcasts.map(([provider, method]) =>
+            `(exactString(provider, ${swiftLiteral(provider)}) && exactString(method, ${swiftLiteral(method)}))`).join(" ||\n            ")}
+    }
+
     private static func exactKeys(_ value: [String: Any], required: [String], optional: [String]) -> Bool {
         let keys = Set(value.keys.map { Data($0.utf8) })
         let requiredKeys = Set(required.map { Data($0.utf8) })
@@ -671,7 +749,7 @@ function swift() {
 function publicSwiftModule(source) {
     return source
         .replace(/^enum WireProtocol /m, "public enum WireProtocol ")
-        .replace(/^    (static (?:let|func)|enum Message|struct JSONObject|struct ValidatedObject|indirect enum JSONValue)\b/gm, "    public $1")
+        .replace(/^    (static (?:let|func)|enum Message|enum AdmissionRefusalReason|struct JSONObject|struct ValidatedObject|indirect enum JSONValue)\b/gm, "    public $1")
         .replace(/^        (let contract:|var json:|subscript\(|init\?\(_ (?:json|value):|init\(from decoder:)/gm, "        public $1");
 }
 

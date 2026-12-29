@@ -8,7 +8,7 @@ func nativeAdmissionContract(
     dispatcher: NativeMessageDispatcher,
     raw: Any,
     profileIdentifier: UUID?
-) async throws -> NativeMessageDispatcher.Reply {
+) async throws -> WireProtocol.ValidatedObject {
     let admission = try gate.admit(raw, profileIdentifier: profileIdentifier)
     defer { admission.finish() }
     let _: Int = admission.id

@@ -1734,6 +1734,35 @@ test("Ethereum transactions keep their original nonce epoch across admission ret
     }
 });
 
+test("invalid refusal envelopes retry the same admission without retiring the nonce epoch", async () => {
+    const state = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
+    const request = {...dappRequest(10), name: "signTransaction"};
+    const reply = {kind: "error", id: 10, name: request.name, provider: request.provider, state,
+        error: {code: 4100, message: "Changed"}};
+    for (const invalid of [
+        {admissionRefusal: "unknown", reply},
+        {admissionRefusal: "expired", reply},
+        {admissionRefusal: "staleNonceEpoch", reply, extra: true},
+        {admissionRefusal: "staleNonceEpoch", reply: {...reply, id: 11}},
+        {admissionRefusal: "staleNonceEpoch", reply: {...reply, name: "signPersonalMessage"}},
+        {admissionRefusal: "staleNonceEpoch", reply: {...reply, provider: "solana"}},
+        {admissionRefusal: "staleNonceEpoch", reply: {...reply, state: null}},
+    ]) {
+        const harness = makeHarness({configurationResponse: {kind: "configuration", state}, sendMessage: () => invalid});
+        await settle();
+        harness.dispatchPage("request", request);
+        await settle();
+        assert.equal(harness.nextTimerDelay(), 500);
+        await harness.runTimer();
+        const attempts = harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
+        assert.equal(attempts.length, 2);
+        assertAdmissionRetry(attempts[0], attempts[1], harness.now());
+        assert.equal(harness.runtimeMessages.filter(message => message.subject === "getLatestConfiguration").length, 1);
+        assert.equal(harness.context.bigWalletConfigurationState.state.ethereumNonceEpoch, state.ethereumNonceEpoch);
+        assert.equal(harness.postedMessages.some(({message}) => message.response?.id === request.id), false);
+    }
+});
+
 test("a rejected nonce epoch waits for a fresh configuration without a worker notification", async () => {
     const issued = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
     const reported = {...issued, ethereumNonceEpoch: "c".repeat(64)};

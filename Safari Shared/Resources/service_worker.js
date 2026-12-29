@@ -189,22 +189,15 @@ async function handleDappRequest(request, nativeContext) {
         if (response.approvalRequired) { notifyPendingRequestAvailable(); cuePopup(); }
         return response;
     }
-    const refusal = response?.admissionRefusal;
-    if (refusal !== undefined && (!WIRE.hasExactKeys(response, ["admissionRefusal", "reply"]) ||
-        !["expired", "unauthorized", "staleNonceEpoch"].includes(refusal))) { return undefined; }
-    const delivery = decodedNativeDelivery(refusal ? response.reply : response, message.id);
+    const delivery = WIRE.hasAdmissionRefusal(response)
+        ? WIRE.decodeAdmissionRefusal("NativeAdmissionRefusal", response, message)
+        : decodedNativeDelivery(response, message.id);
     if (!delivery) { return undefined; }
-    if (refusal) {
-        const {terminal, state} = delivery;
-        const ethereum = message.provider === "ethereum" && message.name === "signTransaction";
-        const solana = message.provider === "solana" && message.name === "signAndSendTransaction";
-        if (!(ethereum || solana) || terminal.provider !== message.provider || terminal.name !== message.name ||
-            terminal.kind !== "error" || terminal.approvalCommitted || terminal.authorizationFailure ||
-            (refusal === "expired") !== (state === null) || (refusal === "staleNonceEpoch" && !ethereum)) { return undefined; }
-    }
     if (delivery.state) { void notifyOrigins({staleOrigin: identity.configurationKey}); }
     const reply = pageResponse(delivery);
-    return refusal ? {admissionRefusal: refusal, reply} : reply;
+    return delivery.admissionRefusal
+        ? WIRE.decodeMessage("PageAdmissionRefusal", {admissionRefusal: delivery.admissionRefusal, reply}) ?? undefined
+        : reply;
 }
 
 async function handleGetResponse(request, nativeContext) {
@@ -234,9 +227,8 @@ async function acknowledgeCompletedResponse(request, nativeContext) {
 }
 
 function isBroadcastReceipt(receipt) {
-    const ethereum = receipt?.provider === "ethereum" && receipt.name === "signTransaction";
-    const solana = receipt?.provider === "solana" && receipt.name === "signAndSendTransaction";
-    if (!ethereum && !solana) { return false; }
+    if (!WIRE.isBroadcastRequest(receipt)) { return false; }
+    const ethereum = receipt.provider === "ethereum";
     if (receipt.kind === "error") {
         const hashlessUnknown = ethereum && receipt.error.code === -32603 && receipt.error.data === undefined;
         return !receipt.authorizationFailure && (receipt.approvalCommitted || hashlessUnknown);

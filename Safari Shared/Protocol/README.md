@@ -109,7 +109,28 @@ unchanged.
 
 If a Safari profile cannot retain another origin without evicting a protected site, the request ends immediately with error `-32005`, `data.reason` set to `origin_capacity`, and `data.dispatched` set to `false`. This terminal reply releases the document's request slot.
 
-For transaction broadcasts, native admission labels an expired deadline, an authority refusal, or a stale Ethereum nonce epoch in a private reply. The first attempt returns the native error. If an earlier attempt lost its acknowledgement, a refusal applies only to the retry and the page receives an unknown submission status. A stale epoch triggers a fresh configuration read. Stored transaction results retain their original outcome.
+`WORKFLOW_POLICY.broadcastMethods` defines which provider methods submit a
+transaction. The generated Swift and JavaScript classifiers share this list
+across native storage, admission, receipt handling and document recovery.
+
+`AdmissionRefusalReason.cases` declares whether each refusal needs a
+configuration snapshot and whether it applies to a single provider. The
+generator combines these rules with `broadcastMethods` to produce the
+`native` and `page` variants of `broadcastRefusal`. Both require an error for
+a broadcast method. Native errors must have `approvalCommitted` and
+`authorizationFailure` set to `false`.
+
+An expired `NativeAdmissionRefusal` carries the error directly. An authority
+refusal or stale Ethereum nonce epoch wraps it in a delivery with a fresh
+snapshot and matching delivery and response IDs. The worker converts the
+reply to `PageAdmissionRefusal`, where `state` is null only for expiry. The
+worker and isolated content script each check the ID, provider and method
+against the original request. A stale epoch triggers a fresh configuration read.
+
+The website receives only the provider response. The first attempt returns
+the native error. If an earlier attempt lost its acknowledgement, a refusal
+applies only to the retry and the page receives an unknown submission status.
+Stored transaction results retain their original outcome.
 
 ## Caller context
 

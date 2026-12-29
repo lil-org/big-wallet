@@ -3,29 +3,6 @@ import WalletDomain
 import WalletAuthority
 
 public struct NativeMessageDispatcher: Sendable {
-    fileprivate enum BroadcastAdmissionRefusal: String, Sendable {
-        case expired, unauthorized, staleNonceEpoch
-    }
-
-    public struct Reply: Sendable {
-        public let payload: WireProtocol.ValidatedObject
-        fileprivate let refusal: BroadcastAdmissionRefusal?
-
-        public init(_ payload: WireProtocol.ValidatedObject) {
-            self.init(payload, refusal: nil)
-        }
-
-        fileprivate init(_ payload: WireProtocol.ValidatedObject, refusal: BroadcastAdmissionRefusal?) {
-            self.payload = payload
-            self.refusal = refusal
-        }
-
-        public var json: [String: Any] {
-            guard let refusal else { return payload.json }
-            return ["admissionRefusal": refusal.rawValue, "reply": payload.json]
-        }
-    }
-
     public enum ApprovalPolicy: Equatable, Sendable {
         case native, popup
     }
@@ -120,21 +97,21 @@ public struct NativeMessageDispatcher: Sendable {
     private var userRejected: ProviderResponseError { .init(message: messages[.canceled], code: ProviderResponseError.userRejectedCode) }
     private var privateBrowsingUnsupported: ProviderResponseError { .init(message: messages[.privateBrowsingUnsupported], code: 4200) }
 
-    public func dispatch(_ admission: NativeIngressGate.Admission) async throws -> Reply {
+    public func dispatch(_ admission: NativeIngressGate.Admission) async throws -> WireProtocol.ValidatedObject {
         switch admission.request {
         case .command(let request):
-            return Reply(try await handleInternal(
+            return try await handleInternal(
                 request: request,
                 context: admission.context,
                 rpcAdmissionDecision: { admission.rpcAdmissionDecided() }
-            ))
+            )
         case .dapp(let ingress):
             return try await handleDapp(ingress: ingress, context: admission.context)
         case .addressRecovery(let recovery):
             guard let (response, authority) = await recovery.resolve(using: dependencies.bridge) else { throw Error.bridgeUnavailable }
             let terminal = try boundedDappResponse(response, for: recovery.request)
-            guard let authority else { return Reply(terminal) }
-            return Reply(try Self.encode(["id": recovery.request.id, "response": terminal.json, "state": authority.json], as: .nativeDelivery))
+            guard let authority else { return terminal }
+            return try Self.encode(["id": recovery.request.id, "response": terminal.json, "state": authority.json], as: .nativeDelivery)
         }
     }
 
@@ -277,12 +254,19 @@ public struct NativeMessageDispatcher: Sendable {
     private func handleDapp(
         ingress: ExtensionBridge.Ingress,
         context: NativeRequestContext
-    ) async throws -> Reply {
+    ) async throws -> WireProtocol.ValidatedObject {
         let request = ingress.request
-        let broadcast = request.provider == .ethereum && request.name == "signTransaction" ||
-            request.provider == .solana && request.name == "signAndSendTransaction"
+        func failure(_ error: ProviderResponseError) throws -> WireProtocol.ValidatedObject {
+            try boundedDappResponse(.init(for: request, error: error), for: request)
+        }
+        func refusal(
+            _ reason: WireProtocol.AdmissionRefusalReason, reply: WireProtocol.ValidatedObject
+        ) throws -> WireProtocol.ValidatedObject {
+            guard WireProtocol.isBroadcastRequest(provider: request.provider.rawValue, method: request.name) else { return reply }
+            return try Self.encode(["admissionRefusal": reason.rawValue, "reply": reply.json], as: .nativeAdmissionRefusal)
+        }
         if context.privateBrowsing {
-            return try response(.init(for: request, error: privateBrowsingUnsupported), for: request)
+            return try failure(privateBrowsingUnsupported)
         }
         switch await dependencies.bridge.enqueue(
             ingress: ingress,
@@ -333,38 +317,35 @@ public struct NativeMessageDispatcher: Sendable {
             case .unavailable: throw Error.bridgeUnavailable
             }
         case .unauthorized(let authority, let staleNonceEpoch):
-            let response = ResponseToExtension(
-                for: request, error: .init(message: messages[.providerNotReady], code: 4100)
-            )
             let reply = try Self.encode([
                 "id": request.id,
-                "response": boundedDappResponse(response, for: request).json,
+                "response": failure(.init(message: messages[.providerNotReady], code: 4100)).json,
                 "state": authority.json,
             ], as: .nativeDelivery)
-            return Reply(reply, refusal: broadcast ? (staleNonceEpoch ? .staleNonceEpoch : .unauthorized) : nil)
+            return try refusal(staleNonceEpoch ? .staleNonceEpoch : .unauthorized, reply: reply)
         case .rejected where ingress.replayOnly, .expired:
-            return try response(.init(for: request, error: userRejected), for: request, refusal: broadcast ? .expired : nil)
+            return try refusal(.expired, reply: failure(userRejected))
         case .invalidTransaction(let error):
-            let failure = ProviderResponseError(message: messages[.somethingWentWrong], code: error.providerCode)
-            return try response(.init(for: request, error: failure), for: request)
+            return try failure(.init(message: messages[.somethingWentWrong], code: error.providerCode))
         case .submissionUnknown:
-            return try response(.init(for: request, error: .init(message: messages[.transactionSubmissionUnknownWithoutID],
-                                                                 code: ProviderResponseError.transactionSubmissionUnknownCode)), for: request)
+            return try failure(.init(
+                message: messages[.transactionSubmissionUnknownWithoutID],
+                code: ProviderResponseError.transactionSubmissionUnknownCode
+            ))
         case .submissionRejected:
-            return try response(.init(for: request, error: .init(message: messages[.failedToSend],
-                                                                 code: ProviderResponseError.internalErrorCode)), for: request)
+            return try failure(.init(message: messages[.failedToSend], code: ProviderResponseError.internalErrorCode))
         case .manualSwitchCapacityReached:
-            return try response(.init(for: request, error: .init(
+            return try failure(.init(
                 message: messages[.manualSwitchCapacityReached],
                 code: ProviderResponseError.internalErrorCode
-            )), for: request)
+            ))
         case .originCapacityReached:
-            return try response(.init(for: request, error: .init(
+            return try failure(.init(
                 message: messages[.originCapacityReached], code: -32_005,
                 context: .dataJSON(#"{"reason":"origin_capacity","dispatched":false}"#)
-            )), for: request)
+            ))
         case .rejected:
-            return try response(.init(for: request, error: internalError), for: request)
+            return try failure(internalError)
         case .unavailable:
             throw Error.bridgeUnavailable
         }
@@ -474,18 +455,18 @@ public struct NativeMessageDispatcher: Sendable {
         approvalRequired: Bool,
         authority: RequestAuthoritySnapshot,
         admissionKind: ExtensionBridge.AdmissionKind
-    ) throws -> Reply {
+    ) throws -> WireProtocol.ValidatedObject {
         let kind: String
         switch admissionKind {
         case .new: kind = "new"
         case .replay: kind = "replay"
         case .coalesced: kind = "coalesced"
         }
-        return Reply(try encode([
+        return try encode([
             "id": handle.id, "requestToken": handle.requestToken,
             "approvalRequired": approvalRequired, "admissionKind": kind,
             "state": authority.json,
-        ], as: .nativeEnqueueAcknowledgement))
+        ], as: .nativeEnqueueAcknowledgement)
     }
 
     private static func status(
@@ -505,10 +486,6 @@ public struct NativeMessageDispatcher: Sendable {
     private static func encode(_ response: [String: Any], as contract: WireProtocol.Message) throws -> WireProtocol.ValidatedObject {
         guard let object = WireProtocol.object(contract, value: response) else { throw Error.invalidMessage }
         return object
-    }
-
-    private func response(_ response: ResponseToExtension, for request: SafariRequest, refusal: BroadcastAdmissionRefusal? = nil) throws -> Reply {
-        Reply(try boundedDappResponse(response, for: request), refusal: refusal)
     }
 
     private func boundedDappResponse(_ response: ResponseToExtension, for request: SafariRequest) throws -> WireProtocol.ValidatedObject {

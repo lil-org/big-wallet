@@ -105,11 +105,6 @@ function bigWalletPageResponse(response) {
     }};
 }
 
-function bigWalletIsBroadcastRequest({provider, name}) {
-    return (provider === "ethereum" && name === "signTransaction") ||
-        (provider === "solana" && name === "signAndSendTransaction");
-}
-
 function bigWalletSubmissionUnknownMessage() {
     try {
         const message = browser.i18n.getMessage("transaction_submission_unknown");
@@ -120,7 +115,7 @@ function bigWalletSubmissionUnknownMessage() {
 
 function bigWalletQueueProviderReplacement(configurationKey, generation, chainId) {
     const waiting = new Set([...bigWalletRequests.values()].filter(request => request.generation === generation &&
-        request.configurationKey === configurationKey && !request.delivered && request.enqueueSent && bigWalletIsBroadcastRequest(request.message)));
+        request.configurationKey === configurationKey && !request.delivered && request.enqueueSent && bigWalletWire.isBroadcastRequest(request.message)));
     const replacement = {token: bigWalletWire.genPrivateToken(), generation, waiting, attempts: 0};
     bigWalletProviderReplacement = replacement;
     // Clear the old generation's cached reads before its verified transfer replies drain.
@@ -367,7 +362,7 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
     }
     const authority = {context: cached.state.context,
         revisions: {...cached.state.revisions, [message.provider]: observedRevision}};
-    const needsNonceEpoch = message.provider === "ethereum" && message.name === "signTransaction";
+    const needsNonceEpoch = message.provider === "ethereum" && bigWalletWire.isBroadcastRequest(message);
     if (needsNonceEpoch && cached.state.ethereumNonceEpoch) {
         authority.ethereumNonceEpoch = cached.state.ethereumNonceEpoch;
     }
@@ -548,21 +543,23 @@ async function bigWalletSendEnqueue(state) {
         }
         return;
     }
-    const refusal = response?.admissionRefusal;
-    let terminal = bigWalletTerminal(refusal ? response.reply : response, state.message.id);
-    if (terminal) {
-        const broadcast = bigWalletIsBroadcastRequest(state.message) &&
+    const delivery = bigWalletWire.hasAdmissionRefusal(response)
+        ? bigWalletWire.decodeAdmissionRefusal("PageAdmissionRefusal", response, state.message)
+        : {terminal: bigWalletTerminal(response, state.message.id)};
+    if (delivery?.terminal) {
+        const {admissionRefusal, terminal} = delivery;
+        const broadcast = bigWalletWire.isBroadcastRequest(state.message) &&
             terminal.provider === state.message.provider && terminal.name === state.message.name;
-        if (refusal === "staleNonceEpoch" && bigWalletHasAcceptedConfiguration(state.generation, state.configurationKey) &&
+        if (admissionRefusal === "staleNonceEpoch" && bigWalletHasAcceptedConfiguration(state.generation, state.configurationKey) &&
             bigWalletConfigurationState.state.ethereumNonceEpoch === state.authority.ethereumNonceEpoch) {
             delete bigWalletConfigurationState.state.ethereumNonceEpoch;
             if (bigWalletConfigurationFlight) { bigWalletConfigurationRefreshSerial += 1; }
             void bigWalletLoadConfiguration(state.generation, 0, true);
         }
-        if (previouslySent && refusal) {
-            terminal = {...terminal, error: {code: -32603, message: bigWalletSubmissionUnknownMessage()}};
-        }
-        bigWalletDeliver(state, terminal, broadcast && !previouslySent && terminal.kind === "error");
+        const result = previouslySent && admissionRefusal
+            ? {...terminal, error: {code: -32603, message: bigWalletSubmissionUnknownMessage()}}
+            : terminal;
+        bigWalletDeliver(state, result, broadcast && !previouslySent && terminal.kind === "error");
         return;
     }
     bigWalletSchedule(state, state.retryDelay);
@@ -665,7 +662,7 @@ function bigWalletDeliver(state, response, firstAdmissionError = false) {
         ? bigWalletConfigurationDelivery(response, state.configurationKey, state.generation, true)
         : {response};
     let prepared = delivery?.response;
-    const broadcastReceipt = !prepared && state.requestToken && bigWalletIsBroadcastRequest(state.message) &&
+    const broadcastReceipt = !prepared && state.requestToken && bigWalletWire.isBroadcastRequest(state.message) &&
         response.provider === state.message.provider && response.name === state.message.name &&
         (response.kind === "error" || (response.approvalCommitted === true && typeof response.result === "string" &&
             (response.provider === "ethereum" ? /^0x[0-9a-f]{64}$/i : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/).test(response.result)));
@@ -681,7 +678,7 @@ function bigWalletDeliver(state, response, firstAdmissionError = false) {
         providerGeneration: delivery?.providerGeneration || state.generation,
     };
     window.postMessage(envelope, "*");
-    if (state.requestToken && prepared === response && response.state && !bigWalletIsBroadcastRequest(state.message) &&
+    if (state.requestToken && prepared === response && response.state && !bigWalletWire.isBroadcastRequest(state.message) &&
         response.provider === state.message.provider && response.name === state.message.name &&
         state.generation === bigWalletProviderGeneration) {
         try {
@@ -696,7 +693,7 @@ function bigWalletDeliver(state, response, firstAdmissionError = false) {
 }
 
 function bigWalletRequestFailure(state) {
-    const reason = state.enqueueSent && bigWalletIsBroadcastRequest(state.message) ? bigWalletSubmissionUnknownMessage() : undefined;
+    const reason = state.enqueueSent && bigWalletWire.isBroadcastRequest(state.message) ? bigWalletSubmissionUnknownMessage() : undefined;
     return bigWalletErrorResponse(state.message.id, state.message.provider, state.message.name, reason);
 }
 

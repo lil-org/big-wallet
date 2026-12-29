@@ -4,6 +4,17 @@ import XCTest
 @testable import WalletAuthority
 
 final class RequestLifecycleTests: XCTestCase {
+    func testStoredPurposeDistinguishesBroadcastsFromSigningAndOtherOperations() {
+        typealias Purpose = ExtensionRequestProfile.Record.Purpose
+        XCTAssertEqual(Purpose(provider: .ethereum, name: "signTransaction"), .broadcast)
+        XCTAssertEqual(Purpose(provider: .solana, name: "signAndSendTransaction"), .broadcast)
+        XCTAssertEqual(Purpose(provider: .solana, name: "signTransaction"), .ordinary)
+        XCTAssertEqual(Purpose(provider: .solana, name: "signAllTransactions"), .ordinary)
+        XCTAssertEqual(Purpose(provider: .ethereum, name: "addEthereumChain"), .networkAddition)
+        XCTAssertEqual(Purpose(provider: .unknown, name: "switchAccount"), .manualSwitch)
+        XCTAssertEqual(Purpose(provider: .multiple, name: "switchAccount"), .manualSwitch)
+    }
+
     func testSameChainAdmissionBelongsToThePreparingStore() async throws {
         let (owner, other, ingress) = try makeSwitch(to: "0x1")
         guard case .needsNetwork(let pending) = owner.admission.beginAdmission(ingress: ingress, profileIdentifier: nil) else {

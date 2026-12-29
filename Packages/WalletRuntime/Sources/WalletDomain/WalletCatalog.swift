@@ -163,7 +163,7 @@ public struct WalletCatalogIdentity: Equatable, Sendable {
     }
 }
 
-public struct WalletReviewCatalog: Sendable {
+public struct WalletReviewCatalog: Equatable, Sendable {
 
     public enum AccountAvailability: Equatable, Sendable {
         case available
@@ -190,6 +190,10 @@ public struct WalletReviewCatalog: Sendable {
     public func availability(of descriptor: WalletAccountDescriptor) -> AccountAvailability {
         if specificAccount(descriptor: descriptor) != nil { return .available }
         return knownAccounts.contains(descriptor) ? .unavailable : .removed
+    }
+
+    package func hasSameReviewAccounts(as other: Self) -> Bool {
+        identity == other.identity && orderedAccounts == other.orderedAccounts
     }
 
     public func specificAccount(

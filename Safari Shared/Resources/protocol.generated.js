@@ -38,6 +38,10 @@
     function put(value, key, item) {
         define(value, key, {__proto__: null, enumerable: true, value: item});
     }
+    function isBroadcastRequest(provider, method) {
+        return (provider === "ethereum" && method === "signTransaction") ||
+            (provider === "solana" && method === "signAndSendTransaction");
+    }
     function maximumJSONDepth(typeName) {
         switch (typeName) {
         case "NativeResponse": return 63;
@@ -1347,7 +1351,7 @@
     }
 
     function n156(value, context) {
-        return n154(value, context);
+        if (value !== "expired" && value !== "unauthorized" && value !== "staleNonceEpoch") { invalid(); } return value;
     }
 
     function n157(value, context) {
@@ -2990,7 +2994,273 @@
         } finally { context.path = previous; }
     }
 
-    const constants = json({"WORKFLOW_VERSION":5,"PAGE_TO_CONTENT_DIRECTION":"big-wallet-provider-v1","CONTENT_TO_PAGE_DIRECTION":"big-wallet-content-v1","PROVIDER_REPLACED_ERROR_CODE":4900,"PROVIDER_REPLACED_MESSAGE":"Big Wallet provider was replaced","NATIVE_CONTEXT_KEY":"__bwContext","MANUAL_SWITCH_INTENT_SUBJECT":"manualSwitchIntent","MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT":"manualSwitchAcknowledged","MAX_MANUAL_SWITCH_JSON_LENGTH":262144,"MAX_PAYLOAD_BYTES":262144,"MAX_POPUP_RESPONSE_BYTES":524288,"RPC_POLICY":{"maximumRequestBytes":4194304,"maximumResponseBytes":16777216,"maximumActivePerOrigin":4,"maximumActiveRequests":8,"maximumOutstandingPerOrigin":64,"maximumOutstandingRequests":128,"maximumRetainedRequestBytes":16777216,"maximumBufferedResponseBytes":33554432,"maximumQueueWaitMilliseconds":30000,"maximumLifetimeMilliseconds":170000,"knownReadMethods":["eth_baseFee","eth_blobBaseFee","eth_blockNumber","eth_call","eth_callBundle","eth_callMany","eth_createAccessList","eth_estimateGas","eth_estimateUserOperationGas","eth_feeHistory","eth_fillTransaction","eth_gasPrice","eth_maxPriorityFeePerGas","eth_pendingTransactions","eth_protocolVersion","eth_supportedEntryPoints","eth_syncing","net_listening","net_peerCount","parity_pendingTransactions","rundler_maxPriorityFeePerGas","txpool_content","txpool_contentFrom","txpool_inspect","txpool_status","web3_clientVersion","web3_sha3","eth_getBalance","eth_getCode","eth_getStorageAt","eth_getProof","eth_getLogs","eth_getFilterLogs","eth_getBlockByHash","eth_getBlockByNumber","eth_getBlockReceipts","eth_getBlockTransactionCountByHash","eth_getBlockTransactionCountByNumber","eth_getTransactionCount","eth_getTransactionByHash","eth_getTransactionReceipt","eth_getTransactionByBlockHashAndIndex","eth_getTransactionByBlockNumberAndIndex","eth_getRawTransactionByHash","eth_getRawTransactionByBlockHashAndIndex","eth_getRawTransactionByBlockNumberAndIndex","eth_getUncleCountByBlockHash","eth_getUncleCountByBlockNumber","eth_getUncleByBlockHashAndIndex","eth_getUncleByBlockNumberAndIndex","eth_getUserOperationByHash","eth_getUserOperationReceipt","eth_simulateV1","debug_traceTransaction","debug_traceCall","debug_traceCallMany","debug_traceBlock","debug_traceBlockByHash","debug_traceBlockByNumber","debug_traceBadBlock","trace_call","trace_callMany","trace_rawTransaction","trace_replayTransaction","trace_replayBlockTransactions","trace_filter","trace_get","trace_transaction","trace_block","alchemy_getAssetTransfers","alchemy_getTokenBalances","alchemy_getTokenMetadata","alchemy_getTransactionReceipts","alchemy_simulateAssetChanges","alchemy_simulateExecution","alchemy_simulateAssetChangesBundle","alchemy_simulateExecutionBundle","alchemy_simulateUserOperationAssetChanges"]},"WORKFLOW_POLICY":{"maximumNativeChainIdHex":"7fffffffffffffff","maximumOrigins":512,"maximumRequests":8,"maximumRequestsPerHost":4,"maximumRetainedRequests":16,"requestTTLMilliseconds":900000,"responseExpiryMilliseconds":3600000,"solanaSendOptionKeys":["bigWalletCluster","cluster","commitment","preflightCommitment","skipPreflight","mode","maxRetries","minContextSlot"],"selectionAccountCoins":["ethereum","solana"],"solanaClusterValues":["mainnetBeta","devnet","testnet"],"approvalFields":{"ethereum":{"signTransaction":{"fields":["from","to","value","data","input","chainId","type","gas","gasPrice","maxFeePerGas","maxPriorityFeePerGas","accessList"],"accessListEntry":["address","storageKeys"],"unsupported":["authorizationList","blobs","blobVersionedHashes","maxFeePerBlobGas","blobSidecar","sidecars","kzgCommitments","kzgProofs","gasLimit"]},"signPersonalMessage":["data"],"signTypedMessage":["raw"],"ecRecover":["message","signature"],"requestAccounts":[],"addEthereumChain":{"fields":["chainId","chainName","rpcUrls","nativeCurrency"],"nativeCurrency":["name","symbol","decimals"]},"switchEthereumChain":["chainId"]},"solana":{"connect":["onlyIfTrusted"],"signMessage":["message","messageEncoding","display"],"signTransaction":["message"],"signAllTransactions":["messages"],"signAndSendTransaction":["transaction","message","options"]}}},"RUNTIME_MESSAGE_SUBJECTS":{"worker":{"content":["rpc","message-to-wallet","manualSwitchIntent","getResponse","expireResponse","getLatestConfiguration","disconnect","releaseResponse"],"popup":["applyCompletedResponse","getLatestConfiguration","updatePendingRequestBadge"]},"content":{"worker":["workflowProbe","manualSwitchIntent","configurationInvalidated","responsesReady"],"popup":["workflowProbe","manualSwitchIntent"]},"popup":{"worker":["pendingRequestAvailable"]}},"MAX_JSON_DEPTH":64}, {__proto__: null, path: null, nodes: 0, maximumDepth: 64});
+    function n370(value, context) {
+        try { return n371(value, context); } catch {}
+        try { return n375(value, context); } catch {}
+        try { return n378(value, context); } catch {}
+        try { return n381(value, context); } catch {}
+        try { return n383(value, context); } catch {}
+        return invalid();
+    }
+
+    function n371(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n372(read(value, "admissionRefusal"), context));
+            put(result, "reply", n373(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n372(value, context) {
+        if (value !== "expired") { invalid(); } return value;
+    }
+
+    function n373(value, context) {
+        record(value, ["id","provider","name","kind","error","approvalCommitted","authorizationFailure"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "provider", n110(read(value, "provider"), context));
+            put(result, "name", n374(read(value, "name"), context));
+            put(result, "kind", n138(read(value, "kind"), context));
+            put(result, "error", n139(read(value, "error"), context));
+            put(result, "approvalCommitted", n197(read(value, "approvalCommitted"), context));
+            put(result, "authorizationFailure", n197(read(value, "authorizationFailure"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n374(value, context) {
+        if (value !== "signTransaction") { invalid(); } return value;
+    }
+
+    function n375(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n372(read(value, "admissionRefusal"), context));
+            put(result, "reply", n376(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n376(value, context) {
+        record(value, ["id","provider","name","kind","error","approvalCommitted","authorizationFailure"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "provider", n114(read(value, "provider"), context));
+            put(result, "name", n377(read(value, "name"), context));
+            put(result, "kind", n138(read(value, "kind"), context));
+            put(result, "error", n139(read(value, "error"), context));
+            put(result, "approvalCommitted", n197(read(value, "approvalCommitted"), context));
+            put(result, "authorizationFailure", n197(read(value, "authorizationFailure"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n377(value, context) {
+        if (value !== "signAndSendTransaction") { invalid(); } return value;
+    }
+
+    function n378(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n379(read(value, "admissionRefusal"), context));
+            put(result, "reply", n380(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n379(value, context) {
+        if (value !== "unauthorized") { invalid(); } return value;
+    }
+
+    function n380(value, context) {
+        record(value, ["id","response","state"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "response", n373(read(value, "response"), context));
+            put(result, "state", n148(read(value, "state"), context));
+            if (result.id !== result.response.id) { invalid(); }
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n381(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n379(read(value, "admissionRefusal"), context));
+            put(result, "reply", n382(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n382(value, context) {
+        record(value, ["id","response","state"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "response", n376(read(value, "response"), context));
+            put(result, "state", n148(read(value, "state"), context));
+            if (result.id !== result.response.id) { invalid(); }
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n383(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n384(read(value, "admissionRefusal"), context));
+            put(result, "reply", n380(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n384(value, context) {
+        if (value !== "staleNonceEpoch") { invalid(); } return value;
+    }
+
+    function n385(value, context) {
+        try { return n386(value, context); } catch {}
+        try { return n388(value, context); } catch {}
+        try { return n390(value, context); } catch {}
+        try { return n392(value, context); } catch {}
+        try { return n394(value, context); } catch {}
+        return invalid();
+    }
+
+    function n386(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n372(read(value, "admissionRefusal"), context));
+            put(result, "reply", n387(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n387(value, context) {
+        record(value, ["id","provider","name","kind","error","state"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "provider", n110(read(value, "provider"), context));
+            put(result, "name", n374(read(value, "name"), context));
+            put(result, "kind", n138(read(value, "kind"), context));
+            put(result, "error", n139(read(value, "error"), context));
+            put(result, "state", n25(read(value, "state"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n388(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n372(read(value, "admissionRefusal"), context));
+            put(result, "reply", n389(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n389(value, context) {
+        record(value, ["id","provider","name","kind","error","state"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "provider", n114(read(value, "provider"), context));
+            put(result, "name", n377(read(value, "name"), context));
+            put(result, "kind", n138(read(value, "kind"), context));
+            put(result, "error", n139(read(value, "error"), context));
+            put(result, "state", n25(read(value, "state"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n390(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n379(read(value, "admissionRefusal"), context));
+            put(result, "reply", n391(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n391(value, context) {
+        record(value, ["id","provider","name","kind","error","state"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "provider", n110(read(value, "provider"), context));
+            put(result, "name", n374(read(value, "name"), context));
+            put(result, "kind", n138(read(value, "kind"), context));
+            put(result, "error", n139(read(value, "error"), context));
+            put(result, "state", n148(read(value, "state"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n392(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n379(read(value, "admissionRefusal"), context));
+            put(result, "reply", n393(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n393(value, context) {
+        record(value, ["id","provider","name","kind","error","state"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "id", n42(read(value, "id"), context));
+            put(result, "provider", n114(read(value, "provider"), context));
+            put(result, "name", n377(read(value, "name"), context));
+            put(result, "kind", n138(read(value, "kind"), context));
+            put(result, "error", n139(read(value, "error"), context));
+            put(result, "state", n148(read(value, "state"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    function n394(value, context) {
+        record(value, ["admissionRefusal","reply"], []);
+        const previous = enter(value, context);
+        try {
+            const result = create(null);
+            put(result, "admissionRefusal", n384(read(value, "admissionRefusal"), context));
+            put(result, "reply", n391(read(value, "reply"), context));
+            return freeze(result);
+        } finally { context.path = previous; }
+    }
+
+    const constants = json({"WORKFLOW_VERSION":5,"PAGE_TO_CONTENT_DIRECTION":"big-wallet-provider-v1","CONTENT_TO_PAGE_DIRECTION":"big-wallet-content-v1","PROVIDER_REPLACED_ERROR_CODE":4900,"PROVIDER_REPLACED_MESSAGE":"Big Wallet provider was replaced","NATIVE_CONTEXT_KEY":"__bwContext","MANUAL_SWITCH_INTENT_SUBJECT":"manualSwitchIntent","MANUAL_SWITCH_ACKNOWLEDGED_SUBJECT":"manualSwitchAcknowledged","MAX_MANUAL_SWITCH_JSON_LENGTH":262144,"MAX_PAYLOAD_BYTES":262144,"MAX_POPUP_RESPONSE_BYTES":524288,"RPC_POLICY":{"maximumRequestBytes":4194304,"maximumResponseBytes":16777216,"maximumActivePerOrigin":4,"maximumActiveRequests":8,"maximumOutstandingPerOrigin":64,"maximumOutstandingRequests":128,"maximumRetainedRequestBytes":16777216,"maximumBufferedResponseBytes":33554432,"maximumQueueWaitMilliseconds":30000,"maximumLifetimeMilliseconds":170000,"knownReadMethods":["eth_baseFee","eth_blobBaseFee","eth_blockNumber","eth_call","eth_callBundle","eth_callMany","eth_createAccessList","eth_estimateGas","eth_estimateUserOperationGas","eth_feeHistory","eth_fillTransaction","eth_gasPrice","eth_maxPriorityFeePerGas","eth_pendingTransactions","eth_protocolVersion","eth_supportedEntryPoints","eth_syncing","net_listening","net_peerCount","parity_pendingTransactions","rundler_maxPriorityFeePerGas","txpool_content","txpool_contentFrom","txpool_inspect","txpool_status","web3_clientVersion","web3_sha3","eth_getBalance","eth_getCode","eth_getStorageAt","eth_getProof","eth_getLogs","eth_getFilterLogs","eth_getBlockByHash","eth_getBlockByNumber","eth_getBlockReceipts","eth_getBlockTransactionCountByHash","eth_getBlockTransactionCountByNumber","eth_getTransactionCount","eth_getTransactionByHash","eth_getTransactionReceipt","eth_getTransactionByBlockHashAndIndex","eth_getTransactionByBlockNumberAndIndex","eth_getRawTransactionByHash","eth_getRawTransactionByBlockHashAndIndex","eth_getRawTransactionByBlockNumberAndIndex","eth_getUncleCountByBlockHash","eth_getUncleCountByBlockNumber","eth_getUncleByBlockHashAndIndex","eth_getUncleByBlockNumberAndIndex","eth_getUserOperationByHash","eth_getUserOperationReceipt","eth_simulateV1","debug_traceTransaction","debug_traceCall","debug_traceCallMany","debug_traceBlock","debug_traceBlockByHash","debug_traceBlockByNumber","debug_traceBadBlock","trace_call","trace_callMany","trace_rawTransaction","trace_replayTransaction","trace_replayBlockTransactions","trace_filter","trace_get","trace_transaction","trace_block","alchemy_getAssetTransfers","alchemy_getTokenBalances","alchemy_getTokenMetadata","alchemy_getTransactionReceipts","alchemy_simulateAssetChanges","alchemy_simulateExecution","alchemy_simulateAssetChangesBundle","alchemy_simulateExecutionBundle","alchemy_simulateUserOperationAssetChanges"]},"WORKFLOW_POLICY":{"maximumNativeChainIdHex":"7fffffffffffffff","maximumOrigins":512,"maximumRequests":8,"maximumRequestsPerHost":4,"maximumRetainedRequests":16,"requestTTLMilliseconds":900000,"responseExpiryMilliseconds":3600000,"solanaSendOptionKeys":["bigWalletCluster","cluster","commitment","preflightCommitment","skipPreflight","mode","maxRetries","minContextSlot"],"selectionAccountCoins":["ethereum","solana"],"solanaClusterValues":["mainnetBeta","devnet","testnet"],"broadcastMethods":{"ethereum":["signTransaction"],"solana":["signAndSendTransaction"]},"approvalFields":{"ethereum":{"signTransaction":{"fields":["from","to","value","data","input","chainId","type","gas","gasPrice","maxFeePerGas","maxPriorityFeePerGas","accessList"],"accessListEntry":["address","storageKeys"],"unsupported":["authorizationList","blobs","blobVersionedHashes","maxFeePerBlobGas","blobSidecar","sidecars","kzgCommitments","kzgProofs","gasLimit"]},"signPersonalMessage":["data"],"signTypedMessage":["raw"],"ecRecover":["message","signature"],"requestAccounts":[],"addEthereumChain":{"fields":["chainId","chainName","rpcUrls","nativeCurrency"],"nativeCurrency":["name","symbol","decimals"]},"switchEthereumChain":["chainId"]},"solana":{"connect":["onlyIfTrusted"],"signMessage":["message","messageEncoding","display"],"signTransaction":["message"],"signAllTransactions":["messages"],"signAndSendTransaction":["transaction","message","options"]}}},"RUNTIME_MESSAGE_SUBJECTS":{"worker":{"content":["rpc","message-to-wallet","manualSwitchIntent","getResponse","expireResponse","getLatestConfiguration","disconnect","releaseResponse"],"popup":["applyCompletedResponse","getLatestConfiguration","updatePendingRequestBadge"]},"content":{"worker":["workflowProbe","manualSwitchIntent","configurationInvalidated","responsesReady"],"popup":["workflowProbe","manualSwitchIntent"]},"popup":{"worker":["pendingRequestAvailable"]}},"MAX_JSON_DEPTH":64}, {__proto__: null, path: null, nodes: 0, maximumDepth: 64});
     /** @typedef {null|boolean|number|string|Array<ProtocolJSONValue>|Object<string, ProtocolJSONValue>} ProtocolJSONValue */
     /** @typedef {number} RequestID */
     /** @typedef {number} NonnegativeInteger */
@@ -3026,7 +3296,7 @@
     /** @typedef {({id: RequestID, name: string, provider: Provider, approvalCommitted: boolean, kind: "result", result: NativeResult}|{id: RequestID, name: string, provider: Provider, approvalCommitted: boolean, kind: "error", error: ProviderError, authorizationFailure: boolean}|{id: RequestID, name: "switchAccount", provider: "multiple", approvalCommitted: boolean, kind: "result", result: null}|{id: RequestID, name: "switchAccount", provider: "multiple", approvalCommitted: boolean, kind: "error", error: {code: ErrorCode, message: string, data?: ProtocolJSONValue}, authorizationFailure: boolean})} NativeResponse */
     /** @typedef {({kind: "configuration", state: ConfigurationSnapshot}|{kind: "configurationError", error: ProviderError}|{id: RequestID, name: (string|null), provider: Provider, state: (ConfigurationSnapshot|null), kind: "result", result: ProtocolJSONValue, approvalCommitted: boolean}|{id: RequestID, name: (string|null), provider: Provider, state: (ConfigurationSnapshot|null), kind: "error", error: ProviderError})} PageResponse */
     /** @typedef {{id: RequestID, requestToken: RequestToken, approvalRequired: boolean, admissionKind: ("new"|"replay"|"coalesced"), state: ConfigurationSnapshot}} NativeEnqueueAcknowledgement */
-    /** @typedef {NativeEnqueueAcknowledgement} NativeAdmission */
+    /** @typedef {("expired"|"unauthorized"|"staleNonceEpoch")} AdmissionRefusalReason */
     /** @typedef {{id: RequestID, response: NativeResponse, state: ConfigurationSnapshot}} NativeDelivery */
     /** @typedef {(NativeDelivery|{id: RequestID, pending: true}|{id: RequestID, missing: true}|{id: RequestID, unavailable: true})} NativeResponsePollReply */
     /** @typedef {({id: RequestID, pending: true}|{id: RequestID, ready: true}|{id: RequestID, missing: true}|{id: RequestID, unavailable: true})} NativeStatus */
@@ -3094,7 +3364,9 @@
     /** @typedef {{id: RequestID, requestToken: RequestToken, configurationKey: string}} PopupQueueItem */
     /** @typedef {({kind: "configuration", ethereumAddress: string, solanaPublicKey: (SolanaPublicKey|null)}|{kind: "configurationError", error: ProviderError})} PopupConfigurationReply */
     /** @typedef {({kind: "accepted", configurationKey: string}|{kind: "error", message: string})} PopupSwitchReply */
-    /** @typedef {"RequestID"|"NonnegativeInteger"|"PositiveInteger"|"PrivateToken"|"RequestToken"|"EthereumChainID"|"SolanaPublicKey"|"AuthorityContext"|"Provider"|"RequestProvider"|"SolanaCluster"|"Revisions"|"ProviderRevisions"|"AuthorityVersion"|"EthereumConfiguration"|"SolanaConfiguration"|"ConfigurationSnapshot"|"SelectedAccount"|"ApprovalPayload"|"TransactionSpeedPayload"|"TransactionEditsPayload"|"NativeCommand"|"EthereumRequestBody"|"SolanaRequestObject"|"SolanaRequestBody"|"ManualRequestBody"|"ProviderRequest"|"ApprovalWindow"|"DappRequest"|"ProviderError"|"NativeResult"|"NativeResponse"|"PageResponse"|"NativeEnqueueAcknowledgement"|"NativeAdmission"|"NativeDelivery"|"NativeResponsePollReply"|"NativeStatus"|"NativeConfigurationReply"|"NativeDisconnectReply"|"NativeAcknowledgementReply"|"NativeOpenReply"|"NativeRecoveryReply"|"NativeConfigurationNotificationsReply"|"RPCResponse"|"PopupDisplayAccount"|"PopupSelectableAccount"|"PopupNetworkOption"|"PopupClusterOption"|"PopupTransactionSlider"|"PopupTransactionEditor"|"PopupTransactionNotice"|"PopupReview"|"PopupApprovalState"|"PopupQueue"|"PopupCommandResult"|"PopupResponse"|"PageDisconnect"|"PageRPC"|"PageToContent"|"ContentToPage"|"PendingRequestAvailable"|"ConfigurationInvalidated"|"ResponsesReady"|"ManualSwitchAcknowledgement"|"WorkflowProbe"|"WorkflowProbeReply"|"ManualSwitchIntent"|"RuntimeManualSwitchIntent"|"RuntimeConfigurationRequest"|"RuntimeDappRequest"|"RuntimeDisconnect"|"RuntimeRPC"|"RuntimeResponseRequest"|"RuntimeBadgeUpdate"|"RuntimeApplyCompletedResponse"|"ContentToWorker"|"PopupToWorker"|"WorkerToContent"|"PopupToContent"|"WorkerToPopup"|"WorkerRequest"|"PageToContentMessage"|"ContentMessage"|"WorkflowVersion"|"PopupQueueUnavailable"|"ErrorCode"|"RuntimeApplyCompletedReply"|"TransportSiteIdentity"|"TransportDocumentIdentity"|"NativeSiteContext"|"NativePopupContext"|"NativeWorkerContext"|"NativeTransportContext"|"PopupTabTarget"|"RuntimePopupConfigurationRequest"|"NativeAdmissionRejection"|"PublicConfiguration"|"PublicPageResponse"|"PopupQueueItem"|"PopupConfigurationReply"|"PopupSwitchReply"} ProtocolTypeName */
+    /** @typedef {({admissionRefusal: "expired", reply: {id: RequestID, provider: "ethereum", name: ("signTransaction"), kind: "error", error: ProviderError, approvalCommitted: false, authorizationFailure: false}}|{admissionRefusal: "expired", reply: {id: RequestID, provider: "solana", name: ("signAndSendTransaction"), kind: "error", error: ProviderError, approvalCommitted: false, authorizationFailure: false}}|{admissionRefusal: "unauthorized", reply: {id: RequestID, response: {id: RequestID, provider: "ethereum", name: ("signTransaction"), kind: "error", error: ProviderError, approvalCommitted: false, authorizationFailure: false}, state: ConfigurationSnapshot}}|{admissionRefusal: "unauthorized", reply: {id: RequestID, response: {id: RequestID, provider: "solana", name: ("signAndSendTransaction"), kind: "error", error: ProviderError, approvalCommitted: false, authorizationFailure: false}, state: ConfigurationSnapshot}}|{admissionRefusal: "staleNonceEpoch", reply: {id: RequestID, response: {id: RequestID, provider: "ethereum", name: ("signTransaction"), kind: "error", error: ProviderError, approvalCommitted: false, authorizationFailure: false}, state: ConfigurationSnapshot}})} NativeAdmissionRefusal */
+    /** @typedef {({admissionRefusal: "expired", reply: {id: RequestID, provider: "ethereum", name: ("signTransaction"), kind: "error", error: ProviderError, state: null}}|{admissionRefusal: "expired", reply: {id: RequestID, provider: "solana", name: ("signAndSendTransaction"), kind: "error", error: ProviderError, state: null}}|{admissionRefusal: "unauthorized", reply: {id: RequestID, provider: "ethereum", name: ("signTransaction"), kind: "error", error: ProviderError, state: ConfigurationSnapshot}}|{admissionRefusal: "unauthorized", reply: {id: RequestID, provider: "solana", name: ("signAndSendTransaction"), kind: "error", error: ProviderError, state: ConfigurationSnapshot}}|{admissionRefusal: "staleNonceEpoch", reply: {id: RequestID, provider: "ethereum", name: ("signTransaction"), kind: "error", error: ProviderError, state: ConfigurationSnapshot}})} PageAdmissionRefusal */
+    /** @typedef {"RequestID"|"NonnegativeInteger"|"PositiveInteger"|"PrivateToken"|"RequestToken"|"EthereumChainID"|"SolanaPublicKey"|"AuthorityContext"|"Provider"|"RequestProvider"|"SolanaCluster"|"Revisions"|"ProviderRevisions"|"AuthorityVersion"|"EthereumConfiguration"|"SolanaConfiguration"|"ConfigurationSnapshot"|"SelectedAccount"|"ApprovalPayload"|"TransactionSpeedPayload"|"TransactionEditsPayload"|"NativeCommand"|"EthereumRequestBody"|"SolanaRequestObject"|"SolanaRequestBody"|"ManualRequestBody"|"ProviderRequest"|"ApprovalWindow"|"DappRequest"|"ProviderError"|"NativeResult"|"NativeResponse"|"PageResponse"|"NativeEnqueueAcknowledgement"|"AdmissionRefusalReason"|"NativeDelivery"|"NativeResponsePollReply"|"NativeStatus"|"NativeConfigurationReply"|"NativeDisconnectReply"|"NativeAcknowledgementReply"|"NativeOpenReply"|"NativeRecoveryReply"|"NativeConfigurationNotificationsReply"|"RPCResponse"|"PopupDisplayAccount"|"PopupSelectableAccount"|"PopupNetworkOption"|"PopupClusterOption"|"PopupTransactionSlider"|"PopupTransactionEditor"|"PopupTransactionNotice"|"PopupReview"|"PopupApprovalState"|"PopupQueue"|"PopupCommandResult"|"PopupResponse"|"PageDisconnect"|"PageRPC"|"PageToContent"|"ContentToPage"|"PendingRequestAvailable"|"ConfigurationInvalidated"|"ResponsesReady"|"ManualSwitchAcknowledgement"|"WorkflowProbe"|"WorkflowProbeReply"|"ManualSwitchIntent"|"RuntimeManualSwitchIntent"|"RuntimeConfigurationRequest"|"RuntimeDappRequest"|"RuntimeDisconnect"|"RuntimeRPC"|"RuntimeResponseRequest"|"RuntimeBadgeUpdate"|"RuntimeApplyCompletedResponse"|"ContentToWorker"|"PopupToWorker"|"WorkerToContent"|"PopupToContent"|"WorkerToPopup"|"WorkerRequest"|"PageToContentMessage"|"ContentMessage"|"WorkflowVersion"|"PopupQueueUnavailable"|"ErrorCode"|"RuntimeApplyCompletedReply"|"TransportSiteIdentity"|"TransportDocumentIdentity"|"NativeSiteContext"|"NativePopupContext"|"NativeWorkerContext"|"NativeTransportContext"|"PopupTabTarget"|"RuntimePopupConfigurationRequest"|"NativeAdmissionRejection"|"PublicConfiguration"|"PublicPageResponse"|"PopupQueueItem"|"PopupConfigurationReply"|"PopupSwitchReply"|"NativeAdmissionRefusal"|"PageAdmissionRefusal"} ProtocolTypeName */
 
     /**
      * @param {ProtocolTypeName} typeName
@@ -3139,7 +3411,7 @@
             case "NativeResponse": return n132(value, context);
             case "PageResponse": return n145(value, context);
             case "NativeEnqueueAcknowledgement": return n154(value, context);
-            case "NativeAdmission": return n156(value, context);
+            case "AdmissionRefusalReason": return n156(value, context);
             case "NativeDelivery": return n157(value, context);
             case "NativeResponsePollReply": return n159(value, context);
             case "NativeStatus": return n165(value, context);
@@ -3207,6 +3479,8 @@
             case "PopupQueueItem": return n362(value, context);
             case "PopupConfigurationReply": return n363(value, context);
             case "PopupSwitchReply": return n366(value, context);
+            case "NativeAdmissionRefusal": return n370(value, context);
+            case "PageAdmissionRefusal": return n385(value, context);
             default: return null;
             }
         } catch { return null; }
@@ -3251,7 +3525,7 @@
                 case "NativeResponse": n132(value, context); return true;
                 case "PageResponse": n145(value, context); return true;
                 case "NativeEnqueueAcknowledgement": n154(value, context); return true;
-                case "NativeAdmission": n156(value, context); return true;
+                case "AdmissionRefusalReason": n156(value, context); return true;
                 case "NativeDelivery": n157(value, context); return true;
                 case "NativeResponsePollReply": n159(value, context); return true;
                 case "NativeStatus": n165(value, context); return true;
@@ -3319,6 +3593,8 @@
                 case "PopupQueueItem": n362(value, context); return true;
                 case "PopupConfigurationReply": n363(value, context); return true;
                 case "PopupSwitchReply": n366(value, context); return true;
+                case "NativeAdmissionRefusal": n370(value, context); return true;
+                case "PageAdmissionRefusal": n385(value, context); return true;
                 default: return false;
                 }
             } catch { return false; }
@@ -3336,5 +3612,5 @@
         if (result === null && !isValid(typeName, value)) { invalid(); }
         return result;
     }
-    return freeze({constants, maximumJSONDepth, decode, isValid, build});
+    return freeze({constants, isBroadcastRequest, maximumJSONDepth, decode, isValid, build});
 });

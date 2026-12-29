@@ -2757,58 +2757,8 @@
     }
   },
   {
-    "name": "native admission ack new",
-    "type": "NativeAdmission",
-    "valid": true,
-    "value": {
-      "id": 91,
-      "admissionKind": "new",
-      "approvalRequired": true,
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "state": {
-        "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "revisions": {
-          "ethereum": 2,
-          "solana": 3
-        },
-        "ethereum": {
-          "address": "0x1212121212121212121212121212121212121212",
-          "chainId": "0x1"
-        },
-        "solana": {
-          "publicKey": "11111111111111111111111111111111"
-        }
-      }
-    }
-  },
-  {
     "name": "enqueue replay",
     "type": "NativeEnqueueAcknowledgement",
-    "valid": true,
-    "value": {
-      "id": 91,
-      "admissionKind": "replay",
-      "approvalRequired": true,
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "state": {
-        "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "revisions": {
-          "ethereum": 2,
-          "solana": 3
-        },
-        "ethereum": {
-          "address": "0x1212121212121212121212121212121212121212",
-          "chainId": "0x1"
-        },
-        "solana": {
-          "publicKey": "11111111111111111111111111111111"
-        }
-      }
-    }
-  },
-  {
-    "name": "native admission ack replay",
-    "type": "NativeAdmission",
     "valid": true,
     "value": {
       "id": 91,
@@ -2857,28 +2807,641 @@
     }
   },
   {
-    "name": "native admission ack coalesced",
-    "type": "NativeAdmission",
+    "name": "recognized refusal reason",
+    "type": "AdmissionRefusalReason",
+    "valid": true,
+    "value": "staleNonceEpoch"
+  },
+  {
+    "name": "unknown refusal reason",
+    "type": "AdmissionRefusalReason",
+    "valid": false,
+    "value": "busy"
+  },
+  {
+    "name": "expired native broadcast without configuration",
+    "type": "NativeAdmissionRefusal",
     "valid": true,
     "value": {
-      "id": 91,
-      "admissionKind": "coalesced",
-      "approvalRequired": true,
-      "requestToken": "00000000-0000-4000-8000-000000000091",
-      "state": {
-        "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "revisions": {
-          "ethereum": 2,
-          "solana": 3
-        },
-        "ethereum": {
-          "address": "0x1212121212121212121212121212121212121212",
-          "chainId": "0x1"
-        },
-        "solana": {
-          "publicKey": "11111111111111111111111111111111"
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "approvalCommitted": false,
+        "authorizationFailure": false,
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
         }
       }
+    }
+  },
+  {
+    "name": "native broadcast with a stale nonce epoch",
+    "type": "NativeAdmissionRefusal",
+    "valid": true,
+    "value": {
+      "admissionRefusal": "staleNonceEpoch",
+      "reply": {
+        "id": 91,
+        "response": {
+          "id": 91,
+          "provider": "ethereum",
+          "name": "signTransaction",
+          "kind": "error",
+          "approvalCommitted": false,
+          "authorizationFailure": false,
+          "error": {
+            "code": 4100,
+            "message": "Provider not ready"
+          }
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "unauthorized page broadcast with configuration",
+    "type": "PageAdmissionRefusal",
+    "valid": true,
+    "value": {
+      "admissionRefusal": "unauthorized",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4100,
+          "message": "Provider not ready"
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "expired page broadcast without configuration",
+    "type": "PageAdmissionRefusal",
+    "valid": true,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        },
+        "state": null
+      }
+    }
+  },
+  {
+    "name": "unauthorized native broadcast with configuration",
+    "type": "NativeAdmissionRefusal",
+    "valid": true,
+    "value": {
+      "admissionRefusal": "unauthorized",
+      "reply": {
+        "id": 91,
+        "response": {
+          "id": 91,
+          "provider": "solana",
+          "name": "signAndSendTransaction",
+          "kind": "error",
+          "approvalCommitted": false,
+          "authorizationFailure": false,
+          "error": {
+            "code": 4100,
+            "message": "Provider not ready"
+          }
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "native refusal with mismatched delivery and response IDs",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "unauthorized",
+      "reply": {
+        "id": 92,
+        "response": {
+          "id": 91,
+          "provider": "solana",
+          "name": "signAndSendTransaction",
+          "kind": "error",
+          "approvalCommitted": false,
+          "authorizationFailure": false,
+          "error": {
+            "code": 4100,
+            "message": "Provider not ready"
+          }
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "page broadcast with a stale nonce epoch",
+    "type": "PageAdmissionRefusal",
+    "valid": true,
+    "value": {
+      "admissionRefusal": "staleNonceEpoch",
+      "reply": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4100,
+          "message": "Provider not ready"
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "native refusal with a successful reply",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "result",
+        "result": "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+        "approvalCommitted": false
+      }
+    }
+  },
+  {
+    "name": "page refusal with a successful reply",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "result",
+        "result": "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+        "approvalCommitted": false,
+        "state": null
+      }
+    }
+  },
+  {
+    "name": "expired native refusal with configuration",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "response": {
+          "id": 91,
+          "provider": "solana",
+          "name": "signAndSendTransaction",
+          "kind": "error",
+          "approvalCommitted": false,
+          "authorizationFailure": false,
+          "error": {
+            "code": 4001,
+            "message": "Request rejected"
+          }
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "expired page refusal with configuration",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "unauthorized native refusal without configuration",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "unauthorized",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "approvalCommitted": false,
+        "authorizationFailure": false,
+        "error": {
+          "code": 4100,
+          "message": "Provider not ready"
+        }
+      }
+    }
+  },
+  {
+    "name": "unauthorized page refusal without configuration",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "unauthorized",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4100,
+          "message": "Provider not ready"
+        },
+        "state": null
+      }
+    }
+  },
+  {
+    "name": "native stale nonce refusal without configuration",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "staleNonceEpoch",
+      "reply": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "kind": "error",
+        "approvalCommitted": false,
+        "authorizationFailure": false,
+        "error": {
+          "code": 4100,
+          "message": "Provider not ready"
+        }
+      }
+    }
+  },
+  {
+    "name": "page stale nonce refusal without configuration",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "staleNonceEpoch",
+      "reply": {
+        "id": 91,
+        "provider": "ethereum",
+        "name": "signTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4100,
+          "message": "Provider not ready"
+        },
+        "state": null
+      }
+    }
+  },
+  {
+    "name": "native refusal for Solana signing without submission",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signTransaction",
+        "kind": "error",
+        "approvalCommitted": false,
+        "authorizationFailure": false,
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        }
+      }
+    }
+  },
+  {
+    "name": "page refusal for Solana signing without submission",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        },
+        "state": null
+      }
+    }
+  },
+  {
+    "name": "native stale nonce refusal for Solana",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "staleNonceEpoch",
+      "reply": {
+        "id": 91,
+        "response": {
+          "id": 91,
+          "provider": "solana",
+          "name": "signAndSendTransaction",
+          "kind": "error",
+          "approvalCommitted": false,
+          "authorizationFailure": false,
+          "error": {
+            "code": 4100,
+            "message": "Provider not ready"
+          }
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "page stale nonce refusal for Solana",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "staleNonceEpoch",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4100,
+          "message": "Provider not ready"
+        },
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "native refusal after approval committed",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "approvalCommitted": true,
+        "authorizationFailure": false,
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        }
+      }
+    }
+  },
+  {
+    "name": "native refusal with authorization failure",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "approvalCommitted": false,
+        "authorizationFailure": true,
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        }
+      }
+    }
+  },
+  {
+    "name": "page refusal with a configuration reply",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "unauthorized",
+      "reply": {
+        "kind": "configuration",
+        "state": {
+          "context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "ethereum": 2,
+            "solana": 3
+          },
+          "ethereum": {
+            "address": "0x1212121212121212121212121212121212121212",
+            "chainId": "0x1"
+          },
+          "solana": null
+        }
+      }
+    }
+  },
+  {
+    "name": "native refusal with unknown reason",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "busy",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "approvalCommitted": false,
+        "authorizationFailure": false,
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        }
+      }
+    }
+  },
+  {
+    "name": "native refusal with page reply",
+    "type": "NativeAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        },
+        "state": null
+      }
+    }
+  },
+  {
+    "name": "page refusal with native reply",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "approvalCommitted": false,
+        "authorizationFailure": false,
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        }
+      }
+    }
+  },
+  {
+    "name": "page refusal with extra field",
+    "type": "PageAdmissionRefusal",
+    "valid": false,
+    "value": {
+      "admissionRefusal": "expired",
+      "reply": {
+        "id": 91,
+        "provider": "solana",
+        "name": "signAndSendTransaction",
+        "kind": "error",
+        "error": {
+          "code": 4001,
+          "message": "Request rejected"
+        },
+        "state": null
+      },
+      "id": 91
     }
   },
   {

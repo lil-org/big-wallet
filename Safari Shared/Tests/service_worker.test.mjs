@@ -854,14 +854,37 @@ test("broadcast admission relays correlated native refusals independently of pro
         [terminal, page],
         [{admissionRefusal: "expired", reply: terminal}, {admissionRefusal: "expired", reply: page}],
         [{admissionRefusal: "staleNonceEpoch", reply: delivery}, {admissionRefusal: "staleNonceEpoch", reply: {...page, state}}],
+        [{admissionRefusal: "unauthorized", reply: {...delivery, id: 8}}, undefined],
         [{admissionRefusal: "unauthorized", reply: {...delivery, response: {...terminal, id: 8}}}, undefined],
+        [{admissionRefusal: "unauthorized", reply: {...delivery, id: 8, response: {...terminal, id: 8}}}, undefined],
+        [{admissionRefusal: "unauthorized", reply: terminal}, undefined],
+        [{admissionRefusal: "expired", reply: delivery}, undefined],
         [{admissionRefusal: "expired", reply: {...terminal, name: "signPersonalMessage"}}, undefined],
         [{admissionRefusal: "expired", reply: {...terminal, approvalCommitted: true}}, undefined],
+        [{admissionRefusal: "expired", reply: {...terminal, authorizationFailure: true}}, undefined],
+        [{admissionRefusal: "expired", reply: terminal, extra: true}, undefined],
         [{admissionRefusal: "unknown", reply: terminal}, undefined],
     ]) {
         const harness = makeHarness({native: () => native});
         const response = await harness.dispatch(request(id, {message: {name, body: {address: "", chainId: "0x1", object: {}}}}));
         assert.deepEqual(clone(response), expected);
+    }
+});
+
+test("only Solana broadcasts can receive a refusal and never for an Ethereum nonce", async () => {
+    const provider = "solana", id = 7, state = snapshot(), error = {code: 4100, message: "Changed"};
+    for (const [name, admissionRefusal, accepted] of [
+        ["signAndSendTransaction", "unauthorized", true],
+        ["signAndSendTransaction", "staleNonceEpoch", false],
+        ["signTransaction", "unauthorized", false],
+    ]) {
+        const response = nativeError({id, provider, name, error});
+        const harness = makeHarness({native: () => ({admissionRefusal, reply: {id, state, response}})});
+        const result = await harness.dispatch(request(id, {message: {provider, name, body: {publicKey: "", object: {}}}}));
+        assert.equal(harness.nativeMessages.length, 1);
+        assert.deepEqual(clone(result), accepted
+            ? {admissionRefusal, reply: {id, provider, name, state, kind: "error", error}}
+            : undefined);
     }
 });
 

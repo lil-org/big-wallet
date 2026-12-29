@@ -152,6 +152,19 @@ test("configuration notifications and their acknowledgements share a bounded bat
     }
 });
 
+test("broadcast classification uses the exact provider and method", () => {
+    const {approvalFields} = protocol.constants.WORKFLOW_POLICY;
+    const methods = new Set([...Object.keys(approvalFields.ethereum), ...Object.keys(approvalFields.solana),
+        "switchAccount", "SignTransaction", "signTransaction ", "constructor"]);
+    for (const provider of ["ethereum", "solana", "multiple", "unknown", "__proto__"]) {
+        for (const method of methods) {
+            const expected = (provider === "ethereum" && method === "signTransaction") ||
+                (provider === "solana" && method === "signAndSendTransaction");
+            assert.equal(protocol.isBroadcastRequest(provider, method), expected, `${provider}.${method}`);
+        }
+    }
+});
+
 test("generated RPC read policy preserves exact names and matches the definition", async () => {
     const definition = JSON.parse(await readFile(join(root, definitionPath), "utf8"));
     const methods = protocol.constants.RPC_POLICY.knownReadMethods;
@@ -200,6 +213,20 @@ test("generator is deterministic, detects stale output without writes, and valid
             value => { value.constants.WORKFLOW_VERSION = "invalid"; },
             value => { value.constants.WORKFLOW_POLICY.maximumRequests = -1; },
             value => { value.constants.WORKFLOW_POLICY.maximumOrigins = 0; },
+            value => { delete value.constants.WORKFLOW_POLICY.broadcastMethods.ethereum; },
+            value => { value.constants.WORKFLOW_POLICY.broadcastMethods.ethereum = ["signAndSendTransaction"]; },
+            value => { value.constants.WORKFLOW_POLICY.broadcastMethods.solana = ["signMessage", "signMessage"]; },
+            value => { value.constants.WORKFLOW_POLICY.broadcastMethods.solana = ["constructor"]; },
+            value => { value.types.AdmissionRefusalReason.cases.return = {requiresState: false}; },
+            value => { value.types.AdmissionRefusalReason.cases.public = {requiresState: false}; },
+            value => { value.types.AdmissionRefusalReason.cases["invalid-reason"] = {requiresState: false}; },
+            value => { value.types.AdmissionRefusalReason.cases = {}; },
+            value => { delete value.types.AdmissionRefusalReason.cases.expired.requiresState; },
+            value => { value.types.AdmissionRefusalReason.cases.expired.requiresState = "false"; },
+            value => { value.types.AdmissionRefusalReason.cases.staleNonceEpoch.provider = "unknown"; },
+            value => { value.types.NativeAdmissionRefusal.broadcastRefusal = "page"; },
+            value => { value.types.PageAdmissionRefusal.broadcastRefusal = "native"; },
+            value => { value.types.NativeEnqueueAcknowledgement.matchingResponseID = true; },
             value => { delete value.constants.WORKFLOW_POLICY.approvalFields.solana.connect; },
             value => { value.constants.WORKFLOW_POLICY.approvalFields.ethereum.signTransaction = "all"; },
             value => { delete value.constants.WORKFLOW_POLICY.approvalFields.ethereum.signTransaction.accessListEntry; },

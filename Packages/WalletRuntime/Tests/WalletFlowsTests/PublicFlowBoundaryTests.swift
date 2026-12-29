@@ -40,7 +40,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         raw["subject"] = "openApp"
         raw[WireProtocol.nativeContextKey] = ["source": "worker", "privateBrowsing": false]
         let reply = try await dispatcher.dispatch(request)
-        XCTAssertEqual(reply.payload.contract, .popupResponse)
+        XCTAssertEqual(reply.contract, .popupResponse)
         let recorded = await calls.values
         XCTAssertEqual(recorded, ["privatePopup"])
     }
@@ -53,7 +53,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
             defer { admission.finish() }
             let partial = makeDispatcher(policy: .native, calls: calls, bridge: UnavailableBridge(recovery: .partial([])))
             let summary = try await partial.dispatch(admission)
-            XCTAssertEqual(summary.payload.contract, .nativeRecoveryReply)
+            XCTAssertEqual(summary.contract, .nativeRecoveryReply)
             XCTAssertEqual(summary.json["active"] as? Bool, false)
             XCTAssertEqual(summary.json["hasDeferredRequests"] as? Bool, true)
             XCTAssertEqual(summary.json["completedOrigins"] as? [String], [])
@@ -151,7 +151,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         let calls = Calls()
         let dispatcher = makeDispatcher(policy: .native, calls: calls, bridge: UnavailableBridge(enqueueResult: .originCapacityReached))
         let reply = try await dispatcher.dispatch(admission)
-        XCTAssertEqual(reply.payload.contract, .nativeResponse)
+        XCTAssertEqual(reply.contract, .nativeResponse)
         XCTAssertEqual(reply.json["id"] as? Int, 1)
         XCTAssertEqual(reply.json["name"] as? String, "requestAccounts")
         XCTAssertEqual(reply.json["provider"] as? String, "ethereum")
@@ -188,7 +188,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
             let calls = Calls()
             let dispatcher = makeDispatcher(policy: .native, calls: calls, bridge: UnavailableBridge(enqueueResult: result))
             let reply = try await dispatcher.dispatch(admission)
-            XCTAssertEqual(reply.payload.contract, .nativeResponse)
+            XCTAssertEqual(reply.contract, .nativeResponse)
             let error = try XCTUnwrap(reply.json["error"] as? [String: Any])
             XCTAssertEqual(error["message"] as? String, message.rawValue)
             XCTAssertEqual(error["code"] as? Int, ProviderResponseError.internalErrorCode)
@@ -213,6 +213,7 @@ final class PublicFlowBoundaryTests: XCTestCase {
         for (result, reason) in refusals {
             let dispatcher = makeDispatcher(policy: .native, calls: Calls(), bridge: UnavailableBridge(enqueueResult: result))
             let reply = try await dispatcher.dispatch(admission)
+            XCTAssertEqual(reply.contract, .nativeAdmissionRefusal)
             XCTAssertEqual(Set(reply.json.keys), ["admissionRefusal", "reply"])
             XCTAssertEqual(reply.json["admissionRefusal"] as? String, reason)
             let payload = try XCTUnwrap(reply.json["reply"] as? [String: Any])
@@ -227,7 +228,43 @@ final class PublicFlowBoundaryTests: XCTestCase {
         defer { replay.finish() }
         let dispatcher = makeDispatcher(policy: .native, calls: Calls(), bridge: UnavailableBridge(enqueueResult: .rejected))
         let refusal = try await dispatcher.dispatch(replay)
+        XCTAssertEqual(refusal.contract, .nativeAdmissionRefusal)
         XCTAssertEqual(refusal.json["admissionRefusal"] as? String, "expired")
+    }
+
+    func testSolanaAdmissionRefusalsOnlyWrapBroadcasts() async throws {
+        let gate = NativeIngressGate()
+        var raw = transport(subject: "", source: "site")
+        raw.removeValue(forKey: "subject")
+        raw.merge([
+            "provider": "solana", "host": "wallet.example", "configurationKey": "https://wallet.example",
+            "enqueueAttempt": String(repeating: "b", count: 32), "admissionDeadline": 2_000_000_000_000,
+            "approvalWindow": ["deadline": 2_000_000_000_000, "remaining": 900_000],
+            "authority": ["context": String(repeating: "a", count: 64), "revisions": ["ethereum": 2, "solana": 3]],
+            "body": ["publicKey": String(repeating: "1", count: 32), "object": ["params": ["message": "00"]]],
+        ]) { _, value in value }
+        let version = try XCTUnwrap(RequestAuthorityVersion(rawValue: raw["authority"]))
+        let state = RequestAuthoritySnapshot(version: version, ethereumAccount: nil, ethereumChainId: "0x1", solanaAccount: nil)
+        let cases: [(ExtensionBridge.EnqueueResult, String, WireProtocol.Message)] = [
+            (.expired, "expired", .nativeResponse), (.unauthorized(state), "unauthorized", .nativeDelivery),
+        ]
+        for (method, broadcasts) in [("signTransaction", false), ("signAndSendTransaction", true)] {
+            raw["name"] = method
+            let admission = try gate.admit(raw, profileIdentifier: nil)
+            defer { admission.finish() }
+            for (result, reason, contract) in cases {
+                let dispatcher = makeDispatcher(policy: .popup, calls: Calls(), bridge: UnavailableBridge(enqueueResult: result))
+                let reply = try await dispatcher.dispatch(admission)
+                XCTAssertEqual(reply.contract, broadcasts ? .nativeAdmissionRefusal : contract)
+                XCTAssertEqual(reply.json["admissionRefusal"] as? String, broadcasts ? reason : nil)
+                let delivery = reply.json["reply"] as? [String: Any] ?? reply.json
+                XCTAssertTrue(WireProtocol.validate(contract, value: delivery))
+                let terminal = delivery["response"] as? [String: Any] ?? delivery
+                XCTAssertEqual(terminal["provider"] as? String, "solana")
+                XCTAssertEqual(terminal["name"] as? String, method)
+                XCTAssertEqual(terminal["id"] as? Int, admission.id)
+            }
+        }
     }
 
     func testCancellationKeepsTheDispatchLeaseUntilTheDependencyExits() async throws {

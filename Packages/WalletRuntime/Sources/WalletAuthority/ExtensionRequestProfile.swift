@@ -343,7 +343,7 @@ struct ExtensionRequestProfile: Sendable {
             init(provider: InpageProvider, name: String) {
                 switch (provider, name) {
                 case (.unknown, "switchAccount"), (.multiple, "switchAccount"): self = .manualSwitch
-                case (.ethereum, "signTransaction"), (.solana, "signAndSendTransaction"): self = .broadcast
+                case _ where WireProtocol.isBroadcastRequest(provider: provider.rawValue, method: name): self = .broadcast
                 case (.ethereum, "addEthereumChain"): self = .networkAddition
                 default: self = .ordinary
                 }

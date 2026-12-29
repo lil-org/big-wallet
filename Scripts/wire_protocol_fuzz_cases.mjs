@@ -81,11 +81,26 @@ function arbitraryJSON(random, depth = 0) {
     return object;
 }
 
+function sampleBroadcastRefusal(layout, definition, random) {
+    const [admissionRefusal, rule] = choose(random, Object.entries(definition.types.AdmissionRefusalReason.cases));
+    const methods = definition.constants.WORKFLOW_POLICY.broadcastMethods;
+    const provider = rule.provider ?? choose(random, Object.keys(methods));
+    const id = sample(definition.types.RequestID, definition, random);
+    const error = sample(definition.types.ProviderError, definition, random);
+    const terminal = {id, provider, name: choose(random, methods[provider]), kind: "error", error};
+    const state = rule.requiresState ? sample(definition.types.ConfigurationSnapshot, definition, random) : null;
+    if (layout === "page") { return {admissionRefusal, reply: {...terminal, state}}; }
+    const response = {...terminal, approvalCommitted: false, authorizationFailure: false};
+    return {admissionRefusal, reply: state ? {id, response, state} : response};
+}
+
 function sample(rule, definition, random) {
     if (rule.ref) { return sample(definition.types[rule.ref], definition, random); }
     if (rule.constant) { return clone(definition.constants[rule.constant]); }
     if (Object.hasOwn(rule, "const")) { return clone(rule.const); }
     if (rule.enum) { return clone(choose(random, rule.enum)); }
+    if (rule.cases) { return choose(random, Object.keys(rule.cases)); }
+    if (rule.broadcastRefusal) { return sampleBroadcastRefusal(rule.broadcastRefusal, definition, random); }
     if (rule.oneOf) { return sample(choose(random, rule.oneOf), definition, random); }
     switch (rule.type) {
     case "null": return null;

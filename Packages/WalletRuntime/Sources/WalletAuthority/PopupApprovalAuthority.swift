@@ -601,8 +601,7 @@ public final class PopupApprovalAuthority {
                     discardSession(handle: snapshot.handle)
                     return .secureSetupRequired
                 }
-                if currentAccess.identity != reviewedAccess.identity ||
-                    currentAccess.orderedAccounts != reviewedAccess.orderedAccounts {
+                if !currentAccess.hasSameReviewAccounts(as: reviewedAccess) {
                     discardSession(handle: snapshot.handle)
                     return await ensureSession(snapshot: snapshot)
                 }
@@ -614,38 +613,33 @@ public final class PopupApprovalAuthority {
         if case .immediateResponse(let persistence) = entries[snapshot.handle] {
             return .immediateResponse(persistence.state)
         }
-        let prepared = await requestProcessor.prepare(
-            binding,
-            loadingCatalog: walletEnvironment.currentReviewCatalog
+        let review = ApprovalReviewPreparation(
+            load: { [store] in await store.load(handle: binding.handle) },
+            isCurrent: { !Task.isCancelled },
+            checkOwnership: { snapshot in
+                guard case .queued(_, .unowned) = snapshot.state else { return .changed }
+                return nil
+            }
         )
-        let refreshedCatalog: WalletReviewCatalog?
-        if case .prepared(_, let catalog) = prepared, catalog != nil {
-            refreshedCatalog = await walletEnvironment.currentReviewCatalog()
-        } else {
-            refreshedCatalog = nil
+        let prepared: ApprovalReviewPreparation.Output
+        do {
+            prepared = try await review.prepare(
+                binding, using: requestProcessor.prepare(_:catalog:),
+                catalog: .vault(read: walletEnvironment.currentReviewCatalog)
+            )
+        } catch {
+            switch error {
+            case .changed: return .absent
+            case .unavailable, .retry: return .unavailable
+            }
         }
-        guard !Task.isCancelled else { return .unavailable }
-        let current: ExtensionBridge.Snapshot
-        switch await store.load(handle: snapshot.handle) {
-        case .found(let value): current = value
-        case .missing: return .absent
-        case .unavailable: return .unavailable
-        }
-        guard !Task.isCancelled else { return .unavailable }
-        guard case .queued(_, .unowned) = current.state,
-              current.requestBinding == binding else { return .absent }
         let feedback: AuthorityMessages.Key?
         switch entries[snapshot.handle] {
         case .awaitingReviewAfterPreflightExpiry: feedback = .preflightExpired
         case nil: feedback = nil
-        default: return await ensureSession(snapshot: current)
+        default: return await ensureSession(snapshot: prepared.snapshot)
         }
-        guard case .prepared(let preparation, let preparedCatalog) = prepared else { return .secureSetupRequired }
-        if let preparedCatalog {
-            guard let catalog = refreshedCatalog else { return .secureSetupRequired }
-            guard catalog.identity == preparedCatalog.identity,
-                  catalog.orderedAccounts == preparedCatalog.orderedAccounts else { return .unavailable }
-        }
+        guard case .prepared(let preparation, let preparedCatalog) = prepared.result else { return .secureSetupRequired }
         switch preparation {
         case .needsCatalog, .unavailable:
             return .unavailable
@@ -780,10 +774,7 @@ public final class PopupApprovalAuthority {
                 discardSession(handle: handle)
                 return .unavailable
             }
-            guard let reviewedCatalog = session.reviewCatalog,
-                  catalog.identity == reviewedCatalog.identity,
-                  catalog.orderedAccounts == reviewedCatalog.orderedAccounts,
-                  catalog.knownAccounts == reviewedCatalog.knownAccounts else {
+            guard catalog == session.reviewCatalog else {
                 discardSession(handle: handle)
                 return .superseded
             }
@@ -930,9 +921,7 @@ public final class PopupApprovalAuthority {
             let currentCatalog = await walletEnvironment.currentReviewCatalog()
             guard !Task.isCancelled, isCurrent(session, token: token),
                   session.presentationRevision == revision, session.canBeginApproval,
-                  let currentCatalog, currentCatalog.identity == reviewedCatalog.identity,
-                  currentCatalog.orderedAccounts == reviewedCatalog.orderedAccounts,
-                  currentCatalog.knownAccounts == reviewedCatalog.knownAccounts else { return false }
+                  currentCatalog == reviewedCatalog else { return false }
             guard await store.authorityIsCurrent(handle: session.handle),
                   case .found(let current) = await store.load(handle: session.handle),
                   case .queued(_, .unowned) = current.state,
@@ -1351,9 +1340,7 @@ public final class PopupApprovalAuthority {
         case .approveTransaction(let action):
             let latestCatalog = await walletEnvironment.currentReviewCatalog()
             guard !Task.isCancelled, isCurrent(session, token: token), let latestCatalog else { return false }
-            guard latestCatalog.identity == catalog.identity,
-                  latestCatalog.orderedAccounts == catalog.orderedAccounts,
-                  latestCatalog.knownAccounts == catalog.knownAccounts else {
+            guard latestCatalog == catalog else {
                 return rebuildCancelledReview()
             }
             guard await store.authorityIsCurrent(handle: session.handle),
