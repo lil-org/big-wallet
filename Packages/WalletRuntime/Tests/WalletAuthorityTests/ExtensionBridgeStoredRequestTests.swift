@@ -8753,6 +8753,44 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
         _ = try approvalClaim(await observer.claim(handle: handle))
     }
 
+    func testDroppedClaimsKeepTheirOperationLocksUntilRecoveryIsPublished() async throws {
+        var claims = [ExtensionBridge.ApprovalClaim]()
+        for id in 41...42 {
+            let fixture = try makeFixture(id: id)
+            let handle = try accepted(await bridge.enqueue(ingress: fixture.ingress, profileIdentifier: nil)).handle
+            claims.append(try approvalClaim(await bridge.claim(handle: handle)))
+        }
+        claims.forEach { $0.releaseUnapproved() }
+        let target = defaultProfileURL
+        let original = try Data(contentsOf: target)
+        let writes = LockedTestValue(0)
+        let observer = makeBridge(clock: { [clock = clock!] in clock.date }, configureIO: { io in
+            let replace = io.replace
+            io.replace = { data, url in
+                if url == target, writes.increment() == 1 { throw Failure.injectedWrite }
+                try replace(data, url)
+            }
+        })
+
+        guard case .unavailable = await observer.list(profileIdentifier: nil) else {
+            return XCTFail("Unpublished recovery must not expose queued requests")
+        }
+        XCTAssertEqual(writes.value, 1)
+        XCTAssertEqual(try Data(contentsOf: target), original)
+        for claim in claims {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: operationLockURL(claim.handle).path))
+        }
+
+        guard case .available(let recovered) = await observer.list(profileIdentifier: nil) else {
+            return XCTFail("Expected recovery to retry the failed publication")
+        }
+        XCTAssertEqual(writes.value, 2)
+        for claim in claims {
+            XCTAssertEqual(recovered[claim.handle]?.phase, .queued)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: operationLockURL(claim.handle).path))
+        }
+    }
+
     func testDroppedClaimAfterDeadlineBecomesRetainedRejection() async throws {
         let fixture = try makeFixture(id: 93)
         let handle = try accepted(await bridge.enqueue(

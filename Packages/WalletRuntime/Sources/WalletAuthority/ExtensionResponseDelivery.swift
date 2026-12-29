@@ -43,9 +43,9 @@ struct ExtensionResponseDelivery: Sendable {
         configurationKey: String,
         access: NativeRequestContext.ResponseAccess
     ) -> ExtensionBridge.ResponseAccessResult {
-        store.files.withExistingStoreLock(unavailable: .unavailable, missing: .missing) {
+        store.withExistingStoreLock(unavailable: .unavailable, missing: .missing) { storage in
             let target = Target(handle: handle, configurationKey: configurationKey, access: access)
-            switch store.observeProfileLocked(profileIdentifier: handle.profileIdentifier, recoverAuthority: true) {
+            switch storage.observeProfile(profileIdentifier: handle.profileIdentifier, recoverAuthority: true) {
             case .state(let profile):
                 return target.record(in: profile) == nil ? .missing : .authorized
             case .missing: return .missing
@@ -61,29 +61,21 @@ struct ExtensionResponseDelivery: Sendable {
         guard document.isValid, ExtensionRequestProfile.validConfigurationKey(configurationKey) else { return .missing }
         let target = Target(handle: handle, configurationKey: configurationKey, access: .document(document))
         var checksJournal = false
-        let result: ExtensionBridge.ResponseReadResult = store.files.withExistingStoreLock(unavailable: .unavailable, missing: .missing) {
+        let result: ExtensionBridge.ResponseReadResult = store.withExistingStoreLock(unavailable: .unavailable, missing: .missing) { storage in
             guard !Task.isCancelled else { return .unavailable }
-            let identifier = handle.profileIdentifier
-            let startedAt = store.sampleTime()
-            let current = store.observeProfileLocked(profileIdentifier: identifier, recoverAuthority: maintenance != .none) { decoded in
-                guard let record = target.record(in: decoded.profile) else { return .missing }
-                guard !Task.isCancelled else { return .unavailable }
-                checksJournal = record.nonceIssuanceGeneration != nil
-                if maintenance == .none, record.state.request != nil { return .state(decoded.profile) }
-                return store.recoverDecodedProfileLocked(decoded, handle: handle, startedAt: startedAt,
-                                                         maintaining: maintenance == .interactive)
-            }
-            switch current {
+            let current = storage.profileForPoll(handle: handle, maintenance: maintenance, matching: target.record(in:))
+            checksJournal = current.checksJournal
+            switch current.read {
             case .missing: return .missing
             case .corrupt, .unavailable: return .unavailable
             case .state(var profile):
                 guard !Task.isCancelled else { return .unavailable }
                 if maintenance == .expire,
                    let index = profile.state.records.firstIndex(where: { $0.handle == handle }),
-                   !store.expireApprovalLocked(in: &profile, at: index, now: store.clock(), elapsed: store.continuousTime()) {
+                   !storage.expireApproval(in: &profile, at: index, now: store.clock(), elapsed: store.continuousTime()) {
                     return .unavailable
                 }
-                let stored = storedResponseLocked(in: profile, for: target)
+                let stored = storedResponse(storage, in: profile, for: target)
                 return delivery(from: stored, id: handle.id, configurationKey: configurationKey)
             }
         }
@@ -107,16 +99,18 @@ struct ExtensionResponseDelivery: Sendable {
         configurationKey: String,
         document: NativeRequestContext.DocumentIdentity
     ) -> ExtensionBridge.ResponseReadResult {
-        store.files.withLock(or: .unavailable) {
-            prepareResponseDeliveryLocked(handle: handle, configurationKey: configurationKey, document: document)
+        store.withLock(or: .unavailable) { storage in
+            let target = Target(handle: handle, configurationKey: configurationKey, access: .document(document))
+            return prepareResponseDelivery(storage, for: target)
         }
     }
 
-    private func recoverResponseProfileLocked(
+    private func recoverResponseProfile(
+        _ storage: borrowing LockedRequestStorage,
         for target: Target,
         manualOnly: Bool = false
     ) -> ExtensionRequestFileStore.ProfileRead {
-        store.recoverProfileLocked(profileIdentifier: target.handle.profileIdentifier, authorize: { snapshot in
+        storage.recoverProfile(profileIdentifier: target.handle.profileIdentifier, authorize: { snapshot in
             guard let snapshot, let record = target.record(in: snapshot) else { return false }
             return !manualOnly || record.purpose == .manualSwitch
         }).accessing(target.handle)
@@ -127,28 +121,32 @@ struct ExtensionResponseDelivery: Sendable {
         case pending, expired, missing, unavailable
     }
 
-    private func storedResponseLocked(for target: Target, manualOnly: Bool = false) -> StoredResponse {
+    private func storedResponse(
+        _ storage: borrowing LockedRequestStorage, for target: Target, manualOnly: Bool = false
+    ) -> StoredResponse {
         let profile: ExtensionRequestProfile
-        switch recoverResponseProfileLocked(for: target, manualOnly: manualOnly) {
+        switch recoverResponseProfile(storage, for: target, manualOnly: manualOnly) {
         case .state(let current): profile = current
         case .missing: return .missing
         case .corrupt, .unavailable: return .unavailable
         }
-        return storedResponseLocked(in: profile, for: target)
+        return storedResponse(storage, in: profile, for: target)
     }
 
-    private func storedResponseLocked(in profile: ExtensionRequestProfile, for target: Target) -> StoredResponse {
+    private func storedResponse(
+        _ storage: borrowing LockedRequestStorage, in profile: ExtensionRequestProfile, for target: Target
+    ) -> StoredResponse {
         let handle = target.handle
         guard let record = target.record(in: profile) else { return .missing }
         guard case .completed(_, let stored, _) = record.state else { return .pending }
         if var retention = record.recoveredReceipt {
-            guard let expired = try? store.nonceJournal.recoveredReceiptExpiredLocked(&retention, record: record, now: store.clock()) else { return .unavailable }
+            guard let expired = try? storage.recoveredReceiptExpired(&retention, record: record, now: store.clock()) else { return .unavailable }
             if expired { return .missing }
         } else if profile.expiredResponses.contains(handle) {
             // A missing profile reply lets the poller check the journal's longer receipt window.
             return record.nonceIssuanceGeneration == nil ? .expired : .missing
         }
-        guard store.files.synchronizeProfileLocked(handle.profileIdentifier) else { return .unavailable }
+        guard storage.synchronizeProfile(handle.profileIdentifier) else { return .unavailable }
         return .ready(profile.state, record.purpose, stored)
     }
 
@@ -157,14 +155,14 @@ struct ExtensionResponseDelivery: Sendable {
         configurationKey: String,
         access: NativeRequestContext.ResponseAccess
     ) -> ExtensionBridge.ResponseStatusResult {
-        store.files.withLock(or: .unavailable) {
+        store.withLock(or: .unavailable) { storage in
             let manualOnly: Bool
             switch access {
             case .document: manualOnly = true
             case .worker, .popup: manualOnly = false
             }
             let target = Target(handle: handle, configurationKey: configurationKey, access: access)
-            switch storedResponseLocked(for: target, manualOnly: manualOnly) {
+            switch storedResponse(storage, for: target, manualOnly: manualOnly) {
             case .ready(_, let purpose, let stored):
                 guard purpose == .networkAddition else { return .ready }
                 guard let response = ExtensionRequestProfileCodec.decodeResponseData(stored, id: handle.id) else { return .unavailable }
@@ -176,10 +174,10 @@ struct ExtensionResponseDelivery: Sendable {
         }
     }
 
-    private func prepareResponseDeliveryLocked(handle: RequestHandle, configurationKey: String,
-                                              document: NativeRequestContext.DocumentIdentity) -> ExtensionBridge.ResponseReadResult {
-        let target = Target(handle: handle, configurationKey: configurationKey, access: .document(document))
-        return delivery(from: storedResponseLocked(for: target), id: handle.id, configurationKey: configurationKey)
+    private func prepareResponseDelivery(
+        _ storage: borrowing LockedRequestStorage, for target: Target
+    ) -> ExtensionBridge.ResponseReadResult {
+        delivery(from: storedResponse(storage, for: target), id: target.handle.id, configurationKey: target.configurationKey)
     }
 
     private func delivery(from storedResponse: StoredResponse, id: Int, configurationKey: String) -> ExtensionBridge.ResponseReadResult {
@@ -203,7 +201,9 @@ struct ExtensionResponseDelivery: Sendable {
               let digest = try? NativeRequestContext.ResponseOwner.document(document).digest(configurationKey: configurationKey)
         else { return .missing }
         let target = Target(handle: handle, configurationKey: configurationKey, access: access)
-        func recoverLocked(_ observed: ExtensionRequestFileStore.ProfileRead) -> ExtensionBridge.ResponseReadResult {
+        func recover(
+            _ storage: borrowing LockedRequestStorage, from observed: ExtensionRequestFileStore.ProfileRead
+        ) -> ExtensionBridge.ResponseReadResult {
             let canRecoverProfile: Bool
             var matching: ExtensionRequestProfile.Record?
             switch observed {
@@ -212,7 +212,7 @@ struct ExtensionResponseDelivery: Sendable {
                     guard target.authorizes(record) else { return .missing }
                     guard record.nonceIssuanceGeneration != nil else { return .pending }
                     if var retention = record.recoveredReceipt {
-                        guard let expired = try? store.nonceJournal.recoveredReceiptExpiredLocked(&retention, record: record, now: store.clock()) else { return .unavailable }
+                        guard let expired = try? storage.recoveredReceiptExpired(&retention, record: record, now: store.clock()) else { return .unavailable }
                         if expired { return .expired }
                     }
                     matching = record
@@ -221,7 +221,7 @@ struct ExtensionResponseDelivery: Sendable {
             case .missing: canRecoverProfile = true
             case .corrupt, .unavailable: canRecoverProfile = false
             }
-            guard let decision = try? store.nonceJournal.responseLocked(handle: handle, ownerDigest: digest, matching: matching) else { return .unavailable }
+            guard let decision = try? storage.ethereumResponse(handle: handle, ownerDigest: digest, matching: matching) else { return .unavailable }
             let receipt: EthereumNonceJournal.Receipt
             switch decision {
             case .missing where matching == nil:
@@ -230,21 +230,21 @@ struct ExtensionResponseDelivery: Sendable {
                 return matching?.storedResponseExpired(at: store.sampleTime()) == true ? .expired : .pending
             case .checkpoint(_, _, .unavailable), .releasedBroadcast: return .unavailable
             case .undispatched(let hash):
-                guard let matching, let stored = store.nonceJournal.persistNotSubmittedLocked(transactionHash: hash, record: matching) else { return .unavailable }
+                guard let matching, let stored = storage.persistNotSubmitted(transactionHash: hash, record: matching) else { return .unavailable }
                 receipt = .stored(stored)
             case .checkpoint(_, let outcome, .ready): receipt = .journal(outcome)
             case .expired: return .expired
             case .terminal(let verified, _):
                 if case .stored = verified {
-                    let delivery = prepareResponseDeliveryLocked(handle: handle, configurationKey: configurationKey, document: document)
+                    let delivery = prepareResponseDelivery(storage, for: target)
                     if case .response = delivery { return delivery }
                 }
                 receipt = verified
             }
             guard let data = store.responses.ethereumReceiptData(receipt, id: handle.id, record: matching),
                   let response = ExtensionRequestProfileCodec.responseJSON(data, id: handle.id) else { return .unavailable }
-            if canRecoverProfile, case .state(let profile) = store.recoverProfileLocked(profileIdentifier: handle.profileIdentifier),
-               store.persistProfileIdentityIfMissing(profile),
+            if canRecoverProfile, case .state(let profile) = storage.recoverProfile(profileIdentifier: handle.profileIdentifier),
+               storage.persistProfileIdentityIfMissing(profile),
                let delivery = WireProtocol.JSONObject(["id": handle.id, "response": response,
                    "state": ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey).json]) {
                 return .response(delivery)
@@ -252,10 +252,10 @@ struct ExtensionResponseDelivery: Sendable {
             guard let terminal = WireProtocol.JSONObject(response) else { return .unavailable }
             return .journalReceipt(terminal)
         }
-        return store.files.withExistingStoreLock(unavailable: .unavailable, missing: .missing, withoutProfileDirectory: { status in
-            recoverLocked(status == .missing ? .missing : .unavailable)
-        }) {
-            recoverLocked(store.observeProfileLocked(profileIdentifier: handle.profileIdentifier))
+        return store.withExistingStoreLock(unavailable: .unavailable, missing: .missing, withoutProfileDirectory: { storage, status in
+            recover(storage, from: status == .missing ? .missing : .unavailable)
+        }) { storage in
+            recover(storage, from: storage.observeProfile(profileIdentifier: handle.profileIdentifier))
         }
     }
 
@@ -264,10 +264,10 @@ struct ExtensionResponseDelivery: Sendable {
         configurationKey: String,
         access: NativeRequestContext.ResponseAccess
     ) -> ExtensionBridge.StoreMutationResult {
-        store.files.withLock(or: .retryablePersistenceFailure) {
+        store.withLock(or: .retryablePersistenceFailure) { storage in
             var profile: ExtensionRequestProfile
             let target = Target(handle: handle, configurationKey: configurationKey, access: access)
-            switch recoverResponseProfileLocked(for: target) {
+            switch recoverResponseProfile(storage, for: target) {
             case .state(let current): profile = current
             case .missing: return .ownershipLost
             case .corrupt, .unavailable: return .retryablePersistenceFailure
@@ -275,12 +275,10 @@ struct ExtensionResponseDelivery: Sendable {
             guard let index = profile.state.records.firstIndex(where: target.authorizes) else { return .ownershipLost }
             switch profile.state.records[index].acknowledgeResponse() {
             case .notCompleted: return .retryablePersistenceFailure
-            case .alreadyRecorded: return store.synchronizedMutationResultLocked(handle.profileIdentifier)
+            case .alreadyRecorded: return storage.synchronizedMutationResult(handle.profileIdentifier)
             case .recorded: break
             }
-            return store.writeProfileLocked(profile, failureRecovery: .readBack)
-                ? .persisted
-                : .retryablePersistenceFailure
+            return storage.persistMutation(profile)
         }
     }
 
@@ -293,9 +291,9 @@ struct ExtensionResponseDelivery: Sendable {
               ExtensionRequestProfile.validConfigurationKey(configurationKey),
               let digest = try? NativeRequestContext.ResponseOwner.document(document).digest(configurationKey: configurationKey)
         else { return .ownershipLost }
-        return store.files.withLock(or: .retryablePersistenceFailure) {
+        return store.withLock(or: .retryablePersistenceFailure) { storage in
             var profile: ExtensionRequestProfile
-            switch store.observeProfileLocked(profileIdentifier: handle.profileIdentifier) {
+            switch storage.observeProfile(profileIdentifier: handle.profileIdentifier) {
             case .state(let current): profile = current
             case .missing: return .ownershipLost
             case .corrupt, .unavailable: return .retryablePersistenceFailure
@@ -306,7 +304,7 @@ struct ExtensionResponseDelivery: Sendable {
                     $0.id == handle.id && $0.requestToken == handle.token.value && $0.ownerDigest == digest &&
                         !$0.expired(at: now)
                 }) else { return .ownershipLost }
-                return store.synchronizedMutationResultLocked(handle.profileIdentifier)
+                return storage.synchronizedMutationResult(handle.profileIdentifier)
             }
             let record = profile.state.records[index]
             let target = Target(handle: handle, configurationKey: configurationKey, access: access)
@@ -315,10 +313,9 @@ struct ExtensionResponseDelivery: Sendable {
                   record.recoveredReceipt == nil, case .completed = record.state,
                   record.purpose == .ordinary || record.purpose == .networkAddition
             else { return .ownershipLost }
-            guard store.files.removeOperationLockLocked(handle: handle) else { return .retryablePersistenceFailure }
+            guard storage.removeOperationLock(handle: handle) else { return .retryablePersistenceFailure }
             profile.releaseResponse(at: index, ownerDigest: digest, now: now)
-            guard store.writeProfileLocked(profile, failureRecovery: .readBack) else { return .retryablePersistenceFailure }
-            return .persisted
+            return storage.persistMutation(profile)
         }
     }
 }

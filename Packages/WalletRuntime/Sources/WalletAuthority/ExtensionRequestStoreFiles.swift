@@ -4,6 +4,7 @@ import WalletStorageSupport
 
 import Darwin
 import Foundation
+import Synchronization
 
 final class ExtensionRequestStoreFiles: Sendable {
     private typealias WalletAuthorityRemovalError = ExtensionRequestFileStore.WalletAuthorityRemovalError
@@ -41,6 +42,15 @@ final class ExtensionRequestStoreFiles: Sendable {
         case unavailable
     }
 
+    enum ProfileCachePolicy {
+        case update, readOnly
+    }
+
+    enum ProfileSnapshot {
+        case decoded(ExtensionRequestProfileCodec.DecodedProfile)
+        case missing, corrupt, unavailable
+    }
+
     enum RevocationLedgerDataRead {
         case missing
         case data(Data)
@@ -73,11 +83,6 @@ final class ExtensionRequestStoreFiles: Sendable {
         let identifier: UUID?
     }
 
-    struct ProfileFileCandidate {
-        let url: URL
-        let identity: ProfileFileIdentity
-    }
-
     private static let profileDirectoryName = "profiles-v10"
     private static let operationLockDirectoryName = "operation-locks-v10"
     private static let nonceOwnerPrefix = "ethereum-owner-"
@@ -88,6 +93,7 @@ final class ExtensionRequestStoreFiles: Sendable {
     private let lockTimeout: UInt64
     private let lockPoll: UInt64
     private let io: IO
+    private let profileCodec = Mutex(ExtensionRequestProfileCodec())
     let nonceStorage: EthereumNonceJournal.Storage?
     private var fileManager: FileManager { FileManager.default }
 
@@ -108,7 +114,7 @@ final class ExtensionRequestStoreFiles: Sendable {
         }
     }
 
-    func discoverProfileCandidates() -> [ProfileFileCandidate] {
+    func discoverProfileIdentitiesLocked() -> [ProfileFileIdentity] {
         guard rootURL != nil else { return [] }
         do {
             let attributes = try fileManager.attributesOfItem(
@@ -121,10 +127,7 @@ final class ExtensionRequestStoreFiles: Sendable {
                 at: profileDirectoryURL,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
-            ).compactMap { url in
-                guard let identity = profileFileIdentity(for: url) else { return nil }
-                return ProfileFileCandidate(url: url, identity: identity)
-            }
+            ).compactMap(profileFileIdentity(for:))
         } catch {
             return []
         }
@@ -196,6 +199,44 @@ final class ExtensionRequestStoreFiles: Sendable {
                 try io.removeItem(url)
                 return true
             } catch { return false }
+        }
+    }
+
+    func readProfileLocked(
+        profileIdentifier: UUID?, recoverAuthority: Bool, cache: ProfileCachePolicy
+    ) -> ProfileSnapshot {
+        let snapshot = readProfileDataLocked(at: profileURL(profileIdentifier))
+        func decode(_ codec: inout ExtensionRequestProfileCodec) -> ProfileSnapshot {
+            switch snapshot {
+            case .data(let data):
+                guard let decoded = codec.decodeProfile(data, expectedIdentifier: profileIdentifier, recoverAuthority: recoverAuthority)
+                else { return .corrupt }
+                return .decoded(decoded)
+            case .missing:
+                codec.invalidate()
+                return .missing
+            case .corrupt:
+                codec.invalidate()
+                return .corrupt
+            case .unavailable:
+                codec.invalidate()
+                return .unavailable
+            }
+        }
+        switch cache {
+        case .readOnly:
+            var copy = profileCodec.withLock { $0 }
+            return decode(&copy)
+        case .update:
+            return profileCodec.withLock { codec in
+                let result = decode(&codec)
+                codec.scheduleEvictionIfNeeded {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) { [weak self] in
+                        self?.profileCodec.withLock { $0.evict() }
+                    }
+                }
+                return result
+            }
         }
     }
 
@@ -626,6 +667,7 @@ final class ExtensionRequestStoreFiles: Sendable {
         profileIdentifier: UUID?,
         failureRecovery: WriteFailureRecovery
     ) -> Bool {
+        defer { profileCodec.withLock { $0.invalidate() } }
         guard prepareDirectoriesLocked() else { return false }
         let url = profileURL(profileIdentifier)
         switch regularFileStatusLocked(at: url) {

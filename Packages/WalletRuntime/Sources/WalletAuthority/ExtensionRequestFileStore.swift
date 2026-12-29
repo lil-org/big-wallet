@@ -4,7 +4,6 @@ import WalletStorageSupport
 
 import Darwin
 import Foundation
-import Synchronization
 
 final class ExtensionRequestFileStore: WalletSourceMutating {
     enum WalletAuthorityRemovalError: Error {
@@ -107,13 +106,12 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     private let revocationEpoch: @Sendable () -> UUID
     let ethereumNetworkResolver: @Sendable (Int) -> ApprovalNetworkResolution
     let executionServices: ExtensionRequestExecution.Services
-    private let catalogOwnedChainIds: Set<Int>
+    fileprivate let catalogOwnedChainIds: Set<Int>
     private let customNetworkArchiveWasCleared: @Sendable () throws -> Bool
     private let customNetworksDidReset: @Sendable () -> Void
-    let files: ExtensionRequestStoreFiles
-    let nonceJournal: EthereumNonceJournal
+    fileprivate let files: ExtensionRequestStoreFiles
+    fileprivate let nonceJournal: EthereumNonceJournal
     let responses: ExtensionResponseEncoder
-    private let codec: Mutex<ExtensionRequestProfileCodec>
 
     convenience init(
         containerURL: URL?,
@@ -135,7 +133,6 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         dependencies: Dependencies
     ) {
         responses = ExtensionResponseEncoder(messages: dependencies.messages)
-        codec = Mutex(ExtensionRequestProfileCodec())
         clock = dependencies.clock
         continuousTime = dependencies.continuousTime
         token = dependencies.token
@@ -153,6 +150,35 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         nonceJournal = EthereumNonceJournal(files: files, dependencies: dependencies)
     }
 
+    func withLock<Value>(or fallback: Value, _ body: (borrowing LockedRequestStorage) -> Value) -> Value {
+        files.withLock(or: fallback) { body(LockedRequestStorage(self)) }
+    }
+
+    func withLockIfAvailable<Value>(_ body: (borrowing LockedRequestStorage) throws -> Value) rethrows -> Value? {
+        try files.withLockIfAvailable { try body(LockedRequestStorage(self)) }
+    }
+
+    func withExistingStoreLock<Value>(
+        unavailable: Value,
+        missing: @autoclosure () -> Value,
+        busy: Value? = nil,
+        withoutProfileDirectory: ((borrowing LockedRequestStorage, ExtensionRequestStoreFiles.DirectoryStatus) -> Value)? = nil,
+        _ body: (borrowing LockedRequestStorage) -> Value
+    ) -> Value {
+        let fallback: ((ExtensionRequestStoreFiles.DirectoryStatus) -> Value)? = withoutProfileDirectory.map { handler in
+            { status in handler(LockedRequestStorage(self), status) }
+        }
+        return files.withExistingStoreLock(
+            unavailable: unavailable, missing: missing(), busy: busy, withoutProfileDirectory: fallback
+        ) {
+            body(LockedRequestStorage(self))
+        }
+    }
+
+    func sampleTime() -> ExtensionRequestProfile.ClockSample {
+        .init(continuous: continuousTime(), wall: clock())
+    }
+
     private enum AuthorityObservation {
         case snapshot(RequestAuthoritySnapshot), missing, needsRepair, unavailable
     }
@@ -163,14 +189,14 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
     }
 
     private func observeAuthority(configurationKey: String, profileIdentifier: UUID?, includeNonceEpoch: Bool) -> AuthorityObservation {
-        files.withExistingStoreLock(unavailable: .unavailable, missing: .missing) {
+        withExistingStoreLock(unavailable: .unavailable, missing: .missing) { storage in
             let url = files.profileURL(profileIdentifier)
             switch files.regularFileStatusLocked(at: url) {
             case .missing: return .missing
             case .regular: break
             case .unsafe, .unavailable: return .unavailable
             }
-            switch observeProfileLocked(profileIdentifier: profileIdentifier) {
+            switch storage.observeProfile(profileIdentifier: profileIdentifier) {
             case .state(let profile):
                 switch readRevocationLedgerLocked() {
                 case .ledger(let ledger):
@@ -203,11 +229,11 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         case .unavailable: return .unavailable
         case .missing, .needsRepair: break
         }
-        return files.withLock(or: .unavailable) {
-            guard case .state(let profile) = recoverProfileLocked(profileIdentifier: profileIdentifier) else { return .unavailable }
+        return withLock(or: .unavailable) { storage in
+            guard case .state(let profile) = storage.recoverProfile(profileIdentifier: profileIdentifier) else { return .unavailable }
             let url = files.profileURL(profileIdentifier)
             if case .missing = files.regularFileStatusLocked(at: url) {
-                guard writeProfileLocked(profile, failureRecovery: .readBack) else { return .unavailable }
+                guard storage.writeProfile(profile) else { return .unavailable }
             }
             return .snapshot(configurationAuthorityLocked(profile.state, configurationKey: configurationKey, includeNonceEpoch: includeNonceEpoch))
         }
@@ -220,18 +246,18 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         expected: RequestAuthorityVersion,
         profileIdentifier: UUID?
     ) -> ExtensionBridge.AuthorityMutationResult {
-        files.withLock(or: .unavailable) {
+        withLock(or: .unavailable) { storage in
             let startedAt = sampleTime()
             guard ExtensionRequestProfile.validConfigurationKey(configurationKey),
                   provider == .ethereum || provider == .solana,
                   ExtensionBridge.isValidEnqueueAttempt(attempt),
-                  case .state(var profile) = recoverProfileLocked(profileIdentifier: profileIdentifier, startedAt: startedAt) else { return .unavailable }
-            guard persistProfileIdentityIfMissing(profile) else { return .unavailable }
+                  case .state(var profile) = storage.recoverProfile(profileIdentifier: profileIdentifier, startedAt: startedAt) else { return .unavailable }
+            guard storage.persistProfileIdentityIfMissing(profile) else { return .unavailable }
             let current = ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey)
             if let receipt = profile.state.mutationReceipts.first(where: { $0.attempt == attempt }) {
                 guard receipt.configurationKey == profile.state.permissionKey(configurationKey),
                       receipt.provider == provider, receipt.expected == expected,
-                      files.synchronizeProfileLocked(profileIdentifier) else { return .unavailable }
+                      storage.synchronizeProfile(profileIdentifier) else { return .unavailable }
                 return .revoked(current)
             }
             guard ExtensionRequestProfile.authorityMatches(expected, current: current.version, provider: provider) else {
@@ -240,7 +266,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             guard profile.revokeProvider(
                 configurationKey: configurationKey, provider: provider,
                 attempt: attempt, expected: expected, now: startedAt.wall, responses: responses
-            ), writeProfileLocked(profile, failureRecovery: .readBack) else { return .unavailable }
+            ), storage.writeProfile(profile) else { return .unavailable }
             return .revoked(ExtensionRequestProfile.authoritySnapshot(profile.state, configurationKey: configurationKey))
         }
     }
@@ -278,7 +304,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         try files.writeCustomNetworkResetLocked(.committed(reset))
     }
 
-    private func currentCustomNetworkResetLocked() throws -> UUID? {
+    fileprivate func currentCustomNetworkResetLocked() throws -> UUID? {
         switch try files.readCustomNetworkResetLocked() {
         case .committed(let reset): return reset
         case nil:
@@ -348,7 +374,7 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         }
     }
 
-    private func currentRevocationLedgerLocked() -> WalletAuthorityRevocationLedger? {
+    fileprivate func currentRevocationLedgerLocked() -> WalletAuthorityRevocationLedger? {
         switch readRevocationLedgerLocked() {
         case .ledger(let ledger): return ledger
         case .resetRequired:
@@ -360,155 +386,82 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         }
     }
 
-    func listRecoveryRequests(profileIdentifier: UUID?, maintaining: Bool = false) -> ExtensionBridge.RecoveryRequestsResult {
-        files.withLock(or: .unavailable) {
-            if maintaining {
-                files.removeOrphanedTemporaryFilesLocked()
-                nonceJournal.maintainLocked()
-            }
-            guard case .state(let profile) = recoverProfileLocked(profileIdentifier: profileIdentifier) else { return .unavailable }
-            var recovery = profile.state.records.filter { $0.state.isActive && !profile.deferredEthereumRequests.contains($0.handle) }
-            let completed = profile.state.records.lazy.filter(profile.shouldListCompletion)
-            guard completed.isEmpty || files.synchronizeProfileLocked(profileIdentifier) else { return .unavailable }
-            let limit = ExtensionBridge.maximumRetainedRequests
-            let manualLimit = min(ExtensionBridge.maximumRequests, limit - recovery.count)
-            let manual = completed.filter { $0.purpose == .manualSwitch }.prefix(manualLimit)
-            recovery.append(contentsOf: manual)
-            var notifiedOrigins = Set<String>()
-            for record in completed.reversed() {
-                guard recovery.count < limit else { break }
-                if record.purpose != .manualSwitch, notifiedOrigins.insert(record.configurationKey).inserted {
-                    recovery.append(record)
-                }
-            }
-            let requests = recovery.map { record in
-                RecoveryRequest(handle: record.handle, configurationKey: record.configurationKey,
-                    manual: record.purpose == .manualSwitch, phase: record.phase,
-                    nativeDeliveryReceipt: record.phase == .approving ? record.nativeDeliveryReceipt : nil)
-            }
-            let hasNotifications = !profile.state.notifications.isEmpty
-            return profile.deferredEthereumRequests.isEmpty
-                ? .available(requests, hasNotifications: hasNotifications)
-                : .partial(requests, hasNotifications: hasNotifications)
+    func withRecoveredRecord<Result>(
+        _ handle: RequestHandle, missing: Result, unavailable: Result,
+        _ body: (borrowing LockedRequestStorage, inout ExtensionRequestProfile, Int) -> Result
+    ) -> Result {
+        withLock(or: unavailable) { storage in
+            guard case .state(var profile) = storage.recoverProfile(handle: handle) else { return unavailable }
+            guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else { return missing }
+            return body(storage, &profile, index)
         }
     }
 
-    func takeConfigurationNotifications(
-        profileIdentifier: UUID?, includeRetries: Bool, cycleToken: String
-    ) -> [ConfigurationNotification]? {
-        guard WireProtocol.validate(.privateToken, value: cycleToken) else { return nil }
-        return files.withExistingStoreLock(unavailable: nil, missing: []) {
-            var profile: ExtensionRequestProfile
-            switch observeProfileLocked(profileIdentifier: profileIdentifier) {
-            case .state(let current): profile = current
-            case .missing: return []
-            case .corrupt, .unavailable: return nil
-            }
-            guard !profile.state.notifications.isEmpty else { return [] }
-            _ = profile.state.notifications.expire(at: clock())
-            let batch = profile.state.notifications.take(includeRetries: includeRetries, cycleToken: cycleToken)
-            guard !batch.isEmpty else { return [] }
-            guard writeProfileLocked(profile, failureRecovery: .readBack) else { return nil }
-            return batch
+    func observeProfile(profileIdentifier: UUID?) -> ProfileRead {
+        withExistingStoreLock(unavailable: .unavailable, missing: .missing) { storage in
+            storage.observeProfile(profileIdentifier: profileIdentifier)
         }
     }
 
-    func acknowledgeConfigurationNotifications(
-        _ tokens: [UUID], profileIdentifier: UUID?
-    ) -> ExtensionBridge.StoreMutationResult {
-        guard !tokens.isEmpty, tokens.count <= ExtensionBridge.maximumRetainedRequests else { return .ownershipLost }
-        let acknowledged = Set(tokens)
-        guard acknowledged.count == tokens.count else { return .ownershipLost }
-        return files.withExistingStoreLock(unavailable: .retryablePersistenceFailure, missing: .persisted) {
-            var profile: ExtensionRequestProfile
-            switch observeProfileLocked(profileIdentifier: profileIdentifier) {
-            case .state(let current): profile = current
-            case .missing: return .persisted
-            case .corrupt, .unavailable: return .retryablePersistenceFailure
+    func performMaintenance() {
+        let identities: [ExtensionRequestStoreFiles.ProfileFileIdentity] = withLock(or: []) { storage in
+            storage.maintainStorage()
+            return files.discoverProfileIdentitiesLocked()
+        }
+        for identity in identities {
+            let maintained = withLock(or: false) { storage in
+                _ = storage.recoverProfile(profileIdentifier: identity.identifier)
+                return true
             }
-            guard profile.state.notifications.acknowledge(acknowledged) else {
-                return synchronizedMutationResultLocked(profileIdentifier)
-            }
-            return writeProfileLocked(profile, failureRecovery: .readBack) ? .persisted : .retryablePersistenceFailure
+            if !maintained { return }
         }
     }
 
-    func authorityIsCurrent(handle: RequestHandle) -> Bool {
-        files.withLock(or: false) {
-            guard case .state(let profile) = recoverProfileLocked(handle: handle),
-                  let record = profile.state.records.first(where: { $0.handle == handle }),
-               record.state.isActive else { return false }
-            return ExtensionRequestProfile.authorityIsCurrent(record, in: profile.state)
+    func performMaintenance(profileIdentifier: UUID?) {
+        withLock(or: ()) { storage in
+            storage.maintainStorage()
+            _ = storage.recoverProfile(profileIdentifier: profileIdentifier)
         }
+    }
+}
+
+struct LockedRequestStorage: ~Copyable {
+    typealias ProfileRead = ExtensionRequestFileStore.ProfileRead
+
+    private let store: ExtensionRequestFileStore
+    private var files: ExtensionRequestStoreFiles { store.files }
+    private var nonceJournal: EthereumNonceJournal { store.nonceJournal }
+
+    fileprivate init(_ store: ExtensionRequestFileStore) {
+        self.store = store
+    }
+
+    func maintainStorage() {
+        files.removeOrphanedTemporaryFilesLocked()
+        nonceJournal.maintainLocked()
     }
 
     func persistProfileIdentityIfMissing(_ profile: ExtensionRequestProfile) -> Bool {
         switch files.regularFileStatusLocked(at: files.profileURL(profile.state.profileIdentifier)) {
-        case .missing: return writeProfileLocked(profile, failureRecovery: .readBack)
+        case .missing: return writeProfile(profile)
         case .regular: return true
         case .unsafe, .unavailable: return false
         }
     }
 
-    func list(profileIdentifier: UUID?) -> ExtensionBridge.QueueResult {
-        return files.withLock(or: .unavailable) {
-            guard case .state(let profile) = recoverProfileLocked(profileIdentifier: profileIdentifier) else { return .unavailable }
-            let completedCount = max(
-                0,
-                ExtensionBridge.maximumRetainedRequests -
-                    profile.state.records.filter { $0.state.isActive && !profile.deferredEthereumRequests.contains($0.handle) }.count
-            )
-            let completedHandles = Set(profile.state.records.lazy.filter(profile.shouldListCompletion)
-                .prefix(completedCount).map(\.handle))
-            var snapshots = [RequestHandle: ExtensionBridge.QueueEntry]()
-            for (sequence, record) in profile.state.records.enumerated() {
-                guard !profile.deferredEthereumRequests.contains(record.handle),
-                      record.state.isActive || completedHandles.contains(record.handle) else { continue }
-                snapshots[record.handle] = .init(handle: record.handle, configurationKey: record.configurationKey,
-                                                 createdAt: record.createdAt, sequence: sequence, phase: record.phase)
-            }
-            if profile.deferredEthereumRequests.isEmpty { return .available(snapshots) }
-            if snapshots.isEmpty { return .unavailable }
-            return .partial(snapshots, deferred: profile.deferredEthereumRequests)
-        }
-    }
-
-    func withRecoveredRecord<Result>(
-        _ handle: RequestHandle, missing: Result, unavailable: Result,
-        _ body: (inout ExtensionRequestProfile, Int) -> Result
-    ) -> Result {
-        files.withLock(or: unavailable) {
-            guard case .state(var profile) = recoverProfileLocked(handle: handle) else { return unavailable }
-            guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else { return missing }
-            return body(&profile, index)
-        }
-    }
-
-    func observeDelivery(handle: RequestHandle) -> ExtensionBridge.DeliveryObservationResult {
-        withRecoveredRecord(handle, missing: .missing, unavailable: .unavailable) { profile, index in
-            let record = profile.state.records[index]
-            return .found(.init(
-                handle: record.handle, configurationKey: record.configurationKey,
-                phase: record.phase, isManualSwitch: record.purpose == .manualSwitch,
-                nativeDeliveryNonce: record.nativeDeliveryNonce, nativeDeliveryReceipt: record.nativeDeliveryReceipt
-            ))
-        }
-    }
-
-    func expireApprovalLocked(
+    func expireApproval(
         in profile: inout ExtensionRequestProfile, at index: Int, now: Date, elapsed: TimeInterval
     ) -> Bool {
         let record = profile.state.records[index]
         switch record.state {
         case .pending:
             guard let request = profile.request(for: record),
-                  let response = responses.expirationResponseData(for: request) else { return false }
+                  let response = store.responses.expirationResponseData(for: request) else { return false }
             profile.complete(at: index, response: response, date: now)
-            guard writeProfileLocked(profile, failureRecovery: .readBack) else { return false }
-            files.removeOperationLockLocked(handle: record.handle)
+            return writeProfile(profile, retiring: [record.handle])
         case .claimed:
             if profile.state.records[index].shortenApproval(to: now, now: now, continuousTime: elapsed) {
-                guard writeProfileLocked(profile, failureRecovery: .readBack) else { return false }
+                guard writeProfile(profile) else { return false }
             }
             return false
         case .broadcastPrepared, .completed: break
@@ -516,140 +469,97 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         return true
     }
 
-    func sampleTime() -> ExtensionRequestProfile.ClockSample {
-        .init(continuous: continuousTime(), wall: clock())
-    }
-
-    private enum ProfileUpdateOperation: Equatable {
+    private enum ProfileUpdateOperation {
         case reconcileAuthority
         case recoverRequests
     }
 
-    func observeProfile(profileIdentifier: UUID?) -> ProfileRead {
-        files.withExistingStoreLock(unavailable: .unavailable, missing: .missing) {
-            observeProfileLocked(profileIdentifier: profileIdentifier)
-        }
-    }
-
-    func observeProfileLocked(
-        profileIdentifier: UUID?, recoverAuthority: Bool = false,
-        consume: (ExtensionRequestProfileCodec.DecodedProfile) -> ProfileRead = { .state($0.profile) }
-    ) -> ProfileRead {
-        readProfileLocked(at: files.profileURL(profileIdentifier), profileIdentifier: profileIdentifier,
-                          recoverAuthority: recoverAuthority) { decoded in
+    func observeProfile(profileIdentifier: UUID?, recoverAuthority: Bool = false) -> ProfileRead {
+        readProfile(profileIdentifier: profileIdentifier, recoverAuthority: recoverAuthority) { decoded in
             guard let decoded else { return .missing }
-            return consume(decoded)
+            return .state(decoded.profile)
         }
     }
 
-    private func readProfileLocked(
-        at url: URL,
-        profileIdentifier: UUID?,
-        recoverAuthority: Bool,
-        consume: (ExtensionRequestProfileCodec.DecodedProfile?) -> ProfileRead
-    ) -> ProfileRead {
-        switch files.readProfileDataLocked(at: url) {
-        case .data(let data):
-            let decoded = codec.withLock { codec in
-                let result = codec.decodeProfile(data, expectedIdentifier: profileIdentifier, recoverAuthority: recoverAuthority)
-                codec.scheduleEvictionIfNeeded {
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) { [weak self] in
-                        self?.codec.withLock { $0.evict() }
-                    }
-                }
-                return result
-            }
-            guard let decoded else { return .corrupt }
-            return consume(decoded)
-        case .missing:
-            codec.withLock { $0.invalidate() }
-            return consume(nil)
-        case .corrupt:
-            codec.withLock { $0.invalidate() }
-            return .corrupt
-        case .unavailable:
-            codec.withLock { $0.invalidate() }
-            return .unavailable
+    func profileForPoll(
+        handle: RequestHandle, maintenance: ResponseMaintenance,
+        matching: (ExtensionRequestProfile) -> ExtensionRequestProfile.Record?
+    ) -> (read: ProfileRead, checksJournal: Bool) {
+        let startedAt = store.sampleTime()
+        var checksJournal = false
+        let read = readProfile(profileIdentifier: handle.profileIdentifier, recoverAuthority: maintenance != .none) { decoded in
+            guard let decoded, let record = matching(decoded.profile) else { return .missing }
+            guard !Task.isCancelled else { return .unavailable }
+            checksJournal = record.nonceIssuanceGeneration != nil
+            if maintenance == .none, record.state.request != nil { return .state(decoded.profile) }
+            if maintenance == .interactive { maintainStorage() }
+            return updateProfile(decoded, profileIdentifier: handle.profileIdentifier,
+                                 startedAt: startedAt, operation: .recoverRequests).accessing(handle)
         }
+        return (read, checksJournal)
     }
 
-    func reconcileProfileAuthorityLocked(
+    func reconcileProfileAuthority(
         handle: RequestHandle,
         interrupting: (ExtensionRequestProfile.Record) -> Bool = { _ in false }
     ) -> ProfileRead {
-        return updateProfileFileLocked(
-            at: files.profileURL(handle.profileIdentifier),
-            profileIdentifier: handle.profileIdentifier,
-            startedAt: sampleTime(),
-            operation: .reconcileAuthority,
-            interrupting: interrupting
-        ).accessing(handle)
+        let startedAt = store.sampleTime()
+        return readProfile(profileIdentifier: handle.profileIdentifier, recoverAuthority: false) { decoded in
+            updateProfile(decoded, profileIdentifier: handle.profileIdentifier, startedAt: startedAt,
+                          operation: .reconcileAuthority, interrupting: interrupting)
+        }.accessing(handle)
     }
 
-    func recoverProfileLocked(handle: RequestHandle, startedAt: ExtensionRequestProfile.ClockSample? = nil) -> ProfileRead {
-        recoverProfileLocked(profileIdentifier: handle.profileIdentifier, startedAt: startedAt).accessing(handle)
+    func recoverProfile(handle: RequestHandle, startedAt: ExtensionRequestProfile.ClockSample? = nil) -> ProfileRead {
+        recoverProfile(profileIdentifier: handle.profileIdentifier, startedAt: startedAt).accessing(handle)
     }
 
-    func recoverProfileLocked(
+    func recoverProfile(
         profileIdentifier: UUID?,
         startedAt: ExtensionRequestProfile.ClockSample? = nil,
         authorize: (ExtensionRequestProfile?) -> Bool = { _ in true }
     ) -> ProfileRead {
-        let start = startedAt ?? sampleTime()
-        return updateProfileFileLocked(
-            at: files.profileURL(profileIdentifier), profileIdentifier: profileIdentifier,
-            startedAt: start, operation: .recoverRequests, authorize: authorize
-        )
-    }
-
-    private func updateProfileFileLocked(
-        at url: URL,
-        profileIdentifier: UUID?,
-        startedAt: ExtensionRequestProfile.ClockSample,
-        operation: ProfileUpdateOperation,
-        authorize: (ExtensionRequestProfile?) -> Bool = { _ in true },
-        interrupting: (ExtensionRequestProfile.Record) -> Bool = { _ in false }
-    ) -> ProfileRead {
-        readProfileLocked(at: url, profileIdentifier: profileIdentifier, recoverAuthority: operation == .recoverRequests) { decoded in
+        let start = startedAt ?? store.sampleTime()
+        return readProfile(profileIdentifier: profileIdentifier, recoverAuthority: true) { decoded in
             guard authorize(decoded?.profile) else { return .missing }
-            return updateDecodedProfileLocked(decoded, profileIdentifier: profileIdentifier, startedAt: startedAt,
-                                              operation: operation, interrupting: interrupting)
+            return updateProfile(decoded, profileIdentifier: profileIdentifier, startedAt: start, operation: .recoverRequests)
         }
     }
 
-    func recoverDecodedProfileLocked(
-        _ decoded: ExtensionRequestProfileCodec.DecodedProfile,
-        handle: RequestHandle, startedAt: ExtensionRequestProfile.ClockSample, maintaining: Bool
+    private func readProfile(
+        profileIdentifier: UUID?,
+        recoverAuthority: Bool,
+        consume: (ExtensionRequestProfileCodec.DecodedProfile?) -> ProfileRead
     ) -> ProfileRead {
-        if maintaining {
-            files.removeOrphanedTemporaryFilesLocked()
-            nonceJournal.maintainLocked()
+        switch files.readProfileLocked(profileIdentifier: profileIdentifier, recoverAuthority: recoverAuthority, cache: .update) {
+        case .decoded(let decoded): return consume(decoded)
+        case .missing: return consume(nil)
+        case .corrupt: return .corrupt
+        case .unavailable: return .unavailable
         }
-        return updateDecodedProfileLocked(decoded, profileIdentifier: handle.profileIdentifier,
-                                          startedAt: startedAt, operation: .recoverRequests).accessing(handle)
     }
 
-    private func updateDecodedProfileLocked(
+    private func updateProfile(
         _ decoded: ExtensionRequestProfileCodec.DecodedProfile?,
         profileIdentifier: UUID?,
         startedAt: ExtensionRequestProfile.ClockSample,
         operation: ProfileUpdateOperation,
         interrupting: (ExtensionRequestProfile.Record) -> Bool = { _ in false }
     ) -> ProfileRead {
-        guard files.prepareDirectoriesLocked(), let ledger = currentRevocationLedgerLocked() else { return .unavailable }
+        guard files.prepareDirectoriesLocked(), let ledger = store.currentRevocationLedgerLocked() else { return .unavailable }
         let reset: UUID?
-        do { reset = try currentCustomNetworkResetLocked() }
+        do { reset = try store.currentCustomNetworkResetLocked() }
         catch { return .unavailable }
         guard let decoded else {
             var profile = emptyProfile(profileIdentifier, revocationCursor: ledger.cursor)
             profile.state.customNetworkReset = reset
             return .state(profile)
         }
-        return reconcileProfileLocked(decoded, ledger: ledger, customNetworkReset: reset, startedAt: startedAt,
-                                      operation: operation, interrupting: interrupting)
+        return reconcileProfile(decoded, ledger: ledger, customNetworkReset: reset, startedAt: startedAt,
+                                operation: operation, interrupting: interrupting)
     }
 
-    private func reconcileProfileLocked(
+    private func reconcileProfile(
         _ decoded: ExtensionRequestProfileCodec.DecodedProfile,
         ledger: WalletAuthorityRevocationLedger,
         customNetworkReset: UUID?,
@@ -686,10 +596,10 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
             }
         })
         for origin in staleOrigins {
-            guard profile.invalidateStaleRequests(configurationKey: origin, excluding: nil, now: now, responses: responses) else { return .unavailable }
+            guard profile.invalidateStaleRequests(configurationKey: origin, excluding: nil, now: now, responses: store.responses) else { return .unavailable }
         }
         guard let reconciled = profile.reconcileWalletAuthority(with: ledger, customNetworkReset: customNetworkReset,
-            catalogOwnedChainIds: catalogOwnedChainIds, now: now, responses: responses) else { return .unavailable }
+            catalogOwnedChainIds: store.catalogOwnedChainIds, now: now, responses: store.responses) else { return .unavailable }
         let requiresReadBack = decoded.resetOrigins != nil || !staleOrigins.isEmpty || restored || reconciled
         let normalizedDates = profile.normalizeFutureDates(now: now)
         var changed = requiresReadBack || normalizedDates
@@ -709,9 +619,9 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
                     return nil
                 }
             })
-            guard let maintenance = profile.maintain(startedAt: startedAt, checkedAt: sampleTime(),
+            guard let maintenance = profile.maintain(startedAt: startedAt, checkedAt: store.sampleTime(),
                                                     recoveredReceiptExpired: nonceJournal.recoveredReceiptExpiredLocked,
-                                                    abandonedHandles: abandonedHandles, responses: responses) else {
+                                                    abandonedHandles: abandonedHandles, responses: store.responses) else {
                 return .unavailable
             }
             changed = changed || maintenance.changed
@@ -719,73 +629,10 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         }
         guard changed else { return .state(profile) }
         guard ExtensionRequestProfile.makeRoomForAuthority(in: &profile.state, now: now),
-              writeProfileLocked(profile, failureRecovery: requiresReadBack ? .readBack : .none) else {
+              writeProfile(profile, failureRecovery: requiresReadBack ? .readBack : .none, retiring: locksToRemove) else {
             return .unavailable
         }
-        for handle in locksToRemove {
-            files.removeOperationLockLocked(handle: handle)
-        }
         return .state(profile)
-    }
-
-    func performMaintenance() {
-        let candidates: [ExtensionRequestStoreFiles.ProfileFileCandidate] = files.withLock(or: []) {
-            files.removeOrphanedTemporaryFilesLocked()
-            nonceJournal.maintainLocked()
-            return files.discoverProfileCandidates()
-        }
-        for candidate in candidates {
-            let maintained = files.withLock(or: false) {
-                _ = updateProfileFileLocked(
-                    at: candidate.url,
-                    profileIdentifier: candidate.identity.identifier,
-                    startedAt: sampleTime(), operation: .recoverRequests
-                )
-                return true
-            }
-            if !maintained { return }
-        }
-    }
-
-    func performMaintenance(profileIdentifier: UUID?) {
-        _ = files.withLock(or: false) {
-            files.removeOrphanedTemporaryFilesLocked()
-            nonceJournal.maintainLocked()
-            _ = updateProfileFileLocked(
-                at: files.profileURL(profileIdentifier),
-                profileIdentifier: profileIdentifier,
-                startedAt: sampleTime(), operation: .recoverRequests
-            )
-            return true
-        }
-    }
-
-    func writeProfileLocked(
-        _ profile: ExtensionRequestProfile,
-        failureRecovery: ExtensionRequestStoreFiles.WriteFailureRecovery = .none
-    ) -> Bool {
-        guard let data = ExtensionRequestProfileCodec.profileData(profile) else { return false }
-        return publishProfileLocked(
-            data, profileIdentifier: profile.state.profileIdentifier,
-            failureRecovery: failureRecovery
-        )
-    }
-
-    func publishProfileLocked(
-        _ data: Data,
-        profileIdentifier: UUID?,
-        failureRecovery: ExtensionRequestStoreFiles.WriteFailureRecovery
-    ) -> Bool {
-        defer { codec.withLock { $0.invalidate() } }
-        return files.publishProfileDataLocked(data, profileIdentifier: profileIdentifier, failureRecovery: failureRecovery)
-    }
-
-    func synchronizedMutationResultLocked(
-        _ profileIdentifier: UUID?
-    ) -> ExtensionBridge.StoreMutationResult {
-        files.synchronizeProfileLocked(profileIdentifier)
-            ? .persisted
-            : .retryablePersistenceFailure
     }
 
     private func emptyProfile(
@@ -795,9 +642,139 @@ final class ExtensionRequestFileStore: WalletSourceMutating {
         ExtensionRequestProfile(
             state: ExtensionRequestProfile.State(
                 profileIdentifier: profileIdentifier,
-                authorityEpoch: token(),
+                authorityEpoch: store.token(),
                 revocationCursor: revocationCursor
             )
         )
+    }
+
+    func writeProfile(
+        _ profile: ExtensionRequestProfile,
+        failureRecovery: ExtensionRequestStoreFiles.WriteFailureRecovery = .readBack,
+        retiring handles: [RequestHandle] = [],
+        beforePublication: () -> Bool = { true }
+    ) -> Bool {
+        guard let data = ExtensionRequestProfileCodec.profileData(profile), beforePublication() else { return false }
+        guard files.publishProfileDataLocked(
+            data, profileIdentifier: profile.state.profileIdentifier, failureRecovery: failureRecovery
+        ) else { return false }
+        for handle in handles { removeOperationLock(handle: handle) }
+        return true
+    }
+
+    func persistMutation(_ profile: ExtensionRequestProfile) -> ExtensionBridge.StoreMutationResult {
+        writeProfile(profile) ? .persisted : .retryablePersistenceFailure
+    }
+
+    func synchronizeProfile(_ profileIdentifier: UUID?) -> Bool {
+        files.synchronizeProfileLocked(profileIdentifier)
+    }
+
+    func synchronizedMutationResult(_ profileIdentifier: UUID?) -> ExtensionBridge.StoreMutationResult {
+        synchronizeProfile(profileIdentifier) ? .persisted : .retryablePersistenceFailure
+    }
+
+    func acquireOperationLease(for record: ExtensionRequestProfile.Record) -> ExtensionBridge.OperationLease? {
+        guard let lease = files.acquireOperationLeaseLocked(for: record.handle) else { return nil }
+        if record.nonceIssuanceGeneration != nil {
+            guard let held = lease.heldFileMetadata else { return nil }
+            do { try nonceJournal.clearPreviousReservationLocked(record.handle, held: held) }
+            catch { return nil }
+        }
+        return lease
+    }
+
+    @discardableResult
+    func removeOperationLock(handle: RequestHandle) -> Bool {
+        files.removeOperationLockLocked(handle: handle)
+    }
+
+    func interruptNativeRecord(
+        in profile: inout ExtensionRequestProfile, at index: Int
+    ) -> ExtensionBridge.NativeInterruptionResult {
+        let record = profile.state.records[index]
+        if case .broadcastPrepared = record.state, files.operationLockStatusLocked(handle: record.handle) == .unlocked {
+            nonceJournal.observeReleasedOwnerLocked(record)
+        }
+        guard profile.interruptNativeRecord(at: index, now: store.clock(), responses: store.responses),
+              writeProfile(profile) else { return .retryablePersistenceFailure }
+        defer { removeOperationLock(handle: record.handle) }
+        guard case .broadcastPrepared(let claimID, let request, let stored, _) = record.state else { return .interrupted }
+        if request.provider == .ethereum,
+           let json = ExtensionRequestProfileCodec.responseJSON(stored, id: record.id),
+           let hash = ExtensionRequestProfileCodec.checkpointHash(in: json),
+           store.responses.ethereumJournalResponse(.uncertain(hash), id: record.id) == stored {
+            nonceJournal.recordPublishedUnknownLocked(hash: hash, data: stored, record: record, claimID: claimID)
+        }
+        return .responseReady
+    }
+
+    func nonceAdmission(
+        for ingress: ExtensionBridge.Ingress, profileIdentifier: UUID?, ownerDigest: Data, at now: Date
+    ) -> EthereumNonceJournal.Admission {
+        nonceJournal.admissionLocked(at: now, attempt: ingress.request.enqueueAttempt, profileIdentifier: profileIdentifier,
+                                     fingerprint: ingress.fingerprint, ownerDigest: ownerDigest)
+    }
+
+    func reserveNonce(
+        key: EthereumNonceJournal.Key, automatic: Bool, record: ExtensionRequestProfile.Record,
+        admissionDeadline: Date, claimID: UUID, held: FileDescriptorMetadata
+    ) throws -> Bool {
+        try nonceJournal.reserveLocked(key: key, automatic: automatic, record: record,
+                                       admissionDeadline: admissionDeadline, claimID: claimID, held: held)
+    }
+
+    func checkpoint(
+        transactionHash: String, handle: RequestHandle, claimID: UUID, lease: inout ExtensionBridge.BroadcastDispatchPermit.Lease
+    ) throws {
+        guard let lock = try files.nonceBroadcastLock(exclusive: false) else { throw CocoaError(.fileLocking) }
+        lease = .init(nonceLock: lock)
+        try nonceJournal.checkpointLocked(transactionHash: transactionHash, handle: handle, claimID: claimID)
+    }
+
+    func persistNotSubmitted(transactionHash: String, record: ExtensionRequestProfile.Record) -> Data? {
+        nonceJournal.persistNotSubmittedLocked(transactionHash: transactionHash, record: record)
+    }
+
+    func settle(_ settlement: EthereumNonceJournal.Settlement, for binding: ExtensionBridge.RequestBinding) -> Bool {
+        nonceJournal.settleLocked(settlement, handle: binding.handle, fingerprint: binding.fingerprint)
+    }
+
+    func settleVerifiedBroadcast(
+        _ settlement: EthereumNonceJournal.Settlement, for binding: ExtensionBridge.RequestBinding
+    ) throws -> Bool {
+        try nonceJournal.settleVerifiedBroadcastLocked(settlement, handle: binding.handle, fingerprint: binding.fingerprint)
+    }
+
+    func savePendingSettlement(
+        _ settlement: EthereumNonceJournal.Settlement, in profile: inout ExtensionRequestProfile, at index: Int
+    ) -> Bool {
+        guard let uptime = try? nonceJournal.currentUptime() else { return false }
+        profile.state.records[index].pendingEthereumSettlement = .init(settlement: settlement, protectedAtUptime: uptime)
+        return writeProfile(profile)
+    }
+
+    func recoveredReceiptExpired(
+        _ retention: inout EthereumNonceJournal.ReceiptRetention, record: ExtensionRequestProfile.Record, now: Date
+    ) throws -> Bool {
+        try nonceJournal.recoveredReceiptExpiredLocked(&retention, record: record, now: now)
+    }
+
+    func ethereumResponse(
+        handle: RequestHandle, ownerDigest: Data, matching record: ExtensionRequestProfile.Record?
+    ) throws -> EthereumNonceJournal.Recovery {
+        try nonceJournal.responseLocked(handle: handle, ownerDigest: ownerDigest, matching: record)
+    }
+}
+
+extension ExtensionBridge.BroadcastDispatchPermit {
+    struct Lease: Sendable {
+        private let nonceLock: FileHandle?
+
+        init() { nonceLock = nil }
+
+        fileprivate init(nonceLock: FileHandle) {
+            self.nonceLock = nonceLock
+        }
     }
 }

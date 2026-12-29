@@ -61,14 +61,14 @@ struct ExtensionRequestAdmission: Sendable {
         profileIdentifier: UUID?,
         phase: AdmissionPhase
     ) -> AdmissionStep {
-        store.files.withLock(or: .completed(.unavailable)) {
+        store.withLock(or: .completed(.unavailable)) { storage in
             guard !Task.isCancelled else { return .completed(.unavailable) }
             let startedAt = store.sampleTime()
             guard ingress.responseOwner.isValid,
                   let ownerDigest = try? ingress.responseOwner.digest(configurationKey: ingress.request.configurationKey)
             else { return .completed(.rejected) }
             var profile: ExtensionRequestProfile
-            switch store.recoverProfileLocked(profileIdentifier: profileIdentifier, startedAt: startedAt, authorize: { snapshot in
+            switch storage.recoverProfile(profileIdentifier: profileIdentifier, startedAt: startedAt, authorize: { snapshot in
                 guard let state = snapshot?.state else { return true }
                 let attempt = ingress.request.enqueueAttempt
                 guard !state.releasedAttempts.contains(where: {
@@ -83,13 +83,14 @@ struct ExtensionRequestAdmission: Sendable {
             }
 
             if let index = profile.state.records.firstIndex(where: { $0.enqueueAttempt == ingress.request.enqueueAttempt }) {
-                return replayLocked(ingress, ownerDigest: ownerDigest, in: &profile, at: index)
+                return replay(storage, ingress, ownerDigest: ownerDigest, in: &profile, at: index)
             }
-            return admitLocked(ingress, ownerDigest: ownerDigest, phase: phase, in: &profile, now: startedAt.wall)
+            return admit(storage, ingress, ownerDigest: ownerDigest, phase: phase, in: &profile, now: startedAt.wall)
         }
     }
 
-    private func replayLocked(
+    private func replay(
+        _ storage: borrowing LockedRequestStorage,
         _ ingress: ExtensionBridge.Ingress, ownerDigest: Data, in profile: inout ExtensionRequestProfile, at index: Int
     ) -> AdmissionStep {
         let existing = profile.state.records[index]
@@ -106,12 +107,12 @@ struct ExtensionRequestAdmission: Sendable {
         let recoveryOnly = ingress.replayOnly || cutoff <= now ||
             existing.approvalDeadline(now: now, continuousTime: elapsed) <= now
         if recoveryOnly {
-            guard store.expireApprovalLocked(in: &profile, at: index, now: now, elapsed: elapsed) else { return .completed(.unavailable) }
+            guard storage.expireApproval(in: &profile, at: index, now: now, elapsed: elapsed) else { return .completed(.unavailable) }
         } else if existing.state.isUncommitted, ingress.approvalWindow != nil,
                   profile.state.records[index].shortenApproval(to: cutoff, now: now, continuousTime: elapsed) {
-            guard store.writeProfileLocked(profile, failureRecovery: .readBack) else { return .completed(.unavailable) }
+            guard storage.writeProfile(profile) else { return .completed(.unavailable) }
         }
-        guard store.files.synchronizeProfileLocked(existing.profileIdentifier) else { return .completed(.unavailable) }
+        guard storage.synchronizeProfile(existing.profileIdentifier) else { return .completed(.unavailable) }
         return .completed(.accepted(
             handle: existing.handle,
             approvalRequired: !recoveryOnly && existing.state.isActive,
@@ -132,7 +133,8 @@ struct ExtensionRequestAdmission: Sendable {
         }
     }
 
-    private func admitLocked(
+    private func admit(
+        _ storage: borrowing LockedRequestStorage,
         _ ingress: ExtensionBridge.Ingress, ownerDigest: Data, phase: AdmissionPhase,
         in profile: inout ExtensionRequestProfile, now: Date
     ) -> AdmissionStep {
@@ -140,8 +142,7 @@ struct ExtensionRequestAdmission: Sendable {
         let currentAuthority: RequestAuthoritySnapshot
         let nonceIssuanceGeneration: UInt64?
         if case .ethereum(let body) = ingress.request.body, body.method == .signTransaction {
-            switch store.nonceJournal.admissionLocked(at: now, attempt: ingress.request.enqueueAttempt,
-                    profileIdentifier: profileIdentifier, fingerprint: ingress.fingerprint, ownerDigest: ownerDigest) {
+            switch storage.nonceAdmission(for: ingress, profileIdentifier: profileIdentifier, ownerDigest: ownerDigest, at: now) {
             case .rejected: return .completed(.rejected)
             case .submissionRejected: return .completed(.submissionRejected)
             case .submissionUnknown: return .completed(.submissionUnknown)
@@ -164,7 +165,7 @@ struct ExtensionRequestAdmission: Sendable {
         if let failure = deadlineFailure(for: ingress, at: now, approvalCutoff: ingress.approvalCutoff(at: now)) {
             return failure
         }
-        guard store.persistProfileIdentityIfMissing(profile) else { return .completed(.unavailable) }
+        guard storage.persistProfileIdentityIfMissing(profile) else { return .completed(.unavailable) }
         guard ExtensionRequestProfile.authorityMatches(ingress.authority, current: currentAuthority.version,
                                                        provider: ingress.request.provider, requestName: ingress.request.name),
               ExtensionRequestProfile.requestIsAuthorized(ingress.request, by: currentAuthority) else {
@@ -183,7 +184,7 @@ struct ExtensionRequestAdmission: Sendable {
         guard ExtensionRequestProfile.pinOrigin(in: &profile.state, configurationKey: ingress.request.configurationKey, now: now) else {
             return .completed(.originCapacityReached)
         }
-        if let result = queueDecisionLocked(for: ingress.request, ownerDigest: ownerDigest, in: profile) {
+        if let result = queueDecision(storage, for: ingress.request, ownerDigest: ownerDigest, in: profile) {
             return result
         }
 
@@ -199,12 +200,13 @@ struct ExtensionRequestAdmission: Sendable {
             guard sameChainTarget == resolved.admission.chainId else { return .completed(.rejected) }
             if case .unavailable = resolved.network { return .completed(.unavailable) }
         }
-        return publishLocked(ingress, ownerDigest: ownerDigest, phase: phase, in: &profile,
-                             boundRequest: boundRequest, authority: currentAuthority.version,
-                             nonceIssuanceGeneration: nonceIssuanceGeneration)
+        return publish(storage, ingress, ownerDigest: ownerDigest, phase: phase, in: &profile,
+                       boundRequest: boundRequest, authority: currentAuthority.version,
+                       nonceIssuanceGeneration: nonceIssuanceGeneration)
     }
 
-    private func queueDecisionLocked(
+    private func queueDecision(
+        _ storage: borrowing LockedRequestStorage,
         for request: SafariRequest, ownerDigest: Data, in profile: ExtensionRequestProfile
     ) -> AdmissionStep? {
         if request.name == "switchAccount", request.provider == .unknown {
@@ -212,7 +214,7 @@ struct ExtensionRequestAdmission: Sendable {
             if let existing = switches.last(where: {
                 $0.configurationKey == request.configurationKey && $0.responseOwnerDigest == ownerDigest
             }) {
-                guard store.files.synchronizeProfileLocked(existing.profileIdentifier) else { return .completed(.unavailable) }
+                guard storage.synchronizeProfile(existing.profileIdentifier) else { return .completed(.unavailable) }
                 return .completed(.accepted(
                     handle: existing.handle,
                     approvalRequired: existing.state.isActive,
@@ -238,7 +240,8 @@ struct ExtensionRequestAdmission: Sendable {
         return nil
     }
 
-    private func publishLocked(
+    private func publish(
+        _ storage: borrowing LockedRequestStorage,
         _ ingress: ExtensionBridge.Ingress, ownerDigest: Data, phase: AdmissionPhase,
         in profile: inout ExtensionRequestProfile,
         boundRequest: (request: SafariRequest, payload: ExtensionRequestProfile.ActiveRequestPayload),
@@ -293,21 +296,20 @@ struct ExtensionRequestAdmission: Sendable {
         }
         guard !Task.isCancelled else { return .completed(.unavailable) }
         guard let retiredHandles = profile.admit(record) else { return .completed(.rejected) }
-        guard let data = ExtensionRequestProfileCodec.profileData(profile) else {
-            return .completed(.unavailable)
+        var failure = AdmissionStep.completed(.unavailable)
+        let published = storage.writeProfile(profile, retiring: retiredHandles) {
+            let publicationTime = store.clock()
+            guard approvalCutoff > publicationTime else {
+                failure = .completed(.expired)
+                return false
+            }
+            if let rejection = deadlineFailure(for: ingress, at: publicationTime, approvalCutoff: ingress.approvalCutoff(at: publicationTime)) {
+                failure = rejection
+                return false
+            }
+            return !Task.isCancelled
         }
-        let publicationTime = store.clock()
-        guard approvalCutoff > publicationTime else { return .completed(.expired) }
-        if let failure = deadlineFailure(for: ingress, at: publicationTime, approvalCutoff: ingress.approvalCutoff(at: publicationTime)) {
-            return failure
-        }
-        guard !Task.isCancelled else { return .completed(.unavailable) }
-        guard store.publishProfileLocked(
-            data, profileIdentifier: profileIdentifier, failureRecovery: .readBack
-        ) else {
-            return .completed(.unavailable)
-        }
-        for handle in retiredHandles { store.files.removeOperationLockLocked(handle: handle) }
+        guard published else { return failure }
         return .completed(.accepted(
             handle: record.handle,
             approvalRequired: record.state.isActive,

@@ -131,14 +131,12 @@ final class EthereumNonceJournal: Sendable {
         if locks.contains(where: { ExtensionRequestStoreFiles.isOperationLockName($0.lastPathComponent) }) { return true }
         if try !files.nonceOwnerLinksLocked().isEmpty { return true }
         let urls = try FileManager.default.contentsOfDirectory(at: files.profileDirectoryURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-        var codec = ExtensionRequestProfileCodec()
         for url in urls {
             guard let identity = files.profileFileIdentity(for: url) else { continue }
-            guard case .data(let data) = files.readProfileDataLocked(at: url),
-                  let profile = codec.decodeProfile(data, expectedIdentifier: identity.identifier, recoverAuthority: true)?.profile else {
-                return true
-            }
-            if profile.state.records.contains(where: { $0.nonceIssuanceGeneration != nil }) { return true }
+            guard case .decoded(let decoded) = files.readProfileLocked(
+                profileIdentifier: identity.identifier, recoverAuthority: true, cache: .readOnly
+            ) else { return true }
+            if decoded.profile.state.records.contains(where: { $0.nonceIssuanceGeneration != nil }) { return true }
         }
         return false
     }
@@ -252,10 +250,9 @@ final class EthereumNonceJournal: Sendable {
 
     private func reconcileSettlementsLocked(_ candidates: [Int], in entries: inout [Entry], at uptime: TimeInterval) {
         for (identifier, indices) in Dictionary(grouping: candidates, by: { entries[$0].profileIdentifier }) {
-            var codec = ExtensionRequestProfileCodec()
-            guard case .data(let data) = files.readProfileDataLocked(at: files.profileURL(identifier)),
-                  let profile = codec.decodeProfile(data, expectedIdentifier: identifier, recoverAuthority: false)?.profile else { continue }
-            let records = profile.state.records.filter { $0.pendingEthereumSettlement != nil }
+            guard case .decoded(let decoded) = files.readProfileLocked(profileIdentifier: identifier, recoverAuthority: false, cache: .readOnly)
+            else { continue }
+            let records = decoded.profile.state.records.filter { $0.pendingEthereumSettlement != nil }
             guard !records.isEmpty, files.synchronizeProfileLocked(identifier) else { continue }
             for index in indices {
                 let entry = entries[index]
@@ -274,15 +271,14 @@ final class EthereumNonceJournal: Sendable {
         }
         var removable = Set<RequestHandle>()
         for (identifier, entries) in Dictionary(grouping: candidates, by: \.profileIdentifier) {
-            let read = files.readProfileDataLocked(at: files.profileURL(identifier))
-            if case .missing = read {
+            let profile: ExtensionRequestProfile
+            switch files.readProfileLocked(profileIdentifier: identifier, recoverAuthority: true, cache: .readOnly) {
+            case .decoded(let decoded): profile = decoded.profile
+            case .missing:
                 removable.formUnion(entries.map(\.owner))
                 continue
-            }
-            if case .unavailable = read { continue }
-            var codec = ExtensionRequestProfileCodec()
-            guard case .data(let data) = read,
-                  let profile = codec.decodeProfile(data, expectedIdentifier: identifier, recoverAuthority: true)?.profile else {
+            case .unavailable: continue
+            case .corrupt:
                 for entry in entries where uptime - entry.protectedAtUptime >= ExtensionBridge.responseExpiry {
                     removable.insert(entry.owner)
                 }
