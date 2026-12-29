@@ -60,14 +60,14 @@ final class MacSecretLifetimeTests: XCTestCase {
             }
 
             await fulfillment(of: [saveStarted], timeout: 4)
-            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+            XCTAssertTrue(host.controller.addButton.isEnabled)
             XCTAssertTrue(host.controller.tableView.isEnabled)
             XCTAssertTrue(host.window.contentViewController === host.controller)
             finishSave?.resume()
             finishSave = nil
             await fulfillment(of: [saved], timeout: 3)
             XCTAssertEqual(savedNames, ["Updated name"])
-            await expectEventually { host.controller.content.addButton.isEnabled && host.controller.tableView.isEnabled }
+            await expectEventually { host.controller.addButton.isEnabled && host.controller.tableView.isEnabled }
         }
     }
 
@@ -89,7 +89,7 @@ final class MacSecretLifetimeTests: XCTestCase {
                 saved = true
             }
             await fulfillment(of: [entered], timeout: 3)
-            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+            XCTAssertTrue(host.controller.addButton.isEnabled)
             XCTAssertTrue(host.controller.tableView.isEnabled)
             let header = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true) as? AccountsHeaderRowView)
             XCTAssertTrue(header.titleButton.isEnabled)
@@ -109,7 +109,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             if lockDuringSave {
                 XCTAssertTrue(host.window.contentViewController is WalletLockedViewController)
             } else {
-                await expectEventually { host.controller.content.addButton.isEnabled && host.controller.tableView.isEnabled }
+                await expectEventually { host.controller.addButton.isEnabled && host.controller.tableView.isEnabled }
                 _ = host.controller.perform(NSSelectorFromString("didClickImportAccount"))
                 XCTAssertTrue(host.window.contentViewController is ImportViewController)
             }
@@ -124,7 +124,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             (view as? NSTextField)?.stringValue == Strings.nameMigrationRequired || view.subviews.contains(where: containsGuidance)
         }
         await expectEventually { host.window.attachedSheet?.contentView.map(containsGuidance) == true }
-        XCTAssertTrue(host.controller.content.addButton.isEnabled)
+        XCTAssertTrue(host.controller.addButton.isEnabled)
         XCTAssertTrue(host.controller.tableView.isEnabled)
     }
 
@@ -294,11 +294,11 @@ final class MacSecretLifetimeTests: XCTestCase {
         host.fixture.keychain.passwordData = Data("replacement".utf8)
 
         let editor = try enter("disposable import draft", in: host.controller.textField)
-        await expectEventually { host.controller.okButton.isEnabled }
+        await expectEventually { host.controller.importState.canSubmit }
 
         XCTAssertFalse(host.fixture.access.isLocked)
         XCTAssertEqual(host.fixture.keychain.passwordReadCount, reads)
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        host.controller.submit()
         await expectEventually { host.fixture.access.isLocked }
 
         XCTAssertEqual(imports, 0)
@@ -321,15 +321,15 @@ final class MacSecretLifetimeTests: XCTestCase {
             return try await result.wait().get()
         }
         let editor = try enter("disposable import draft", in: host.controller.textField)
-        await expectEventually { host.controller.okButton.isEnabled }
+        await expectEventually { host.controller.importState.canSubmit }
         var clearedBeforeNavigation = false
         host.window.beforeContentReplacement = { next in
             guard next is AccountsListViewController else { return }
             clearedBeforeNavigation = host.controller.textField.stringValue.isEmpty && editor.string.isEmpty &&
-                !host.controller.textField.isEnabled && !host.controller.okButton.isEnabled
+                !host.controller.textField.isEnabled && !host.controller.importState.canSubmit
         }
 
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        host.controller.submit()
         await fulfillment(of: [started], timeout: 2)
         result.resolve(.success(Self.wallet))
         await expectEventually { host.window.contentViewController is AccountsListViewController }
@@ -339,8 +339,8 @@ final class MacSecretLifetimeTests: XCTestCase {
         XCTAssertFalse(editor.allowsUndo)
         let current = host.window.contentViewController
         host.controller.textField.stringValue = "retained callback input"
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
-        host.controller.cancelButtonTapped(host.controller.cancelButton)
+        host.controller.submit()
+        host.controller.cancel()
         XCTAssertTrue(host.window.contentViewController === current)
     }
 
@@ -352,7 +352,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
         _ = try enter("recoverable import draft", in: host.controller.textField)
-        await expectEventually { host.controller.okButton.isEnabled }
+        await expectEventually { host.controller.importState.canSubmit }
         reader.attributesStatus = errSecInteractionNotAllowed
         await assertWalletReload(manager, succeeds: false)
         var preparations = 0
@@ -370,20 +370,20 @@ final class MacSecretLifetimeTests: XCTestCase {
             return Self.wallet
         }
 
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        host.controller.submit()
         await expectEventually { host.window.attachedSheet != nil }
 
         XCTAssertEqual(preparations, 1)
         XCTAssertEqual(imports, 0)
         XCTAssertEqual(host.controller.textField.stringValue, "recoverable import draft")
         XCTAssertTrue(host.controller.textField.isEnabled)
-        XCTAssertTrue(host.controller.cancelButton.isEnabled)
-        XCTAssertTrue(host.controller.okButton.isEnabled)
-        XCTAssertEqual(host.controller.okButton.title, Strings.tryAgain)
+        XCTAssertTrue(host.controller.importState.phase.allowsCancellation)
+        XCTAssertTrue(host.controller.importState.canSubmit)
+        XCTAssertEqual(host.controller.importState.submitTitle, Strings.tryAgain)
         Window.dismissSheets(in: host.window)
         reader.attributesStatus = errSecSuccess
 
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        host.controller.submit()
         await expectEventually { host.window.contentViewController is AccountsListViewController }
 
         XCTAssertEqual(preparations, 2)
@@ -408,15 +408,15 @@ final class MacSecretLifetimeTests: XCTestCase {
             var imports = 0
             host.controller.dependencies.importWallet = { _, _, _ in imports += 1; return Self.wallet }
             let editor = try enter("cancelled recovery draft", in: host.controller.textField)
-            await expectEventually { host.controller.okButton.isEnabled }
-            host.controller.actionButtonTapped(host.controller.okButton as Any)
+            await expectEventually { host.controller.importState.canSubmit }
+            host.controller.submit()
             await fulfillment(of: [entered], timeout: 2)
-            XCTAssertTrue(host.controller.cancelButton.isEnabled)
-            XCTAssertFalse(host.controller.okButton.isEnabled)
+            XCTAssertTrue(host.controller.importState.phase.allowsCancellation)
+            XCTAssertFalse(host.controller.importState.canSubmit)
             XCTAssertFalse(host.controller.textField.isEnabled)
 
             if locks { host.fixture.access.lock(reason: .systemSleep) }
-            else { host.controller.cancelButtonTapped(host.controller.cancelButton) }
+            else { host.controller.cancel() }
             let replacement = host.window.contentViewController
             recovery.resolve(true)
             await fulfillment(of: [returned], timeout: 2)
@@ -425,7 +425,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             XCTAssertEqual(imports, 0)
             XCTAssertTrue(host.controller.textField.stringValue.isEmpty)
             XCTAssertTrue(editor.string.isEmpty)
-            XCTAssertFalse(host.controller.okButton.isEnabled)
+            XCTAssertFalse(host.controller.importState.canSubmit)
             XCTAssertTrue(host.window.contentViewController === replacement)
             XCTAssertNil(host.window.attachedSheet)
         }
@@ -439,7 +439,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         let controller = host.controller
         let json = try JSONSerialization.data(withJSONObject: ["payload": Array(repeating: "sample", count: 32)], options: .prettyPrinted)
         _ = try enter(String(decoding: json, as: UTF8.self), in: controller.textField)
-        await expectEventually { controller.okButton.isEnabled }
+        await expectEventually { controller.importState.canSubmit }
         controller.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.textField.frame.height, 150)
         XCTAssertEqual(controller.view.bounds.size, size)
@@ -450,11 +450,11 @@ final class MacSecretLifetimeTests: XCTestCase {
         defer { host.close() }
         host.controller.dependencies.validate = { $0 == "oversized" ? .inputTooLarge : .valid }
         _ = try enter("oversized", in: host.controller.textField)
-        await expectEventually { host.controller.validationLabel.stringValue == Strings.importInputTooLarge }
-        XCTAssertFalse(host.controller.okButton.isEnabled)
+        await expectEventually { host.controller.importState.inputError == Strings.importInputTooLarge }
+        XCTAssertFalse(host.controller.importState.canSubmit)
         _ = try enter("valid draft", in: host.controller.textField)
-        await expectEventually { host.controller.okButton.isEnabled }
-        XCTAssertEqual(host.controller.validationLabel.stringValue, "")
+        await expectEventually { host.controller.importState.canSubmit }
+        XCTAssertNil(host.controller.importState.inputError)
     }
 
     func testCancelClearsTheDraftAndRejectsLateValidationInTheSameAccessSession() async throws {
@@ -476,7 +476,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         await fulfillment(of: [entered], timeout: 2)
         let generation = host.fixture.access.generation
 
-        host.controller.cancelButtonTapped(host.controller.cancelButton)
+        host.controller.cancel()
         let replacement = host.window.contentViewController
         validation.resolve(.valid)
         await fulfillment(of: [returned], timeout: 2)
@@ -485,8 +485,8 @@ final class MacSecretLifetimeTests: XCTestCase {
         XCTAssertEqual(host.fixture.access.generation, generation)
         XCTAssertTrue(host.controller.textField.stringValue.isEmpty)
         XCTAssertTrue(editor.string.isEmpty)
-        XCTAssertFalse(host.controller.okButton.isEnabled)
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        XCTAssertFalse(host.controller.importState.canSubmit)
+        host.controller.submit()
         XCTAssertEqual(imports, 0)
         XCTAssertTrue(host.window.contentViewController === replacement)
     }
@@ -511,8 +511,8 @@ final class MacSecretLifetimeTests: XCTestCase {
                 }
             }
             let editor = try enter("in-flight draft", in: host.controller.textField)
-            await expectEventually { host.controller.okButton.isEnabled }
-            host.controller.actionButtonTapped(host.controller.okButton as Any)
+            await expectEventually { host.controller.importState.canSubmit }
+            host.controller.submit()
             await fulfillment(of: [started], timeout: 2)
             let replacement = NSViewController()
             replacement.view = NSView(frame: host.controller.view.frame)
@@ -532,7 +532,7 @@ final class MacSecretLifetimeTests: XCTestCase {
 
             XCTAssertTrue(editor.string.isEmpty)
             XCTAssertFalse(host.controller.textField.isEnabled)
-            XCTAssertFalse(host.controller.okButton.isEnabled)
+            XCTAssertFalse(host.controller.importState.canSubmit)
             XCTAssertTrue(host.window.contentViewController === current)
             if end == .windowClose { XCTAssertFalse(host.window.isVisible) }
         }
@@ -567,17 +567,17 @@ final class MacSecretLifetimeTests: XCTestCase {
             throw ImportFailure.expected
         }
         _ = try enter("encrypted wallet draft", in: host.controller.textField)
-        await expectEventually { host.controller.okButton.isEnabled }
+        await expectEventually { host.controller.importState.canSubmit }
 
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        host.controller.submit()
         await fulfillment(of: [imported], timeout: 2)
         await expectEventually { host.window.attachedSheet != nil }
 
         XCTAssertTrue(host.window.contentViewController === host.controller)
         XCTAssertEqual(host.controller.textField.stringValue, "encrypted wallet draft")
         XCTAssertTrue(host.controller.textField.isEnabled)
-        XCTAssertTrue(host.controller.okButton.isEnabled)
-        XCTAssertTrue(host.controller.cancelButton.isEnabled)
+        XCTAssertTrue(host.controller.importState.canSubmit)
+        XCTAssertTrue(host.controller.importState.phase.allowsCancellation)
         XCTAssertFalse(try XCTUnwrap(passwordEditor).allowsUndo)
         Window.dismissSheets(in: host.window)
     }
@@ -603,9 +603,9 @@ final class MacSecretLifetimeTests: XCTestCase {
         var imports = 0
         host.controller.dependencies.importWallet = { _, _, _ in imports += 1; return Self.wallet }
         _ = try enter("recoverable draft", in: host.controller.textField)
-        await expectEventually { host.controller.okButton.isEnabled }
+        await expectEventually { host.controller.importState.canSubmit }
 
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        host.controller.submit()
 
         XCTAssertEqual(passwordField?.stringValue, "")
         XCTAssertEqual(passwordEditor?.string, "")
@@ -630,7 +630,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         let editor = try enter("secret that must not be undoable", in: host.controller.textField)
         XCTAssertFalse(editor.allowsUndo)
 
-        host.controller.cancelButtonTapped(host.controller.cancelButton)
+        host.controller.cancel()
 
         XCTAssertTrue(host.controller.textField.stringValue.isEmpty)
         XCTAssertTrue(editor.string.isEmpty)
@@ -669,9 +669,9 @@ final class MacSecretLifetimeTests: XCTestCase {
             return .alertFirstButtonReturn
         }
         _ = try enter("interrupted keystore", in: host.controller.textField)
-        await expectEventually { host.controller.okButton.isEnabled }
+        await expectEventually { host.controller.importState.canSubmit }
 
-        host.controller.actionButtonTapped(host.controller.okButton as Any)
+        host.controller.submit()
 
         XCTAssertEqual(passwordField?.stringValue, "")
         XCTAssertEqual(passwordEditor?.string, "")
@@ -681,7 +681,7 @@ final class MacSecretLifetimeTests: XCTestCase {
 
     func testRetiredPasswordClearsItsRealFieldEditorWithoutUndo() throws {
         var submissions = 0
-        let controller = PasswordViewController.with(configuration: .init(mode: .enter), beginAction: { true }) { _ in submissions += 1 }
+        let controller = PasswordViewController(configuration: .init(mode: .enter), beginAction: { true }) { _ in submissions += 1 }
         let window = SecretLifetimeWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 300, height: 350),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -699,12 +699,15 @@ final class MacSecretLifetimeTests: XCTestCase {
         XCTAssertNil(controller.passwordTextField.currentEditor())
         XCTAssertFalse(window.ownedUndoManager.canUndo)
         controller.passwordTextField.stringValue = "retained password"
-        controller.actionButtonTapped(controller.okButton as Any)
-        controller.cancelButtonTapped(controller.cancelButton)
+        controller.submit()
+        controller.cancel()
         XCTAssertEqual(submissions, 0)
     }
 
     private func enter(_ text: String, in field: NSTextField) throws -> NSTextView {
+        field.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(field.window)
+        XCTAssertTrue(field.isEnabled)
         field.selectText(nil)
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
@@ -792,7 +795,7 @@ private final class ImportHost {
 
     init() throws {
         try fixture.unlock()
-        controller = ImportViewController.with(access: NativeWalletAccess(fixture.access))
+        controller = ImportViewController(access: NativeWalletAccess(fixture.access))
         controller.dependencies.validate = { _ in .valid }
         controller.dependencies.prepareStore = { true }
         controller.dependencies.importWallet = { _, _, _ in throw CancellationError() }

@@ -2,6 +2,7 @@ import WalletDomain
 import WalletAuthority
 import WalletNetworking
 import Foundation
+import Observation
 
 protocol AccountPreviewSession: Sendable {
     var status: WalletPreviewSession.Status { get }
@@ -24,7 +25,7 @@ private extension AccountPreviewSession {
     }
 }
 
-@MainActor
+@MainActor @Observable
 final class AccountPreviewState {
     struct Timing: Sendable {
         var now: @Sendable () -> ContinuousClock.Instant
@@ -70,22 +71,22 @@ final class AccountPreviewState {
     private let waitForLayout: @MainActor () async -> Void
     private let didChange: (Change) -> Void
     private var session: (any AccountPreviewSession)?
-    private var preparingSession: (generation: UInt64, session: any AccountPreviewSession)?
-    private var loadTask: Task<Void, Never>?
-    private var pagingTask: Task<Void, Never>?
-    private var generation: UInt64 = 0
-    private var suspendedCreation: UInt64?
-    private var nextPage = 0
-    private var lastCompletedPageAt: ContinuousClock.Instant?
-    private var hasLoadedAllPages = false
-    private var recoveryTargetPage = 0
-    private var needsStoreRecovery = false
+    @ObservationIgnored private var preparingSession: (generation: UInt64, session: any AccountPreviewSession)?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var pagingTask: Task<Void, Never>?
+    @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var suspendedCreation: UInt64?
+    @ObservationIgnored private var nextPage = 0
+    @ObservationIgnored private var lastCompletedPageAt: ContinuousClock.Instant?
+    @ObservationIgnored private var hasLoadedAllPages = false
+    @ObservationIgnored private var recoveryTargetPage = 0
+    @ObservationIgnored private var needsStoreRecovery = false
     private var storeLoadState = WalletsManager.LoadState.ready
     private var storeReady = true
     private var isActive = true
     private var action: Action?
-    private var actionTask: Task<Void, Never>?
-    private var actionGeneration: UInt64 = 0
+    @ObservationIgnored private var actionTask: Task<Void, Never>?
+    @ObservationIgnored private var actionGeneration: UInt64 = 0
 
     init(
         wallet: WalletSnapshot,

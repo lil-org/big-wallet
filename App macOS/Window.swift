@@ -6,34 +6,6 @@ import WalletNetworking
 import Cocoa
 
 @MainActor
-struct NativeWalletAccess {
-    let controller: WalletAccessController
-    let generation: UInt64
-
-    init(_ controller: WalletAccessController) {
-        self.controller = controller
-        generation = controller.generation
-    }
-
-    @discardableResult
-    func validateCurrentAccess() -> Bool {
-        return controller.validateCurrentAccess(expectedGeneration: generation)
-    }
-
-    var hasCurrentPresentation: Bool {
-        return controller.matchesPresentation(generation)
-    }
-
-    func beginAction() -> Bool {
-        controller.recordInteraction(expectedGeneration: generation)
-    }
-
-    func requireCurrentAccess() throws -> WalletAccessSession {
-        return try controller.requireCurrentAccess(expectedGeneration: generation)
-    }
-}
-
-@MainActor
 protocol NativeWindowContentRetirement: AnyObject {
     func retire()
 }
@@ -41,6 +13,50 @@ protocol NativeWindowContentRetirement: AnyObject {
 @MainActor
 protocol NativeWalletProtectedContent: NativeWindowContentRetirement {
     var walletAccess: NativeWalletAccess { get }
+}
+
+@MainActor
+protocol WalletDefaultAction: AnyObject {
+    func submit()
+}
+
+@MainActor
+protocol WalletDialog: WalletDefaultAction {
+    func cancel()
+}
+
+extension WalletDialog {
+    func handleEditingCommand(_ selector: Selector, in editor: NSTextView) -> Bool {
+        guard !editor.hasMarkedText() else { return false }
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            submit()
+        case #selector(NSResponder.cancelOperation(_:)):
+            cancel()
+        default:
+            return false
+        }
+        return true
+    }
+}
+
+final class WalletWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        guard event.type == .keyDown, firstResponder === self, attachedSheet == nil,
+              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              let content = contentViewController as? any WalletDefaultAction else {
+            super.sendEvent(event)
+            return
+        }
+        switch event.keyCode {
+        case 36, 76:
+            if !event.isARepeat { content.submit() }
+        case 53:
+            if !event.isARepeat { (content as? any WalletDialog)?.cancel() }
+        default:
+            super.sendEvent(event)
+        }
+    }
 }
 
 final class WalletWindowController: NSWindowController, WalletAccessObserver {
@@ -283,28 +299,12 @@ final class WalletLockedViewController: NSViewController {
     required init?(coder: NSCoder) { return nil }
 
     override func loadView() {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 400))
-        let title = NSTextField(labelWithString: Strings.walletLocked)
-        title.font = .systemFont(ofSize: 22, weight: .medium)
-        title.alignment = .center
-        let button = NSButton(title: Strings.unlock, target: self, action: #selector(unlockWallet))
-        button.bezelStyle = .rounded
-        button.setAccessibilityIdentifier("wallet.unlock")
-        let stack = NSStackView(views: [title, button])
-        stack.orientation = .vertical
-        stack.spacing = 24
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24)
-        ])
-        self.view = view
+        hostWalletScreen(size: WalletWindowSize.locked) {
+            WalletLockedScreen { [weak self] in self?.unlockWallet() }
+        }
     }
 
-    @objc func unlockWallet() { unlock(self) }
+    func unlockWallet() { unlock(self) }
 }
 
 @MainActor
@@ -443,7 +443,7 @@ struct Window {
             closeAll()
         }
         
-        let windowController = new
+        let windowController = makeController()
         windowController.approvalPeer = approvalPeer
         windowController.cascadesOnFirstPresentation = !closeOthers
         if activates { activate(windowController) }
@@ -555,27 +555,20 @@ struct Window {
         NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == browser.rawValue })?.activate()
     }
     
-    private static var new: WalletWindowController {
-        return NSStoryboard.main.instantiateController(
-            withIdentifier: "initial"
-        ) as! WalletWindowController
+    static func makeController() -> WalletWindowController {
+        let window = WalletWindow(
+            contentRect: NSRect(origin: .zero, size: WalletWindowSize.form),
+            styleMask: [.titled, .closable],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        if let area = window.screen?.visibleFrame {
+            let origin = NSPoint(x: floor(area.midX - window.frame.width / 2), y: floor(area.midY - window.frame.height / 2))
+            window.setFrameOrigin(origin)
+        }
+        return WalletWindowController(window: window)
     }
-    
-}
-
-@MainActor
-extension NSStoryboard {
-    static let main = NSStoryboard(name: "Main", bundle: nil)
-}
-
-@MainActor
-func instantiate<ViewController: NSViewController>(_ type: ViewController.Type) -> ViewController {
-    return NSStoryboard.main.instantiateController(withIdentifier: String(describing: type)) as! ViewController
-}
-
-@MainActor
-func instantiate<ViewController: NSViewController>(
-    _ type: ViewController.Type, creator: @escaping (NSCoder) -> ViewController?
-) -> ViewController {
-    NSStoryboard.main.instantiateController(identifier: String(describing: type), creator: creator)
 }

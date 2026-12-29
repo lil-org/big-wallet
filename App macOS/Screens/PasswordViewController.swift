@@ -1,16 +1,7 @@
+import AppKit
 import WalletDomain
-import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
 
-import Cocoa
-
-final class PasswordViewController: NSViewController, NativeWindowContentRetirement {
-    private var beginAction: (() -> Bool)?
-    enum Mode {
-        case create, repeatAfterCreate, enter
-    }
-
+final class PasswordViewController: NSViewController, NativeWindowContentRetirement, WalletDialog {
     enum Availability {
         case ready, saving, unavailable
     }
@@ -20,126 +11,124 @@ final class PasswordViewController: NSViewController, NativeWindowContentRetirem
     }
 
     struct Configuration {
-        let mode: Mode
+        let mode: PasswordStep
         var reason: AuthenticationReason? = nil
         var availability: Availability = .ready
     }
 
-    private var configuration = Configuration(mode: .create)
+    private var configuration: Configuration
+    private var beginAction: (() -> Bool)?
     private var onAction: ((Action) -> Void)?
+    let presentation = PasswordPresentation()
+    let passwordTextField = NSSecureTextField()
 
-    @IBOutlet weak var reasonLabel: NSTextField!
-    @IBOutlet weak var cancelButton: NSButton!
-    @IBOutlet weak var okButton: NSButton!
-    @IBOutlet weak var titleLabel: NSTextField!
-    @IBOutlet weak var passwordTextField: NSSecureTextField! {
-        didSet {
-            passwordTextField.delegate = self
-            passwordTextField.cell?.allowsUndo = false
+    init(configuration: Configuration, beginAction: @escaping () -> Bool, onAction: @escaping (Action) -> Void) {
+        self.configuration = configuration
+        self.beginAction = beginAction
+        self.onAction = onAction
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        passwordTextField.delegate = self
+        passwordTextField.cell?.allowsUndo = false
+        passwordTextField.alignment = .center
+        passwordTextField.bezelStyle = .roundedBezel
+        passwordTextField.placeholderString = Strings.password
+        passwordTextField.setAccessibilityIdentifier("safari.authentication.password")
+        applyConfiguration()
+        hostWalletScreen {
+            WalletPasswordScreen(presentation: presentation, field: passwordTextField,
+                                 cancel: { [weak self] in self?.cancel() },
+                                 submit: { [weak self] in self?.submit() })
         }
     }
 
-    static func with(
-        configuration: Configuration,
-        beginAction: @escaping () -> Bool,
-        onAction: @escaping (Action) -> Void
-    ) -> PasswordViewController {
-        let controller = instantiate(PasswordViewController.self)
-        controller.configuration = configuration
-        controller.beginAction = beginAction
-        controller.onAction = onAction
-        return controller
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        passwordTextField.placeholderString = Strings.password
-        passwordTextField.setAccessibilityIdentifier("safari.authentication.password")
-        okButton.setAccessibilityIdentifier("safari.authentication.confirm")
-        cancelButton.setAccessibilityIdentifier("safari.authentication.cancel")
-        cancelButton.title = Strings.cancel
-        applyConfiguration()
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        if passwordTextField.isEnabled {
+            view.window?.makeFirstResponder(passwordTextField)
+        }
     }
 
     func render(_ configuration: Configuration, clearInput: Bool = false) {
         let changedMode = self.configuration.mode != configuration.mode
+        let recovered = self.configuration.availability == .unavailable && configuration.availability == .ready
         self.configuration = configuration
         guard isViewLoaded else { return }
         if changedMode || clearInput || configuration.availability != .ready {
             Window.clearSecretInput(passwordTextField)
         }
         applyConfiguration()
+        if recovered, passwordTextField.isEnabled, view.window?.isKeyWindow == true {
+            view.window?.makeFirstResponder(passwordTextField)
+        }
     }
 
     func retire() {
         onAction = nil
         beginAction = nil
-        guard isViewLoaded else { return }
         Window.clearSecretInput(passwordTextField)
         passwordTextField.isEnabled = false
-        okButton.isEnabled = false
-        cancelButton.isEnabled = false
+        presentation.canSubmit = false
+        presentation.canCancel = false
     }
 
     private func applyConfiguration() {
         if let reason = configuration.reason, reason != .start {
-            reasonLabel.stringValue = "\(Strings.to) " + reason.title.lowercased()
+            presentation.reason = "\(Strings.to) " + reason.title.lowercased()
         } else {
-            reasonLabel.stringValue = ""
+            presentation.reason = ""
         }
-        titleLabel.stringValue = switch configuration.availability {
-        case .unavailable: Strings.failedToLoad
-        case .ready, .saving:
-            switch configuration.mode {
-            case .create: Strings.createPassword
-            case .repeatAfterCreate: Strings.repeatPassword
-            case .enter: Strings.enterPassword
-            }
-        }
-        okButton.title = configuration.availability == .unavailable ? Strings.tryAgain : Strings.ok
+        presentation.step = configuration.availability == .unavailable ? nil : configuration.mode
+        presentation.isSaving = configuration.availability == .saving
         passwordTextField.isEnabled = onAction != nil && configuration.availability == .ready
-        cancelButton.isEnabled = onAction != nil && configuration.availability != .saving
+        presentation.canCancel = onAction != nil && !presentation.isSaving
         updateSubmitButton()
     }
 
     private func updateSubmitButton() {
         guard onAction != nil else {
-            okButton.isEnabled = false
+            presentation.canSubmit = false
             return
         }
         switch configuration.availability {
         case .unavailable:
-            okButton.isEnabled = true
+            presentation.canSubmit = true
         case .saving:
-            okButton.isEnabled = false
+            presentation.canSubmit = false
         case .ready:
-            okButton.isEnabled = configuration.mode == .enter
+            presentation.canSubmit = configuration.mode == .enter
                 ? !passwordTextField.stringValue.isEmpty
                 : passwordTextField.stringValue.isOkAsPassword
         }
     }
 
-    @IBAction func actionButtonTapped(_ sender: Any) {
-        guard onAction != nil, beginAction?() == true else { return }
-        guard let onAction else { return }
+    func submit() {
+        guard onAction != nil, beginAction?() == true, let onAction else { return }
         switch configuration.availability {
         case .unavailable: onAction(.retry)
         case .saving: break
         case .ready:
             updateSubmitButton()
-            guard okButton.isEnabled else { return }
+            guard presentation.canSubmit else { return }
             onAction(.submit(passwordTextField.stringValue))
         }
     }
 
-    @IBAction func cancelButtonTapped(_ sender: NSButton) {
-        guard onAction != nil, beginAction?() == true else { return }
-        guard configuration.availability != .saving else { return }
+    func cancel() {
+        guard onAction != nil, beginAction?() == true, configuration.availability != .saving else { return }
         onAction?(.cancel)
     }
 }
 
 extension PasswordViewController: NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        handleEditingCommand(commandSelector, in: textView)
+    }
+
     func controlTextDidChange(_ obj: Notification) {
         guard onAction != nil, beginAction?() == true else { return }
         updateSubmitButton()

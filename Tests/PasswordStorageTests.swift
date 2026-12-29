@@ -27,27 +27,27 @@ final class PasswordStorageTests: XCTestCase {
         flow.requestAccess()
         let window = try XCTUnwrap(flow.windowController?.window)
         let failure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        XCTAssertEqual(failure.titleLabel.stringValue, Strings.failedToLoad)
-        XCTAssertEqual(failure.okButton.title, Strings.tryAgain)
-        failure.actionButtonTapped(failure.okButton as Any)
+        XCTAssertEqual(failure.presentation.title, Strings.failedToLoad)
+        XCTAssertEqual(failure.presentation.submitTitle, Strings.tryAgain)
+        failure.submit()
         XCTAssertTrue(window.contentViewController is WaitingViewController)
         XCTAssertTrue(events.isEmpty)
         fixture.readStatus = nil
         let retry = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        retry.actionButtonTapped(retry.okButton as Any)
+        retry.submit()
         let welcome = try XCTUnwrap(window.contentViewController as? WelcomeViewController)
-        welcome.actionButtonTapped(welcome.getStartedButton as Any)
+        welcome.submit()
         let create = try XCTUnwrap(window.contentViewController as? PasswordViewController)
         create.passwordTextField.stringValue = "draft"
-        create.actionButtonTapped(create.okButton as Any)
+        create.submit()
         let repeatForm = try XCTUnwrap(window.contentViewController as? PasswordViewController)
-        XCTAssertEqual(repeatForm.titleLabel.stringValue, Strings.repeatPassword)
+        XCTAssertEqual(repeatForm.presentation.title, Strings.repeatPassword)
         repeatForm.passwordTextField.stringValue = "draft"
         fixture.passwordData = Data("other-session".utf8)
-        repeatForm.actionButtonTapped(repeatForm.okButton as Any)
-        await expectEventually { (window.contentViewController as? PasswordViewController)?.titleLabel.stringValue == Strings.enterPassword }
+        repeatForm.submit()
+        await expectEventually { (window.contentViewController as? PasswordViewController)?.presentation.title == Strings.enterPassword }
         let enter = try XCTUnwrap(window.contentViewController as? PasswordViewController)
-        XCTAssertEqual(enter.titleLabel.stringValue, Strings.enterPassword)
+        XCTAssertEqual(enter.presentation.title, Strings.enterPassword)
         XCTAssertTrue(repeatForm.passwordTextField.stringValue.isEmpty)
         XCTAssertTrue(events.isEmpty)
         XCTAssertEqual(fixture.addCount, 0)
@@ -69,13 +69,13 @@ final class PasswordStorageTests: XCTestCase {
         let failure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
         XCTAssertTrue(events.isEmpty)
         fixture.readStatus = nil
-        failure.actionButtonTapped(failure.okButton as Any)
+        failure.submit()
         await expectEventually { window.contentViewController is PasswordViewController }
         let controller = try XCTUnwrap(window.contentViewController as? PasswordViewController)
         controller.passwordTextField.stringValue = "x"
         controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-        XCTAssertTrue(controller.okButton.isEnabled)
-        controller.actionButtonTapped(controller.okButton as Any)
+        XCTAssertTrue(controller.presentation.canSubmit)
+        controller.submit()
         XCTAssertEqual(events, [.authenticated])
     }
 
@@ -92,12 +92,12 @@ final class PasswordStorageTests: XCTestCase {
         let window = try XCTUnwrap(flow.windowController?.window)
         let welcome = try XCTUnwrap(window.contentViewController as? WelcomeViewController)
         fixture.readStatus = errSecInteractionNotAllowed
-        welcome.actionButtonTapped(welcome.getStartedButton as Any)
+        welcome.submit()
         let failure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
         XCTAssertTrue(events.isEmpty)
         fixture.readStatus = nil
         fixture.passwordData = Data("existing".utf8)
-        welcome.actionButtonTapped(welcome.getStartedButton as Any)
+        welcome.submit()
         XCTAssertTrue(window.contentViewController === failure)
         XCTAssertTrue(events.isEmpty)
         XCTAssertEqual(fixture.addCount, 0)
@@ -107,14 +107,14 @@ final class PasswordStorageTests: XCTestCase {
     func testUIKitMatchedPasswordConfirmationClearsDraftsBeforeQueuedSave() {
         let fixture = WalletAccessTestFixture()
         fixture.keychain.passwordData = nil
-        let controller = instantiate(PasswordViewController.self, from: .main)
+        let controller = PasswordViewController()
         controller.credentials = fixture.credentials
         controller.access = fixture.access
         controller.passwordToRepeat = "draft-password"
         controller.loadViewIfNeeded()
         controller.passwordTextField.text = "draft-password"
 
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
 
         XCTAssertNil(controller.passwordToRepeat)
         XCTAssertTrue(controller.passwordTextField.text?.isEmpty ?? true)
@@ -129,7 +129,7 @@ final class PasswordStorageTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let fixture = WalletAccessTestFixture()
         fixture.keychain.passwordData = nil
-        let first = instantiate(PasswordViewController.self, from: .main)
+        let first = PasswordViewController()
         first.credentials = fixture.credentials
         first.access = fixture.access
         let navigation = UINavigationController(rootViewController: first)
@@ -146,7 +146,7 @@ final class PasswordStorageTests: XCTestCase {
             first.parent === navigation && first.viewIfLoaded?.window === window &&
                 navigation.visibleViewController === first && navigation.transitionCoordinator == nil
         }
-        let repeated = instantiate(PasswordViewController.self, from: .main)
+        let repeated = PasswordViewController()
         repeated.credentials = fixture.credentials
         repeated.access = fixture.access
         repeated.passwordToRepeat = "draft-password"
@@ -169,14 +169,14 @@ final class PasswordStorageTests: XCTestCase {
         XCTAssertNil(repeated.passwordToRepeat)
         XCTAssertTrue(repeated.passwordTextField.text?.isEmpty ?? true)
         repeated.passwordTextField.text = "draft-password"
-        repeated.okButtonTapped(repeated.okButton as Any)
+        repeated.submit()
         XCTAssertEqual(fixture.keychain.addCount, 0)
         XCTAssertTrue(fixture.access.isLocked)
     }
 
     func testUIKitTransientPasswordDisappearancePreservesTheEditableForm() {
         let fixture = WalletAccessTestFixture()
-        let controller = instantiate(PasswordViewController.self, from: .main)
+        let controller = PasswordViewController()
         controller.credentials = fixture.credentials
         controller.access = fixture.access
         controller.loadViewIfNeeded()
@@ -186,7 +186,7 @@ final class PasswordStorageTests: XCTestCase {
         controller.viewDidDisappear(false)
 
         XCTAssertEqual(controller.passwordTextField.text, "password")
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertNotNil(fixture.access.session)
         XCTAssertFalse(fixture.access.isLocked)
     }
@@ -298,29 +298,29 @@ final class PasswordStorageTests: XCTestCase {
     func testUIKitPasswordReadFailureClearsDraftAndRecoversThroughRetry() {
         let fixture = PasswordKeychainFixture()
         fixture.readStatus = errSecInteractionNotAllowed
-        let controller = instantiate(PasswordViewController.self, from: .main)
+        let controller = PasswordViewController()
         controller.credentials = fixture.credentials
         controller.passwordToRepeat = "draft"
         controller.loadViewIfNeeded()
-        XCTAssertEqual(controller.dataState, .failedToLoad)
+        XCTAssertTrue(controller.presentation.isUnavailable)
         XCTAssertNil(controller.passwordToRepeat)
         XCTAssertFalse(controller.passwordTextField.isEnabled)
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertEqual(fixture.addCount, 0)
         fixture.readStatus = nil
-        controller.okButtonTapped(controller.okButton as Any)
-        XCTAssertEqual(controller.dataState, .hasData)
+        controller.submit()
+        XCTAssertFalse(controller.presentation.isUnavailable)
         XCTAssertTrue(controller.passwordTextField.isEnabled)
         XCTAssertEqual(fixture.addCount, 0)
     }
 
     func testUIKitStaleRepeatLoadDoesNotMutateNavigationUntilVisible() async {
         let fixture = PasswordKeychainFixture()
-        let first = instantiate(PasswordViewController.self, from: .main)
+        let first = PasswordViewController()
         first.credentials = fixture.credentials
         let navigation = UINavigationController(rootViewController: first)
         first.loadViewIfNeeded()
-        let repeated = instantiate(PasswordViewController.self, from: .main)
+        let repeated = PasswordViewController()
         repeated.credentials = fixture.credentials
         repeated.passwordToRepeat = "draft"
         fixture.passwordData = Data("other-session".utf8)
@@ -340,13 +340,13 @@ final class PasswordStorageTests: XCTestCase {
 
     func testUIKitStaleRepeatSubmissionDropsDraftWithoutCreatingPassword() {
         let fixture = PasswordKeychainFixture()
-        let repeated = instantiate(PasswordViewController.self, from: .main)
+        let repeated = PasswordViewController()
         repeated.credentials = fixture.credentials
         repeated.passwordToRepeat = "draft"
         repeated.loadViewIfNeeded()
         repeated.passwordTextField.text = "draft"
         fixture.passwordData = Data("other-session".utf8)
-        repeated.okButtonTapped(repeated.okButton as Any)
+        repeated.submit()
         XCTAssertNil(repeated.passwordToRepeat)
         XCTAssertTrue(repeated.passwordTextField.text?.isEmpty ?? true)
         XCTAssertEqual(fixture.addCount, 0)

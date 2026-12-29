@@ -178,7 +178,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
             controllers.append(controller)
             controller.bindAccess(fixture.access, unlock: {})
             let review = try nativeReviewForTesting()
-            let content = ApproveViewController.with(subject: .signMessage, meta: "Cascade fixture",
+            let content = ApproveViewController(subject: .signMessage, meta: "Cascade fixture",
                 account: account, walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), completion: { _, _ in })
             controller.installProtectedContent(content, access: content.walletAccess)
             XCTAssertTrue(controller.contentViewController === content)
@@ -281,10 +281,11 @@ final class WindowAuthenticationSessionTests: XCTestCase {
     }
 
     func testAllProtectedResourceScrollersUseTheActivitySubclass() async throws {
-        let accountsView: AccountsListView = AccountsListView.load()
+        let accountsView = AccountListPresentation()
         XCTAssertTrue(accountsView.tableView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
         let fixture = WalletAccessTestFixture()
-        let editor = EditAccountsViewController.with(access: NativeWalletAccess(fixture.access))
+        let editor = EditAccountsViewController(wallet: WalletSnapshot(id: "test", isMnemonic: true, accounts: []),
+                                                walletsManager: ApplicationServices.shared.wallets, access: NativeWalletAccess(fixture.access))
         _ = editor.view
         XCTAssertTrue(editor.tableView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
         let manager = try await accountSelectionWalletsManager()
@@ -292,18 +293,18 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let account = try XCTUnwrap(wallet.accounts.first)
         let review = try nativeReviewForTesting()
         review.invalidate()
-        let message = ApproveViewController.with(subject: .signMessage, meta: "fixture", account: account,
+        let message = ApproveViewController(subject: .signMessage, meta: "fixture", account: account,
             walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), completion: { _, _ in })
         _ = message.view
-        XCTAssertTrue(message.metaTextView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
+        XCTAssertTrue(message.presentation.text.enclosingScrollView?.verticalScroller is WalletActivityScroller)
         let action = SendTransactionAction(
             transaction: TransactionDraft(from: account.address, to: account.address, value: "0x0", data: "0x"),
             resolvedNetwork: try XCTUnwrap(ApplicationServices.shared.networks.resolve(chainId: 1).resolvedNetwork),
             walletId: wallet.id, account: account)
-        let transaction = ApproveTransactionViewController.with(action: action, review: review,
+        let transaction = ApproveTransactionViewController(action: action, review: review,
             access: NativeWalletAccess(fixture.access), completion: { _ in })
         _ = transaction.view
-        XCTAssertTrue(transaction.metaTextView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
+        XCTAssertTrue(transaction.presentation.text.enclosingScrollView?.verticalScroller is WalletActivityScroller)
     }
 
     func testProtectedContentInstallationPreservesTheLockedViewDuringReentry() throws {
@@ -341,7 +342,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let fixture = WalletAccessTestFixture()
         let window = try makeWindow()
         defer { window.close() }
-        let password = PasswordViewController.with(configuration: .init(mode: .enter), beginAction: { true }) { _ in }
+        let password = PasswordViewController(configuration: .init(mode: .enter), beginAction: { true }) { _ in }
         window.contentViewController = password
         _ = password.view
         password.passwordTextField.stringValue = "secret draft"
@@ -391,7 +392,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         locked.unlockWallet()
         await waitUntil { flow.windowController?.contentViewController is PasswordViewController }
         let first = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
-        first.cancelButtonTapped(first.cancelButton)
+        first.cancel()
         XCTAssertNil(flow.windowController)
         XCTAssertTrue(window.contentViewController === locked)
         XCTAssertTrue(fixture.access.isLocked)
@@ -401,7 +402,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let retry = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
         XCTAssertFalse(retry === first)
         retry.passwordTextField.stringValue = "password"
-        retry.actionButtonTapped(retry.okButton as Any)
+        retry.submit()
         XCTAssertTrue(fixture.access.validateCurrentAccess())
         locked.unlockWallet()
         XCTAssertEqual(events, [.cancelled, .authenticated])
@@ -449,11 +450,11 @@ final class WindowAuthenticationSessionTests: XCTestCase {
                 let action = { withExtendedLifetime(owner) { callbackCalls += 1 } }
                 switch kind {
                 case 0:
-                    return PasswordViewController.with(configuration: .init(mode: .enter, availability: .unavailable), beginAction: { true }) { _ in action() }
+                    return PasswordViewController(configuration: .init(mode: .enter, availability: .unavailable), beginAction: { true }) { _ in action() }
                 case 1:
-                    return WelcomeViewController.new(onGetStarted: action)
+                    return WelcomeViewController(onGetStarted: action)
                 default:
-                    return WaitingViewController.with(reason: "Retry", retryAction: action, closeCompletion: action)
+                    return WaitingViewController(reason: "Retry", retryAction: action, closeCompletion: action)
                 }
             }()
             XCTAssertNotNil(callbackOwner)
@@ -464,10 +465,10 @@ final class WindowAuthenticationSessionTests: XCTestCase {
             XCTAssertNil(callbackOwner)
             switch content {
             case let password as PasswordViewController:
-                password.actionButtonTapped(content)
-                password.cancelButtonTapped(NSButton())
+                password.submit()
+                password.cancel()
             case let welcome as WelcomeViewController:
-                welcome.actionButtonTapped(content)
+                welcome.submit()
             case let waiting as WaitingViewController:
                 waiting.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window.window))
             default:
@@ -540,9 +541,8 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), authorityID: fixture.authorityID)
         await assertWalletReload(manager)
         try fixture.unlock()
-        let controller = EditAccountsViewController.with(access: NativeWalletAccess(fixture.access))
-        controller.wallet = try XCTUnwrap(manager.wallets.first)
-        controller.walletsManager = manager
+        let controller = EditAccountsViewController(wallet: try XCTUnwrap(manager.wallets.first), walletsManager: manager,
+                                                    access: NativeWalletAccess(fixture.access))
         let window = try makeWindow()
         window.bindAccess(fixture.access, unlock: {})
         window.contentViewController = controller
@@ -692,8 +692,8 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         XCTAssertFalse(sheet.isVisible)
         XCTAssertNil(sheet.sheetParent)
         try fixture.unlock()
-        form.actionButtonTapped(form.okButton as Any)
-        form.cancelButtonTapped(form.cancelButton)
+        form.submit()
+        form.cancel()
         XCTAssertTrue(controller.contentViewController === locked)
         XCTAssertNil(controller.currentAuthenticationSession)
         XCTAssertThrowsError(try fixture.credentials.verify(password: "password", challenge: challenge))
@@ -741,8 +741,8 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         XCTAssertTrue(form.passwordTextField.stringValue.isEmpty)
         XCTAssertNil(controller.currentAuthenticationSession)
         XCTAssertTrue(controller.contentViewController === original)
-        form.actionButtonTapped(form.okButton as Any)
-        form.cancelButtonTapped(form.cancelButton)
+        form.submit()
+        form.cancel()
         XCTAssertTrue(controller.contentViewController === original)
     }
 
@@ -756,7 +756,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
             await controller.authenticate(reason: .showPrivateKey, challenge: challenge, dependencies: dependencies).grant
         }
         let (_, form) = try await passwordSheet(in: controller)
-        form.cancelButtonTapped(form.cancelButton)
+        form.cancel()
         await assertResult(authentication, equals: false)
         XCTAssertThrowsError(try dependencies.credentials.verify(password: "password", challenge: challenge)) { error in
             guard case WalletCredentialError.authorizationUnavailable = error else {
@@ -826,7 +826,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         try await requireActiveKeyWindow(sheet)
         form.passwordTextField.stringValue = "password"
         try await requireActiveKeyWindow(other)
-        form.actionButtonTapped(form.okButton as Any)
+        form.submit()
         await assertResult(authentication, equals: true)
         XCTAssertTrue(wasDismissedAtReturn)
         XCTAssertFalse(ownerWasEligibleAtReturn)
@@ -848,7 +848,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         await assertResult(firstTask, equals: true)
         XCTAssertNotNil(second.currentAuthenticationSession)
         XCTAssertTrue(secondSheet.sheetParent === second.window)
-        secondForm.cancelButtonTapped(secondForm.cancelButton)
+        secondForm.cancel()
         await assertResult(secondTask, equals: false)
     }
 
@@ -863,7 +863,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         XCTAssertNil(duplicate)
         XCTAssertTrue(controller.currentAuthenticationSession === originalSession)
         XCTAssertTrue(controller.currentAuthenticationSession?.sheet === sheet)
-        form.cancelButtonTapped(form.cancelButton)
+        form.cancel()
         await assertResult(first, equals: false)
         let next = begin(controller, fixture: fixture)
         let (_, nextForm) = try await passwordSheet(in: controller)
@@ -941,7 +941,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         XCTAssertNil(sheet.sheetParent)
         let reads = fixture.readCount
         submit("password", to: form)
-        form.cancelButtonTapped(form.cancelButton)
+        form.cancel()
         XCTAssertEqual(fixture.readCount, reads)
         XCTAssertNil(controller.currentAuthenticationSession)
     }
@@ -976,7 +976,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         XCTAssertTrue(form.passwordTextField.stringValue.isEmpty)
         XCTAssertTrue(otherSheet.sheetParent === second.window)
         submit("password", to: form)
-        otherForm.cancelButtonTapped(otherForm.cancelButton)
+        otherForm.cancel()
         await assertResult(secondTask, equals: false)
     }
 
@@ -1014,12 +1014,12 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         defer { controller.close() }
         let authentication = begin(controller, fixture: fixture)
         let (_, form) = try await passwordSheet(in: controller)
-        XCTAssertEqual(form.titleLabel.stringValue, Strings.failedToLoad)
-        XCTAssertEqual(form.okButton.title, Strings.tryAgain)
+        XCTAssertEqual(form.presentation.title, Strings.failedToLoad)
+        XCTAssertEqual(form.presentation.submitTitle, Strings.tryAgain)
         XCTAssertFalse(form.passwordTextField.isEnabled)
         fixture.status = nil
-        form.actionButtonTapped(form.okButton as Any)
-        XCTAssertEqual(form.titleLabel.stringValue, Strings.enterPassword)
+        form.submit()
+        XCTAssertEqual(form.presentation.title, Strings.enterPassword)
         submit("密碼x", to: form)
         await assertResult(authentication, equals: true)
     }
@@ -1030,10 +1030,10 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         defer { controller.close() }
         let authentication = begin(controller, fixture: fixture)
         let (_, form) = try await passwordSheet(in: controller)
-        XCTAssertEqual(form.titleLabel.stringValue, Strings.failedToLoad)
-        form.actionButtonTapped(form.okButton as Any)
-        XCTAssertEqual(form.titleLabel.stringValue, Strings.failedToLoad)
-        form.cancelButtonTapped(form.cancelButton)
+        XCTAssertEqual(form.presentation.title, Strings.failedToLoad)
+        form.submit()
+        XCTAssertEqual(form.presentation.title, Strings.failedToLoad)
+        form.cancel()
         await assertResult(authentication, equals: false)
     }
 
@@ -1191,7 +1191,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
 
     private func submit(_ password: String, to form: PasswordViewController) {
         form.passwordTextField.stringValue = password
-        form.actionButtonTapped(form.okButton as Any)
+        form.submit()
     }
 
     private func assertResult(_ task: Task<WalletAuthenticationGrant?, Never>, equals expected: Bool, file: StaticString = #filePath, line: UInt = #line) async {

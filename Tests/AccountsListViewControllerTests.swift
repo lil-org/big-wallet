@@ -609,7 +609,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
 
             await expectEventually(timeout: 5) {
-                changedID.withLock { $0 != nil } && host.controller.content.addButton.isEnabled
+                changedID.withLock { $0 != nil } && host.controller.addButton.isEnabled
             }
             let id = try XCTUnwrap(changedID.withLock { $0 })
             XCTAssertNotEqual(id, existing.id)
@@ -833,8 +833,8 @@ final class AccountsListViewControllerTests: XCTestCase {
             defer { host.inventory.release() }
             host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
             await fulfillment(of: [host.inventory.entered], timeout: 5)
-            XCTAssertFalse(host.controller.content.addButton.isEnabled)
-            XCTAssertFalse(host.controller.content.loadStatusView?.isHidden ?? true)
+            XCTAssertFalse(host.controller.addButton.isEnabled)
+            XCTAssertNotNil(host.controller.list.status)
             _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount"))
             _ = host.controller.perform(NSSelectorFromString("didClickImportAccount"))
             XCTAssertNil(NSApp.modalWindow)
@@ -859,10 +859,10 @@ final class AccountsListViewControllerTests: XCTestCase {
                         XCTAssertEqual(menu.items.first { $0.action == NSSelectorFromString(action) }?.isEnabled, false, action)
                     }
                 }
-                header.titleButtonTapped(header.titleButton)
+                header.showMenu()
                 NotificationCenter.default.post(name: Notification.Name("walletsLoadStateChanged"), object: host.manager, userInfo: nil)
                 XCTAssertTrue(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: false) === header)
-                header.titleButtonTapped(header.titleButton)
+                header.showMenu()
                 XCTAssertEqual(menuOpenCount, 2)
                 menu.onPopup = nil
                 let accountMenu = try XCTUnwrap(host.controller.menuForRow(1))
@@ -876,11 +876,11 @@ final class AccountsListViewControllerTests: XCTestCase {
             host.inventory.release()
             await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
             XCTAssertEqual(host.manager.wallets.count, before + 1)
-            XCTAssertFalse(host.controller.content.addButton.isEnabled)
+            XCTAssertFalse(host.controller.addButton.isEnabled)
             let sheet = try XCTUnwrap(host.window.attachedSheet)
             host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
-            await expectEventually { host.controller.content.addButton.isEnabled }
-            XCTAssertTrue(host.controller.content.loadStatusView?.isHidden == true)
+            await expectEventually { host.controller.addButton.isEnabled }
+            XCTAssertNil(host.controller.list.status)
         }
     }
 
@@ -948,7 +948,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             }
             await expectEventually { host.sheetContains(Strings.failedToSaveName) }
             XCTAssertEqual(host.manager.wallets.count, before + (creating && confirm ? 1 : 0))
-            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+            XCTAssertTrue(host.controller.addButton.isEnabled)
         }
     }
 
@@ -969,7 +969,7 @@ final class AccountsListViewControllerTests: XCTestCase {
                 throw CocoaError(.fileWriteUnknown)
             }
             await fulfillment(of: [started], timeout: 3)
-            XCTAssertTrue(host.controller.content.addButton.isEnabled)
+            XCTAssertTrue(host.controller.addButton.isEnabled)
             let before = host.manager.wallets.count
             host.inventory.holdNextRead()
             defer { host.inventory.release() }
@@ -992,7 +992,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             host.inventory.release()
             await expectEventually(timeout: 5) { host.sheetContains(Strings.secretWords) }
             XCTAssertEqual(host.manager.wallets.count, before + 1)
-            XCTAssertFalse(host.controller.content.addButton.isEnabled)
+            XCTAssertFalse(host.controller.addButton.isEnabled)
             let backup = try XCTUnwrap(host.window.attachedSheet)
             if lock {
                 host.access.access.lock(reason: .idle)
@@ -1001,7 +1001,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             } else {
                 host.window.endSheet(backup, returnCode: .alertFirstButtonReturn)
                 await expectEventually { host.sheetContains(Strings.failedToSaveName) }
-                XCTAssertTrue(host.controller.content.addButton.isEnabled)
+                XCTAssertTrue(host.controller.addButton.isEnabled)
                 let error = try XCTUnwrap(host.window.attachedSheet)
                 host.window.endSheet(error, returnCode: .alertFirstButtonReturn)
                 await expectEventually { host.window.attachedSheet == nil }
@@ -1022,7 +1022,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
         await fulfillment(of: [export.entered], timeout: 5)
         XCTAssertEqual(host.manager.wallets.count, before + 1)
-        XCTAssertFalse(host.controller.content.addButton.isEnabled)
+        XCTAssertFalse(host.controller.addButton.isEnabled)
         XCTAssertNil(host.window.attachedSheet)
         _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount"))
         let header = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true))
@@ -1034,7 +1034,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertEqual(host.manager.wallets.count, before + 1)
         let sheet = try XCTUnwrap(host.window.attachedSheet)
         host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
-        await expectEventually { host.controller.content.addButton.isEnabled }
+        await expectEventually { host.controller.addButton.isEnabled }
         let restoredHeader = try XCTUnwrap(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: true))
         host.controller.didClickEditAccounts(sender: restoredHeader)
         XCTAssertTrue(host.window.contentViewController is EditAccountsViewController)
@@ -1049,11 +1049,11 @@ final class AccountsListViewControllerTests: XCTestCase {
         host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
         await fulfillment(of: [host.inventory.entered], timeout: 5)
         NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
-        XCTAssertFalse(host.controller.content.addButton.isEnabled)
+        XCTAssertFalse(host.controller.addButton.isEnabled)
         _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount"))
         XCTAssertNil(NSApp.modalWindow)
         host.inventory.release()
-        await expectEventually(timeout: 5) { host.manager.wallets.count == before + 1 && host.controller.content.addButton.isEnabled }
+        await expectEventually(timeout: 5) { host.manager.wallets.count == before + 1 && host.controller.addButton.isEnabled }
         XCTAssertNil(host.window.attachedSheet)
     }
 
@@ -1065,8 +1065,8 @@ final class AccountsListViewControllerTests: XCTestCase {
         host.confirmWarning { _ = host.controller.perform(NSSelectorFromString("didClickCreateAccount")) }
         await expectEventually(timeout: 5) { host.sheetContains(Strings.somethingWentWrong) }
         XCTAssertEqual(host.manager.wallets.count, before)
-        XCTAssertTrue(host.controller.content.addButton.isEnabled)
-        XCTAssertTrue(host.controller.content.loadStatusView?.isHidden == true)
+        XCTAssertTrue(host.controller.addButton.isEnabled)
+        XCTAssertNil(host.controller.list.status)
         let error = try XCTUnwrap(host.window.attachedSheet)
         host.window.endSheet(error)
         error.orderOut(nil)
@@ -1189,16 +1189,16 @@ final class AccountsListViewControllerTests: XCTestCase {
         defer { window.close() }
 
         XCTAssertEqual(controller.tableView.numberOfRows, 0)
-        XCTAssertFalse(controller.content.loadStatusView?.isHidden ?? true)
-        XCTAssertTrue(controller.content.loadRetryButton?.isEnabled == true)
+        XCTAssertNotNil(controller.list.status)
+        XCTAssertTrue(controller.list.status?.canRetry == true)
         _ = controller.perform(NSSelectorFromString("didClickImportAccount"))
         XCTAssertTrue(window.contentViewController === controller)
 
         reader.attributesStatus = errSecSuccess
-        controller.content.loadRetryButton?.performClick(nil)
+        controller.retryWalletLoad()
         await expectEventually { manager.isStoreReady && controller.tableView.numberOfRows == 2 }
 
-        XCTAssertTrue(controller.content.loadStatusView?.isHidden == true)
+        XCTAssertNil(controller.list.status)
         XCTAssertEqual(controller.tableView.numberOfRows, 2)
     }
 
@@ -1222,8 +1222,8 @@ final class AccountsListViewControllerTests: XCTestCase {
 
         XCTAssertEqual(controller.tableView.numberOfRows, rows)
         XCTAssertEqual(controller.tableView.enclosingScrollView?.contentView.bounds.origin, origin)
-        XCTAssertFalse(controller.content.addButton.isEnabled)
-        XCTAssertTrue(controller.content.loadRetryButton?.isEnabled == true)
+        XCTAssertFalse(controller.addButton.isEnabled)
+        XCTAssertTrue(controller.list.status?.canRetry == true)
         let menu = try XCTUnwrap(controller.menuForRow(1))
         let copy = NSSelectorFromString("didClickCopyAddress:")
         let explore = NSSelectorFromString("didClickViewOnExplorer:")
@@ -1241,10 +1241,10 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickEditAccountName:") }).isEnabled)
 
         reader.attributesStatus = errSecSuccess
-        controller.content.loadRetryButton?.performClick(nil)
-        await expectEventually { manager.isStoreReady && controller.content.addButton.isEnabled }
+        controller.retryWalletLoad()
+        await expectEventually { manager.isStoreReady && controller.addButton.isEnabled }
         XCTAssertEqual(controller.tableView.numberOfRows, rows)
-        XCTAssertTrue(controller.content.loadStatusView?.isHidden == true)
+        XCTAssertNil(controller.list.status)
     }
 
     func testCorruptRefreshRemovesCachedRowsAndInvalidatesRetainedCopyActions() async throws {
@@ -1263,7 +1263,7 @@ final class AccountsListViewControllerTests: XCTestCase {
 
         host.inventory.holdNextRead()
         defer { host.inventory.release() }
-        host.controller.content.loadRetryButton?.performClick(nil)
+        host.controller.retryWalletLoad()
         await fulfillment(of: [host.inventory.entered], timeout: 3)
         XCTAssertEqual(host.controller.tableView.numberOfRows, 0)
         host.reader.attributesStatus = errSecInteractionNotAllowed
@@ -1332,30 +1332,28 @@ final class AccountsListViewControllerTests: XCTestCase {
         defer { window.close() }
 
         XCTAssertEqual(controller.tableView.numberOfRows, 2)
-        XCTAssertFalse(controller.content.addButton.isEnabled)
+        XCTAssertFalse(controller.addButton.isEnabled)
         let menu = try XCTUnwrap(controller.menuForRow(1))
         XCTAssertTrue(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickShowKey:") }).isEnabled)
         XCTAssertTrue(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickEditAccountName:") }).isEnabled)
         XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("didClickRemoveWallet:") }).isEnabled)
-        let banner = try XCTUnwrap(controller.content.loadStatusView)
-        let label = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
-        label.stringValue = Array(repeating: Strings.walletRecoveryAvailable, count: 2).joined(separator: "\n")
+        let message = Array(repeating: Strings.walletRecoveryAvailable, count: 2).joined(separator: "\n")
+        controller.list.status = WalletListStatus(message: message, showsRetry: true, canRetry: true)
         controller.view.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(banner.frame.height, 64)
-        XCTAssertGreaterThan(try XCTUnwrap(controller.tableView.enclosingScrollView).frame.height, 0)
+        let scroll = controller.list.scroll.frameInWallet(controller.view)
+        XCTAssertGreaterThan(scroll.minY - 70, 64)
+        XCTAssertGreaterThan(scroll.height, 0)
 
-        let retry = try XCTUnwrap(controller.content.loadRetryButton)
         inventory.holdNextRead()
         defer { inventory.release() }
-        retry.performClick(nil)
+        controller.retryWalletLoad()
         await fulfillment(of: [inventory.entered], timeout: 3)
-        let spinner = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? NSProgressIndicator }.first)
-        XCTAssertFalse(spinner.isHidden)
-        XCTAssertFalse(retry.isEnabled)
+        XCTAssertTrue(controller.list.status?.showsProgress == true)
+        XCTAssertFalse(controller.list.status?.canRetry == true)
         let retryMenu = try XCTUnwrap(controller.menuForRow(1))
         XCTAssertTrue(try XCTUnwrap(retryMenu.items.first { $0.action == NSSelectorFromString("didClickShowKey:") }).isEnabled)
         inventory.release()
-        await expectEventually { retry.isEnabled && spinner.isHidden }
+        await expectEventually { controller.list.status?.canRetry == true && controller.list.status?.showsProgress == false }
     }
 
     func testNameConfirmationAllowsTheHealthyWalletInACorruptCatalog() async throws {
@@ -1375,7 +1373,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         host.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
         await expectEventually { saved == "Savings" && host.window.attachedSheet == nil }
         XCTAssertTrue(host.manager.canExport(wallet))
-        XCTAssertFalse(host.controller.content.addButton.isEnabled)
+        XCTAssertFalse(host.controller.addButton.isEnabled)
         let remove = NSSelectorFromString("didClickRemoveAccount:")
         XCTAssertFalse(try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == remove }).isEnabled)
     }
@@ -1603,7 +1601,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let controller = try managementController(manager: manager)
         controller.retire()
         reader.attributesStatus = errSecSuccess
-        controller.content.loadRetryButton?.performClick(nil)
+        controller.retryWalletLoad()
         await Task.yield()
         XCTAssertEqual(manager.loadState, .failed(.unavailable))
         await assertWalletReload(manager)
@@ -1615,7 +1613,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let window = accountSelectionWindow(controller: controller)
         defer { window.close() }
         let menu = TrackingMenu()
-        controller.content.addButton.menu = menu
+        controller.addButton.menu = menu
 
         window.close()
         window.close()
@@ -1631,9 +1629,9 @@ final class AccountsListViewControllerTests: XCTestCase {
         let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         _ = controller.view
 
-        XCTAssertTrue(controller.content.bottomButtonsStackView.isHidden)
-        XCTAssertTrue(controller.content.networkButton.isHidden)
-        XCTAssertEqual(controller.content.accountsListBottomConstraint.constant, 0)
+        controller.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.list.scroll.frameInWallet(controller.view).maxY, controller.view.bounds.height, accuracy: 1)
+        XCTAssertFalse(controller.responds(to: NSSelectorFromString("selectNetwork")))
     }
 
     func testWalletListKeyboardSelectionOpensMenuAndAllowsNextClick() async throws {
@@ -1779,10 +1777,8 @@ final class AccountsListViewControllerTests: XCTestCase {
 
     func testAccountHeaderTeardownCancelsItsMenu() async {
         let row = AccountsHeaderRowView()
-        let button = NSButton()
-        row.titleButton = button
         let menu = TrackingMenu()
-        button.menu = menu
+        row.titleButton.menu = menu
 
         row.cancelMenuTracking()
 

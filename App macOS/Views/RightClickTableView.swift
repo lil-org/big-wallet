@@ -1,9 +1,4 @@
-import WalletDomain
-import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
-
-import Cocoa
+import AppKit
 
 final class WalletActivityScroller: NSScroller {
     var accessibilityInteraction: (() -> Bool)?
@@ -26,8 +21,34 @@ final class WalletActivityScroller: NSScroller {
     }
 }
 
-class RightClickTableView: NSTableView {
-    
+final class RightClickTableView: NSTableView {
+
+    func makeScrollView(rowHeight: CGFloat, size: NSSize) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(origin: .zero, size: size))
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.verticalScroller = WalletActivityScroller()
+        style = .plain
+        headerView = nil
+        focusRingType = .none
+        allowsColumnReordering = false
+        allowsColumnResizing = false
+        allowsMultipleSelection = false
+        allowsTypeSelect = false
+        intercellSpacing = .zero
+        self.rowHeight = rowHeight
+        frame = NSRect(origin: .zero, size: scroll.contentSize)
+        autoresizingMask = [.width]
+        let column = NSTableColumn(identifier: .init("account"))
+        column.width = frame.width
+        column.resizingMask = .autoresizingMask
+        addTableColumn(column)
+        columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        scroll.documentView = self
+        return scroll
+    }
+
     weak var menuSource: TableViewMenuSource?
     var keyboardActivation: (() -> Void)?
     private(set) var isHandlingKeyDown = false
@@ -56,7 +77,7 @@ class RightClickTableView: NSTableView {
         }
         return true
     }
-    
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         let index = row(at: point)
@@ -67,12 +88,12 @@ class RightClickTableView: NSTableView {
             return nil
         }
     }
-    
+
 }
 
 @MainActor
 protocol TableViewMenuSource: AnyObject {
-    
+
     func menuForRow(_ row: Int) -> NSMenu?
-    
+
 }

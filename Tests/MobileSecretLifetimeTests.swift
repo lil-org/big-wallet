@@ -1,6 +1,7 @@
 #if os(iOS) || os(visionOS)
 import Security
 import UIKit
+import SwiftUI
 import XCTest
 import WalletDomain
 @testable import WalletAuthority
@@ -16,8 +17,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let controller = instantiate(ImportViewController.self, from: .main)
-        controller.access = try unlockedWalletAccessForTesting()
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         let navigation = controller.inNavigationController
         window.rootViewController = navigation
         window.makeKeyAndVisible()
@@ -26,9 +26,9 @@ final class MobileSecretLifetimeTests: XCTestCase {
         window.layoutIfNeeded()
         controller.textView.text = String(repeating: "A", count: WalletImportLimits.maximumInputBytes + 1)
         controller.textViewDidChange(controller.textView)
-        await expectEventually(timeout: 5) { controller.validationLabel.text == Strings.importInputTooLarge }
+        await expectEventually(timeout: 5) { controller.importState.inputError == Strings.importInputTooLarge }
         controller.view.layoutIfNeeded()
-        let scroll = try XCTUnwrap(controller.textView.superview as? UIScrollView)
+        let scroll = controller.formScrollView
         let keyboardConstraint = try XCTUnwrap(controller.view.constraints.first {
             $0.firstItem === scroll && $0.firstAttribute == .bottom &&
             $0.secondItem === controller.view.keyboardLayoutGuide && $0.secondAttribute == .top
@@ -38,18 +38,28 @@ final class MobileSecretLifetimeTests: XCTestCase {
         scroll.bottomAnchor.constraint(equalTo: controller.view.topAnchor, constant: keyboardTop).isActive = true
         controller.view.layoutIfNeeded()
         XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
-        let paste = try XCTUnwrap(controller.pasteButton)
-        let message = controller.validationLabel
-        for control in [message as UIView, paste] {
-            let rect = control.convert(control.bounds, to: scroll)
+        let host = try XCTUnwrap(controller.children.first as? UIHostingController<WalletImportScreen>)
+        let footer = UIHostingController(rootView: host.rootView.actions.dynamicTypeSize(.accessibility5))
+        let width = scroll.bounds.width - 40
+        let height = footer.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        XCTAssertTrue(host.rootView.actions.canPaste)
+        XCTAssertGreaterThanOrEqual(height, 44)
+        let paste = CGRect(x: 20, y: scroll.contentSize.height - 24 - height, width: (width - 12) / 2, height: height)
+        let input = controller.textView.convert(controller.textView.bounds, to: scroll)
+        let message = CGRect(x: 16, y: input.maxY + 6, width: scroll.bounds.width - 32,
+                             height: paste.minY - 24 - input.maxY - 6)
+        let font = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: navigation.traitCollection)
+        XCTAssertGreaterThanOrEqual(message.height + 1, font.lineHeight)
+        for rect in [message, paste] {
             scroll.scrollRectToVisible(rect, animated: false)
             XCTAssertTrue(scroll.bounds.insetBy(dx: -1, dy: -1).contains(rect))
-            let visibleRect = control.convert(control.bounds, to: controller.view)
+            let visibleRect = controller.view.convert(rect, from: scroll)
             XCTAssertLessThanOrEqual(visibleRect.maxY, keyboardTop + 1)
         }
-        let center = paste.convert(CGPoint(x: paste.bounds.midX, y: paste.bounds.midY), to: window)
-        let hit = window.hitTest(center, with: nil)
-        XCTAssertTrue(hit === paste || hit?.isDescendant(of: paste) == true)
+        let center = scroll.convert(CGPoint(x: paste.midX, y: paste.midY), to: window)
+        let hit = try XCTUnwrap(window.hitTest(center, with: nil))
+        XCTAssertTrue(hit === host.view || hit.isDescendant(of: host.view))
+        XCTAssertFalse(hit.isDescendant(of: controller.textView))
     }
 #endif
 
@@ -58,12 +68,12 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.validateWalletInput = { $0 == "oversized" ? .inputTooLarge : .valid }
         controller.textView.text = "oversized"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.validationLabel.text == Strings.importInputTooLarge }
-        XCTAssertFalse(controller.okButton.isEnabled)
+        await expectEventually { controller.importState.inputError == Strings.importInputTooLarge }
+        XCTAssertFalse(controller.importState.canSubmit)
         controller.textView.text = "valid draft"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        XCTAssertNil(controller.validationLabel.text)
+        await expectEventually { controller.importState.canSubmit }
+        XCTAssertNil(controller.importState.inputError)
     }
 
     func testImportSubmissionIsExclusiveAndCancellationTracksCommitPhase() async throws {
@@ -85,12 +95,12 @@ final class MobileSecretLifetimeTests: XCTestCase {
         }
         controller.textView.text = "exclusive import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
+        await expectEventually { controller.importState.canSubmit }
 
-        controller.okButtonTapped(controller.okButton as Any)
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
+        controller.submit()
         await fulfillment(of: [preparing], timeout: 2)
-        XCTAssertFalse(controller.okButton.isEnabled)
+        XCTAssertFalse(controller.importState.canSubmit)
         XCTAssertFalse(controller.view.isUserInteractionEnabled)
         XCTAssertTrue(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
         XCTAssertTrue(navigation.isModalInPresentation)
@@ -99,13 +109,13 @@ final class MobileSecretLifetimeTests: XCTestCase {
         await fulfillment(of: [importing], timeout: 2)
         XCTAssertFalse(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
         XCTAssertTrue(navigation.isModalInPresentation)
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         result.resolve(.failure(Failure.failed))
         await expectEventually { !controller.presentedAlerts.isEmpty }
 
         XCTAssertEqual(imports, 1)
         XCTAssertFalse(navigation.isModalInPresentation)
-        XCTAssertTrue(controller.okButton.isEnabled)
+        XCTAssertTrue(controller.importState.canSubmit)
         XCTAssertTrue(controller.view.isUserInteractionEnabled)
         XCTAssertTrue(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
         controller.cancelImport()
@@ -122,17 +132,17 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.importWallet = { _, _, _ in imports += 1; return self.wallet() }
         controller.textView.text = "encrypted import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await fulfillment(of: [shown], timeout: 2)
-        XCTAssertFalse(controller.okButton.isEnabled)
+        XCTAssertFalse(controller.importState.canSubmit)
 
         prompt.finish(nil)
-        await expectEventually { controller.okButton.isEnabled }
+        await expectEventually { controller.importState.canSubmit }
 
         XCTAssertEqual(imports, 0)
         XCTAssertEqual(controller.textView.text, "encrypted import")
-        XCTAssertTrue(controller.pasteButton.isEnabled)
+        XCTAssertTrue(controller.importState.phase.acceptsInput)
         XCTAssertFalse(controller.isRetired)
         controller.cancelImport()
     }
@@ -159,20 +169,19 @@ final class MobileSecretLifetimeTests: XCTestCase {
         }
         controller.textView.text = "recoverable import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await expectEventually { !controller.presentedAlerts.isEmpty }
 
         XCTAssertEqual(imports, 0)
         XCTAssertEqual(controller.presentedAlerts.last?.title, Strings.failedToLoad)
         XCTAssertEqual(controller.textView.text, "recoverable import")
         XCTAssertTrue(controller.view.isUserInteractionEnabled)
-        controller.okButton.configurationUpdateHandler?(controller.okButton)
-        XCTAssertEqual(controller.okButton.configuration?.title, Strings.tryAgain)
+        XCTAssertEqual(controller.importState.submitTitle, Strings.tryAgain)
         XCTAssertFalse(controller.isRetired)
 
         reader.attributesStatus = errSecSuccess
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         await expectEventually { controller.dismissals == 1 }
         XCTAssertEqual(preparations, 2)
         XCTAssertEqual(imports, 1)
@@ -198,8 +207,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
             controller.importWallet = { _, _, _ in imports += 1; return self.wallet() }
             controller.textView.text = "discarded import"
             controller.textViewDidChange(controller.textView)
-            await expectEventually { controller.okButton.isEnabled }
-            controller.okButtonTapped(controller.okButton as Any)
+            await expectEventually { controller.importState.canSubmit }
+            controller.submit()
             await fulfillment(of: [entered], timeout: 2)
             XCTAssertTrue(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
 
@@ -242,8 +251,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         }
         controller.textView.text = "disposable import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await fulfillment(of: [started], timeout: 2)
         result.resolve(wallet())
         await fulfillment(of: [completed], timeout: 2)
@@ -267,8 +276,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.completion = { _ in completions += 1 }
         controller.textView.text = "discarded import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await fulfillment(of: [started], timeout: 2)
 
         controller.cancelImport()
@@ -279,7 +288,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         result.resolve(wallet())
         await fulfillment(of: [returned], timeout: 2)
         await Task.yield()
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertEqual(imports, 1)
         XCTAssertEqual(completions, 0)
         XCTAssertEqual(controller.dismissals, 1)
@@ -295,8 +304,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         }
         controller.textView.text = "retryable import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await fulfillment(of: [started], timeout: 2)
         result.resolve(.failure(Failure.failed))
         await expectEventually { !controller.presentedAlerts.isEmpty }
@@ -322,11 +331,11 @@ final class MobileSecretLifetimeTests: XCTestCase {
             XCTAssertTrue(controller.textView(controller.textView, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "retryable import"))
             controller.textView.text = "retryable import"
             controller.textViewDidChange(controller.textView)
-            await expectEventually { controller.okButton.isEnabled }
+            await expectEventually { controller.importState.canSubmit }
 
             XCTAssertEqual(fixture.keychain.passwordReadCount, passwordReads)
             XCTAssertFalse(fixture.access.isLocked)
-            controller.okButtonTapped(controller.okButton as Any)
+            controller.submit()
             await expectEventually { controller.isRetired || !controller.presentedAlerts.isEmpty }
 
             XCTAssertEqual(imports, 0)
@@ -366,8 +375,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         }
         controller.textView.text = "encrypted import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await fulfillment(of: [shown], timeout: 2)
         try XCTUnwrap(alert?.textFields?.first).text = "keystore password"
 
@@ -400,8 +409,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.importWallet = { _, _, _ in imports += 1; return self.wallet() }
         controller.textView.text = "encrypted import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await fulfillment(of: [shown], timeout: 2)
         try XCTUnwrap(alert?.textFields?.first).text = "keystore password"
         prompt.confirm()
@@ -451,15 +460,15 @@ final class MobileSecretLifetimeTests: XCTestCase {
             controller.viewWillDisappear(true)
             validation.resolve(())
             await fulfillment(of: [returned], timeout: 2)
-            XCTAssertFalse(controller.okButton.isEnabled)
-            XCTAssertFalse(controller.pasteButton.isEnabled)
+            XCTAssertFalse(controller.importState.canSubmit)
+            XCTAssertFalse(controller.importState.phase.acceptsInput)
             XCTAssertTrue(controller.presentedAlerts.isEmpty)
 
             controller.removing = false
             transition.finish(cancelled: true)
-            await expectEventually { validations == 2 && controller.okButton.isEnabled }
+            await expectEventually { validations == 2 && controller.importState.canSubmit }
             XCTAssertEqual(controller.textView.text, "pending import")
-            XCTAssertTrue(controller.pasteButton.isEnabled)
+            XCTAssertTrue(controller.importState.phase.acceptsInput)
             XCTAssertTrue(controller.presentedAlerts.isEmpty)
             XCTAssertEqual(controller.dismissals, 0)
             controller.cancelImport()
@@ -511,8 +520,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         }
         controller.textView.text = "encrypted import"
         controller.textViewDidChange(controller.textView)
-        await expectEventually { controller.okButton.isEnabled }
-        controller.okButtonTapped(controller.okButton as Any)
+        await expectEventually { controller.importState.canSubmit }
+        controller.submit()
         await fulfillment(of: [shown], timeout: 2)
         try XCTUnwrap(alert?.textFields?.first).text = "keystore password"
         fixture.advance(by: .seconds(100))
@@ -580,8 +589,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let controller = instantiate(ImportViewController.self, from: .main)
-        controller.access = try unlockedWalletAccessForTesting()
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         controller.validateWalletInput = { _ in .invalid }
         let host = UIViewController()
         window.rootViewController = host
@@ -591,7 +599,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.didMove(toParent: host)
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
-        let input = try XCTUnwrap(controller.textView as? SecretImportTextView)
+        let input = controller.textView
         let (unrelatedWindow, unrelated) = unrelatedInput(in: scene)
         defer {
             controller.cancelImport()
@@ -641,7 +649,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let fixture = WalletAccessTestFixture()
         fixture.keychain.passwordData = nil
-        let controller = instantiate(PasswordViewController.self, from: .main)
+        let controller = PasswordViewController()
         controller.credentials = fixture.credentials
         controller.access = fixture.access
         controller.passwordToRepeat = "confirmation draft"
@@ -717,8 +725,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             let fixture = WalletAccessTestFixture()
             try fixture.unlock()
             let host = UIViewController()
-            let presenter = PasswordPromptOwner()
-            presenter.access = fixture.access
+            let presenter = PasswordPromptOwner(access: NativeWalletAccess(fixture.access))
             window.rootViewController = host
             host.addChild(presenter)
             host.view.addSubview(presenter.view)
@@ -793,8 +800,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
     }
 
     private func makeImportController(access: WalletAccessController? = nil) throws -> ImportController {
-        let controller = ImportController()
-        controller.access = try access ?? unlockedWalletAccessForTesting()
+        let controller = ImportController(access: NativeWalletAccess(try access ?? unlockedWalletAccessForTesting()))
         controller.validateWalletInput = { _ in .valid }
         controller.prepareStore = { true }
         controller.loadViewIfNeeded()
@@ -821,20 +827,6 @@ final class MobileSecretLifetimeTests: XCTestCase {
         override var isBeingDismissed: Bool { removing }
         override var transitionCoordinator: (any UIViewControllerTransitionCoordinator)? { removalTransition }
 
-        override func loadView() {
-            view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-            let input = SecretImportTextView(frame: view.bounds)
-            let placeholder = UILabel()
-            let paste = UIButton(type: .system)
-            let ok = UIButton(type: .system)
-            ok.configuration = .filled()
-            let children: [UIView] = [input, placeholder, paste, ok]
-            for child in children { view.addSubview(child) }
-            textView = input
-            placeholderLabel = placeholder
-            pasteButton = paste
-            okButton = ok
-        }
 
         override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
             if let alert = viewControllerToPresent as? UIAlertController { presentedAlerts.append(alert) }
@@ -854,18 +846,6 @@ final class MobileSecretLifetimeTests: XCTestCase {
         override var isBeingDismissed: Bool { removing }
         override var transitionCoordinator: (any UIViewControllerTransitionCoordinator)? { removalTransition }
 
-        override func loadView() {
-            view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-            let input = UITextField()
-            input.isSecureTextEntry = true
-            let overlay = UIView()
-            let ok = UIButton(type: .system)
-            let children: [UIView] = [input, overlay, ok]
-            for child in children { view.addSubview(child) }
-            passwordTextField = input
-            initialOverlayView = overlay
-            okButton = ok
-        }
     }
 
     private final class PasswordPromptOwner: WalletAccessViewController {

@@ -126,7 +126,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let password = try XCTUnwrap(NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }
             .compactMap { $0.contentViewController as? PasswordViewController }.first)
         password.passwordTextField.stringValue = "test-password"
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
         XCTAssertTrue(access.validateCurrentAccess())
         XCTAssertEqual(authenticationAttempts, 1)
         XCTAssertTrue(lockedWindow.contentViewController is AccountsListViewController)
@@ -207,7 +207,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         })
         let password = try XCTUnwrap(authenticationWindow.contentViewController as? PasswordViewController)
         password.passwordTextField.stringValue = "test-password"
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
         await waitForState(fixture.coordinator, .reviewing)
 
         let visible = NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible }
@@ -534,7 +534,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         fixture.coordinator.approveAccounts([], ethereumNetwork: nil, review: oldReview)
         fixture.coordinator.reject(review: oldReview)
         selection.complete(accounts: [])
-        password.cancelButtonTapped(password.cancelButton)
+        password.cancel()
         XCTAssertFalse(accounts.responds(to: NSSelectorFromString("didClickImportAccount")))
 
         let authenticated = await authentication.value
@@ -590,7 +590,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
         window.close()
         window.close()
-        password.cancelButtonTapped(password.cancelButton)
+        password.cancel()
         selection.complete(accounts: [])
         XCTAssertFalse(accounts.responds(to: NSSelectorFromString("didClickImportAccount")))
         await waitForState(fixture.coordinator, .finished)
@@ -633,7 +633,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertTrue(window.contentViewController === originalController)
         window.close()
         window.close()
-        password.cancelButtonTapped(password.cancelButton)
+        password.cancel()
         let authenticated = await authentication.value
         XCTAssertNil(authenticated)
         XCTAssertEqual(completions, [false])
@@ -653,7 +653,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         await waitForCondition { startup.windowController?.contentViewController is PasswordViewController }
         XCTAssertTrue(events.isEmpty)
         let password = try XCTUnwrap(startup.windowController?.contentViewController as? PasswordViewController)
-        XCTAssertEqual(password.titleLabel.stringValue, Strings.enterPassword)
+        XCTAssertEqual(password.presentation.title, Strings.enterPassword)
         startup.cancel()
         XCTAssertEqual(events, [.cancelled])
 
@@ -700,7 +700,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
         clock.advance(to: clock.date.addingTimeInterval(151))
         password.passwordTextField.stringValue = "wrong-password"
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
 
         XCTAssertTrue(events.isEmpty)
         XCTAssertNil(startup.accessSession)
@@ -709,7 +709,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
         clock.advance(to: clock.date.addingTimeInterval(151))
         password.passwordTextField.stringValue = "test-password"
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
 
         XCTAssertEqual(events, [.authenticated])
         XCTAssertTrue(credentials.validateAccess(try XCTUnwrap(startup.accessSession)))
@@ -959,12 +959,12 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             agent.applicationDidBecomeActive()
             XCTAssertEqual(window.isVisible, remaining != .none)
             XCTAssertEqual(password.passwordTextField.stringValue, remaining == .none ? "" : "test-password")
-            password.actionButtonTapped(password.okButton as Any)
+            password.submit()
             switch remaining {
             case .none:
                 XCTAssertNil(access.session)
                 XCTAssertFalse(access.hasLocked)
-                XCTAssertFalse(password.okButton.isEnabled)
+                XCTAssertFalse(password.presentation.canSubmit)
             case .approval:
                 await waitForState(second.coordinator, .reviewing)
                 XCTAssertTrue(access.validateCurrentAccess())
@@ -1091,7 +1091,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is WaitingViewController
             })
             let unavailable = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-            XCTAssertEqual(unavailable.okButton.title, Strings.tryAgain)
+            XCTAssertEqual(unavailable.presentation.submitTitle, Strings.tryAgain)
             XCTAssertTrue(access.session === session)
             XCTAssertEqual(rejections, 0)
             if outcome == .expire || outcome == .expireWithWalletOpen {
@@ -1109,14 +1109,14 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 remainingSuccessfulReads.value = nil
                 if outcome == .expireWithWalletOpen {
                     let retry = try XCTUnwrap(retries.first?.contentViewController as? WaitingViewController)
-                    retry.actionButtonTapped(retry.okButton as Any)
+                    retry.submit()
                     XCTAssertTrue(NSApp.windows.contains {
                         !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible &&
                             $0.contentViewController is AccountsListViewController
                     })
                 } else {
-                    XCTAssertFalse(unavailable.okButton.isEnabled)
-                    unavailable.actionButtonTapped(unavailable.okButton as Any)
+                    XCTAssertFalse(unavailable.presentation.canSubmit)
+                    unavailable.submit()
                     XCTAssertFalse(window.isVisible)
                 }
                 withExtendedLifetime(agent) {}
@@ -1124,7 +1124,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             }
             remainingSuccessfulReads.value = nil
             if outcome == .retry {
-                unavailable.actionButtonTapped(unavailable.okButton as Any)
+                unavailable.submit()
                 await waitForState(fixture.coordinator, .reviewing)
                 XCTAssertFalse(window.isVisible)
                 XCTAssertTrue(NSApp.windows.contains {
@@ -1264,12 +1264,12 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         flow.requestAccess()
         for attempt in 1...2 {
             await expectEventually {
-                launches == attempt && (flow.windowController?.contentViewController as? WaitingViewController)?.okButton.title == Strings.tryAgain
+                launches == attempt && (flow.windowController?.contentViewController as? WaitingViewController)?.presentation.submitTitle == Strings.tryAgain
             }
             let retry = try XCTUnwrap(flow.windowController?.contentViewController as? WaitingViewController)
             XCTAssertFalse(flow.dismissUnneededAuthentication())
-            XCTAssertTrue(retry.okButton.isEnabled)
-            if attempt == 1 { retry.actionButtonTapped(retry.okButton as Any) }
+            XCTAssertTrue(retry.presentation.canSubmit)
+            if attempt == 1 { retry.submit() }
             else { flow.windowController?.close() }
         }
         XCTAssertEqual(launches, 2)
@@ -1509,11 +1509,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
 
     func testApprovalWindowContextSurvivesContentReplacement() async throws {
-        let windowController = try XCTUnwrap(
-            NSStoryboard.main.instantiateController(
-                withIdentifier: "initial"
-            ) as? WalletWindowController
-        )
+        let windowController = Window.makeController()
         XCTAssertNil(windowController.approvalPeer)
 
         windowController.approvalPeer = PeerMeta(title: "wallet.example")
@@ -1525,21 +1521,17 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
 
     func testWalletImportPreservesMainLayout() async throws {
-        let windowController = try XCTUnwrap(
-            NSStoryboard.main.instantiateController(
-                withIdentifier: "initial"
-            ) as? WalletWindowController
-        )
-        let controller = ImportViewController.with(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        let windowController = Window.makeController()
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         windowController.contentViewController = controller
-        controller.viewWillAppear()
+        windowController.showWindow(nil)
+        defer { windowController.close() }
         controller.view.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(controller.view.frame.size, NSSize(width: 250, height: 350))
-        XCTAssertEqual(
-            try titleTopSpacing(controller.titleTextField, in: controller.view),
-            24
-        )
+        let input = controller.textField.frameInWallet(controller.view)
+        XCTAssertEqual(input.minY, 24 + 68 + 18, accuracy: 1)
+        XCTAssertEqual(input.midX, controller.view.bounds.midX, accuracy: 1)
         XCTAssertEqual(controller.textField.frame.size, NSSize(width: 190, height: 150))
         XCTAssertFalse(controller.view.subviews.contains {
             ($0 as? NSTextField)?.stringValue == "wallet.example"
@@ -1548,39 +1540,31 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
 
     func testApprovalPasswordPreservesMainLayout() async throws {
-        let windowController = try XCTUnwrap(
-            NSStoryboard.main.instantiateController(
-                withIdentifier: "initial"
-            ) as? WalletWindowController
-        )
+        let windowController = Window.makeController()
         windowController.approvalPeer = PeerMeta(title: "wallet.example")
-        let controller = PasswordViewController.with(
+        let controller = PasswordViewController(
             configuration: .init(mode: .enter, reason: .approveTransaction), beginAction: { true }
         ) { _ in }
         windowController.contentViewController = controller
-        controller.viewWillAppear()
+        windowController.showWindow(nil)
+        defer { windowController.close() }
         controller.view.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(controller.view.frame.size, NSSize(width: 250, height: 350))
+        let input = controller.passwordTextField.frameInWallet(controller.view)
+        XCTAssertEqual(input.minY, 24 + 68 + 32 + 28, accuracy: 1)
+        XCTAssertEqual(input.midX, controller.view.bounds.midX, accuracy: 1)
         XCTAssertEqual(
-            try titleTopSpacing(controller.titleLabel, in: controller.view),
-            24
-        )
-        XCTAssertEqual(
-            controller.reasonLabel.stringValue,
+            controller.presentation.reason,
             "\(Strings.to) " + AuthenticationReason.approveTransaction.title.lowercased()
         )
         XCTAssertTrue(controller.passwordTextField.stringValue.isEmpty)
-        XCTAssertFalse(controller.okButton.isEnabled)
+        XCTAssertFalse(controller.presentation.canSubmit)
     }
 
 
     func testMessageApprovalRestoresRequesterNameWhenReplacingVisibleContent() async throws {
-        let windowController = try XCTUnwrap(
-            NSStoryboard.main.instantiateController(
-                withIdentifier: "initial"
-            ) as? WalletWindowController
-        )
+        let windowController = Window.makeController()
         let origin = "https://long-subdomain-with-a-shared-prefix.wallet.example:8443"
         windowController.approvalPeer = PeerMeta(title: origin)
         let window = try XCTUnwrap(windowController.window)
@@ -1597,10 +1581,10 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             extendedPublicKey: ""
         )
         var outgoingCloses = 0
-        let outgoing = WaitingViewController.with(reason: "Waiting", closeCompletion: { outgoingCloses += 1 })
+        let outgoing = WaitingViewController(reason: "Waiting", closeCompletion: { outgoingCloses += 1 })
         windowController.contentViewController = outgoing
         outgoing.viewDidAppear()
-        let controller = ApproveViewController.with(
+        let controller = ApproveViewController(
             subject: .signMessage,
             meta: "Review this message",
             account: account,
@@ -1612,26 +1596,24 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         windowController.contentViewController = controller
         let requesterAppeared = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "stringValue == %@", origin),
-            object: controller.peerNameLabel
+            object: controller.presentation.origin
         )
         await fulfillment(of: [requesterAppeared], timeout: 2)
         controller.view.layoutSubtreeIfNeeded()
 
         XCTAssertTrue(controller.view.window === window)
         XCTAssertEqual(controller.view.frame.size, NSSize(width: 250, height: 372))
-        XCTAssertEqual(controller.peerNameLabel.stringValue, origin)
-        XCTAssertEqual(controller.peerNameLabel.toolTip, origin)
-        XCTAssertEqual(controller.peerNameLabel.lineBreakMode, .byTruncatingMiddle)
-        XCTAssertTrue(controller.peerNameLabel.isSelectable)
-        let requesterRow = try XCTUnwrap(controller.peerNameLabel.superview as? NSStackView)
-        XCTAssertFalse(requesterRow.isHidden)
-        XCTAssertEqual(requesterRow.arrangedSubviews.count, 1)
-        XCTAssertTrue(requesterRow.arrangedSubviews.first === controller.peerNameLabel)
-        XCTAssertEqual(
-            try titleTopSpacing(controller.titleLabel, in: controller.view),
-            46
-        )
-        XCTAssertTrue(controller.metaTextView.string.hasSuffix("Review this message"))
+        XCTAssertEqual(controller.presentation.origin.stringValue, origin)
+        XCTAssertEqual(controller.presentation.origin.toolTip, origin)
+        XCTAssertEqual(controller.presentation.origin.lineBreakMode, .byTruncatingMiddle)
+        XCTAssertTrue(controller.presentation.origin.isSelectable)
+        XCTAssertTrue(controller.presentation.origin.window === window)
+        XCTAssertFalse(controller.presentation.origin.isHiddenOrHasHiddenAncestor)
+        XCTAssertGreaterThan(controller.presentation.origin.frame.width, 0)
+        let originRect = controller.presentation.origin.frameInWallet(controller.view)
+        XCTAssertEqual(originRect.maxY + 14, 46, accuracy: 1)
+        XCTAssertGreaterThan(controller.presentation.details.frameInWallet(controller.view).minY, originRect.maxY + 34)
+        XCTAssertTrue(controller.presentation.text.string.hasSuffix("Review this message"))
         controller.invalidateNativeApprovalReview()
         withExtendedLifetime(outgoing) { window.close() }
         XCTAssertEqual(outgoingCloses, 0)
@@ -1664,28 +1646,28 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         await waitForState(fixture.coordinator, .reviewing)
         let review = try presentedReview(fixture.coordinator)
         let controller = try XCTUnwrap(window.contentViewController as? ApproveViewController)
-        controller.actionButtonTapped(controller.okButton as Any)
-        controller.actionButtonTapped(controller.okButton as Any)
+        controller.submit()
+        controller.submit()
         await fulfillment(of: [entered], timeout: 3)
-        XCTAssertFalse(controller.okButton.isEnabled)
-        XCTAssertFalse(controller.cancelButton.isEnabled)
+        XCTAssertFalse(controller.presentation.canSubmit)
+        XCTAssertFalse(controller.presentation.canCancel)
         XCTAssertEqual(challenges.count, 1)
         first.resolve(())
-        await expectEventually { controller.okButton.isEnabled }
+        await expectEventually { controller.presentation.canSubmit }
         XCTAssertTrue(window.contentViewController === controller)
         XCTAssertTrue(try presentedReview(fixture.coordinator) === review)
-        XCTAssertTrue(controller.cancelButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canCancel)
         XCTAssertEqual(finalizations, 0)
         XCTAssertEqual(rejections, 0)
         XCTAssertFalse(challenges[0].isPending(for: challenges[0].authorityID))
-        XCTAssertEqual(controller.okButton.title, Strings.ok)
-        controller.actionButtonTapped(controller.okButton as Any)
-        await expectEventually { controller.okButton.isEnabled && controller.okButton.title == Strings.tryAgain }
-        XCTAssertEqual(controller.titleLabel.stringValue, Strings.failedToVerify)
+        XCTAssertEqual(controller.presentation.submitTitle, Strings.ok)
+        controller.submit()
+        await expectEventually { controller.presentation.canSubmit && controller.presentation.submitTitle == Strings.tryAgain }
+        XCTAssertEqual(controller.presentation.title, Strings.failedToVerify)
         XCTAssertTrue(try presentedReview(fixture.coordinator) === review)
         XCTAssertEqual(finalizations, 0)
         XCTAssertEqual(rejections, 0)
-        controller.actionButtonTapped(controller.okButton as Any)
+        controller.submit()
         await expectEventually { finalizations == 1 }
         XCTAssertEqual(Set(challenges.map(ObjectIdentifier.init)).count, 3)
         XCTAssertEqual(rejections, 0)
@@ -1718,13 +1700,13 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 await waitForState(fixture.coordinator, .reviewing)
                 let review = try presentedReview(fixture.coordinator)
                 let controller = try XCTUnwrap(window.contentViewController as? ApproveViewController)
-                controller.actionButtonTapped(controller.okButton as Any)
+                controller.submit()
                 await fulfillment(of: [entered], timeout: 3)
                 switch retirement {
                 case "close": window.close()
                 case "replace":
                     review.invalidate()
-                    window.contentViewController = WaitingViewController.with(reason: "replacement")
+                    window.contentViewController = WaitingViewController(reason: "replacement")
                 case "lock": accessFixture.access.lock(reason: .systemSleep)
                 default:
                     clock.setDate(review.request.admissionDeadline)
@@ -1733,7 +1715,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 gate.resolve(())
                 await fulfillment(of: [returned], timeout: 3)
                 await Task.yield()
-                XCTAssertFalse(controller.okButton.isEnabled)
+                XCTAssertFalse(controller.presentation.canSubmit)
                 XCTAssertEqual(finalizations, 0)
             }
         }
@@ -1746,7 +1728,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             derivation: .default, derivationPath: "m/44'/501'/0'/0'", publicKey: "", extendedPublicKey: "")
         var selections = [Solana.Cluster?]()
         var rejections = 0
-        let controller = ApproveViewController.with(subject: .approveTransaction, meta: "Cluster review",
+        let controller = ApproveViewController(subject: .approveTransaction, meta: "Cluster review",
             account: account, walletId: "cluster", solanaClusterOptions: .init(suggestedCluster: .devnet, availableClusters: [.devnet]),
             review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting())) { _, decision in
                 switch decision {
@@ -1755,24 +1737,20 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 }
             }
         _ = controller.view
-        controller.actionButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertTrue(controller.resumeReview(after: .cancelled))
-        controller.actionButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertEqual(selections, [.devnet, .devnet])
         XCTAssertTrue(controller.resumeReview(after: .cancelled))
-        controller.cancelButtonTapped(controller.cancelButton)
-        controller.cancelButtonTapped(controller.cancelButton)
+        controller.cancel()
+        controller.cancel()
         XCTAssertEqual(rejections, 1)
         XCTAssertFalse(controller.resumeReview(after: .cancelled))
     }
 
 
     func testApprovalHostingSheetPreservesMainContentAndSize() async throws {
-        let windowController = try XCTUnwrap(
-            NSStoryboard.main.instantiateController(
-                withIdentifier: "initial"
-            ) as? WalletWindowController
-        )
+        let windowController = Window.makeController()
         windowController.approvalPeer = PeerMeta(title: "wallet.example")
         let controller = NSViewController()
         controller.view = NSView()
@@ -1789,11 +1767,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
 
     func testApprovalAlertPreservesAccessoryAndParentSheet() async throws {
-        let windowController = try XCTUnwrap(
-            NSStoryboard.main.instantiateController(
-                withIdentifier: "initial"
-            ) as? WalletWindowController
-        )
+        let windowController = Window.makeController()
         windowController.approvalPeer = PeerMeta(title: "wallet.example")
         let controller = NSViewController()
         controller.view = NSView()
@@ -1817,11 +1791,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
 
     func testOrdinaryHostingSheetPreservesMainContentAndSize() async throws {
-        let windowController = try XCTUnwrap(
-            NSStoryboard.main.instantiateController(
-                withIdentifier: "initial"
-            ) as? WalletWindowController
-        )
+        let windowController = Window.makeController()
         let controller = NSViewController()
         controller.view = NSView()
         windowController.contentViewController = controller
@@ -1972,9 +1942,9 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertEqual(fixture.coordinator.phase, .paused)
         XCTAssertEqual(rejections, pausedRejections)
         let recovery = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        XCTAssertEqual(recovery.okButton.title, Strings.tryAgain)
+        XCTAssertEqual(recovery.presentation.submitTitle, Strings.tryAgain)
         fixture.store.rejectHandler = { _, _, _ in rejections += 1; return .persisted }
-        recovery.actionButtonTapped(self)
+        recovery.submit()
         await waitForState(fixture.coordinator, .finished)
         XCTAssertEqual(rejections, pausedRejections + 1)
         XCTAssertEqual(fixture.store.maximumOutstandingWrites, 1)
@@ -2020,11 +1990,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         fixture.coordinator.resumeAfterAuthentication(authorization: session)
         await waitForState(fixture.coordinator, .paused)
         let recovery = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        XCTAssertEqual(recovery.okButton.title, Strings.tryAgain)
+        XCTAssertEqual(recovery.presentation.submitTitle, Strings.tryAgain)
         accessClock.advanceUptime(by: 899_000_000_000)
         let beforeRetry = scheduler.expirations.count
 
-        _ = recovery.okButton.accessibilityPerformPress()
+        _ = recovery.actionButton.accessibilityPerformPress()
 
         XCTAssertEqual(scheduler.expirations.count, beforeRetry + 1)
         XCTAssertTrue(originalExpiration.cancelled)
@@ -2041,13 +2011,13 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         await waitForState(fixture.coordinator, .finished)
         XCTAssertTrue(approval.isRetired)
         let afterRetirement = scheduler.expirations.count
-        recovery.actionButtonTapped(self)
+        recovery.submit()
         XCTAssertEqual(scheduler.expirations.count, afterRetirement)
         XCTAssertTrue(access.validateCurrentAccess())
 
         access.lock(reason: .systemSleep)
         let afterLock = scheduler.expirations.count
-        recovery.actionButtonTapped(self)
+        recovery.submit()
         XCTAssertEqual(scheduler.expirations.count, afterLock)
         XCTAssertTrue(access.isLocked)
 
@@ -2056,7 +2026,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let replacement = try XCTUnwrap(credentials.accessSession(authorization: replacementGrant))
         XCTAssertTrue(replacementAttempt.complete(replacement))
         let afterUnlock = scheduler.expirations.count
-        recovery.actionButtonTapped(self)
+        recovery.submit()
         XCTAssertEqual(scheduler.expirations.count, afterUnlock)
         XCTAssertTrue(access.session === replacement)
         XCTAssertEqual(preparations, 2)
@@ -2110,7 +2080,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         window.isReleasedWhenClosed = false
         XCTAssertTrue(window.isVisible)
         let waiting = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        XCTAssertFalse(waiting.progressIndicator.isHidden)
+        XCTAssertTrue(waiting.presentation.isWorking)
         XCTAssertEqual(fixture.coordinator.currentPresentation?.revision, revision)
         agent.process(route: route)
         XCTAssertTrue(window.contentViewController === waiting)
@@ -2190,7 +2160,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let waiting = try XCTUnwrap(window.contentViewController as? WaitingViewController)
         XCTAssertTrue(window.isVisible)
         XCTAssertGreaterThan(window.activationCount, 0)
-        XCTAssertFalse(waiting.progressIndicator.isHidden)
+        XCTAssertTrue(waiting.presentation.isWorking)
         XCTAssertEqual(fixture.coordinator.currentPresentation?.revision, revision)
         agent.process(route: route)
         fixture.coordinator.retryRecovery()
@@ -2322,8 +2292,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             XCTAssertEqual(window.isVisible, !dismissed)
             if !dismissed {
                 let error = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-                XCTAssertTrue(error.progressIndicator.isHidden)
-                XCTAssertEqual(error.titleLabel.stringValue, Strings.approvalInterrupted)
+                XCTAssertFalse(error.presentation.isWorking)
+                XCTAssertEqual(error.presentation.title, Strings.approvalInterrupted)
             }
             XCTAssertFalse(nativeReview.isActive)
             selection.complete(accounts: nil)
@@ -2390,53 +2360,53 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
     func testWaitingSurfaceReplacesRetryActionAndSpinnerMode() async {
         var retries = 0
-        let controller = WaitingViewController.with(
+        let controller = WaitingViewController(
             reason: Strings.somethingWentWrong,
             retryAction: { retries += 1 }, closeCompletion: {}
         )
         _ = controller.view
-        XCTAssertTrue(controller.progressIndicator.isHidden)
-        XCTAssertEqual(controller.okButton.title, Strings.tryAgain)
-        controller.actionButtonTapped(self)
+        XCTAssertFalse(controller.presentation.isWorking)
+        XCTAssertEqual(controller.presentation.submitTitle, Strings.tryAgain)
+        controller.submit()
         XCTAssertEqual(retries, 1)
         controller.update(reason: Strings.loading)
-        XCTAssertFalse(controller.progressIndicator.isHidden)
-        XCTAssertEqual(controller.okButton.title, Strings.ok)
-        controller.actionButtonTapped(self)
+        XCTAssertTrue(controller.presentation.isWorking)
+        XCTAssertEqual(controller.presentation.submitTitle, Strings.ok)
+        controller.submit()
         XCTAssertEqual(retries, 1)
         controller.update(reason: Strings.approvalInterrupted, isWorking: false)
-        XCTAssertTrue(controller.progressIndicator.isHidden)
-        XCTAssertEqual(controller.okButton.title, Strings.ok)
+        XCTAssertFalse(controller.presentation.isWorking)
+        XCTAssertEqual(controller.presentation.submitTitle, Strings.ok)
     }
 
     func testTransactionRetryExplanationLeavesRoomForTheRetryButton() throws {
         var retries = 0
-        let controller = WaitingViewController.with(reason: Strings.sendTransaction, detail: Strings.preflightExpired,
+        let controller = WaitingViewController(reason: Strings.sendTransaction, detail: Strings.preflightExpired,
             isWorking: false, retryAction: { retries += 1 })
+        let owner = Window.makeController()
+        owner.contentViewController = controller
+        owner.showWindow(nil)
+        defer { owner.close() }
         let view = controller.view
-        view.setFrameSize(NSSize(width: 250, height: 350))
         view.layoutSubtreeIfNeeded()
-        let scroll = controller.detailScrollView
-        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
-        XCTAssertEqual(text.string, Strings.preflightExpired)
-        XCTAssertFalse(scroll.isHidden)
-        XCTAssertTrue(scroll.hasVerticalScroller)
+        XCTAssertEqual(controller.presentation.detail, Strings.preflightExpired)
+        let scroll = try XCTUnwrap(view.descendant(of: NSScrollView.self))
         XCTAssertGreaterThan(scroll.contentSize.height, 0)
-        let button = try XCTUnwrap(controller.okButton)
-        let buttonFrame = button.convert(button.bounds, to: view)
+        let button = controller.actionButton
+        let buttonFrame = button.frameInWallet(view)
+        XCTAssertGreaterThan(buttonFrame.height, 0)
         XCTAssertTrue(view.bounds.contains(buttonFrame))
-        XCTAssertFalse(scroll.frame.intersects(buttonFrame))
+        XCTAssertFalse(scroll.frameInWallet(view).intersects(buttonFrame))
         XCTAssertEqual(button.title, Strings.tryAgain)
-        button.performClick(nil)
+        _ = button.accessibilityPerformPress()
         XCTAssertEqual(retries, 1)
 
         controller.update(reason: Strings.sendTransaction, detail: Strings.nonceConflict, isWorking: false,
                           retryAction: { retries += 1 })
-        XCTAssertEqual(text.string, Strings.nonceConflict)
+        XCTAssertEqual(controller.presentation.detail, Strings.nonceConflict)
         controller.update(reason: Strings.loading)
-        XCTAssertTrue(scroll.isHidden)
-        XCTAssertEqual(text.string, "")
-        XCTAssertFalse(controller.progressIndicator.isHidden)
+        XCTAssertNil(controller.presentation.detail)
+        XCTAssertTrue(controller.presentation.isWorking)
     }
 
 
@@ -2481,7 +2451,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         fixture.store.loadHandler = { _ in .unavailable }
         waits.resume(0)
         await waitForState(fixture.coordinator, .paused)
-        XCTAssertEqual((window.contentViewController as? WaitingViewController)?.okButton.title,
+        XCTAssertEqual((window.contentViewController as? WaitingViewController)?.presentation.submitTitle,
                        Strings.tryAgain)
         XCTAssertTrue(fixture.coordinator.canReactivate)
         fixture.store.loadHandler = nil
@@ -2540,8 +2510,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertFalse(approval.isDismissed)
         XCTAssertGreaterThan(window.activationCount, 0)
         let waiting = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        XCTAssertEqual(waiting.okButton.title, Strings.ok)
-        XCTAssertFalse(waiting.progressIndicator.isHidden)
+        XCTAssertEqual(waiting.presentation.submitTitle, Strings.ok)
+        XCTAssertTrue(waiting.presentation.isWorking)
         XCTAssertEqual(decisions, 1)
         XCTAssertEqual(fixture.store.maximumOutstandingWrites, 1)
         fixture.store.snapshot = try ownedSnapshot(fixture, phase: .approving)
@@ -2637,18 +2607,4 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         }
         return (agent, approval, window)
     }
-
-
-    func titleTopSpacing(
-        _ title: NSTextField,
-        in view: NSView
-    ) throws -> CGFloat {
-        try XCTUnwrap(view.constraints.first {
-            ($0.firstItem as? NSView) === title &&
-                $0.firstAttribute == .top &&
-                ($0.secondItem as? NSView) === view &&
-                $0.secondAttribute == .top
-        }).constant
-    }
-
 }

@@ -16,7 +16,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 #if DEBUG
         AmbientPseudoLocalizationLaunchMode.applyToAmbientProcess()
 #endif
-        _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+        WalletApplication.run()
     }
 
     private let agent = Agent.shared
@@ -99,7 +99,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return NSApp.currentEvent?.isCommandQShortcut == true ? .terminateCancel : .terminateNow
     }
 
-    @IBAction func openWallet(_ sender: Any?) {
+    @objc func openWallet(_ sender: Any?) {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

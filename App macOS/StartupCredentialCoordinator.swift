@@ -238,7 +238,7 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
 
     private func showWelcome() {
         let generation = transition(to: .welcome)
-        let controller = WelcomeViewController.new { [weak self] in
+        let controller = WelcomeViewController { [weak self] in
             guard let self, accepts(generation) else { return }
             reconcile()
             guard accepts(generation) else { return }
@@ -247,14 +247,14 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
         present(controller, generation: generation)
     }
 
-    private func showPassword(mode: PasswordViewController.Mode, draft: String? = nil) {
+    private func showPassword(mode: PasswordStep, draft: String? = nil) {
         let state: State = switch mode {
         case .create: .creating
         case .repeatAfterCreate: .repeating(draft ?? "")
         case .enter: .enteringPassword
         }
         let generation = transition(to: state)
-        let controller = PasswordViewController.with(
+        let controller = PasswordViewController(
             configuration: .init(mode: mode, reason: .start),
             beginAction: { [weak self] in self?.accepts(generation) == true }
         ) { [weak self] action in
@@ -312,7 +312,7 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
         guard let authenticationAttempt, authenticationAttempt.isCurrent else { return }
         let challenge = dependencies.credentials.makeWalletAccessChallenge()
         if windowController != nil {
-            present(WaitingViewController.with(reason: Strings.loading), generation: generation)
+            present(WaitingViewController(reason: Strings.loading), generation: generation)
         }
         guard accepts(generation) else { challenge.invalidate(); return }
         let attempt = dependencies.attemptBiometrics
@@ -437,7 +437,7 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
     func showUnavailable(reason: String = Strings.failedToLoad, openWallet: Bool = false) {
         let failedHandoff = if case .handingOff = state { true } else { false }
         let generation = transition(to: failedHandoff ? .handoffFailed : .unavailable)
-        let controller = WaitingViewController.with(
+        let controller = WaitingViewController(
             reason: reason, isWorking: false,
             retryAction: { [weak self] in
                 guard let self, accepts(generation), !dismissUnneededAuthentication() else { return }
@@ -461,7 +461,7 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
         onEvent(.setupRequiredInDockApp)
         guard accepts(generation) else { return }
         if windowController != nil {
-            present(WaitingViewController.with(reason: Strings.loading), generation: generation)
+            present(WaitingViewController(reason: Strings.loading), generation: generation)
         }
         let openDock = dependencies.openDock
         handoffTask = Task { [weak self] in

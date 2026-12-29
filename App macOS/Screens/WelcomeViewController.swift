@@ -1,37 +1,44 @@
-import WalletDomain
-import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
+import SwiftUI
 
-import Cocoa
-
-final class WelcomeViewController: NSViewController, NativeWindowContentRetirement {
-    @IBOutlet weak var titleLabel: NSTextField!
-    @IBOutlet weak var messageLabel: NSTextField!
-    @IBOutlet weak var getStartedButton: NSButton!
-
+final class WelcomeViewController: NSViewController, NativeWindowContentRetirement, WalletDefaultAction {
     private var onGetStarted: (() -> Void)?
 
-    static func new(onGetStarted: @escaping () -> Void) -> WelcomeViewController {
-        let controller = instantiate(WelcomeViewController.self)
-        controller.onGetStarted = onGetStarted
-        return controller
+    init(onGetStarted: @escaping () -> Void) {
+        self.onGetStarted = onGetStarted
+        super.init(nibName: nil, bundle: nil)
     }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        titleLabel.stringValue = Strings.bigWallet
-        messageLabel.stringValue = Strings.welcomeScreenText
-        getStartedButton.title = Strings.getStarted
-        getStartedButton.isEnabled = onGetStarted != nil
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        hostWalletScreen {
+            WelcomeScreen { [weak self] in self?.submit() }
+        }
     }
 
-    @IBAction func actionButtonTapped(_ sender: Any) {
-        onGetStarted?()
-    }
+    func submit() { onGetStarted?() }
 
     func retire() {
         onGetStarted = nil
-        if isViewLoaded { getStartedButton.isEnabled = false }
+    }
+}
+
+private struct WelcomeScreen: View {
+    let getStarted: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            WalletScreenTitle(Strings.bigWallet)
+                .padding(.horizontal, 16)
+            Text(Strings.welcomeScreenText)
+                .font(.system(size: 21))
+                .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, 24)
+                .frame(maxHeight: .infinity)
+            WalletSubmitButton(title: Strings.getStarted, action: getStarted)
+        }
+        .padding(.top, 24)
+        .padding(.bottom, 32)
     }
 }

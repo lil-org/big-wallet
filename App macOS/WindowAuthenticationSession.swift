@@ -153,10 +153,10 @@ final class WindowAuthenticationSession: NSObject, NativeApprovalReviewTeardown,
             return
         }
         state = .password
-        let controller = PasswordViewController.with(
+        let controller = PasswordViewController(
             configuration: .init(mode: .enter, reason: reason), beginAction: walletAccess.beginAction
         ) { [weak self] action in self?.handle(action) }
-        let sheet = NSWindow(contentViewController: controller)
+        let sheet = WalletWindow(contentViewController: controller)
         sheet.styleMask = [.titled]
         sheet.isReleasedWhenClosed = false
         self.sheet = sheet

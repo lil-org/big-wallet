@@ -1,9 +1,5 @@
 import WalletDomain
-import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
-
-import Cocoa
+import SwiftUI
 
 private final class AccountSelectionButton: NSButton {
     override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
@@ -17,29 +13,48 @@ private final class AccountSelectionButton: NSButton {
     }
 }
 
-class AccountCellView: NSTableRowView {
+final class AccountCellView: NSTableRowView {
 
     private(set) var selectionButton: NSButton?
     private var toggleSelection: ((AccountCellView) -> Void)?
     private var showsAccountSelection: Bool { toggleSelection != nil }
-    
-    @IBOutlet weak var addressImageView: NSImageView! {
-        didSet {
-            addressImageView.wantsLayer = true
-            addressImageView.layer?.cornerRadius = 15
-            addressImageView.layer?.masksToBounds = true
-        }
+
+    let labelView = NSHostingView(rootView: WalletAccountLabel(title: "", image: nil))
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        labelView.sizingOptions = []
+        addSubview(labelView)
     }
-    @IBOutlet weak var addressTextField: NSTextField!
-    @IBOutlet private var walletListCenterX: NSLayoutConstraint!
-    
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        let rightToLeft = userInterfaceLayoutDirection == .rightToLeft
+        let inset: CGFloat = 8
+        var area = bounds
+        if let selectionButton {
+            let size = selectionButton.intrinsicContentSize
+            let x = rightToLeft ? bounds.minX + 12 : bounds.maxX - size.width - 12
+            let checkbox = NSRect(x: x, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+            selectionButton.frame = selectionButton.frame(forAlignmentRect: checkbox)
+            if rightToLeft { area.origin.x = checkbox.maxX }
+            area.size.width = max(0, area.width - size.width - 12)
+        }
+        labelView.frame = area.insetBy(dx: min(inset, area.width / 2), dy: 0)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let target = super.hitTest(point) else { return nil }
+        return target.isDescendant(of: labelView) ? self : target
+    }
+
     func setup(account: WalletAccount, walletId: String, isSelected: Bool, isDisabled: Bool,
                toggleSelection: ((AccountCellView) -> Void)? = nil) {
-        wantsLayer = true
         self.toggleSelection = toggleSelection
-        addressImageView.image = account.image
         let name = account.name(walletId: walletId)
-        addressTextField.stringValue = name ?? account.croppedAddress
         if showsAccountSelection {
             let button = selectionButton ?? makeSelectionButton()
             button.setAccessibilityLabel([name, account.coin.name, account.address].compactMap { $0 }.joined(separator: ", "))
@@ -48,18 +63,19 @@ class AccountCellView: NSTableRowView {
         } else if let selectionButton {
             selectionButton.removeFromSuperview()
             self.selectionButton = nil
-            walletListCenterX.isActive = true
-            addressTextField.lineBreakMode = .byClipping
-            addressTextField.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         }
+        let identifier: String?
 #if BW_SAFARI_VM_TESTING
         let address = account.coin == .ethereum ? account.address.lowercased() : account.address
         let selection = isSelected ? "selected" : "unselected"
-        addressTextField.setAccessibilityIdentifier(showsAccountSelection ? "safari.approval.account.\(address).\(selection)" : nil)
-        addressTextField.setAccessibilityLabel(account.address)
+        identifier = showsAccountSelection ? "safari.approval.account.\(address).\(selection)" : nil
+#else
+        identifier = nil
 #endif
-        setSelected(isSelected)
-        setDisabled(isDisabled)
+        labelView.rootView = WalletAccountLabel(title: name ?? account.croppedAddress, image: account.image,
+            isSelected: isSelected, isDisabled: isDisabled, identifier: identifier, fullAddress: account.address)
+        layer?.backgroundColor = (isSelected ? NSColor.selectedContentBackgroundColor : NSColor.clear).cgColor
+        needsLayout = true
     }
 
     private func makeSelectionButton() -> NSButton {
@@ -69,20 +85,7 @@ class AccountCellView: NSTableRowView {
         button.target = self
         button.action = #selector(toggleAccount)
         button.setAccessibilityElement(true)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         addSubview(button)
-        walletListCenterX.isActive = false
-        addressTextField.lineBreakMode = .byTruncatingMiddle
-        addressTextField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let leadingSpace = leadingAnchor.anchorWithOffset(to: addressImageView.leadingAnchor)
-        let trailingSpace = addressTextField.trailingAnchor.anchorWithOffset(to: button.leadingAnchor)
-        NSLayoutConstraint.activate([
-            button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            button.centerYAnchor.constraint(equalTo: centerYAnchor),
-            leadingSpace.constraint(equalTo: trailingSpace),
-            button.leadingAnchor.constraint(greaterThanOrEqualTo: addressTextField.trailingAnchor, constant: 8)
-        ])
         selectionButton = button
         return button
     }
@@ -105,17 +108,7 @@ class AccountCellView: NSTableRowView {
         outline.lineWidth = 2
         outline.stroke()
     }
-    
-    private func setDisabled(_ disabled: Bool) {
-        addressImageView.alphaValue = disabled ? 0.4 : 1
-        addressTextField.alphaValue = disabled ? 0.4 : 1
-    }
-    
-    private func setSelected(_ selected: Bool) {
-        layer?.backgroundColor = (selected ? NSColor.selectedContentBackgroundColor : NSColor.clear).cgColor
-        addressTextField.textColor = selected ? NSColor.selectedMenuItemTextColor : NSColor.labelColor
-    }
-    
+
     func blink() {
         let initialBackgroundColor = backgroundColor
         backgroundColor = .systemBlue.withAlphaComponent(0.4)
@@ -125,5 +118,5 @@ class AccountCellView: NSTableRowView {
             self?.animator().backgroundColor = initialBackgroundColor
         }
     }
-    
+
 }

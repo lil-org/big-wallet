@@ -13,25 +13,37 @@ extension WalletAccount {
 
     @MainActor
     var image: PlatformSpecificImage? {
-        switch coin {
-        case .ethereum:
-            return Blockies(seed: address.lowercased()).createImage()
-        case .solana:
-            guard let logo = PlatformSpecificImage(named: "solana") else { return nil }
-            return SolanaAccountIcon.image(seed: address, logo: logo)
-        }
+        AccountIcon.image(for: self)
     }
-    
-
 }
 
 @MainActor
-private enum SolanaAccountIcon {
+private enum AccountIcon {
+    private static let cache: NSCache<NSString, PlatformSpecificImage> = {
+        let cache = NSCache<NSString, PlatformSpecificImage>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static func image(for account: WalletAccount) -> PlatformSpecificImage? {
+        let seed = account.coin == .ethereum ? account.address.lowercased() : account.address
+        let key = "\(account.coin.rawValue):\(seed)" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        let image: PlatformSpecificImage?
+        switch account.coin {
+        case .ethereum:
+            image = Blockies(seed: seed).createImage()
+        case .solana:
+            guard let logo = PlatformSpecificImage(named: "solana") else { return nil }
+            image = makeImage(seed: seed, logo: logo)
+        }
+        if let image { cache.setObject(image, forKey: key) }
+        return image
+    }
 
     private static let canvasSize = CGSize(width: 32, height: 32)
     private static let logoMaxSize = CGSize(width: 15, height: 15)
     private static let logoAlpha: CGFloat = 0.82
-    private static let imageCache = NSCache<NSString, PlatformSpecificImage>()
     private static let fnvOffsetBasis: UInt64 = 14_695_981_039_346_656_037
     private static let fnvPrime: UInt64 = 1_099_511_628_211
 
@@ -40,17 +52,6 @@ private enum SolanaAccountIcon {
         0x7A5F86, 0x5D6A9A, 0x4A789C, 0x3F7A92, 0x42766A, 0x61724D, 0x75664A,
         0x845B4F, 0x7B6474, 0x606B80, 0x516F75, 0x6A6F90, 0x4F7760, 0x6D667E
     ]
-
-    static func image(seed: String, logo: PlatformSpecificImage) -> PlatformSpecificImage {
-        let cacheKey = seed as NSString
-        if let cachedImage = imageCache.object(forKey: cacheKey) {
-            return cachedImage
-        }
-
-        let image = makeImage(seed: seed, logo: logo)
-        imageCache.setObject(image, forKey: cacheKey)
-        return image
-    }
 
     private static func makeImage(seed: String, logo: PlatformSpecificImage) -> PlatformSpecificImage {
         #if os(iOS) || os(visionOS)

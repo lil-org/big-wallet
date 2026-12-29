@@ -22,11 +22,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         let access = ApplicationServices.shared.access
         let registry = MobileWalletSceneRegistry.shared
-        let window = self.window ?? UIWindow(windowScene: windowScene)
+        let window = UIWindow(windowScene: windowScene)
         self.window = window
-        UIApplication.shared.replaceRootViewController(
-            with: MobileWalletRootViewController(access: access), in: window
-        )
+        window.rootViewController = MobileWalletRootViewController(access: access)
         registry.register(window)
         window.makeKeyAndVisible()
         

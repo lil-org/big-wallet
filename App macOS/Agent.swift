@@ -712,7 +712,7 @@ extension Agent.ActiveApproval {
         case .approveMessage(let action):
             showApproveMessage(action, review: review)
         case .approveTransaction(let action):
-            let controller = ApproveTransactionViewController.with(
+            let controller = ApproveTransactionViewController(
                 action: action,
                 review: review,
                 access: walletAccess
@@ -835,7 +835,7 @@ extension Agent.ActiveApproval {
         let window = controller.window
         var authenticationTask: Task<Void, Never>?
         let authenticate = authenticate
-        let approveViewController = ApproveViewController.with(
+        let approveViewController = ApproveViewController(
             subject: action.subject,
             meta: action.meta,
             account: action.account,
@@ -921,7 +921,7 @@ extension Agent.ActiveApproval {
             installProtectedContent(waiting, in: windowController, revealWindow: revealWindow, didInstall: didInstall)
             return
         }
-        let waiting = WaitingViewController.with(
+        let waiting = WaitingViewController(
             reason: reason,
             detail: detail,
             isWorking: isWorking,

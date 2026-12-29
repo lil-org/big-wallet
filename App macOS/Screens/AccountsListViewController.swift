@@ -3,7 +3,7 @@ import WalletAuthority
 import WalletNetworking
 // ∅ 2026 lil org
 
-import Cocoa
+import SwiftUI
 import SafariServices
 
 @MainActor
@@ -62,7 +62,7 @@ final class WalletWindowEdits {
     }
 }
 
-class AccountsListViewController: NSViewController, NativeWalletProtectedContent {
+final class AccountsListViewController: WalletAccessViewController, NativeWalletProtectedContent {
 
     var walletsManager = ApplicationServices.shared.wallets
     var authenticate: @MainActor (NSWindow?, AuthenticationReason, WalletAuthenticationChallenge) async -> WalletAuthenticationGrant? = {
@@ -77,7 +77,6 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
     private let customNetworkRecovery = CustomNetworkRecoveryState()
     private weak var customNetworkRecoverySheet: NSWindow?
-    let walletAccess: NativeWalletAccess
     private var cellModels = [CellModel]()
     private var preferencesButton: NSButton?
     private var loadTask: Task<Void, Never>?
@@ -99,13 +98,6 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     var newWalletId: String?
     var getBackToRect: CGRect?
 
-    init(access: NativeWalletAccess) {
-        walletAccess = access
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { return nil }
-    
     private enum CellModel: Equatable {
         case wallet(WalletAccountListRow)
         case addAccountOption(AddAccountOption)
@@ -129,13 +121,28 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         }
     }
     
-    var content: AccountsListView { view as! AccountsListView }
-    private var addButton: NSButton { content.addButton }
-    private var titleLabel: NSTextField { content.titleLabel }
-    var tableView: RightClickTableView { content.tableView }
+    let list = AccountListPresentation()
+    let addButton = NSButton(title: "+", target: nil, action: nil)
+    var tableView: RightClickTableView { list.tableView }
 
     override func loadView() {
-        view = AccountsListView.load()
+        addButton.font = .systemFont(ofSize: 29)
+        addButton.bezelStyle = .inline
+        addButton.isBordered = false
+        addButton.focusRingType = .none
+        addButton.setAccessibilityLabel(Strings.addWallet)
+        addButton.target = self
+        addButton.action = #selector(addButtonTapped(_:))
+        addButton.menu = NSMenu()
+        addButton.menu?.delegate = self
+        setupPreferencesButtonIfNeeded()
+        hostWalletScreen {
+            AccountsListView(list: list, retry: { [weak self] in self?.retryWalletLoad() }) {
+                WalletManagementHeader(preferences: preferencesButton, add: addButton)
+            } footer: {
+                EmptyView()
+            }
+        }
     }
 
     private var wallets: [WalletSnapshot] {
@@ -163,6 +170,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         isClosed = true
         if isViewLoaded {
             closeManagement()
+            list.status = nil
             cellModels.removeAll()
             tableView.reloadData()
             Window.clearText(in: view)
@@ -195,10 +203,6 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
             guard let self, !isClosed, viewIfLoaded?.window?.contentViewController === self else { return false }
             return walletAccess.beginAction()
         }
-        addButton.target = self
-        addButton.action = #selector(addButtonTapped(_:))
-        addButton.menu = NSMenu()
-        addButton.menu?.delegate = self
         tableView.delegate = self
         tableView.dataSource = self
         tableView.target = self
@@ -210,11 +214,6 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
             guard let self else { return }
             activateRow(at: tableView.selectedRow)
         }
-        content.accountsListBottomConstraint.constant = 0
-        content.bottomButtonsStackView.isHidden = true
-        content.networkButton.isHidden = true
-        content.primaryButton.isEnabled = false
-        setupPreferencesButtonIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged(_:)), name: .walletsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged(_:)), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletStoreChanged), name: .walletStoreChanged, object: walletsManager)
@@ -241,44 +240,34 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     }
 
     private func reloadHeader() {
-        titleLabel.stringValue = Strings.wallets
         addButton.isHidden = wallets.isEmpty
         addButton.isEnabled = canStartWalletMutation
         preferencesButton?.isHidden = !shouldShowPreferencesButton
         preferencesButton?.isEnabled = !customNetworkRecovery.isActive
         tableView.isEnabled = !customNetworkRecovery.isActive
-        content.titleLabelTopConstraint.constant = 8
-        content.websiteNameStackView.isHidden = true
     }
 
     private func setupPreferencesButtonIfNeeded() {
         guard shouldShowPreferencesButton else { return }
 
-        let button = NSButton(image: Images.preferences.with(pointSize: 18, weight: .regular) ?? Images.preferences,
-                              target: self,
-                              action: #selector(preferencesButtonTapped(_:)))
+        let button = NSButton(title: Strings.bigWallet, target: self, action: #selector(preferencesButtonTapped(_:)))
+        button.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: Strings.bigWallet)
+        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
         button.bezelStyle = .inline
         button.focusRingType = .none
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.toolTip = Strings.bigWallet
-        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setAccessibilityLabel(Strings.bigWallet)
 
         let menu = NSMenu(title: Strings.bigWallet)
         menu.delegate = self
         button.menu = menu
 
-        view.addSubview(button)
-        NSLayoutConstraint.activate([
-            button.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            button.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
-            button.widthAnchor.constraint(equalToConstant: 35),
-            button.heightAnchor.constraint(equalToConstant: 34)
-        ])
         preferencesButton = button
     }
     
-    @IBAction func addButtonTapped(_ sender: NSButton) {
+    @objc private func addButtonTapped(_ sender: NSButton) {
         guard canStartWalletMutation, walletAccess.beginAction() else { return }
         let menu = sender.menu
         let createItem = NSMenuItem(title: AddAccountOption.createNew.title, action: #selector(didClickCreateAccount), keyEquivalent: "")
@@ -289,10 +278,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         menu?.addItem(.separator())
         menu?.addItem(importItem)
         
-        var origin = sender.frame.origin
-        origin.x += sender.frame.width
-        origin.y += sender.frame.height
-        menu?.popUp(positioning: nil, at: origin, in: view)
+        menu?.popUp(positioning: nil, at: NSPoint(x: sender.bounds.maxX, y: sender.bounds.maxY), in: sender)
     }
 
     @objc private func preferencesButtonTapped(_ sender: NSButton) {
@@ -308,9 +294,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         menu.addItem(preferencesMenuItem(title: Strings.dropUsALine, action: #selector(didClickDropUsALine)))
         menu.addItem(preferencesMenuItem(title: Strings.viewOnX, action: #selector(didClickViewOnX)))
 
-        var origin = sender.frame.origin
-        origin.y += sender.frame.height
-        menu.popUp(positioning: nil, at: origin, in: view)
+        menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.minX, y: sender.bounds.maxY), in: sender)
     }
 
     private func preferencesMenuItem(title: String, action: Selector) -> NSMenuItem {
@@ -509,7 +493,7 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
     @objc private func didClickImportAccount() {
         guard canStartWalletMutation, walletAccess.beginAction() else { return }
         guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController else { return }
-        let importViewController = ImportViewController.with(access: walletAccess)
+        let importViewController = ImportViewController(access: walletAccess)
         window.installProtectedContent(importViewController, access: walletAccess)
     }
 
@@ -734,14 +718,14 @@ class AccountsListViewController: NSViewController, NativeWalletProtectedContent
         }
     }
 
-    @objc private func retryWalletLoad() {
+    func retryWalletLoad() {
         guard hasCurrentPresentation, !customNetworkRecovery.isActive, walletAccess.beginAction() else { return }
         loadWallets(retry: true)
     }
 
     private func updateLoadStatus() {
-        content.updateLoadState(walletsManager, isLoading: loadTask != nil, isCreating: walletCreation.isConfirmed,
-            offersRecovery: walletsManager.offersWalletRecovery) { [weak self] in self?.retryWalletLoad() }
+        list.updateLoadState(walletsManager, isLoading: loadTask != nil, isCreating: walletCreation.isConfirmed,
+                             offersRecovery: walletsManager.offersWalletRecovery)
     }
 
     private func loadWallets(retry: Bool) {
@@ -993,9 +977,7 @@ extension AccountsListViewController: AccountsHeaderDelegate {
         let row = tableView.row(for: sender)
         guard let wallet = walletForRow(row) else { return }
         
-        let editAccountsViewController = EditAccountsViewController.with(access: walletAccess)
-        editAccountsViewController.walletsManager = walletsManager
-        editAccountsViewController.wallet = wallet
+        let editAccountsViewController = EditAccountsViewController(wallet: wallet, walletsManager: walletsManager, access: walletAccess)
         editAccountsViewController.getBackToRect = tableView.visibleRect
         window.installProtectedContent(editAccountsViewController, access: walletAccess)
     }
@@ -1017,6 +999,8 @@ extension AccountsListViewController: AccountsHeaderDelegate {
 }
 
 extension AccountsListViewController: NSTableViewDelegate {
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { nil }
+
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isClosed,
@@ -1040,21 +1024,22 @@ extension AccountsListViewController: NSTableViewDataSource {
         guard !isClosed, cellModels.indices.contains(row) else { return nil }
         switch cellModels[row] {
         case .wallet(.account(let wallet, let account)):
-            let rowView = tableView.makeViewOfType(AccountCellView.self)
+            let rowView = tableView.reusableRow(AccountCellView())
             rowView.setup(account: account, walletId: wallet.id, isSelected: false, isDisabled: false)
             return rowView
         case .wallet(.mnemonicWalletHeader(let wallet)):
-            let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
+            let rowView = tableView.reusableRow(AccountsHeaderRowView())
             configureHeader(rowView, for: wallet)
             return rowView
         case .wallet(.privateKeyWalletsHeader):
-            let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
+            let rowView = tableView.reusableRow(AccountsHeaderRowView())
             rowView.setup(walletName: nil, multicoinWallet: false, delegate: nil)
             return rowView
         case .addAccountOption(let option):
-            let rowView = tableView.makeViewOfType(AddAccountOptionCellView.self)
-            rowView.setup(title: option.title, isEnabled: canStartWalletMutation)
-            return rowView
+            return tableView.walletRow(AccountOptionRow(title: option.title, isEnabled: canStartWalletMutation) { [weak self] in
+                guard let self, cellModels.indices.contains(row), cellModels[row] == .addAccountOption(option) else { return }
+                activateRow(at: row)
+            })
         }
     }
 

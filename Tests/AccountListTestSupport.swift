@@ -142,12 +142,13 @@ func clickAccountRow(
     endingAt endRow: Int? = nil,
     in table: RightClickTableView,
     window: NSWindow,
-    targetWindowOnly: Bool = false
+    targetWindowOnly: Bool = false,
+    horizontalOffset: CGFloat = 10
 ) throws {
     let rowRect = table.rect(ofRow: row)
-    let point = table.convert(NSPoint(x: rowRect.minX + 10, y: rowRect.midY), to: nil)
+    let point = table.convert(NSPoint(x: rowRect.minX + horizontalOffset, y: rowRect.midY), to: nil)
     let endRect = table.rect(ofRow: endRow ?? row)
-    let endPoint = table.convert(NSPoint(x: endRect.minX + 10, y: endRect.midY), to: nil)
+    let endPoint = table.convert(NSPoint(x: endRect.minX + horizontalOffset, y: endRect.midY), to: nil)
     let timestamp = ProcessInfo.processInfo.systemUptime
     let down = try XCTUnwrap(NSEvent.mouseEvent(
         with: .leftMouseDown,
@@ -249,5 +250,21 @@ final class PopupRecordingMenu: NSMenu {
             _ = delegate.perform(selector, with: self)
         }
         return false
+    }
+}
+
+extension NSView {
+    func frameInWallet(_ container: NSView) -> CGRect {
+        let frame = convert(bounds, to: container)
+        guard !container.isFlipped else { return frame }
+        return CGRect(x: frame.minX, y: container.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+    }
+
+    func descendant<View: NSView>(of type: View.Type) -> View? {
+        for view in subviews {
+            if let match = view as? View { return match }
+            if let match = view.descendant(of: type) { return match }
+        }
+        return nil
     }
 }

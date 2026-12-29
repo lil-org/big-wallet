@@ -1,11 +1,8 @@
+import AppKit
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
 
-import Cocoa
-
-class ImportViewController: NSViewController, NativeWalletProtectedContent {
+final class ImportViewController: WalletAccessViewController, NativeWalletProtectedContent, WalletDialog {
     @MainActor
     struct Dependencies {
         var validate = WalletImportState.validateInput
@@ -14,26 +11,14 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         var runPasswordPrompt: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
     }
 
-    let walletAccess: NativeWalletAccess
-
-    init?(coder: NSCoder, access: NativeWalletAccess) {
-        walletAccess = access
-        super.init(coder: coder)
-    }
-
-    required init?(coder: NSCoder) { return nil }
-
-    static func with(access: NativeWalletAccess) -> ImportViewController {
-        instantiate(ImportViewController.self) { ImportViewController(coder: $0, access: access) }
-    }
     var dependencies = Dependencies()
-    private lazy var importState = WalletImportState(
-        readInput: { [weak self] in self?.textField?.stringValue },
+    private(set) lazy var importState = WalletImportState(
+        readInput: { [weak self] in self?.textField.stringValue },
         validateAccess: { [weak self] in self?.validateManagementActions() == true },
         requireAccess: { [walletAccess] in try walletAccess.requireCurrentAccess() },
         onEvent: { [weak self] in self?.handleImport($0) }
     )
-    let validationLabel = NSTextField(wrappingLabelWithString: "")
+    let textField = NSTextField()
     private var isRetired: Bool { importState.phase == .retired }
     private var passwordPrompt: NSAlert?
     private var hasCurrentPresentation: Bool {
@@ -56,47 +41,36 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         if isViewLoaded {
             Window.clearSecretInput(textField)
             textField.isEnabled = false
-            okButton.isEnabled = false
-            cancelButton.isEnabled = false
         }
     }
-    
-    @IBOutlet weak var titleTextField: NSTextField!
-    @IBOutlet weak var textField: NSTextField! {
-        didSet {
-            textField.delegate = self
-            textField.cell?.allowsUndo = false
-            textField.placeholderString = Strings.importWalletTextFieldPlaceholder
-        }
-    }
-    
-    @IBOutlet weak var cancelButton: NSButton!
-    @IBOutlet weak var okButton: NSButton!
-    
+
     isolated deinit {
         Window.clearSecretInput(textField)
     }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        cancelButton.title = Strings.cancel
-        okButton.title = Strings.ok
-        titleTextField.stringValue = Strings.importWallet.replacingOccurrences(of: " ", with: "\n")
-        validationLabel.textColor = .systemRed
-        validationLabel.font = .preferredFont(forTextStyle: .caption1)
-        validationLabel.alignment = .center
-        validationLabel.translatesAutoresizingMaskIntoConstraints = false
-        validationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        view.addSubview(validationLabel)
-        NSLayoutConstraint.activate([
-            validationLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            validationLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            validationLabel.topAnchor.constraint(equalTo: textField.bottomAnchor, constant: 4),
-            validationLabel.bottomAnchor.constraint(lessThanOrEqualTo: cancelButton.topAnchor, constant: -4)
-        ])
+    override func loadView() {
+        textField.delegate = self
+        textField.cell?.allowsUndo = false
+        textField.cell?.wraps = true
+        textField.usesSingleLineMode = false
+        textField.lineBreakMode = .byWordWrapping
+        textField.isAutomaticTextCompletionEnabled = false
+        textField.placeholderString = Strings.importWalletTextFieldPlaceholder
+        textField.setAccessibilityIdentifier("wallet.import.input")
+        textField.isEnabled = !isRetired
+        hostWalletScreen {
+            WalletImportScreen(state: importState, field: textField,
+                               cancel: { [weak self] in self?.cancel() },
+                               submit: { [weak self] in self?.submit() })
+        }
     }
 
-    @IBAction func actionButtonTapped(_ sender: Any) {
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        if hasCurrentPresentation { view.window?.makeFirstResponder(textField) }
+    }
+
+    func submit() {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
         importState.submit(prepareStore: dependencies.prepareStore, importWallet: dependencies.importWallet) { reply in
             reply(showPasswordAlert())
@@ -110,7 +84,7 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         alert.alertStyle = .informational
         alert.addButton(withTitle: Strings.ok)
         alert.addButton(withTitle: Strings.cancel)
-        
+
         let passwordTextField = NSSecureTextField(
             frame: NSRect(x: 0, y: 0, width: 160, height: 20)
         )
@@ -119,7 +93,7 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         passwordTextField.isAutomaticTextCompletionEnabled = false
         passwordTextField.cell?.allowsUndo = false
         passwordTextField.alignment = .center
-        
+
         alert.window.initialFirstResponder = passwordTextField
         passwordPrompt = alert
         defer {
@@ -142,10 +116,6 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         } else {
             textField.isEnabled = phase.acceptsInput || phase == .prompting
         }
-        okButton.isEnabled = importState.canSubmit
-        okButton.title = importState.submitTitle
-        cancelButton.isEnabled = phase.allowsCancellation
-        validationLabel.stringValue = importState.inputError ?? ""
 
         switch event {
         case .changed: break
@@ -161,19 +131,23 @@ class ImportViewController: NSViewController, NativeWalletProtectedContent {
         accountsListViewController.newWalletId = newWalletId
         window.installProtectedContent(accountsListViewController, access: walletAccess)
     }
-    
-    @IBAction func cancelButtonTapped(_ sender: NSButton) {
-        guard hasCurrentPresentation, walletAccess.beginAction() else { return }
+
+    func cancel() {
+        guard importState.phase.allowsCancellation, hasCurrentPresentation, walletAccess.beginAction() else { return }
         showAccountsList(newWalletId: nil)
     }
-    
+
 }
 
 extension ImportViewController: NSTextFieldDelegate {
-    
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        handleEditingCommand(commandSelector, in: textView)
+    }
+
     func controlTextDidChange(_ obj: Notification) {
         guard importState.phase.acceptsInput, hasCurrentPresentation, walletAccess.beginAction() else { return }
         importState.validate(using: dependencies.validate)
     }
-    
+
 }

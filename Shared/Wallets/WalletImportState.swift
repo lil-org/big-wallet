@@ -1,8 +1,9 @@
 import Foundation
+import Observation
 import WalletAuthority
 import WalletDomain
 
-@MainActor
+@MainActor @Observable
 final class WalletImportState {
     enum Phase: Equatable {
         case editing, prompting, preparing, importing, failed, dismissing, completed, retired
@@ -43,8 +44,9 @@ final class WalletImportState {
     private let validateAccess: () -> Bool
     private let requireAccess: () throws -> WalletAccessSession
     private let onEvent: (Event) -> Void
-    private var revision: UInt64 = 0
-    private var task: Task<Void, Never>?
+    @ObservationIgnored private var revision: UInt64 = 0
+    @ObservationIgnored private var task: Task<Void, Never>?
+    private(set) var hasInput = false
     private(set) var phase = Phase.editing
     private(set) var validation = WalletsManager.InputValidationResult.invalid
 
@@ -66,6 +68,7 @@ final class WalletImportState {
         guard phase.acceptsInput, validateAccess(), let input = readInput() else { return }
         cancelTask()
         let revision = revision
+        hasInput = !input.isEmpty
         validation = .invalid
         phase = .editing
         task = Task { [weak self] in
@@ -160,6 +163,7 @@ final class WalletImportState {
     func retire() {
         guard phase != .retired else { return }
         phase = .retired
+        hasInput = false
         validation = .invalid
         cancelTask()
     }

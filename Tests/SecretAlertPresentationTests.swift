@@ -80,7 +80,7 @@ final class SecretAlertPresentationTests: XCTestCase {
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let controller = instantiate(AccountsListViewController.self, from: .main)
+        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "scene-reveal")]
         reader.walletData = ["scene-reveal": WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
@@ -88,7 +88,6 @@ final class SecretAlertPresentationTests: XCTestCase {
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
         controller.walletsManager = manager
-        controller.access = try unlockedWalletAccessForTesting()
         window.rootViewController = controller
         window.makeKeyAndVisible()
         window.layoutIfNeeded()

@@ -8,6 +8,10 @@ import Cocoa
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
     
+    static func main() {
+        WalletApplication.run()
+    }
+
     private let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     private lazy var agent = Agent.shared
     private lazy var walletsManager = ApplicationServices.shared.wallets
@@ -77,7 +81,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    @IBAction func openWallet(_ sender: Any?) {
+    @objc func openWallet(_ sender: Any?) {
         openWallet()
     }
 

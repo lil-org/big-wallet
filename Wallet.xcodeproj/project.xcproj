@@ -321,6 +321,62 @@
           "path": "Views",
           "children": [
             {
+              "path": "WalletAccessViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletAccountList.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "AccountEditorScreen.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "EditAccountsViewController.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletImportScreen.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletScreen.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
+              "path": "WalletForm.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+                "Big Wallet iOS/compile-sources",
+                "Big Wallet visionOS/compile-sources",
+              ],
+            }, {
               "path": "EditTransactionView.swift",
               "index": true,
               "target-membership": [
@@ -474,18 +530,13 @@
       "path": "App macOS",
       "children": [
         {
-          "kind": "variant-group",
-          "name": "AccountsListView.xib",
+          "path": "WalletApplication.swift",
           "target-membership": [
-            "Big Wallet/resources",
-            "Big Wallet Ambient/resources",
+            "Big Wallet/compile-sources",
+            "Big Wallet Ambient/compile-sources",
           ],
-          "children": [
-            {
-              "path": "Base.lproj/AccountsListView.xib",
-            },
-          ],
-        }, {
+        },
+        {
           "kind": "group",
           "path": "Library",
           "children": [
@@ -607,12 +658,6 @@
                 "Big Wallet Ambient/compile-sources",
               ],
             }, {
-              "path": "EditAccountsViewController.swift",
-              "target-membership": [
-                "Big Wallet/compile-sources",
-                "Big Wallet Ambient/compile-sources",
-              ],
-            }, {
               "path": "ApproveTransactionViewController.swift",
               "index": true,
               "target-membership": [
@@ -640,6 +685,13 @@
           "path": "Views",
           "children": [
             {
+              "path": "ApprovalScreen.swift",
+              "target-membership": [
+                "Big Wallet/compile-sources",
+                "Big Wallet Ambient/compile-sources",
+              ],
+            },
+            {
               "path": "AccountsListView.swift",
               "target-membership": [
                 "Big Wallet/compile-sources",
@@ -652,19 +704,13 @@
                 "Big Wallet Ambient/compile-sources",
               ],
             }, {
-              "path": "PreviewAccountCellView.swift",
-              "target-membership": [
-                "Big Wallet/compile-sources",
-                "Big Wallet Ambient/compile-sources",
-              ],
-            }, {
               "path": "AccountsHeaderRowView.swift",
               "target-membership": [
                 "Big Wallet/compile-sources",
                 "Big Wallet Ambient/compile-sources",
               ],
             }, {
-              "path": "AddAccountOptionCellView.swift",
+              "path": "AccountOptionRow.swift",
               "target-membership": [
                 "Big Wallet/compile-sources",
                 "Big Wallet Ambient/compile-sources",
@@ -679,31 +725,6 @@
           ],
         },
         { "path": "Assets.xcassets", "target-membership": [ "Big Wallet/resources" ] },
-        {
-          "kind": "group",
-          "path": "Content",
-          "children": [
-            {
-              "path": "Images.swift",
-              "target-membership": [
-                "Big Wallet/compile-sources",
-                "Big Wallet Ambient/compile-sources",
-              ],
-            },
-          ],
-        }, {
-          "kind": "variant-group",
-          "name": "Main.storyboard",
-          "target-membership": [
-            "Big Wallet/resources",
-            "Big Wallet Ambient/resources",
-          ],
-          "children": [
-            {
-              "path": "Base.lproj/Main.storyboard",
-            },
-          ],
-        },
         { "path": "Info.plist" },
         {
           "kind": "group",
@@ -749,26 +770,6 @@
                 "Big Wallet visionOS/compile-sources",
               ],
             }, {
-              "path": "DataStateView.swift",
-              "encoding": "utf8",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
-            }, {
-              "path": "KeyboardObserver.swift",
-              "encoding": "utf8",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
-            }, {
-              "path": "ButtonWithExtendedArea.swift",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
-            }, {
               "path": "LocalAuthentication.swift",
               "target-membership": [
                 "Big Wallet iOS/compile-sources",
@@ -792,24 +793,6 @@
                 "Big Wallet iOS/compile-sources",
                 "Big Wallet visionOS/compile-sources",
               ],
-            }, {
-              "path": "UIApplication.swift",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
-            }, {
-              "path": "CGFloat.swift",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
-            }, {
-              "path": "UITableView.swift",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
             },
           ],
         }, {
@@ -827,16 +810,22 @@
                     "Big Wallet visionOS/compile-sources",
                   ],
                 }, {
-                  "path": "EditAccountsViewController.swift",
-                  "target-membership": [
-                    "Big Wallet iOS/compile-sources",
-                    "Big Wallet visionOS/compile-sources",
-                  ],
-                }, {
                   "kind": "group",
                   "path": "Views",
                   "children": [
                     {
+                      "path": "WalletActivityTableView.swift",
+                      "target-membership": [
+                        "Big Wallet iOS/compile-sources",
+                        "Big Wallet visionOS/compile-sources",
+                      ],
+                    }, {
+                      "path": "AccountsListScreen.swift",
+                      "target-membership": [
+                        "Big Wallet iOS/compile-sources",
+                        "Big Wallet visionOS/compile-sources",
+                      ],
+                    }, {
                       "path": "AccountsHeaderView.swift",
                       "encoding": "utf8",
                       "target-membership": [
@@ -844,14 +833,7 @@
                         "Big Wallet visionOS/compile-sources",
                       ],
                     }, {
-                      "path": "PreviewAccountTableViewCell.swift",
-                      "encoding": "utf8",
-                      "target-membership": [
-                        "Big Wallet iOS/compile-sources",
-                        "Big Wallet visionOS/compile-sources",
-                      ],
-                    }, {
-                      "path": "AccountTableViewCell.swift",
+                      "path": "WalletAccountRow.swift",
                       "target-membership": [
                         "Big Wallet iOS/compile-sources",
                         "Big Wallet visionOS/compile-sources",
@@ -874,50 +856,8 @@
               ],
             },
           ],
-        }, {
-          "kind": "variant-group",
-          "name": "Main.storyboard",
-          "target-membership": [
-            "Big Wallet iOS/resources",
-            "Big Wallet visionOS/resources",
-          ],
-          "children": [
-            {
-              "path": "Base.lproj/Main.storyboard",
-            },
-          ],
         },
-        { "path": "Assets.xcassets", "target-membership": [ "Big Wallet iOS/resources" ] },
-        {
-          "kind": "group",
-          "path": "Content",
-          "children": [
-            {
-              "path": "Images.swift",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
-            }, {
-              "path": "Storyboard.swift",
-              "target-membership": [
-                "Big Wallet iOS/compile-sources",
-                "Big Wallet visionOS/compile-sources",
-              ],
-            },
-          ],
-        }, {
-          "kind": "variant-group",
-          "name": "LaunchScreen.storyboard",
-          "target-membership": [
-            "Big Wallet iOS/resources",
-          ],
-          "children": [
-            {
-              "path": "Base.lproj/LaunchScreen.storyboard",
-            },
-          ],
-        },
+        { "path": "MobileAssets.xcassets", "target-membership": [ "Big Wallet iOS/resources", "Big Wallet visionOS/resources" ] },
         { "path": "Info.plist" },
       ],
     }, {
@@ -1219,6 +1159,14 @@
         },
         { "path": "OnboardingCancellationTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
         { "path": "WindowAuthenticationSessionTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        {
+          "path": "WalletScreenTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        },
         {
           "path": "PasswordStorageTests.swift",
           "target-membership": [

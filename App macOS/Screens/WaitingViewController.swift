@@ -1,60 +1,38 @@
-import WalletDomain
-import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
+import SwiftUI
 
-import Cocoa
+@MainActor @Observable
+final class WaitingPresentation {
+    var title = ""
+    var detail: String?
+    var isWorking = false
+    var canSubmit = true
+    var submitTitle = Strings.ok
+}
 
 class WaitingViewController: NSViewController, NativeWindowContentRetirement {
-    
-    private var reason = ""
-    private var detail: String?
-    private var isWorking = true
+    let presentation = WaitingPresentation()
+    let actionButton = NSButton()
     private var closeCompletion: (() -> Void)?
     private var retryAction: (() -> Void)?
-    
-    @IBOutlet weak var progressIndicator: NSProgressIndicator!
-    @IBOutlet weak var titleLabel: NSTextField!
-    @IBOutlet weak var okButton: NSButton!
-    let detailScrollView = NSTextView.scrollableTextView()
 
-    static func with(
-        reason: String,
-        detail: String? = nil,
-        isWorking: Bool = true,
-        retryAction: (() -> Void)? = nil,
-        closeCompletion: (() -> Void)? = nil
-    ) -> WaitingViewController {
-        let controller = instantiate(WaitingViewController.self)
-        controller.reason = reason
-        controller.detail = detail
-        controller.isWorking = isWorking
-        controller.retryAction = retryAction
-        controller.closeCompletion = closeCompletion
-        return controller
-    }
-    
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        detailScrollView.translatesAutoresizingMaskIntoConstraints = false
-        detailScrollView.borderType = .noBorder
-        detailScrollView.drawsBackground = false
-        detailScrollView.hasVerticalScroller = true
-        detailScrollView.autohidesScrollers = true
-        if let text = detailScrollView.documentView as? NSTextView {
-            text.isEditable = false
-            text.drawsBackground = false
-            text.font = .preferredFont(forTextStyle: .body, options: [:])
-            text.alignment = .center
-        }
-        view.addSubview(detailScrollView)
-        NSLayoutConstraint.activate([
-            detailScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            detailScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            detailScrollView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 12),
-            detailScrollView.bottomAnchor.constraint(equalTo: okButton.topAnchor, constant: -12)
-        ])
+    init(reason: String, detail: String? = nil, isWorking: Bool = true,
+         retryAction: (() -> Void)? = nil, closeCompletion: (() -> Void)? = nil) {
+        self.closeCompletion = closeCompletion
+        super.init(nibName: nil, bundle: nil)
+        actionButton.bezelStyle = .rounded
+        actionButton.controlSize = .large
+        actionButton.target = self
+        actionButton.action = #selector(submit)
+        actionButton.setAccessibilityIdentifier("wallet.waiting.submit")
         update(reason: reason, detail: detail, isWorking: isWorking, retryAction: retryAction)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        hostWalletScreen {
+            WaitingScreen(presentation: presentation, action: actionButton)
+        }
     }
 
     override func viewDidAppear() {
@@ -63,26 +41,17 @@ class WaitingViewController: NSViewController, NativeWindowContentRetirement {
     }
 
     func update(reason: String, detail: String? = nil, isWorking: Bool = true, retryAction: (() -> Void)? = nil) {
-        self.reason = reason
-        self.detail = detail
-        self.isWorking = isWorking
+        guard presentation.canSubmit else { return }
         self.retryAction = retryAction
-        guard isViewLoaded else { return }
-        titleLabel.stringValue = reason
-        detailScrollView.isHidden = detail == nil
-        let detailText = detail ?? ""
-        if let text = detailScrollView.documentView as? NSTextView, text.string != detailText {
-            text.string = detailText
-            text.scrollRangeToVisible(NSRange(location: 0, length: 0))
-        }
-        okButton.title = retryAction == nil ? Strings.ok : Strings.tryAgain
-        progressIndicator.isHidden = !isWorking || retryAction != nil
-        if isWorking && retryAction == nil { progressIndicator.startAnimation(nil) }
-        else { progressIndicator.stopAnimation(nil) }
+        presentation.title = reason
+        presentation.detail = detail
+        presentation.submitTitle = retryAction == nil ? Strings.ok : Strings.tryAgain
+        actionButton.title = presentation.submitTitle
+        presentation.isWorking = isWorking && retryAction == nil
     }
 
-    @IBAction func actionButtonTapped(_ sender: Any) {
-        guard isViewLoaded, okButton.isEnabled else { return }
+    @objc func submit() {
+        guard isViewLoaded, presentation.canSubmit else { return }
         if let retryAction { retryAction() }
         else { Window.closeWindow(idToClose: view.window?.windowNumber) }
     }
@@ -90,15 +59,50 @@ class WaitingViewController: NSViewController, NativeWindowContentRetirement {
     func retire() {
         closeCompletion = nil
         retryAction = nil
-        if isViewLoaded { okButton.isEnabled = false }
+        actionButton.isEnabled = false
+        presentation.canSubmit = false
+        presentation.detail = nil
+        presentation.isWorking = false
     }
-    
 }
 
 extension WaitingViewController: NSWindowDelegate {
-
     func windowWillClose(_ notification: Notification) {
         closeCompletion?()
     }
+}
 
+private struct WaitingScreen: View {
+    let presentation: WaitingPresentation
+    let action: NSButton
+
+    var body: some View {
+        VStack(spacing: 12) {
+            WalletScreenTitle(presentation.title)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail = presentation.detail {
+                ScrollView {
+                    Text(verbatim: detail)
+                        .textSelection(.enabled)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("wallet.waiting.detail")
+                }
+                .id(detail)
+            }
+            if presentation.isWorking {
+                ProgressView()
+                    .controlSize(.large)
+                    .frame(maxHeight: .infinity)
+            } else if presentation.detail == nil {
+                Spacer(minLength: 0)
+            }
+            WalletControl(action)
+                .fixedSize()
+                .id(presentation.submitTitle)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 24)
+        .padding(.bottom, 32)
+    }
 }

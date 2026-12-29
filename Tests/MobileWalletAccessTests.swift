@@ -1,5 +1,6 @@
 #if os(iOS) || os(visionOS)
 import UIKit
+import SwiftUI
 import Security
 import Synchronization
 import LocalAuthentication
@@ -356,13 +357,13 @@ final class MobileWalletAccessTests: XCTestCase {
         host.controller.confirmRename(wallet, from: nil, to: "Savings") { _ in
             XCTFail("Saved a name without a verified credential")
         }
-        await expectEventually { !host.controller.nameSaveFailureLabel.isHidden }
+        await expectEventually { host.controller.presentation.showsNameFailure }
 
         host.access.keychain.readStatus = nil
         var savedWith: WalletAccessSession?
         host.controller.confirmRename(wallet, from: nil, to: "Savings") { savedWith = $0 }
         await expectEventually { savedWith === session }
-        XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+        XCTAssertFalse(host.controller.presentation.showsNameFailure)
     }
 
     func testRenameReportsStoreFailureOnlyForCurrentSession() async throws {
@@ -377,8 +378,8 @@ final class MobileWalletAccessTests: XCTestCase {
             }
             if lock { host.access.access.lock(reason: .background) }
             if lock { try await Task.sleep(for: .milliseconds(200)) }
-            else { await expectEventually { !host.controller.nameSaveFailureLabel.isHidden } }
-            XCTAssertEqual(host.controller.nameSaveFailureLabel.isHidden, lock)
+            else { await expectEventually { host.controller.presentation.showsNameFailure } }
+            XCTAssertEqual(host.controller.presentation.showsNameFailure, !lock)
             XCTAssertNil(host.controller.presentedViewController)
         }
     }
@@ -412,7 +413,7 @@ final class MobileWalletAccessTests: XCTestCase {
         let saved = expectation(description: "Readable wallet name saved")
         host.controller.confirmRename(wallet, from: nil, to: "Savings") { _ in saved.fulfill() }
         await fulfillment(of: [saved], timeout: 3)
-        XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+        XCTAssertFalse(host.controller.presentation.showsNameFailure)
         XCTAssertNil(host.controller.presentedViewController)
         XCTAssertTrue(host.manager.canExport(wallet))
         XCTAssertFalse(try XCTUnwrap(host.controller.navigationItem.rightBarButtonItems?.first).isEnabled)
@@ -436,9 +437,9 @@ final class MobileWalletAccessTests: XCTestCase {
             host.controller.confirmRename(wallet, account: renamingAccount ? account : nil, from: nil, to: "Savings") { _ in
                 saved = true
             }
-            await expectEventually { saved || !host.controller.nameSaveFailureLabel.isHidden }
+            await expectEventually { saved || host.controller.presentation.showsNameFailure }
             XCTAssertEqual(saved, !renamingAccount)
-            XCTAssertEqual(host.controller.nameSaveFailureLabel.isHidden, !renamingAccount)
+            XCTAssertEqual(host.controller.presentation.showsNameFailure, renamingAccount)
         }
     }
 
@@ -499,7 +500,7 @@ final class MobileWalletAccessTests: XCTestCase {
             gate.resolve(())
             await fulfillment(of: [finished], timeout: 3)
             XCTAssertEqual(saved, !shouldFail)
-            XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+            XCTAssertFalse(host.controller.presentation.showsNameFailure)
 
             if inactiveOnReturn {
                 host.controller.sceneActivationState = { _ in .foregroundInactive }
@@ -509,17 +510,17 @@ final class MobileWalletAccessTests: XCTestCase {
             sheet.dismiss(animated: false) { dismissed.fulfill() }
             await fulfillment(of: [dismissed], timeout: 3)
             if inactiveOnReturn {
-                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+                XCTAssertFalse(host.controller.presentation.showsNameFailure)
                 host.controller.sceneActivationState = { _ in .foregroundActive }
                 notifications.post(name: UIScene.didActivateNotification, object: nil)
-                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+                XCTAssertFalse(host.controller.presentation.showsNameFailure)
                 notifications.post(name: UIScene.didActivateNotification, object: scene)
-                await expectEventually { !host.controller.nameSaveFailureLabel.isHidden }
+                await expectEventually { host.controller.presentation.showsNameFailure }
             }
-            XCTAssertEqual(host.controller.nameSaveFailureLabel.isHidden, !shouldFail)
-            host.controller.nameSaveFailureLabel.isHidden = true
+            XCTAssertEqual(host.controller.presentation.showsNameFailure, shouldFail)
+            host.controller.presentation.showsNameFailure = false
             notifications.post(name: UIScene.didActivateNotification, object: scene)
-            XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+            XCTAssertFalse(host.controller.presentation.showsNameFailure)
         }
     }
 #endif
@@ -547,10 +548,10 @@ final class MobileWalletAccessTests: XCTestCase {
             await fulfillment(of: [failed], timeout: 3)
             if lock {
                 await expectEventually { host.controller.presentedViewController == nil }
-                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+                XCTAssertFalse(host.controller.presentation.showsNameFailure)
                 XCTAssertNil(host.controller.presentedViewController)
             } else {
-                await expectEventually { !host.controller.nameSaveFailureLabel.isHidden }
+                await expectEventually { host.controller.presentation.showsNameFailure }
                 XCTAssertTrue(host.controller.presentedViewController === sheet)
                 XCTAssertNil(sheet.presentedViewController)
                 let rename = try XCTUnwrap(sheet.actions.first { $0.title == Strings.setName || $0.title == Strings.editName })
@@ -559,11 +560,11 @@ final class MobileWalletAccessTests: XCTestCase {
                     sheet.dismissAfterCurrentTransition(animated: true) { continuation.resume() }
                 }
                 XCTAssertNil(host.controller.presentedViewController)
-                XCTAssertFalse(host.controller.nameSaveFailureLabel.isHidden)
+                XCTAssertTrue(host.controller.presentation.showsNameFailure)
                 let saved = expectation(description: "A new rename can start after failure")
                 host.controller.confirmRename(try XCTUnwrap(host.manager.wallets.first), from: nil, to: "Daily") { _ in saved.fulfill() }
                 await fulfillment(of: [saved], timeout: 3)
-                XCTAssertTrue(host.controller.nameSaveFailureLabel.isHidden)
+                XCTAssertFalse(host.controller.presentation.showsNameFailure)
             }
         }
     }
@@ -790,18 +791,17 @@ final class MobileWalletAccessTests: XCTestCase {
         reader.attributesStatus = errSecInteractionNotAllowed
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager, succeeds: false)
-        let controller = instantiate(AccountsListViewController.self, from: .main)
-        controller.access = fixture.access
+        let controller = AccountsListViewController(access: NativeWalletAccess(fixture.access))
         controller.walletsManager = manager
         controller.loadViewIfNeeded()
 
-        XCTAssertEqual(controller.dataState, .failedToLoad)
+        XCTAssertEqual(controller.presentation.state, .failedToLoad)
         XCTAssertEqual(controller.tableView.numberOfSections, 0)
         XCTAssertFalse(controller.navigationItem.rightBarButtonItems?.first?.isEnabled ?? true)
 
         reader.attributesStatus = errSecSuccess
-        _ = controller.perform(NSSelectorFromString("retryWalletLoad"))
-        await expectEventually { manager.isStoreReady && controller.dataState == .noData }
+        controller.retryWalletLoad()
+        await expectEventually { manager.isStoreReady && controller.presentation.state == .noData }
 
         XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.first?.isEnabled == true)
     }
@@ -816,8 +816,7 @@ final class MobileWalletAccessTests: XCTestCase {
         reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, WalletCoreProxyTestVectors.ownedMnemonicWalletJSON) })
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
-        let controller = instantiate(AccountsListViewController.self, from: .main)
-        controller.access = fixture.access
+        let controller = AccountsListViewController(access: NativeWalletAccess(fixture.access))
         controller.walletsManager = manager
         controller.loadViewIfNeeded()
         controller.view.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
@@ -831,17 +830,17 @@ final class MobileWalletAccessTests: XCTestCase {
         reader.attributesStatus = errSecInteractionNotAllowed
         await assertWalletReload(manager, succeeds: false)
 
-        XCTAssertEqual(controller.dataState, .hasData)
+        XCTAssertEqual(controller.presentation.state, .hasData)
         XCTAssertEqual(controller.tableView.numberOfSections, sections)
         XCTAssertEqual(controller.tableView.numberOfRows(inSection: 0), rows)
         controller.view.layoutIfNeeded()
-        let retry = try XCTUnwrap(controller.loadRetryButton)
-        XCTAssertTrue(controller.tableView.bounds.contains(retry.convert(retry.bounds, to: controller.tableView)))
+        let headerFrame = try XCTUnwrap(controller.tableView.tableHeaderView).frame
+        XCTAssertTrue(controller.tableView.bounds.intersects(headerFrame))
+        XCTAssertTrue(controller.presentation.status?.showsRetry == true)
         XCTAssertFalse(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
         let header = try XCTUnwrap(controller.tableView(controller.tableView, viewForHeaderInSection: 0) as? AccountsHeaderView)
-        XCTAssertFalse(header.editSectionButton.isEnabled)
-        XCTAssertFalse(header.invisibleButton.isEnabled)
-        XCTAssertTrue(retry.isEnabled)
+        XCTAssertFalse(header.canEdit)
+        XCTAssertTrue(controller.presentation.status?.canRetry == true)
         XCTAssertTrue(controller.view.isUserInteractionEnabled)
 
         controller.tableView.scrollToRow(at: lastRow, at: .bottom, animated: false)
@@ -850,12 +849,11 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(controller.tableView.contentOffset, offset)
 
         reader.attributesStatus = errSecSuccess
-        retry.sendActions(for: .touchUpInside)
-        await expectEventually { manager.isStoreReady && controller.loadRetryButton?.isHidden == true }
+        controller.retryWalletLoad()
+        await expectEventually { manager.isStoreReady && controller.presentation.status?.showsRetry != true }
         XCTAssertTrue(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
         let refreshedHeader = try XCTUnwrap(controller.tableView(controller.tableView, viewForHeaderInSection: 0) as? AccountsHeaderView)
-        XCTAssertTrue(refreshedHeader.editSectionButton.isEnabled)
-        XCTAssertTrue(refreshedHeader.invisibleButton.isEnabled)
+        XCTAssertTrue(refreshedHeader.canEdit)
     }
 
     func testCorruptRefreshRemovesPublicRowsAndRejectsRetainedCopyThroughRetry() async throws {
@@ -880,14 +878,14 @@ final class MobileWalletAccessTests: XCTestCase {
         host.reader.walletData[wallet.id] = Data("invalid".utf8)
         await assertWalletReload(host.manager, succeeds: false)
         XCTAssertEqual(host.manager.loadState, .failed(.corrupt))
-        XCTAssertEqual(host.controller.dataState, .failedToLoad)
+        XCTAssertEqual(host.controller.presentation.state, .failedToLoad)
         XCTAssertEqual(host.controller.tableView.numberOfSections, 0)
         copyAddress()
         XCTAssertEqual(UIPasteboard.general.changeCount, copied)
 
         host.reader.attributesStatus = errSecInteractionNotAllowed
         host.inventory.holdNextRead()
-        _ = host.controller.perform(NSSelectorFromString("retryWalletLoad"))
+        host.controller.retryWalletLoad()
         await fulfillment(of: [host.inventory.entered], timeout: 3)
         XCTAssertEqual(host.manager.loadState, .loading)
         XCTAssertEqual(host.controller.tableView.numberOfSections, 0)
@@ -895,7 +893,7 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(UIPasteboard.general.changeCount, copied)
         host.inventory.release()
         await expectEventually {
-            host.manager.loadState == .failed(.unavailable) && host.controller.loadRetryButton?.isEnabled == true
+            host.manager.loadState == .failed(.unavailable) && host.controller.presentation.state == .failedToLoad && host.controller.presentation.canRetryLoad
         }
         XCTAssertEqual(host.controller.tableView.numberOfSections, 0)
         copyAddress()
@@ -903,7 +901,7 @@ final class MobileWalletAccessTests: XCTestCase {
 
         host.reader.attributesStatus = errSecSuccess
         host.reader.walletData[wallet.id] = data
-        _ = host.controller.perform(NSSelectorFromString("retryWalletLoad"))
+        host.controller.retryWalletLoad()
         await expectEventually { host.manager.isStoreReady && host.controller.tableView.numberOfSections == 1 }
         copyAddress()
         XCTAssertGreaterThan(UIPasteboard.general.changeCount, copied)
@@ -916,14 +914,13 @@ final class MobileWalletAccessTests: XCTestCase {
         reader.attributesStatus = errSecInteractionNotAllowed
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager, succeeds: false)
-        let controller = instantiate(AccountsListViewController.self, from: .main)
-        controller.access = fixture.access
+        let controller = AccountsListViewController(access: NativeWalletAccess(fixture.access))
         controller.walletsManager = manager
         controller.loadViewIfNeeded()
         fixture.access.lock(reason: .background)
         reader.attributesStatus = errSecSuccess
 
-        _ = controller.perform(NSSelectorFromString("retryWalletLoad"))
+        controller.retryWalletLoad()
         await Task.yield()
 
         XCTAssertEqual(manager.loadState, .failed(.unavailable))
@@ -950,7 +947,7 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertFalse(host.manager.canEdit(wallet))
         XCTAssertFalse(host.manager.canUsePublicAccount(account, wallet: wallet))
         XCTAssertTrue(host.manager.canExport(wallet))
-        XCTAssertEqual(host.controller.loadRetryButton?.isHidden, false)
+        XCTAssertEqual(host.controller.presentation.status?.showsRetry, true)
         host.controller.tableView(host.controller.tableView, didSelectRowAt: row)
         let alert = try XCTUnwrap(host.controller.presentedViewController as? UIAlertController)
         XCTAssertNil(alert.message)
@@ -996,15 +993,14 @@ final class MobileWalletAccessTests: XCTestCase {
         func showHeaderSheet() throws -> UIAlertController {
             table.layoutIfNeeded()
             let header = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
-            controller.didTapEditButton(header, sectionIndex: 0)
+            header.editWallet()
             return try XCTUnwrap(controller.presentedViewController as? UIAlertController)
         }
 
         let warning = try showHeaderSheet()
         let guidance = String(format: Strings.walletVerificationLimitFormat, Strings.showSecretWords)
         XCTAssertEqual(warning.message, guidance)
-        let banner = try XCTUnwrap(controller.loadRetryButton?.superview as? UIStackView)
-        XCTAssertEqual(banner.arrangedSubviews.compactMap { $0 as? UILabel }.first?.text, guidance)
+        XCTAssertEqual(controller.presentation.status?.message, guidance)
         host.reader.passwordData = nil
         await assertWalletReload(host.manager)
         XCTAssertTrue(host.manager.needsWalletCheck(wallet))
@@ -1039,7 +1035,7 @@ final class MobileWalletAccessTests: XCTestCase {
         let table = try XCTUnwrap(controller.tableView)
         table.layoutIfNeeded()
         let header = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
-        controller.didTapEditButton(header, sectionIndex: 0)
+        header.editWallet()
         let headerSheet = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
         XCTAssertEqual(headerSheet.message, Strings.walletRecoveryAvailable)
         XCTAssertTrue(headerSheet.actions.contains { $0.title == Strings.showSecretWords && $0.isEnabled })
@@ -1085,15 +1081,11 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertFalse(host.manager.canEdit(wallet))
         XCTAssertTrue(host.manager.canExport(wallet))
         let controller = host.controller
-        let retry = try XCTUnwrap(controller.loadRetryButton)
-        let banner = try XCTUnwrap(retry.superview as? UIStackView)
-        let label = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UILabel }.first)
-        let spinner = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.first)
-        XCTAssertFalse(banner.isHidden)
+        XCTAssertNotNil(controller.presentation.status)
         let guidance = String(format: Strings.walletVerificationLimitFormat, Strings.showPrivateKey)
-        XCTAssertEqual(label.text, guidance)
-        XCTAssertTrue(retry.isHidden)
-        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertEqual(controller.presentation.status?.message, guidance)
+        XCTAssertFalse(controller.presentation.status?.showsRetry == true)
+        XCTAssertFalse(controller.presentation.status?.showsProgress == true)
         XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.first?.isEnabled == true)
         let table = try XCTUnwrap(controller.tableView)
         let row = IndexPath(row: 0, section: 0)
@@ -1109,13 +1101,13 @@ final class MobileWalletAccessTests: XCTestCase {
         host.reader.attributes.append(host.reader.walletAttributes(id: "sibling"))
         host.reader.walletData["sibling"] = try walletExceedingAutomaticVerificationLimit(isMnemonic: true)
         await assertWalletReload(host.manager)
-        XCTAssertEqual(label.text, Strings.walletVerificationLimitSummary)
-        XCTAssertTrue(retry.isHidden)
+        XCTAssertEqual(controller.presentation.status?.message, Strings.walletVerificationLimitSummary)
+        XCTAssertFalse(controller.presentation.status?.showsRetry == true)
 
         host.reader.walletData["sibling"] = WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture
         await assertWalletReload(host.manager)
-        XCTAssertFalse(retry.isHidden)
-        XCTAssertEqual(label.text, Strings.walletUnlockRecovery)
+        XCTAssertTrue(controller.presentation.status?.showsRetry == true)
+        XCTAssertEqual(controller.presentation.status?.message, Strings.walletUnlockRecovery)
         XCTAssertEqual(host.reader.walletData[id], stored)
     }
 
@@ -1155,7 +1147,7 @@ final class MobileWalletAccessTests: XCTestCase {
         let controller = host.controller
         let table = try XCTUnwrap(controller.tableView)
         let row = IndexPath(row: 0, section: 0)
-        await expectEventually { controller.loadRetryButton?.isHidden == false }
+        await expectEventually { controller.presentation.status?.showsRetry == true }
         XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.first?.isEnabled == true)
         XCTAssertFalse(controller.tableView(table, canEditRowAt: row))
         XCTAssertTrue(try XCTUnwrap(vault.reviewCatalog()).orderedAccounts.isEmpty)
@@ -1193,17 +1185,15 @@ final class MobileWalletAccessTests: XCTestCase {
             return reader.copyMatching(query, result)
         }))
         await assertWalletReload(manager, succeeds: false)
-        let controller = instantiate(AccountsListViewController.self, from: .main)
-        controller.access = fixture.access
+        let controller = AccountsListViewController(access: NativeWalletAccess(fixture.access))
         controller.walletsManager = manager
         controller.loadViewIfNeeded()
 
-        XCTAssertEqual(controller.dataState, .hasData)
+        XCTAssertEqual(controller.presentation.state, .hasData)
         XCTAssertEqual(controller.tableView.numberOfSections, 1)
         XCTAssertEqual(controller.tableView.numberOfRows(inSection: 0), 1)
         let header = try XCTUnwrap(controller.tableView(controller.tableView, viewForHeaderInSection: 0) as? AccountsHeaderView)
-        XCTAssertTrue(header.editSectionButton.isEnabled)
-        XCTAssertTrue(header.invisibleButton.isEnabled)
+        XCTAssertTrue(header.canEdit)
         XCTAssertFalse(controller.tableView(controller.tableView, canEditRowAt: IndexPath(row: 0, section: 0)))
         XCTAssertFalse(try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first).isEnabled)
 
@@ -1225,16 +1215,23 @@ final class MobileWalletAccessTests: XCTestCase {
         navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
         navigation.view.layoutIfNeeded()
 
-        let retry = try XCTUnwrap(controller.loadRetryButton)
-        let banner = try XCTUnwrap(retry.superview as? UIStackView)
-        let label = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UILabel }.first)
         let greek = try XCTUnwrap(Bundle.main.url(forResource: "el", withExtension: "lproj").flatMap(Bundle.init(url:)))
-        label.text = greek.localizedString(forKey: "Some wallets could not be loaded. Try backing up the wallets shown.", value: nil, table: nil)
-        retry.setTitle(greek.localizedString(forKey: "Try Again", value: nil, table: nil), for: .normal)
-        label.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: navigation.traitCollection)
-        controller.view.setNeedsLayout()
+        let message = greek.localizedString(forKey: "Some wallets could not be loaded. Try backing up the wallets shown.", value: nil, table: nil)
+        let retryTitle = greek.localizedString(forKey: "Try Again", value: nil, table: nil)
+        let status = WalletListStatus(message: message, showsRetry: true, canRetry: true, retryTitle: retryTitle)
+        controller.tableView.installWalletTitle(Strings.wallets, status: status) { [weak controller] in controller?.retryWalletLoad() }
         controller.view.layoutIfNeeded()
-        XCTAssertGreaterThanOrEqual(label.bounds.height + 1, label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude)).height)
+        controller.tableView.layoutIfNeeded()
+        let banner = try XCTUnwrap(controller.tableView.tableHeaderView)
+        let measured = UIHostingController(rootView: WalletStatusBanner(status: status, retry: {}).dynamicTypeSize(.accessibility5))
+        let size = measured.sizeThatFits(in: CGSize(width: banner.bounds.width, height: .greatestFiniteMagnitude))
+        XCTAssertGreaterThan(size.height, 100)
+        XCTAssertGreaterThanOrEqual(banner.bounds.height + 1, size.height)
+        let labelFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: navigation.traitCollection)
+        let textHeight = (message as NSString).boundingRect(
+            with: CGSize(width: banner.bounds.width - 24, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: labelFont], context: nil).height
+        XCTAssertGreaterThanOrEqual(size.height + 2, textHeight + 44)
 
         func assertHittable(_ target: UIView, line: UInt = #line) {
             let point = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: window)
@@ -1246,21 +1243,22 @@ final class MobileWalletAccessTests: XCTestCase {
         table.scrollToRow(at: row, at: .middle, animated: false)
         table.layoutIfNeeded()
         assertHittable(try XCTUnwrap(table.cellForRow(at: row)))
-        let retryRect = retry.convert(retry.bounds, to: table)
+        let retryRect = CGRect(x: banner.frame.minX, y: banner.frame.maxY - 52, width: banner.frame.width, height: 44)
         table.scrollRectToVisible(retryRect.insetBy(dx: 0, dy: -navigation.navigationBar.bounds.height), animated: false)
         table.layoutIfNeeded()
-        assertHittable(retry)
+        let point = table.convert(CGPoint(x: retryRect.midX, y: retryRect.midY), to: window)
+        let hit = try XCTUnwrap(window.hitTest(point, with: nil))
+        XCTAssertTrue(hit === banner || hit.isDescendant(of: banner))
 
-        let spinner = try XCTUnwrap(banner.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.first)
         inventory.holdNextRead()
         defer { inventory.release() }
-        retry.sendActions(for: .touchUpInside)
+        controller.retryWalletLoad()
         await fulfillment(of: [inventory.entered], timeout: 3)
-        XCTAssertTrue(spinner.isAnimating)
-        XCTAssertFalse(retry.isEnabled)
-        XCTAssertTrue(header.editSectionButton.isEnabled)
+        XCTAssertTrue(controller.presentation.status?.showsProgress == true)
+        XCTAssertFalse(controller.presentation.status?.canRetry == true)
+        XCTAssertTrue(header.canEdit)
         inventory.release()
-        await expectEventually { retry.isEnabled && !spinner.isAnimating }
+        await expectEventually { controller.presentation.status?.canRetry == true && controller.presentation.status?.showsProgress == false }
     }
 
     func testOpenAccountSheetDisablesExportsWhenItsWalletChanges() async throws {
@@ -1915,8 +1913,8 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertEqual(secondAuthentications, 0)
         let locked = try XCTUnwrap(first.content as? MobileWalletLockedViewController)
         locked.loadViewIfNeeded()
-        let unlock = try XCTUnwrap(button(in: locked.view, identifier: "wallet-unlock"))
-        unlock.sendActions(for: .touchUpInside)
+        let unlock = locked.unlockWallet
+        unlock()
         XCTAssertEqual(firstAuthentications, 1)
         XCTAssertEqual(secondAuthentications, 0)
         XCTAssertTrue(second.content is MobileWalletLockedViewController)
@@ -1935,8 +1933,8 @@ final class MobileWalletAccessTests: XCTestCase {
     func testRetainedManagementControllerCannotActAfterRelockingAndUnlocking() throws {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()
-        let old = WalletAccessViewController()
-        old.access = fixture.access
+        let old = WalletAccessViewController(access: NativeWalletAccess(fixture.access))
+        let delayed = AccountsListViewController(access: NativeWalletAccess(fixture.access))
         old.loadViewIfNeeded()
         XCTAssertTrue(old.beginWalletAction())
 
@@ -1944,12 +1942,15 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertFalse(old.view.isUserInteractionEnabled)
         try fixture.unlock()
 
+        delayed.loadViewIfNeeded()
+        XCTAssertFalse(delayed.view.isUserInteractionEnabled)
+        XCTAssertTrue(delayed.view.accessibilityElementsHidden)
+        XCTAssertFalse(delayed.beginWalletAction())
         XCTAssertFalse(old.beginWalletAction())
         let passwordReads = fixture.keychain.passwordReadCount
         XCTAssertThrowsError(try old.requireCurrentAccess())
         XCTAssertEqual(fixture.keychain.passwordReadCount, passwordReads)
-        let current = WalletAccessViewController()
-        current.access = fixture.access
+        let current = WalletAccessViewController(access: NativeWalletAccess(fixture.access))
         current.loadViewIfNeeded()
         XCTAssertTrue(current.beginWalletAction())
     }
@@ -1978,11 +1979,11 @@ final class MobileWalletAccessTests: XCTestCase {
         second.loadViewIfNeeded()
         let firstLocked = try XCTUnwrap(first.content as? MobileWalletLockedViewController)
         let secondLocked = try XCTUnwrap(second.content as? MobileWalletLockedViewController)
-        let firstUnlock = try XCTUnwrap(button(in: firstLocked.view, identifier: "wallet-unlock"))
-        let secondUnlock = try XCTUnwrap(button(in: secondLocked.view, identifier: "wallet-unlock"))
+        let firstUnlock = firstLocked.unlockWallet
+        let secondUnlock = secondLocked.unlockWallet
         let initialGeneration = fixture.access.generation
 
-        firstUnlock.sendActions(for: .touchUpInside)
+        firstUnlock()
 
         XCTAssertEqual(firstAttempts, 1)
         XCTAssertGreaterThan(fixture.access.generation, initialGeneration)
@@ -1990,15 +1991,15 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertTrue(second.content === secondLocked)
         let firstGeneration = fixture.access.generation
 
-        secondUnlock.sendActions(for: .touchUpInside)
+        secondUnlock()
 
         XCTAssertEqual(secondAttempts, 1)
         XCTAssertEqual(firstCancellations, 1)
         XCTAssertGreaterThan(fixture.access.generation, firstGeneration)
         XCTAssertTrue(second.content is AuthenticationViewController)
         let replacementGeneration = fixture.access.generation
-        firstUnlock.sendActions(for: .touchUpInside)
-        secondUnlock.sendActions(for: .touchUpInside)
+        firstUnlock()
+        secondUnlock()
         XCTAssertEqual(firstAttempts, 1)
         XCTAssertEqual(secondAttempts, 1)
         XCTAssertEqual(fixture.access.generation, replacementGeneration)
@@ -2006,13 +2007,13 @@ final class MobileWalletAccessTests: XCTestCase {
 
     func testPasswordEntryPublishesSessionAndRetiresItsOldCallbacks() throws {
         let fixture = WalletAccessTestFixture()
-        let controller = instantiate(PasswordViewController.self, from: .main)
+        let controller = PasswordViewController()
         controller.credentials = fixture.credentials
         controller.access = fixture.access
         controller.loadViewIfNeeded()
         controller.passwordTextField.text = "password"
 
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
 
         let session = try XCTUnwrap(fixture.access.session)
         XCTAssertTrue(fixture.credentials.validateAccess(session))
@@ -2022,7 +2023,7 @@ final class MobileWalletAccessTests: XCTestCase {
         try fixture.unlock()
         let generation = fixture.access.generation
         controller.passwordTextField.text = "password"
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertEqual(fixture.access.generation, generation, "SECURITY-MUTATION[mobile.retired-form]")
     }
 
@@ -2033,7 +2034,7 @@ final class MobileWalletAccessTests: XCTestCase {
         let previousKeyWindow = scene.windows.first { $0.isKeyWindow }
         let waiting = expectation(description: "Authentication attempt is waiting to start biometrics")
         let delay = TestGate<Void>()
-        let controller = instantiate(PasswordViewController.self, from: .main)
+        let controller = PasswordViewController()
         controller.credentials = WalletCredentials(
             keychain: fixture.keychain.keychain, messages: .testingEnglish, authorityID: fixture.authorityID,
             vaultHost: SafariApprovalVaultHost(vault: SafariApprovalVault(fileURL: nil), sourceSnapshot: { nil }),
@@ -2064,7 +2065,7 @@ final class MobileWalletAccessTests: XCTestCase {
             return XCTFail("Password form did not appear in its source window")
         }
         let attemptGeneration = fixture.access.generation
-        XCTAssertFalse(controller.initialOverlayView.isHidden)
+        XCTAssertTrue(controller.presentation.showsLogo)
 
         let cover = UIViewController()
         navigation.pushViewController(cover, animated: false)
@@ -2077,7 +2078,7 @@ final class MobileWalletAccessTests: XCTestCase {
         delay.resolve(())
         guard await expectEventually({ fixture.access.generation > attemptGeneration }) else { return }
         let cancelledGeneration = fixture.access.generation
-        XCTAssertTrue(controller.initialOverlayView.isHidden)
+        XCTAssertFalse(controller.presentation.showsLogo)
 
         XCTAssertTrue(navigation.popViewController(animated: false) === cover)
         guard await expectEventually({
@@ -2086,13 +2087,13 @@ final class MobileWalletAccessTests: XCTestCase {
         }) else { return }
         XCTAssertEqual(fixture.access.generation, cancelledGeneration)
         XCTAssertTrue(fixture.access.isLocked)
-        XCTAssertTrue(controller.initialOverlayView.isHidden)
+        XCTAssertFalse(controller.presentation.showsLogo)
         XCTAssertFalse(navigation.isNavigationBarHidden)
         XCTAssertTrue(controller.view.isUserInteractionEnabled)
         XCTAssertTrue(controller.passwordTextField.isEnabled)
-        XCTAssertTrue(controller.okButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canSubmit)
         controller.passwordTextField.text = "password"
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertNotNil(fixture.access.session)
     }
 
@@ -2105,7 +2106,7 @@ final class MobileWalletAccessTests: XCTestCase {
         let authenticationCancelled = expectation(description: "Initial authentication cancelled")
         let authenticationReturned = expectation(description: "Cancelled authentication returned")
         let authenticationResult = TestGate<WalletAuthenticationOutcome>()
-        let controller = instantiate(PasswordViewController.self, from: .main)
+        let controller = PasswordViewController()
         controller.credentials = WalletCredentials(
             keychain: fixture.keychain.keychain, messages: .testingEnglish, authorityID: fixture.authorityID,
             vaultHost: SafariApprovalVaultHost(vault: SafariApprovalVault(fileURL: nil), sourceSnapshot: { nil }),
@@ -2146,15 +2147,15 @@ final class MobileWalletAccessTests: XCTestCase {
             return XCTFail("Password form did not finish attaching to its source window")
         }
         NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
-        XCTAssertFalse(controller.initialOverlayView.isHidden)
+        XCTAssertTrue(controller.presentation.showsLogo)
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        XCTAssertFalse(controller.initialOverlayView.isHidden)
+        XCTAssertTrue(controller.presentation.showsLogo)
 #if os(iOS)
         XCTAssertTrue(navigation.isNavigationBarHidden)
 #endif
         controller.passwordTextField.text = "incorrect-password"
 
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
 
         let alert = try XCTUnwrap((controller.presentedViewController ?? navigation.presentedViewController) as? UIAlertController)
         await fulfillment(of: [authenticationCancelled], timeout: 5)
@@ -2169,17 +2170,17 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertTrue(controller.passwordTextField.text?.isEmpty ?? true)
         XCTAssertFalse(controller.passwordTextField.isFirstResponder)
         XCTAssertTrue(controller.passwordTextField.isEnabled)
-        XCTAssertTrue(controller.okButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canSubmit)
         XCTAssertTrue(navigation.view.isUserInteractionEnabled)
         XCTAssertFalse(navigation.isNavigationBarHidden)
-        XCTAssertTrue(controller.initialOverlayView.isHidden)
+        XCTAssertFalse(controller.presentation.showsLogo)
         XCTAssertTrue(fixture.access.isLocked)
         XCTAssertNil(fixture.access.session)
     }
 
     func testReplacingAuthenticationLeavesTheOtherSceneUsableWithoutAnotherPrompt() throws {
         let fixture = WalletAccessTestFixture()
-        let first = instantiate(PasswordViewController.self, from: .main)
+        let first = PasswordViewController()
         first.credentials = fixture.credentials
         first.access = fixture.access
         let firstNavigation = first.inNavigationController
@@ -2187,22 +2188,22 @@ final class MobileWalletAccessTests: XCTestCase {
         first.viewDidAppear(false)
         first.passwordTextField.text = "discarded draft"
 
-        let second = instantiate(PasswordViewController.self, from: .main)
+        let second = PasswordViewController()
         second.credentials = fixture.credentials
         second.access = fixture.access
         let secondNavigation = second.inNavigationController
         second.loadViewIfNeeded()
         second.viewDidAppear(false)
 
-        XCTAssertTrue(first.initialOverlayView.isHidden)
+        XCTAssertFalse(first.presentation.showsLogo)
         XCTAssertFalse(firstNavigation.isNavigationBarHidden)
         XCTAssertTrue(first.passwordTextField.isEnabled)
-        XCTAssertTrue(first.okButton.isEnabled)
+        XCTAssertTrue(first.presentation.canSubmit)
         XCTAssertTrue(first.passwordTextField.text?.isEmpty ?? true)
         second.viewDidDisappear(false)
         XCTAssertTrue(fixture.access.isLocked)
         first.passwordTextField.text = "password"
-        first.okButtonTapped(first.okButton as Any)
+        first.submit()
         XCTAssertFalse(fixture.access.isLocked)
         XCTAssertNotNil(fixture.access.session)
         first.viewDidDisappear(false)
@@ -2212,8 +2213,7 @@ final class MobileWalletAccessTests: XCTestCase {
     func testLockClearsImportDraftAndRejectsRetainedSubmission() throws {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()
-        let controller = instantiate(ImportViewController.self, from: .main)
-        controller.access = fixture.access
+        let controller = ImportViewController(access: NativeWalletAccess(fixture.access))
         controller.loadViewIfNeeded()
         controller.textView.text = "disposable secret draft"
         var completed = false
@@ -2225,7 +2225,7 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertFalse(controller.view.isUserInteractionEnabled)
         XCTAssertNil(controller.completion)
         try fixture.unlock()
-        controller.okButtonTapped(controller.okButton as Any)
+        controller.submit()
         XCTAssertFalse(completed)
         XCTAssertFalse(controller.validateCurrentAccess())
     }
@@ -2237,18 +2237,16 @@ final class MobileWalletAccessTests: XCTestCase {
             let controller: WalletAccessViewController
             let table: WalletActivityTableView
             if editing {
-                let editor = instantiate(EditAccountsViewController.self, from: .main)
-                editor.access = fixture.access
-                editor.wallet = WalletSnapshot(id: "accessibility-test", isMnemonic: true, accounts: [])
+                let editor = EditAccountsViewController(wallet: WalletSnapshot(id: "accessibility-test", isMnemonic: true, accounts: []),
+                                                        walletsManager: ApplicationServices.shared.wallets, access: NativeWalletAccess(fixture.access))
                 editor.loadViewIfNeeded()
                 controller = editor
-                table = try XCTUnwrap(editor.tableView as? WalletActivityTableView)
+                table = editor.tableView
             } else {
-                let accounts = instantiate(AccountsListViewController.self, from: .main)
-                accounts.access = fixture.access
+                let accounts = AccountsListViewController(access: NativeWalletAccess(fixture.access))
                 accounts.loadViewIfNeeded()
                 controller = accounts
-                table = try XCTUnwrap(accounts.tableView as? WalletActivityTableView)
+                table = accounts.tableView
             }
             defer { fixture.access.lock(reason: .background) }
             fixture.advance(by: .seconds(30))
@@ -2275,11 +2273,10 @@ final class MobileWalletAccessTests: XCTestCase {
     func testAccessibilityScrollRenewsImportDraftButProgrammaticScrollingDoesNot() throws {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()
-        let controller = instantiate(ImportViewController.self, from: .main)
-        controller.access = fixture.access
+        let controller = ImportViewController(access: NativeWalletAccess(fixture.access))
         controller.loadViewIfNeeded()
         controller.textView.text = "disposable import draft"
-        let scroll = try XCTUnwrap(controller.textView.superview as? WalletActivityScrollView)
+        let scroll = controller.formScrollView
         fixture.advance(by: .seconds(899))
         let beforeScrolling = fixture.scheduler.expirations.count
         scroll.setContentOffset(CGPoint(x: 0, y: 20), animated: false)
@@ -2329,13 +2326,13 @@ final class MobileWalletAccessTests: XCTestCase {
         let superseded = UIViewController()
         let final = UIViewController()
         var authenticationRequests = 0
-        var unlock: UIButton?
+        var unlock: (() -> Void)?
         let root = MobileWalletRootViewController(access: fixture.access, registerWindow: { _ in },
             makeAccounts: { _ in UIViewController() }, makeAuthentication: { _ in
                 authenticationRequests += 1
                 if authenticationRequests == 1 {
-                    unlock?.sendActions(for: .touchUpInside)
-                    unlock?.sendActions(for: .touchUpInside)
+                    unlock?()
+                    unlock?()
                     XCTAssertEqual(authenticationRequests, 1)
                     return superseded
                 }
@@ -2343,9 +2340,9 @@ final class MobileWalletAccessTests: XCTestCase {
             })
         root.loadViewIfNeeded()
         let locked = try XCTUnwrap(root.content as? MobileWalletLockedViewController)
-        unlock = try XCTUnwrap(button(in: locked.view, identifier: "wallet-unlock"))
+        unlock = locked.unlockWallet
 
-        unlock?.sendActions(for: .touchUpInside)
+        unlock?()
 
         XCTAssertEqual(authenticationRequests, 2)
         XCTAssertFalse(superseded.isViewLoaded)
@@ -2355,14 +2352,14 @@ final class MobileWalletAccessTests: XCTestCase {
         XCTAssertTrue(root.children.first === final)
         XCTAssertFalse(final.view.isHidden)
         XCTAssertTrue(final.view.isUserInteractionEnabled)
-        unlock?.sendActions(for: .touchUpInside)
+        unlock?()
         XCTAssertEqual(authenticationRequests, 2)
     }
 
     func testLockScrubsTheRootPasswordBeforeReplacingItsPresentation() throws {
         let fixture = WalletAccessTestFixture()
         fixture.access.lock(reason: .idle)
-        let password = instantiate(PasswordViewController.self, from: .main)
+        let password = PasswordViewController()
         password.access = fixture.access
         password.credentials = fixture.credentials
         let navigation = password.inNavigationController
@@ -2370,8 +2367,8 @@ final class MobileWalletAccessTests: XCTestCase {
             makeAccounts: { _ in UIViewController() }, makeAuthentication: { _ in navigation })
         root.loadViewIfNeeded()
         let locked = try XCTUnwrap(root.content as? MobileWalletLockedViewController)
-        let unlock = try XCTUnwrap(button(in: locked.view, identifier: "wallet-unlock"))
-        unlock.sendActions(for: .touchUpInside)
+        let unlock = locked.unlockWallet
+        unlock()
         password.loadViewIfNeeded()
         password.passwordTextField.text = "secret draft"
 
@@ -2527,10 +2524,6 @@ final class MobileWalletAccessTests: XCTestCase {
         withExtendedLifetime(registry) {}
     }
 
-    private func button(in view: UIView, identifier: String) -> UIButton? {
-        if let button = view as? UIButton, button.accessibilityIdentifier == identifier { return button }
-        return view.subviews.lazy.compactMap { self.button(in: $0, identifier: identifier) }.first
-    }
 }
 
 @MainActor
@@ -2564,7 +2557,7 @@ private final class MobileWalletOperationHost {
             .first { $0.activationState == .foregroundActive })
         previousKeyWindow = scene.windows.first { $0.isKeyWindow }
         window = UIWindow(windowScene: scene)
-        controller = instantiate(AccountsListViewController.self, from: .main)
+        controller = AccountsListViewController(access: NativeWalletAccess(access.access))
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(defaultsSuite, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let keys = MobileWalletOperationVaultKeys()
@@ -2625,7 +2618,6 @@ private final class MobileWalletOperationHost {
         manager.approvalVaultHost = vaultHost
         await assertWalletReload(manager)
         controller.walletsManager = manager
-        controller.access = access.access
         controller.sceneNotifications = sceneNotifications
         controller.authenticate = { [authentication] _, _, _, challenge in await authentication.run(challenge) }
         window.rootViewController = controller

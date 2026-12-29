@@ -1,10 +1,9 @@
 import WalletDomain
 import WalletAuthority
 import WalletNetworking
-import Cocoa
+import SwiftUI
 
-final class NativeAccountSelectionViewController: NSViewController, NativeWalletProtectedContent {
-    let walletAccess: NativeWalletAccess
+final class NativeAccountSelectionViewController: WalletAccessViewController, NativeWalletProtectedContent, WalletDialog {
     private var isRetired = false
     let accountSelection: NativeAccountSelectionSession
     let walletsManager: WalletsManager
@@ -20,12 +19,9 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         case approvalGuidance
     }
 
-    var content: AccountsListView { view as! AccountsListView }
-    var tableView: RightClickTableView { content.tableView }
-    var primaryButton: NSButton { content.primaryButton }
-    var secondaryButton: NSButton { content.secondaryButton }
-    var networkButton: NSButton { content.networkButton }
-    var titleLabel: NSTextField { content.titleLabel }
+    let list = AccountListPresentation()
+    let presentation: AccountSelectionPresentation
+    var tableView: RightClickTableView { list.tableView }
     private var wallets: [WalletSnapshot] { walletsManager.walletsForDisplay }
     private var hasActivePresentation: Bool { !isRetired && accountSelection.review.isActive && !accountSelection.hasCompleted }
     private var hasCurrentPresentation: Bool { hasActivePresentation && walletAccess.hasCurrentPresentation }
@@ -39,10 +35,10 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         openWalletManagement: @escaping @MainActor () async -> Bool = DockAppLauncher.openDockApp
     ) {
         self.accountSelection = accountSelection
-        walletAccess = access
+        presentation = AccountSelectionPresentation(mode: accountSelection.mode)
         self.walletsManager = walletsManager
         self.openWalletManagement = openWalletManagement
-        super.init(nibName: nil, bundle: nil)
+        super.init(access: access)
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -55,6 +51,8 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         isRetired = true
         invalidateNativeApprovalReview()
         cellModels.removeAll()
+        presentation.origin.setApprovalOrigin(nil)
+        list.status = nil
         NotificationCenter.default.removeObserver(self)
         if isViewLoaded {
             tableView.reloadData()
@@ -68,7 +66,18 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         NotificationCenter.default.removeObserver(self)
     }
 
-    override func loadView() { view = AccountsListView.load() }
+    override func loadView() {
+        hostWalletScreen(size: WalletWindowSize.selection) {
+            AccountsListView(list: list, retry: { [weak self] in self?.retryWalletLoad() }) {
+                AccountSelectionHeader(presentation: presentation)
+            } footer: {
+                AccountSelectionActions(presentation: presentation,
+                                        secondary: { [weak self] in self?.cancelOrDisconnect() },
+                                        selectNetwork: { [weak self] in self?.selectNetwork() },
+                                        submit: { [weak self] in self?.submit() })
+            }
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -86,25 +95,10 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
             guard let self else { return }
             activateRow(at: tableView.selectedRow)
         }
-        primaryButton.target = self
-        primaryButton.action = #selector(didClickPrimaryButton(_:))
-        secondaryButton.target = self
-        secondaryButton.action = #selector(didClickSecondaryButton(_:))
-        networkButton.target = self
-        networkButton.action = #selector(networkButtonTapped(_:))
-        networkButton.image = Images.network.with(pointSize: 14, weight: .regular)
-        networkButton.imagePosition = .imageOnly
-        networkButton.setAccessibilityLabel(Strings.network)
-        networkButton.setAccessibilityHelp(Strings.selectNetwork)
-        secondaryButton.setAccessibilityIdentifier("safari.approval.reject")
 #if BW_SAFARI_VM_TESTING
         tableView.setAccessibilityIdentifier("safari.approval.accounts")
 #endif
         if walletsManager.isStoreReady { validateSelectedAccounts() }
-        reloadHeader()
-        updateBottomButtons()
-        updateCellModels()
-        tableView.reloadData()
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
@@ -121,12 +115,6 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         startLoadingIfNeeded()
     }
 
-    override func viewWillLayout() {
-        super.viewWillLayout()
-        guard !isRetired else { return }
-        content.updateSelectionButtonLayout()
-    }
-
     override func viewWillDisappear() {
         super.viewWillDisappear()
         loadTask?.cancel()
@@ -135,52 +123,41 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 
     private func reloadHeader() {
         guard !isRetired else { return }
-        let title = accountSelection.mode == .selectAccount ? Strings.selectAccount : Strings.switchAccount
-        titleLabel.stringValue = title.replacingOccurrences(of: " ", with: "\n")
-        content.addButton.isHidden = true
-        let peer = nativeApprovalPeer
-        content.websiteNameLabel.setApprovalOrigin(peer?.name)
-        if peer != nil {
-            content.titleLabelTopConstraint.constant = 14
-            content.websiteNameStackView.isHidden = false
-        } else {
-            content.titleLabelTopConstraint.constant = 8
-            content.websiteNameStackView.isHidden = true
-        }
+        presentation.origin.setApprovalOrigin(nativeApprovalPeer?.name)
     }
 
     private func updateBottomButtons() {
-        guard !isRetired else { return }
-        content.bottomButtonsStackView.isHidden = false
-        let connected = walletsManager.isStoreReady && !accountSelection.initiallyConnectedProviders.isEmpty
-        let needsNetwork = accountSelection.needsNetworkSelection
-        secondaryButton.title = connected ? Strings.disconnect : Strings.cancel
-        if connected { secondaryButton.keyEquivalent = "" }
-        primaryButton.title = needsNetwork ? Strings.selectNetwork : (connected ? Strings.ok : Strings.connect)
-        primaryButton.setAccessibilityIdentifier(needsNetwork ? "safari.approval.selectNetwork" : "safari.approval.approve")
-        primaryButton.isEnabled = hasReadySelection && !accountSelection.selectedAccounts.isEmpty
-        networkButton.isHidden = needsNetwork || !canSelectEthereumNetwork
-        networkButton.isEnabled = hasReadySelection
+        guard hasCurrentPresentation else { return }
+        presentation.connected = walletsManager.isStoreReady && !accountSelection.initiallyConnectedProviders.isEmpty
+        presentation.needsNetwork = accountSelection.needsNetworkSelection
+        presentation.primaryTitle = presentation.needsNetwork ? Strings.selectNetwork : (presentation.connected ? Strings.ok : Strings.connect)
+        presentation.secondaryTitle = presentation.connected ? Strings.disconnect : Strings.cancel
+        presentation.canSubmit = hasReadySelection && !accountSelection.selectedAccounts.isEmpty
+        presentation.showsNetwork = !presentation.needsNetwork && canSelectEthereumNetwork
+        presentation.canSelectNetwork = hasReadySelection
+        presentation.canCancel = true
         if let network = accountSelection.network {
-            updateNetworkButton(network)
+            presentation.networkName = ApprovalTextSanitizer.networkLabel(network)
+            presentation.mainnet = network.isEthMainnet
         } else {
-            networkButton.toolTip = Strings.selectNetwork
+            presentation.networkName = Strings.selectNetwork
+            presentation.mainnet = true
         }
-        content.updateSelectionButtonLayout()
     }
 
     private func disableAccountSelectionControls() {
         guard isViewLoaded else { return }
-        content.addButton.isEnabled = false
-        content.loadRetryButton?.isEnabled = false
-        networkButton.isEnabled = false
-        primaryButton.isEnabled = false
-        secondaryButton.isEnabled = false
+        list.status?.canRetry = false
+        presentation.canSelectNetwork = false
+        presentation.canSubmit = false
+        presentation.canCancel = false
         tableView.isEnabled = false
         tableView.keyboardActivation = nil
         tableView.enumerateAvailableRowViews { row, _ in
             (row as? AccountCellView)?.selectionButton?.isEnabled = false
-            (row as? AddAccountOptionCellView)?.setup(title: Strings.manageWallets, isEnabled: false)
+            (row as? HostedTableRow<AccountOptionRow>)?.host.rootView = AccountOptionRow(
+                title: Strings.manageWallets, isEnabled: false, compact: true
+            )
         }
     }
 
@@ -246,7 +223,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         }
     }
 
-    @IBAction func networkButtonTapped(_ sender: NSButton) {
+    func selectNetwork() {
         guard hasReadySelection, walletAccess.beginAction() else { return }
         guard canSelectEthereumNetwork else { return }
         showNetworksList()
@@ -269,7 +246,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         selectNetwork(selectedNetwork)
     }
 
-    @IBAction func didClickSecondaryButton(_ sender: Any) {
+    func cancelOrDisconnect() {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
         if walletsManager.isStoreReady && accountSelection.initiallyConnectedProviders.isEmpty == false {
             callCompletion(specificWalletAccounts: [])
@@ -278,7 +255,7 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         }
     }
 
-    @IBAction func didClickPrimaryButton(_ sender: Any) {
+    func submit() {
         guard hasReadySelection, viewIfLoaded?.window?.attachedSheet == nil, walletAccess.beginAction() else { return }
         if accountSelection.needsNetworkSelection {
             showNetworksList()
@@ -292,18 +269,6 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         guard validateSelectionActions() else { return }
         accountSelection.network = network
         updateBottomButtons()
-    }
-
-    private func updateNetworkButton(_ network: EthereumNetwork) {
-        guard !isRetired else { return }
-        networkButton.image = Images.network.with(
-            pointSize: 14,
-            weight: network.isEthMainnet ? .regular : .semibold,
-            color: network.isEthMainnet ? nil : .controlAccentColor.withSystemEffect(.pressed)
-        )
-        let identity = ApprovalTextSanitizer.networkLabel(network)
-        networkButton.toolTip = identity
-        networkButton.setAccessibilityValue(identity)
     }
 
     @objc private func manageWallets() {
@@ -325,7 +290,9 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         }
     }
 
-    override func cancelOperation(_ sender: Any?) {
+    override func cancelOperation(_ sender: Any?) { cancel() }
+
+    func cancel() {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
         callCompletion(specificWalletAccounts: nil)
     }
@@ -366,10 +333,10 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 
     private func updateLoadStatus() {
         guard hasCurrentPresentation else { return }
-        content.updateLoadState(walletsManager, isLoading: loadTask != nil) { [weak self] in self?.retryWalletLoad() }
+        list.updateLoadState(walletsManager, isLoading: loadTask != nil)
     }
 
-    @objc private func retryWalletLoad() {
+    func retryWalletLoad() {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
         loadWallets(retry: true)
     }
@@ -398,34 +365,37 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
         }
     }
 
-    private func didClickAccountInSelectionMode(specificWalletAccount: SpecificWalletAccount) {
-        let wasSelected = accountSelection.selectedAccounts.contains(specificWalletAccount) == true
-
-        if !wasSelected, let toDeselect = accountSelection.selectedAccounts.first(where: { $0.account.coin == specificWalletAccount.account.coin }) {
-            accountSelection.selectedAccounts.remove(toDeselect)
-        }
-
-        if wasSelected {
-            accountSelection.selectedAccounts.remove(specificWalletAccount)
-        } else {
-            accountSelection.selectedAccounts.insert(specificWalletAccount)
-        }
-
+    private func toggleAccount(at row: Int) {
+        guard hasReadySelection, walletAccess.beginAction(), hasReadySelection,
+              let wallet = walletForRow(row), let account = accountForRow(row),
+              accountCanBeSelected(account) else { return }
+        let item = SpecificWalletAccount(walletId: wallet.id, account: account)
+        let previous = accountSelection.selectedAccounts.contains(item)
+            ? item : accountSelection.selectedAccounts.first { $0.account.coin == account.coin }
+        if let previous { accountSelection.selectedAccounts.remove(previous) }
+        if previous != item { accountSelection.selectedAccounts.insert(item) }
         updateBottomButtons()
+
+        tableView.enumerateAvailableRowViews { [self] view, index in
+            guard let rowView = view as? AccountCellView, let wallet = walletForRow(index),
+                  let account = accountForRow(index), account.coin == item.account.coin else { return }
+            let identity = SpecificWalletAccount(walletId: wallet.id, account: account)
+            if identity == item || identity == previous {
+                configureAccount(rowView, wallet: wallet, account: account)
+            }
+        }
+        tableView.selectRowIndexes([row], byExtendingSelection: false)
     }
 
-    private func toggleAccount(at row: Int) {
-        guard hasReadySelection, walletAccess.beginAction() else { return }
-        guard cellModels.indices.contains(row),
-              let wallet = walletForRow(row),
-              let account = accountForRow(row),
-              accountCanBeSelected(account) else { return }
-        didClickAccountInSelectionMode(specificWalletAccount: SpecificWalletAccount(
-            walletId: wallet.id,
-            account: account
-        ))
-        tableView.reloadData()
-        tableView.selectRowIndexes([row], byExtendingSelection: false)
+    private func configureAccount(_ row: AccountCellView, wallet: WalletSnapshot, account: WalletAccount) {
+        let item = SpecificWalletAccount(walletId: wallet.id, account: account)
+        row.setup(account: account, walletId: wallet.id, isSelected: accountSelection.selectedAccounts.contains(item),
+                  isDisabled: !hasReadySelection || !accountCanBeSelected(account)) { [weak self] view in
+            guard let self else { return }
+            let index = tableView.row(for: view)
+            guard walletForRow(index)?.hasSameAccountSource(as: wallet) == true, accountForRow(index) == item.account else { return }
+            toggleAccount(at: index)
+        }
     }
 
     private func accountCanBeSelected(_ account: WalletAccount) -> Bool {
@@ -434,6 +404,8 @@ final class NativeAccountSelectionViewController: NSViewController, NativeWallet
 }
 
 extension NativeAccountSelectionViewController: NSTableViewDelegate {
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { nil }
+
     func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
         (rowView as? AccountCellView)?.selectionButton?.isEnabled = false
     }
@@ -453,45 +425,24 @@ extension NativeAccountSelectionViewController: NSTableViewDataSource {
         guard !isRetired, cellModels.indices.contains(row) else { return nil }
         switch cellModels[row] {
         case .wallet(.account(let wallet, let account)):
-            let rowView = tableView.makeViewOfType(AccountCellView.self)
-            let selected = accountSelection.selectedAccounts.contains(SpecificWalletAccount(walletId: wallet.id, account: account))
-            rowView.setup(account: account, walletId: wallet.id, isSelected: selected,
-                isDisabled: !hasReadySelection || !accountCanBeSelected(account)) { [weak self] rowView in
-                guard let self else { return }
-                toggleAccount(at: self.tableView.row(for: rowView))
-            }
+            let rowView = tableView.reusableRow(AccountCellView())
+            configureAccount(rowView, wallet: wallet, account: account)
             return rowView
         case .wallet(.mnemonicWalletHeader(let wallet)):
-            let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
+            let rowView = tableView.reusableRow(AccountsHeaderRowView())
             rowView.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet), multicoinWallet: true, delegate: nil)
             return rowView
         case .wallet(.privateKeyWalletsHeader):
-            let rowView = tableView.makeViewOfType(AccountsHeaderRowView.self)
+            let rowView = tableView.reusableRow(AccountsHeaderRowView())
             rowView.setup(walletName: nil, multicoinWallet: false, delegate: nil)
             return rowView
         case .manageWallets:
-            let rowView = tableView.makeViewOfType(AddAccountOptionCellView.self)
-            rowView.setup(title: Strings.manageWallets, isEnabled: hasReadySelection && !isOpeningWalletManagement)
-            rowView.titleLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-            rowView.titleLabel.maximumNumberOfLines = 2
-            rowView.titleLabel.lineBreakMode = .byWordWrapping
-            rowView.alphaValue = isOpeningWalletManagement ? 0.5 : 1
-            return rowView
+            let enabled = hasReadySelection && !isOpeningWalletManagement
+            return tableView.walletRow(AccountOptionRow(title: Strings.manageWallets, isEnabled: enabled, compact: true) { [weak self] in
+                self?.manageWallets()
+            })
         case .approvalGuidance:
-            let rowView = NSTableRowView()
-            let label = NSTextField(wrappingLabelWithString: Strings.manageWalletsToConnect)
-            label.font = .systemFont(ofSize: NSFont.systemFontSize)
-            label.textColor = .secondaryLabelColor
-            label.alignment = .center
-            label.translatesAutoresizingMaskIntoConstraints = false
-            rowView.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: rowView.leadingAnchor, constant: 12),
-                label.trailingAnchor.constraint(equalTo: rowView.trailingAnchor, constant: -12),
-                label.topAnchor.constraint(equalTo: rowView.topAnchor, constant: 8),
-                label.bottomAnchor.constraint(equalTo: rowView.bottomAnchor, constant: -8),
-            ])
-            return rowView
+            return tableView.walletRow(AccountManagementGuidance())
         }
     }
 

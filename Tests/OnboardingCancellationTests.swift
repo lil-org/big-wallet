@@ -47,7 +47,7 @@ final class OnboardingCancellationTests: XCTestCase {
 
             if stage == .retry {
                 let retry = try XCTUnwrap(flow.windowController?.contentViewController as? WaitingViewController)
-                retry.actionButtonTapped(retry.okButton as Any)
+                retry.submit()
             } else {
                 flow.requestAccess()
             }
@@ -78,7 +78,7 @@ final class OnboardingCancellationTests: XCTestCase {
         password.passwordTextField.stringValue = "password"
         cutoff.value = reads.value + 2
 
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
 
         XCTAssertEqual(reads.value, cutoff.value)
         XCTAssertTrue(password.passwordTextField.stringValue.isEmpty)
@@ -114,7 +114,7 @@ final class OnboardingCancellationTests: XCTestCase {
             form.passwordTextField.stringValue = "password"
             failedRead.value = reads.value + stage.rawValue
 
-            form.actionButtonTapped(form.okButton as Any)
+            form.submit()
 
             XCTAssertEqual(reads.value, failedRead.value, String(describing: stage))
             XCTAssertTrue(events.isEmpty)
@@ -124,13 +124,13 @@ final class OnboardingCancellationTests: XCTestCase {
             let retry = try XCTUnwrap(window.contentViewController as? WaitingViewController)
             flow.refresh()
             XCTAssertTrue(window.contentViewController === retry)
-            retry.actionButtonTapped(retry.okButton as Any)
+            retry.submit()
             await waitUntil { window.contentViewController is PasswordViewController }
             let fresh = try XCTUnwrap(window.contentViewController as? PasswordViewController)
             XCTAssertFalse(fresh === form)
             XCTAssertTrue(fresh.passwordTextField.stringValue.isEmpty)
             fresh.passwordTextField.stringValue = "password"
-            fresh.actionButtonTapped(fresh.okButton as Any)
+            fresh.submit()
             XCTAssertEqual(events, [.authenticated])
             XCTAssertNotNil(flow.accessSession)
         }
@@ -157,10 +157,10 @@ final class OnboardingCancellationTests: XCTestCase {
         flow.requestAccess()
         await waitUntil { flow.windowController?.contentViewController is WaitingViewController }
         let retry = try XCTUnwrap(flow.windowController?.contentViewController as? WaitingViewController)
-        XCTAssertEqual(retry.okButton.title, Strings.tryAgain)
+        XCTAssertEqual(retry.presentation.submitTitle, Strings.tryAgain)
         XCTAssertNil(flow.accessSession)
         XCTAssertTrue(events.isEmpty)
-        retry.actionButtonTapped(retry.okButton as Any)
+        retry.submit()
         await waitUntil { events == [.authenticated] }
         XCTAssertEqual(attempts.value, 2)
         XCTAssertNotNil(flow.accessSession)
@@ -187,7 +187,7 @@ final class OnboardingCancellationTests: XCTestCase {
         XCTAssertTrue(flow.accessSession === session)
         XCTAssertEqual(events, [.authenticated])
         fixture.keychain.readStatus = nil
-        unavailable.actionButtonTapped(unavailable.okButton as Any)
+        unavailable.submit()
         XCTAssertEqual(events, [.authenticated, .authenticated])
         XCTAssertEqual(authenticationAttempts, 0)
         XCTAssertTrue(flow.accessSession === session)
@@ -212,15 +212,15 @@ final class OnboardingCancellationTests: XCTestCase {
         XCTAssertFalse(current === previous)
         fixture.keychain.readStatus = nil
         fixture.keychain.passwordData = Data("replacement".utf8)
-        previous.actionButtonTapped(previous.okButton as Any)
+        previous.submit()
         XCTAssertTrue(events.isEmpty)
         XCTAssertFalse(fixture.access.isLocked)
-        current.actionButtonTapped(current.okButton as Any)
+        current.submit()
         XCTAssertEqual(events, [.unlockRequested])
         await waitUntil { flow.windowController?.contentViewController is PasswordViewController }
         let password = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
         password.passwordTextField.stringValue = "replacement"
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
 
         XCTAssertEqual(events, [.unlockRequested, .authenticated])
         XCTAssertTrue(fixture.access.validateCurrentAccess())
@@ -248,7 +248,7 @@ final class OnboardingCancellationTests: XCTestCase {
         let locked = try XCTUnwrap(window.contentViewController as? WalletLockedViewController)
         XCTAssertTrue(oldForm.passwordTextField.stringValue.isEmpty)
         XCTAssertFalse(oldForm.passwordTextField.isEnabled)
-        oldForm.actionButtonTapped(oldForm.okButton as Any)
+        oldForm.submit()
         for _ in 0..<3 { flow.refresh() }
         XCTAssertEqual(attempts, 1)
         XCTAssertTrue(events.isEmpty)
@@ -268,7 +268,7 @@ final class OnboardingCancellationTests: XCTestCase {
         await waitUntil { window.contentViewController is PasswordViewController }
         let freshForm = try XCTUnwrap(window.contentViewController as? PasswordViewController)
         freshForm.passwordTextField.stringValue = "password"
-        freshForm.actionButtonTapped(freshForm.okButton as Any)
+        freshForm.submit()
         XCTAssertEqual(events, [.unlockRequested, .authenticated])
         XCTAssertTrue(fixture.access.validateCurrentAccess())
         locked.unlockWallet()
@@ -289,7 +289,7 @@ final class OnboardingCancellationTests: XCTestCase {
         let form = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
         form.passwordTextField.stringValue = "password"
 
-        form.actionButtonTapped(form.okButton as Any)
+        form.submit()
 
         XCTAssertTrue(owner.access.isLocked)
         XCTAssertTrue(owner.access.hasLocked)
@@ -358,7 +358,7 @@ final class OnboardingCancellationTests: XCTestCase {
         await waitUntil { startup.contentViewController is PasswordViewController }
         let password = try XCTUnwrap(startup.contentViewController as? PasswordViewController)
         password.passwordTextField.stringValue = "password"
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
 
         await waitUntil {
             NSApp.windows.contains { !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController }
@@ -399,7 +399,7 @@ final class OnboardingCancellationTests: XCTestCase {
             } else { unavailable = nil }
             fixture.keychain.passwordData = change == .removal ? nil : Data("replacement".utf8)
 
-            if let unavailable { unavailable.actionButtonTapped(unavailable.okButton as Any) }
+            if let unavailable { unavailable.submit() }
             else { agent.open() }
 
             XCTAssertTrue(fixture.access.isLocked)
@@ -420,7 +420,7 @@ final class OnboardingCancellationTests: XCTestCase {
             })
             let password = try XCTUnwrap(startup.contentViewController as? PasswordViewController)
             password.passwordTextField.stringValue = "replacement"
-            password.actionButtonTapped(password.okButton as Any)
+            password.submit()
 
             XCTAssertTrue(fixture.access.validateCurrentAccess())
             XCTAssertFalse(startup.isVisible)
@@ -454,8 +454,8 @@ final class OnboardingCancellationTests: XCTestCase {
             password.passwordTextField.stringValue = "replacement"
 
             if locksAgain { fixture.access.lock(reason: .systemSleep) }
-            else { password.cancelButtonTapped(password.cancelButton) }
-            password.actionButtonTapped(password.okButton as Any)
+            else { password.cancel() }
+            password.submit()
             agent.applicationDidBecomeActive()
 
             XCTAssertTrue(fixture.access.isLocked)
@@ -546,7 +546,7 @@ final class OnboardingCancellationTests: XCTestCase {
         defer { flow.cancel(); flow.windowController?.close() }
         flow.requestAccess()
         let originalWindow = try XCTUnwrap(flow.windowController)
-        let retiring = ReentrantWaitingViewController()
+        let retiring = ReentrantWaitingViewController(reason: "")
         originalWindow.contentViewController = retiring
         retiring.onRetire = {
             fixture.readStatus = nil
@@ -621,8 +621,8 @@ final class OnboardingCancellationTests: XCTestCase {
         let next = try await openOnboarding(agent)
         defer { next.close() }
         retired.passwordTextField.stringValue = "draft-password"
-        retired.actionButtonTapped(retired.okButton as Any)
-        retired.cancelButtonTapped(retired.cancelButton)
+        retired.submit()
+        retired.cancel()
         NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: first)
         let reads = fixture.passwordReads
         agent.applicationDidBecomeActive()
@@ -643,7 +643,7 @@ final class OnboardingCancellationTests: XCTestCase {
         let oldForm = try XCTUnwrap(window.contentViewController as? PasswordViewController)
         fixture.password = "externally-created-password"
         agent.applicationDidBecomeActive()
-        oldForm.cancelButtonTapped(oldForm.cancelButton)
+        oldForm.cancel()
         await authentication.waitForAttempt(1)
         XCTAssertTrue(window.contentViewController is WaitingViewController)
         XCTAssertTrue(oldForm.passwordTextField.stringValue.isEmpty)
@@ -657,13 +657,13 @@ final class OnboardingCancellationTests: XCTestCase {
         defer { window.close() }
         try advance(window, to: .create)
         let password = try XCTUnwrap(window.contentViewController as? PasswordViewController)
-        password.cancelButtonTapped(password.cancelButton)
+        password.cancel()
         let welcome = try XCTUnwrap(window.contentViewController as? WelcomeViewController)
         password.passwordTextField.stringValue = "draft-password"
-        password.actionButtonTapped(password.okButton as Any)
-        password.cancelButtonTapped(password.cancelButton)
+        password.submit()
+        password.cancel()
         XCTAssertTrue(window.contentViewController === welcome)
-        welcome.actionButtonTapped(welcome.getStartedButton as Any)
+        welcome.submit()
         window.close()
         let reads = fixture.passwordReads
         agent.applicationDidBecomeActive()
@@ -683,7 +683,7 @@ final class OnboardingCancellationTests: XCTestCase {
             fixture.readStatus = errSecInteractionNotAllowed
             agent.applicationDidBecomeActive()
             let failure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-            XCTAssertEqual(failure.okButton.title, Strings.tryAgain)
+            XCTAssertEqual(failure.presentation.submitTitle, Strings.tryAgain)
             XCTAssertEqual(oldForm?.passwordTextField.stringValue ?? "", "")
             fixture.readStatus = nil
             let reads = fixture.passwordReads
@@ -692,14 +692,14 @@ final class OnboardingCancellationTests: XCTestCase {
                 agent.applicationDidBecomeActive()
                 NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
             }
-            oldForm?.actionButtonTapped(oldForm?.okButton as Any)
-            if let oldForm { oldForm.cancelButtonTapped(oldForm.cancelButton) }
-            oldWelcome?.actionButtonTapped(oldWelcome?.getStartedButton as Any)
+            oldForm?.submit()
+            if let oldForm { oldForm.cancel() }
+            oldWelcome?.submit()
             XCTAssertEqual(fixture.passwordReads, reads)
             XCTAssertTrue(window.contentViewController === failure)
-            failure.actionButtonTapped(failure.okButton as Any)
+            failure.submit()
             let fresh = try XCTUnwrap(window.contentViewController as? WelcomeViewController)
-            failure.actionButtonTapped(failure.okButton as Any)
+            failure.submit()
             failure.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
             XCTAssertTrue(window.contentViewController === fresh)
             XCTAssertTrue(window.isVisible)
@@ -721,9 +721,9 @@ final class OnboardingCancellationTests: XCTestCase {
             fixture.readStatus = nil
             let reads = fixture.passwordReads
             oldForm.passwordTextField.stringValue = "retired-password"
-            oldForm.actionButtonTapped(oldForm.okButton as Any)
-            oldForm.cancelButtonTapped(oldForm.cancelButton)
-            failure.actionButtonTapped(failure.okButton as Any)
+            oldForm.submit()
+            oldForm.cancel()
+            failure.submit()
             agent.applicationDidBecomeActive()
             XCTAssertEqual(fixture.passwordReads, reads)
             XCTAssertEqual(fixture.addCount, 0)
@@ -742,16 +742,16 @@ final class OnboardingCancellationTests: XCTestCase {
         fixture.readStatus = errSecInteractionNotAllowed
         agent.applicationDidBecomeActive()
         let firstFailure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        firstFailure.actionButtonTapped(firstFailure.okButton as Any)
+        firstFailure.submit()
         let nextFailure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
         XCTAssertFalse(firstFailure === nextFailure)
         XCTAssertEqual(authentication.count, 0)
         fixture.readStatus = nil
         fixture.password = "externally-created-password"
-        nextFailure.actionButtonTapped(nextFailure.okButton as Any)
+        nextFailure.submit()
         await authentication.waitForAttempt(1)
-        firstFailure.actionButtonTapped(firstFailure.okButton as Any)
-        nextFailure.actionButtonTapped(nextFailure.okButton as Any)
+        firstFailure.submit()
+        nextFailure.submit()
         for _ in 0..<3 { agent.open() }
         XCTAssertEqual(authentication.count, 1)
         XCTAssertEqual(fixture.addCount, 0)
@@ -771,7 +771,7 @@ final class OnboardingCancellationTests: XCTestCase {
         let window = try XCTUnwrap(flow.windowController?.window)
         let failure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
         fixture.readStatus = nil
-        failure.actionButtonTapped(failure.okButton as Any)
+        failure.submit()
         await authentication.waitForAttempt(2)
         authentication.complete(1, outcome: .succeeded)
         await authentication.waitForReturn(1)
@@ -781,7 +781,7 @@ final class OnboardingCancellationTests: XCTestCase {
         authentication.complete(2, outcome: nil)
         await waitUntil { window.contentViewController is PasswordViewController }
         let password = try XCTUnwrap(window.contentViewController as? PasswordViewController)
-        password.cancelButtonTapped(password.cancelButton)
+        password.cancel()
         XCTAssertEqual(results, [.cancelled])
     }
 
@@ -801,7 +801,7 @@ final class OnboardingCancellationTests: XCTestCase {
         await authentication.waitForReturn(1)
         XCTAssertTrue(window.contentViewController === failure)
         fixture.readStatus = nil
-        failure.actionButtonTapped(failure.okButton as Any)
+        failure.submit()
         await authentication.waitForAttempt(2)
         authentication.complete(2, outcome: .failed)
         await waitUntil { window.contentViewController is PasswordViewController }
@@ -827,8 +827,8 @@ final class OnboardingCancellationTests: XCTestCase {
         fixture.readStatus = nil
         let reads = fixture.passwordReads
         password.passwordTextField.stringValue = "stored-password"
-        password.actionButtonTapped(password.okButton as Any)
-        failure.actionButtonTapped(failure.okButton as Any)
+        password.submit()
+        failure.submit()
         flow.refresh()
         XCTAssertEqual(fixture.passwordReads, reads)
         XCTAssertFalse(window.isVisible)
@@ -893,16 +893,16 @@ final class OnboardingCancellationTests: XCTestCase {
         let window = try XCTUnwrap(flow.windowController?.window)
         let failure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
         fixture.readStatus = nil
-        failure.actionButtonTapped(failure.okButton as Any)
+        failure.submit()
         await handoff.waitForAttempt(2)
         handoff.complete(1, result: true)
         await handoff.waitForReturn(1)
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(events.contains(.handedOff))
         handoff.complete(2, result: false)
-        await waitUntil { (window.contentViewController as? WaitingViewController)?.okButton.title == Strings.tryAgain }
+        await waitUntil { (window.contentViewController as? WaitingViewController)?.presentation.submitTitle == Strings.tryAgain }
         let nextFailure = try XCTUnwrap(window.contentViewController as? WaitingViewController)
-        nextFailure.actionButtonTapped(nextFailure.okButton as Any)
+        nextFailure.submit()
         await handoff.waitForAttempt(3)
         handoff.complete(3, result: true)
         await waitUntil { !window.isVisible }
@@ -929,14 +929,14 @@ final class OnboardingCancellationTests: XCTestCase {
         fixture.afterInsertion = { [weak window] in MainActor.assumeIsolated { window?.close() } }
         defer { fixture.afterInsertion = nil }
         password.passwordTextField.stringValue = "draft-password"
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
         await fulfillment(of: [changed], timeout: 2)
         await waitUntil { !window.isVisible }
         XCTAssertEqual(fixture.password, "draft-password")
         XCTAssertEqual(fixture.addCount, 1)
         XCTAssertFalse(window.isVisible)
         let reads = fixture.passwordReads
-        password.actionButtonTapped(password.okButton as Any)
+        password.submit()
         agent.applicationDidBecomeActive()
         XCTAssertEqual(fixture.passwordReads, reads)
     }
@@ -951,7 +951,7 @@ final class OnboardingCancellationTests: XCTestCase {
         await waitUntil { flow.windowController?.contentViewController is PasswordViewController }
         let form = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
         form.passwordTextField.stringValue = "x"
-        form.actionButtonTapped(form.okButton as Any)
+        form.submit()
         XCTAssertEqual(events, [.authenticated])
         XCTAssertNil(flow.windowController)
         flow.requestAccess()
@@ -975,7 +975,7 @@ final class OnboardingCancellationTests: XCTestCase {
         await waitUntil { flow.windowController?.contentViewController is PasswordViewController }
         let first = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
         first.passwordTextField.stringValue = "original"
-        first.actionButtonTapped(first.okButton as Any)
+        first.submit()
         let previous = try XCTUnwrap(flow.accessSession)
         XCTAssertTrue(fixture.credentials.validateAccess(previous))
 
@@ -987,7 +987,7 @@ final class OnboardingCancellationTests: XCTestCase {
         await waitUntil { flow.windowController?.contentViewController is PasswordViewController }
         let second = try XCTUnwrap(flow.windowController?.contentViewController as? PasswordViewController)
         second.passwordTextField.stringValue = "replacement"
-        second.actionButtonTapped(second.okButton as Any)
+        second.submit()
         let current = try XCTUnwrap(flow.accessSession)
         XCTAssertFalse(current === previous)
         XCTAssertTrue(fixture.credentials.validateAccess(current))
@@ -1039,17 +1039,17 @@ final class OnboardingCancellationTests: XCTestCase {
     private func advance(_ window: NSWindow, to stage: Stage) throws {
         guard stage != .welcome else { return }
         let welcome = try XCTUnwrap(window.contentViewController as? WelcomeViewController)
-        welcome.actionButtonTapped(welcome.getStartedButton as Any)
+        welcome.submit()
         let password = try XCTUnwrap(window.contentViewController as? PasswordViewController)
         switch stage {
         case .repeatPassword:
             password.passwordTextField.stringValue = "draft-password"
-            password.actionButtonTapped(password.okButton as Any)
+            password.submit()
             let repeated = try XCTUnwrap(window.contentViewController as? PasswordViewController)
-            XCTAssertEqual(repeated.titleLabel.stringValue, Strings.repeatPassword)
+            XCTAssertEqual(repeated.presentation.title, Strings.repeatPassword)
             XCTAssertTrue(password.passwordTextField.stringValue.isEmpty)
         case .returnedWelcome:
-            password.cancelButtonTapped(password.cancelButton)
+            password.cancel()
             XCTAssertTrue(window.contentViewController is WelcomeViewController)
         case .welcome, .create:
             break

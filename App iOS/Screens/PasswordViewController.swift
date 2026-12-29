@@ -1,56 +1,26 @@
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
-
 import UIKit
 
-class PasswordViewController: UIViewController, DataStateContainer, WalletAccessObserver {
-    
-    enum Mode {
-        case create, repeatAfterCreate, enter, unavailable
-    }
-    
+class PasswordViewController: UIViewController, WalletAccessObserver {
+
     var credentials = ApplicationServices.shared.credentials
     var access = ApplicationServices.shared.access
     var waitBeforeLocalAuthentication: @MainActor () async throws -> Void = {
         try await Task.sleep(for: .milliseconds(100))
     }
-    private var mode = Mode.unavailable
-    private var isSaving = false
+    let presentation = PasswordPresentation()
     private var authenticationAttempt: WalletAccessController.AuthenticationAttempt?
     private var navigationTask: Task<Void, Never>?
     private var shouldDiscardCreationStack = false
     private var isVisible = false
     private var isRetired = false
     var passwordToRepeat: String?
-    
-    @IBOutlet weak var passwordTextField: UITextField! {
-        didSet {
-            passwordTextField.prepareSecretDraftHistory()
-            passwordTextField.delegate = self
-            passwordTextField.placeholder = Strings.password
-        }
-    }
-    
-    @IBOutlet weak var initialOverlayView: UIView!
-    @IBOutlet weak var okButton: UIButton!
-    
+
+    let passwordTextField = UITextField()
+
     private var viewDidAppear = false
 
-    private var adaptiveTitle: String {
-        switch mode {
-        case .create:
-            return Strings.createPassword
-        case .repeatAfterCreate:
-            return Strings.repeatPassword
-        case .enter:
-            return Strings.enterPassword
-        case .unavailable:
-            return Strings.failedToLoad
-        }
-    }
-    
     isolated deinit {
         authenticationAttempt?.cancel()
         navigationTask?.cancel()
@@ -84,13 +54,24 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
     override func viewDidLoad() {
         super.viewDidLoad()
         access.addObserver(self)
-        okButton.setTitle(Strings.ok, for: .normal)
+        view.backgroundColor = .systemBackground
         navigationItem.backButtonDisplayMode = .minimal
-        
-        configureDataState(.failedToLoad, actionHandler: { [weak self] in
-            self?.refreshPasswordState()
-        })
-        if passwordToRepeat != nil { mode = .repeatAfterCreate }
+        passwordTextField.prepareSecretDraftHistory()
+        passwordTextField.delegate = self
+        passwordTextField.placeholder = Strings.password
+        passwordTextField.textAlignment = .center
+        passwordTextField.borderStyle = .roundedRect
+        passwordTextField.font = .preferredFont(forTextStyle: .title2)
+        passwordTextField.adjustsFontForContentSizeCategory = true
+        passwordTextField.isSecureTextEntry = true
+        passwordTextField.textContentType = .oneTimeCode
+        passwordTextField.autocorrectionType = .no
+        passwordTextField.spellCheckingType = .no
+        passwordTextField.smartDashesType = .no
+        passwordTextField.smartQuotesType = .no
+        passwordTextField.smartInsertDeleteType = .no
+        passwordTextField.accessibilityIdentifier = "wallet.password"
+        if passwordToRepeat != nil { presentation.step = .repeatAfterCreate }
         refreshPasswordState()
         NotificationCenter.default.addObserver(
             self, selector: #selector(applicationBecameActive),
@@ -99,71 +80,61 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
         NotificationCenter.default.addObserver(
             self, selector: #selector(applicationBecameActive), name: .walletsChanged, object: nil
         )
-        
-        if mode == .enter {
-            initialOverlayView.isHidden = false
+
+        presentation.showsLogo = presentation.step == .enter
 #if os(iOS)
-            navigationController?.setNavigationBarHidden(true, animated: false)
+        if presentation.showsLogo { navigationController?.setNavigationBarHidden(true, animated: false) }
 #endif
-        } else {
-            initialOverlayView.isHidden = true
+        hostWalletScreen {
+            WalletPasswordScreen(presentation: presentation, field: passwordTextField,
+                                 retry: { [weak self] in self?.refreshPasswordState() },
+                                 submit: { [weak self] in self?.submit() })
         }
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        updateAdaptiveTitleLayout()
-    }
-    
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if viewDidAppear { refreshPasswordState() }
-        if mode == .create || mode == .repeatAfterCreate {
-            focusOnPasswordTextField()
-        }
     }
-    
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         isVisible = true
+        if !isRetired, presentation.isCreating {
+            focusOnPasswordTextField()
+        }
         discardCreationStackWhenVisible()
         if !viewDidAppear {
             viewDidAppear = true
-            if mode == .enter {
+            if presentation.step == .enter {
                 askForLocalAuthentication()
             }
         }
     }
-    
-    private func switchToMode(_ mode: Mode) {
-        self.mode = mode
-        updateAdaptiveTitleLayout()
-    }
 
     @discardableResult
     private func refreshPasswordState() -> Bool {
-        guard !isSaving, !isRetired else { return false }
+        guard !presentation.isSaving, !isRetired else { return false }
         do {
             switch try credentials.passwordState() {
             case .present:
-                if mode != .enter {
-                    shouldDiscardCreationStack = mode == .create || mode == .repeatAfterCreate || shouldDiscardCreationStack
+                if presentation.step != .enter {
+                    shouldDiscardCreationStack = presentation.isCreating || shouldDiscardCreationStack
                     clearPasswordDrafts()
-                    switchToMode(.enter)
+                    presentation.step = .enter
                     discardCreationStackWhenVisible()
                 }
             case .missing:
                 shouldDiscardCreationStack = false
-                if mode != .create && mode != .repeatAfterCreate {
+                if !presentation.isCreating {
                     clearPasswordDrafts()
-                    switchToMode(.create)
+                    presentation.step = .create
                     navigationController?.setNavigationBarHidden(false, animated: false)
-                    initialOverlayView.isHidden = true
+                    presentation.showsLogo = false
                 }
             }
-            dataState = .hasData
             passwordTextField.isEnabled = true
-            okButton.isEnabled = true
+            presentation.canSubmit = true
             return true
         } catch {
             showPasswordUnavailable()
@@ -173,7 +144,7 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
 
     private func clearPasswordDrafts() {
         passwordToRepeat = nil
-        passwordTextField?.clearSecretDraft()
+        passwordTextField.clearSecretDraft()
     }
 
     private func discardCreationStackWhenVisible() {
@@ -181,7 +152,7 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
         navigationTask?.cancel()
         navigationTask = Task { [weak self] in
             await Task.yield()
-            guard let self, !Task.isCancelled, isVisible, mode == .enter,
+            guard let self, !Task.isCancelled, isVisible, presentation.step == .enter,
                   shouldDiscardCreationStack, let navigationController,
                   navigationController.topViewController === self else { return }
             shouldDiscardCreationStack = false
@@ -190,30 +161,21 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
     }
 
     private func showPasswordUnavailable() {
-        shouldDiscardCreationStack = mode == .create || mode == .repeatAfterCreate || shouldDiscardCreationStack
+        shouldDiscardCreationStack = presentation.isCreating || shouldDiscardCreationStack
         clearPasswordDrafts()
-        switchToMode(.unavailable)
+        presentation.step = nil
         passwordTextField.resignFirstResponder()
         passwordTextField.isEnabled = false
-        okButton.isEnabled = false
-        initialOverlayView.isHidden = true
+        presentation.canSubmit = false
+        presentation.showsLogo = false
         navigationController?.setNavigationBarHidden(false, animated: false)
-        dataState = .failedToLoad
     }
 
     @objc private func applicationBecameActive() {
-        guard viewIfLoaded?.window != nil, !isSaving, !isRetired else { return }
+        guard viewIfLoaded?.window != nil, !presentation.isSaving, !isRetired else { return }
         refreshPasswordState()
     }
 
-    private func updateAdaptiveTitleLayout() {
-        if navigationController?.isNavigationBarHidden == true {
-            removeFixedAdaptiveLargeTitleLayout()
-        } else {
-            updateAdaptiveLargeTitleLayout(adaptiveTitle)
-        }
-    }
-    
     private func askForLocalAuthentication() {
         guard !isRetired else { return }
         let attempt = beginAuthentication()
@@ -233,39 +195,34 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
                 return
             }
             if let grant {
-                guard refreshPasswordState(), mode == .enter else { grant.invalidate(); return }
+                guard refreshPasswordState(), presentation.step == .enter else { grant.invalidate(); return }
                 finishAuthentication(grant, operation: operation)
             } else {
                 cancelAuthentication(attempt)
-                guard refreshPasswordState(), mode == .enter else { return }
+                guard refreshPasswordState(), presentation.step == .enter else { return }
                 didFailLocalAuthentication()
             }
         }
     }
-    
+
     private func didFailLocalAuthentication() {
         navigationController?.setNavigationBarHidden(false, animated: false)
-        initialOverlayView.isHidden = true
-        updateAdaptiveTitleLayout()
+        presentation.showsLogo = false
         focusOnPasswordTextField()
     }
-    
-    func focusOnPasswordTextField() {
+
+    private func focusOnPasswordTextField() {
         passwordTextField.becomeFirstResponder()
     }
-    
-    @IBAction func okButtonTapped(_ sender: Any) {
-        proceedIfPossible()
-    }
-    
-    private func proceedIfPossible() {
-        guard !isSaving, !isRetired else { return }
-        let previousMode = mode
-        guard refreshPasswordState(), mode == previousMode else { return }
-        switch mode {
+
+    func submit() {
+        guard !presentation.isSaving, !isRetired else { return }
+        let previousMode = presentation.step
+        guard refreshPasswordState(), presentation.step == previousMode else { return }
+        switch presentation.step {
         case .create:
             if passwordTextField.text?.isOkAsPassword == true {
-                let passwordViewController = instantiate(PasswordViewController.self, from: .main)
+                let passwordViewController = PasswordViewController()
                 passwordViewController.passwordToRepeat = passwordTextField.text
                 passwordViewController.credentials = credentials
                 passwordViewController.access = access
@@ -279,16 +236,16 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
                 clearPasswordDrafts()
                 let attempt = beginAuthentication()
                 guard attempt.isCurrent else { return }
-                isSaving = true
-                okButton.isEnabled = false
+                presentation.isSaving = true
+                presentation.canSubmit = false
                 navigationController?.view.isUserInteractionEnabled = false
                 attempt.replaceOperation { [weak self, credentials] operation in
                     let result: Result<WalletPasswordCreationResult, Error>
                     do { result = .success(try await credentials.createPasswordIfMissing(password)) }
                     catch { result = .failure(error) }
                     guard let self, !Task.isCancelled, !isRetired, operation.isCurrent else { return }
-                    isSaving = false
-                    okButton.isEnabled = true
+                    presentation.isSaving = false
+                    presentation.canSubmit = true
                     navigationController?.view.isUserInteractionEnabled = true
                     switch result {
                     case .success(.created):
@@ -304,8 +261,8 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
                         cancelAuthentication(attempt)
                         clearPasswordDrafts()
                         shouldDiscardCreationStack = true
-                        switchToMode(.unavailable)
-                        if !refreshPasswordState() || mode != .enter { showPasswordUnavailable() }
+                        presentation.step = nil
+                        if !refreshPasswordState() || presentation.step != .enter { showPasswordUnavailable() }
                     case .failure:
                         cancelAuthentication(attempt)
                         showPasswordUnavailable()
@@ -332,11 +289,11 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
                 cancelAuthentication(attempt)
                 showPasswordUnavailable()
             }
-        case .unavailable:
+        case nil:
             break
         }
     }
-    
+
     private func beginAuthentication() -> WalletAccessController.AuthenticationAttempt {
         cancelAuthentication()
         let attempt = access.beginAuthentication { [weak self] cancelled in
@@ -367,14 +324,13 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
     private func authenticationWasCancelled() {
         clearPasswordDrafts()
         guard isViewLoaded, !isRetired else { return }
-        isSaving = false
-        if mode == .repeatAfterCreate { switchToMode(.create) }
-        passwordTextField.isEnabled = mode != .unavailable
-        okButton.isEnabled = mode != .unavailable
+        presentation.isSaving = false
+        if presentation.step == .repeatAfterCreate { presentation.step = .create }
+        passwordTextField.isEnabled = !presentation.isUnavailable
+        presentation.canSubmit = !presentation.isUnavailable
         navigationController?.view.isUserInteractionEnabled = true
         navigationController?.setNavigationBarHidden(false, animated: false)
-        initialOverlayView.isHidden = true
-        updateAdaptiveTitleLayout()
+        presentation.showsLogo = false
     }
 
     private func cancelAuthentication() {
@@ -394,6 +350,7 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
     private func retirePasswordForm() {
         guard !isRetired else { return }
         isRetired = true
+        presentation.canSubmit = false
         cancelAuthentication()
         navigationTask?.cancel()
         navigationTask = nil
@@ -407,14 +364,14 @@ class PasswordViewController: UIViewController, DataStateContainer, WalletAccess
     func walletAccessDidUnlock() {
         retirePasswordForm()
     }
-    
+
 }
 
 extension PasswordViewController: UITextFieldDelegate {
-    
+
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        proceedIfPossible()
+        submit()
         return true
     }
-    
+
 }

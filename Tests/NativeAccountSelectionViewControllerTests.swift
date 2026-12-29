@@ -1,6 +1,7 @@
 import WalletDomain
 @testable import WalletAuthority
 import AppKit
+import SwiftUI
 import Security
 import XCTest
 @testable import Big_Wallet
@@ -23,12 +24,12 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
                 controller.endAllSheets()
                 window.close()
             }
-            controller.networkButtonTapped(controller.networkButton)
+            controller.selectNetwork()
             let sheet = try XCTUnwrap(window.attachedSheet)
             reader.attributesStatus = errSecInteractionNotAllowed
             await assertWalletReload(manager, succeeds: false)
             XCTAssertTrue(window.attachedSheet === sheet)
-            XCTAssertFalse(controller.networkButton.isEnabled)
+            XCTAssertFalse(controller.presentation.canSelectNetwork)
 
             controller.completeNetworkSelection(proposedNetwork)
 
@@ -36,7 +37,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.accountSelection.network, originalNetwork)
             XCTAssertFalse(controller.accountSelection.hasCompleted)
             XCTAssertTrue(controller.accountSelection.review.isActive)
-            XCTAssertTrue(controller.content.loadRetryButton?.isEnabled == true)
+            XCTAssertTrue(controller.list.status?.canRetry == true)
         }
     }
 
@@ -50,14 +51,14 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             selectedAccounts: [], completion: { accounts, _ in decisions.append(accounts) })
 
         XCTAssertEqual(controller.tableView.numberOfRows, 0)
-        XCTAssertFalse(controller.primaryButton.isEnabled)
-        XCTAssertTrue(controller.secondaryButton.isEnabled)
-        XCTAssertEqual(controller.secondaryButton.title, Strings.cancel)
-        XCTAssertTrue(controller.content.loadRetryButton?.isEnabled == true)
-        controller.didClickPrimaryButton(controller.primaryButton)
+        XCTAssertFalse(controller.presentation.canSubmit)
+        XCTAssertTrue(controller.presentation.canCancel)
+        XCTAssertEqual(controller.presentation.secondaryTitle, Strings.cancel)
+        XCTAssertTrue(controller.list.status?.canRetry == true)
+        controller.submit()
         XCTAssertTrue(decisions.isEmpty)
 
-        controller.didClickSecondaryButton(controller.secondaryButton)
+        controller.cancelOrDisconnect()
         XCTAssertEqual(decisions.count, 1)
         XCTAssertNil(decisions.first!)
     }
@@ -73,13 +74,13 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let session = controller.accountSelection
 
         reader.attributesStatus = errSecSuccess
-        controller.content.loadRetryButton?.performClick(nil)
+        controller.retryWalletLoad()
         await expectEventually { manager.isStoreReady && controller.tableView.numberOfRows > 0 }
 
         XCTAssertTrue(controller.accountSelection === session)
         XCTAssertTrue(session.review.isActive)
         XCTAssertFalse(session.hasCompleted)
-        XCTAssertTrue(controller.content.loadStatusView?.isHidden == true)
+        XCTAssertTrue(controller.list.status == nil)
     }
 
     func testCorruptRefreshReplacesCachedAccountsWithRecoveryRowsUntilStoreRecovers() async throws {
@@ -99,13 +100,13 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let window = accountSelectionWindow(controller: controller)
         defer { window.close() }
         XCTAssertEqual(controller.tableView.numberOfRows, 5)
-        XCTAssertTrue(controller.primaryButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canSubmit)
 
         reader.attributesStatus = errSecInteractionNotAllowed
         await assertWalletReload(manager, succeeds: false)
         XCTAssertEqual(controller.tableView.numberOfRows, 4)
-        XCTAssertFalse(controller.primaryButton.isEnabled)
-        controller.didClickPrimaryButton(controller.primaryButton)
+        XCTAssertFalse(controller.presentation.canSubmit)
+        controller.submit()
         XCTAssertTrue(decisions.isEmpty)
 
         reader.attributesStatus = errSecSuccess
@@ -115,38 +116,38 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         XCTAssertEqual(controller.tableView.numberOfRows, 2)
         let recoveryRow = try XCTUnwrap(controller.tableView(
             controller.tableView, rowViewForRow: 1) as? AccountCellView)
-        XCTAssertEqual(recoveryRow.addressTextField.alphaValue, 0.4)
-        XCTAssertFalse(controller.primaryButton.isEnabled)
+        XCTAssertTrue(recoveryRow.labelView.rootView.isDisabled)
+        XCTAssertFalse(controller.presentation.canSubmit)
         XCTAssertFalse(controller.tableView(controller.tableView, shouldSelectRow: 1))
-        controller.didClickPrimaryButton(controller.primaryButton)
+        controller.submit()
         XCTAssertTrue(decisions.isEmpty)
 
         reader.walletData[ids[1]] = Data()
         await assertWalletReload(manager, succeeds: false)
         XCTAssertEqual(controller.tableView.numberOfRows, 0)
-        XCTAssertFalse(controller.primaryButton.isEnabled)
-        XCTAssertTrue(controller.secondaryButton.isEnabled)
-        XCTAssertTrue(controller.content.loadRetryButton?.isEnabled == true)
+        XCTAssertFalse(controller.presentation.canSubmit)
+        XCTAssertTrue(controller.presentation.canCancel)
+        XCTAssertTrue(controller.list.status?.canRetry == true)
 
         reader.attributesStatus = errSecInteractionNotAllowed
         await assertWalletReload(manager, succeeds: false)
         XCTAssertEqual(manager.loadState, .failed(.unavailable))
         XCTAssertEqual(controller.tableView.numberOfRows, 0)
-        controller.didClickPrimaryButton(controller.primaryButton)
+        controller.submit()
         XCTAssertTrue(decisions.isEmpty)
 
         reader.attributesStatus = errSecSuccess
         reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, data) })
-        controller.content.loadRetryButton?.performClick(nil)
+        controller.retryWalletLoad()
         await expectEventually { manager.isStoreReady && controller.tableView.numberOfRows == 5 }
         XCTAssertTrue(controller.accountSelection === session)
         XCTAssertTrue(session.review.isActive)
         XCTAssertFalse(session.hasCompleted)
         XCTAssertEqual(session.selectedAccounts, [selected])
-        XCTAssertTrue(controller.primaryButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canSubmit)
 
         session.review.invalidate()
-        controller.didClickPrimaryButton(controller.primaryButton)
+        controller.submit()
         XCTAssertTrue(decisions.isEmpty)
     }
 
@@ -154,11 +155,14 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let manager = try await accountSelectionWalletsManager()
         let selection = try accountSelectionController(manager: manager, mode: .selectAccount, selectedAccounts: [])
         let management = try managementController(manager: manager)
-        XCTAssertFalse(selection.content === management.content)
+        XCTAssertFalse(selection.list === management.list)
         XCTAssertFalse(selection.tableView === management.tableView)
-        XCTAssertEqual(selection.content.frame.size, management.content.frame.size)
-        XCTAssertGreaterThanOrEqual(selection.content.accountsListBottomConstraint.constant, 62)
-        XCTAssertEqual(management.content.accountsListBottomConstraint.constant, 0)
+        XCTAssertEqual(selection.view.frame.size, NSSize(width: 250, height: 468))
+        XCTAssertEqual(management.view.frame.size, NSSize(width: 250, height: 350))
+        selection.view.layoutSubtreeIfNeeded()
+        management.view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(selection.view.bounds.height - selection.list.scroll.frameInWallet(selection.view).maxY, 60)
+        XCTAssertEqual(management.list.scroll.frameInWallet(management.view).maxY, management.view.bounds.height, accuracy: 1)
         XCTAssertTrue(selection.tableView(selection.tableView, rowViewForRow: 1) is AccountCellView)
         XCTAssertTrue(management.tableView(management.tableView, rowViewForRow: 1) is AccountCellView)
     }
@@ -182,16 +186,14 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             menu.onPopup = { XCTFail("Approval headers must not open management menus") }
             let originalAccounts = wallet.accounts
 
-            XCTAssertTrue(controller.content.addButton.isHidden)
+            XCTAssertFalse(controller.responds(to: NSSelectorFromString("addButtonTapped:")))
             XCTAssertNil(controller.tableView.menu)
             XCTAssertNil(controller.tableView.menuSource)
             XCTAssertFalse((controller as AnyObject) is any TableViewMenuSource)
             XCTAssertFalse((controller as AnyObject) is any AccountsHeaderDelegate)
             XCTAssertFalse(header.titleButton.isEnabled)
             XCTAssertNil(header.titleButton.image)
-            header.titleButtonTapped(header.titleButton)
-            XCTAssertNil(controller.content.addButton.target)
-            XCTAssertNil(controller.content.addButton.action)
+            header.showMenu()
             for selector in ["didClickCreateAccount", "didClickImportAccount", "didClickRemoveWallet:",
                              "didClickRemoveAccount:", "didClickEditAccountName:", "didClickShowKey:",
                              "didClickShowSpecificPrivateKey:"] {
@@ -281,8 +283,11 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         _ = controller.perform(NSSelectorFromString("manageWallets"))
         await fulfillment(of: [entered[0]], timeout: 2)
         XCTAssertEqual(launches, 1)
+        let launch = try XCTUnwrap(controller.managementTask)
         replies[0].resolve(true)
-        await expectEventually { controller.tableView(controller.tableView, rowViewForRow: manageRow)?.alphaValue == 1 }
+        await launch.value
+        let row = try XCTUnwrap(controller.tableView(controller.tableView, rowViewForRow: manageRow) as? HostedTableRow<AccountOptionRow>)
+        XCTAssertTrue(row.host.rootView.isEnabled)
         XCTAssertTrue(window.contentViewController === controller)
         XCTAssertTrue(session.review.isActive)
         XCTAssertFalse(session.hasCompleted)
@@ -324,23 +329,20 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             controller.viewDidAppear()
             var launches = 0
             controller.openWalletManagement = { launches += 1; return true }
-            XCTAssertFalse(controller.content.websiteNameStackView.isHidden)
-            XCTAssertEqual(controller.content.websiteNameLabel.stringValue, origin)
-            XCTAssertEqual(controller.content.websiteNameLabel.toolTip, origin)
-            XCTAssertEqual(controller.content.websiteNameLabel.lineBreakMode, .byTruncatingMiddle)
-            XCTAssertTrue(controller.content.websiteNameLabel.isSelectable)
-            XCTAssertEqual(controller.content.websiteNameStackView.arrangedSubviews.count, 1)
-            XCTAssertTrue(controller.content.websiteNameStackView.arrangedSubviews.first === controller.content.websiteNameLabel)
-            XCTAssertEqual(controller.titleLabel.stringValue,
+            XCTAssertFalse(controller.presentation.origin.isHiddenOrHasHiddenAncestor)
+            XCTAssertEqual(controller.presentation.origin.stringValue, origin)
+            XCTAssertEqual(controller.presentation.origin.toolTip, origin)
+            XCTAssertEqual(controller.presentation.origin.lineBreakMode, .byTruncatingMiddle)
+            XCTAssertTrue(controller.presentation.origin.isSelectable)
+            XCTAssertTrue(controller.presentation.origin.window === window)
+            XCTAssertEqual(controller.presentation.title,
                            (mode == .selectAccount ? Strings.selectAccount : Strings.switchAccount)
                             .replacingOccurrences(of: " ", with: "\n"))
-            XCTAssertFalse(controller.primaryButton.isEnabled)
-            XCTAssertTrue(controller.content.addButton.isHidden)
+            XCTAssertFalse(controller.presentation.canSubmit)
+            XCTAssertFalse(controller.responds(to: NSSelectorFromString("addButtonTapped:")))
             XCTAssertEqual(controller.numberOfRows(in: controller.tableView), 2)
             let guidance = try XCTUnwrap(controller.tableView(controller.tableView, rowViewForRow: 0))
-            XCTAssertTrue(guidance.subviews.contains {
-                ($0 as? NSTextField)?.stringValue == Strings.manageWalletsToConnect
-            })
+            XCTAssertTrue(guidance is HostedTableRow<AccountManagementGuidance>)
             XCTAssertFalse(controller.tableView(controller.tableView, shouldSelectRow: 0))
             XCTAssertTrue(window.makeFirstResponder(controller.tableView))
             try pressDownArrow(in: controller.tableView, window: window)
@@ -381,14 +383,14 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         await manager.handleExternalWalletStoreChange().value
         XCTAssertEqual(controller.numberOfRows(in: controller.tableView), initialRows + 1)
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [selected])
-        XCTAssertTrue(controller.primaryButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canSubmit)
         XCTAssertEqual(submissions, 0)
 
         key.removeAccountForCoinDerivationPath(coin: account.coin, derivationPath: account.derivationPath)
         reader.walletData[walletID] = try XCTUnwrap(key.exportJSON())
         await manager.handleExternalWalletStoreChange().value
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [])
-        XCTAssertFalse(controller.primaryButton.isEnabled)
+        XCTAssertFalse(controller.presentation.canSubmit)
         XCTAssertEqual(submissions, 0)
     }
 
@@ -429,7 +431,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
 
         let controller = NativeAccountSelectionViewController(accountSelection: session, access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         _ = controller.view
-        XCTAssertEqual(controller.titleLabel.stringValue, Strings.switchAccount.replacingOccurrences(of: " ", with: "\n"))
+        XCTAssertEqual(controller.presentation.title, Strings.switchAccount.replacingOccurrences(of: " ", with: "\n"))
     }
 
     func testAccountSelectionCompletionUsesSessionNetwork() async throws {
@@ -480,9 +482,9 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             guard await expectEventually({ window.isKeyWindow }) else { return }
             XCTAssertNil(session.network)
             XCTAssertFalse(session.canSubmitSelection())
-            XCTAssertTrue(controller.networkButton.isHidden)
-            XCTAssertTrue(controller.primaryButton.isEnabled)
-            XCTAssertEqual(controller.primaryButton.title, Strings.selectNetwork)
+            XCTAssertFalse(controller.presentation.showsNetwork)
+            XCTAssertTrue(controller.presentation.canSubmit)
+            XCTAssertEqual(controller.presentation.primaryTitle, Strings.selectNetwork)
             session.complete(accounts: [ethereum])
             XCTAssertFalse(session.hasCompleted)
 
@@ -494,18 +496,18 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             controller.completeNetworkSelection(nil)
             await expectEventually { window.attachedSheet == nil }
             XCTAssertNil(session.network)
-            XCTAssertEqual(controller.primaryButton.title, Strings.selectNetwork)
+            XCTAssertEqual(controller.presentation.primaryTitle, Strings.selectNetwork)
 
-            controller.primaryButton.performClick(nil)
+            controller.submit()
             guard await expectEventually({ window.attachedSheet != nil }) else { return }
             controller.completeNetworkSelection(chosen)
             await expectEventually { window.attachedSheet == nil }
             XCTAssertTrue(decisions.isEmpty)
             XCTAssertTrue(session.canSubmitSelection())
-            XCTAssertEqual(controller.primaryButton.title, mode == .selectAccount ? Strings.connect : Strings.ok)
-            XCTAssertFalse(controller.networkButton.isHidden)
-            XCTAssertEqual(controller.networkButton.toolTip, ApprovalTextSanitizer.networkLabel(chosen))
-            controller.primaryButton.performClick(nil)
+            XCTAssertEqual(controller.presentation.primaryTitle, mode == .selectAccount ? Strings.connect : Strings.ok)
+            XCTAssertTrue(controller.presentation.showsNetwork)
+            XCTAssertEqual(controller.presentation.networkName, ApprovalTextSanitizer.networkLabel(chosen))
+            controller.submit()
             XCTAssertEqual(decisions, [chosen])
         }
     }
@@ -529,57 +531,41 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
                 access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
             let window = accountSelectionWindow(controller: controller)
             defer { window.close() }
-            XCTAssertEqual(controller.primaryButton.title, Strings.selectNetwork)
+            XCTAssertEqual(controller.presentation.primaryTitle, Strings.selectNetwork)
             if disconnect {
-                XCTAssertEqual(controller.secondaryButton.title, Strings.disconnect)
-                controller.secondaryButton.performClick(nil)
+                XCTAssertEqual(controller.presentation.secondaryTitle, Strings.disconnect)
+                controller.cancelOrDisconnect()
                 XCTAssertEqual(decisions, [[]])
             } else {
                 try clickAccountRow(1, in: controller.tableView, window: window)
-                XCTAssertEqual(controller.primaryButton.title, Strings.ok)
-                controller.primaryButton.performClick(nil)
+                XCTAssertEqual(controller.presentation.primaryTitle, Strings.ok)
+                controller.submit()
                 XCTAssertEqual(decisions, [[solana]])
             }
         }
     }
 
     func testAccountPickerFitsLocalizedNetworkActionsAtWindowWidth() throws {
-        let content: AccountsListView = AccountsListView.load()
-        let stack = try XCTUnwrap(content.bottomButtonsStackView)
-        let scroll = try XCTUnwrap(content.tableView.enclosingScrollView)
-        let primary = try XCTUnwrap(content.primaryButton)
-        let secondary = try XCTUnwrap(content.secondaryButton)
-        XCTAssertEqual(content.bounds.width, 250)
-        let originalSize = content.bounds.size
-        content.networkButton.isHidden = true
-        primary.title = "Selecteer netwerk"
-        secondary.title = "Verbinding verbreken"
-        content.updateSelectionButtonLayout()
-        content.layoutSubtreeIfNeeded()
-
-        XCTAssertEqual(stack.orientation, .vertical)
-        XCTAssertEqual(content.bounds.size, originalSize)
-        XCTAssertGreaterThan(content.accountsListBottomConstraint.constant, 62)
-        XCTAssertFalse(scroll.frame.intersects(stack.frame))
-        XCTAssertTrue(content.bounds.contains(stack.frame))
-        XCTAssertFalse(primary.frame.intersects(secondary.frame))
-        for button in [primary, secondary] {
-            XCTAssertGreaterThanOrEqual(button.alignmentRect(forFrame: button.frame).width + 1, button.intrinsicContentSize.width)
+        let presentation = AccountSelectionPresentation(mode: .selectAccount)
+        func size() -> NSSize {
+            let actions = AccountSelectionActions(presentation: presentation, secondary: {}, selectNetwork: {}, submit: {})
+            return NSHostingView(rootView: actions.frame(width: 250)).fittingSize
         }
-        let stackedHeight = scroll.frame.height
+        presentation.showsNetwork = false
+        presentation.primaryTitle = "Selecteer netwerk"
+        presentation.secondaryTitle = "Verbinding verbreken"
+        let stacked = size()
+        XCTAssertEqual(stacked.width, 250)
+        XCTAssertGreaterThan(stacked.height, 80)
+        XCTAssertLessThan(stacked.height, 160)
 
-        primary.title = "OK"
-        secondary.title = "Cancel"
-        content.networkButton.isHidden = false
-        content.updateSelectionButtonLayout()
-        content.layoutSubtreeIfNeeded()
-
-        XCTAssertEqual(stack.orientation, .horizontal)
-        XCTAssertEqual(content.bounds.size, originalSize)
-        XCTAssertEqual(content.accountsListBottomConstraint.constant, 62)
-        XCTAssertGreaterThan(scroll.frame.height, stackedHeight)
-        XCTAssertFalse(scroll.frame.intersects(stack.frame))
-        XCTAssertEqual(content.networkButton.frame.width, 32)
+        presentation.primaryTitle = "OK"
+        presentation.secondaryTitle = "Cancel"
+        presentation.showsNetwork = true
+        let horizontal = size()
+        XCTAssertEqual(horizontal.width, stacked.width)
+        XCTAssertLessThan(horizontal.height, stacked.height)
+        XCTAssertEqual(horizontal.height, 62, accuracy: 3)
     }
 
     func testAccountSelectionUsesCompactNetworkButtonWithAccessibleIdentity() async throws {
@@ -611,22 +597,13 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         _ = controller.view
         controller.view.layoutSubtreeIfNeeded()
 
-        XCTAssertTrue(controller.networkButton.title.isEmpty)
-        XCTAssertEqual(controller.networkButton.imagePosition, .imageOnly)
-        XCTAssertNotNil(controller.networkButton.image)
-        XCTAssertEqual(controller.networkButton.toolTip, identity)
-        XCTAssertEqual(
-            controller.networkButton.accessibilityValue() as? String,
-            identity
-        )
-        XCTAssertTrue(
-            controller.content.bottomButtonsStackView.arrangedSubviews.contains(
-                controller.networkButton
-            )
-        )
-        XCTAssertEqual(controller.networkButton.frame.width, 32)
-        let scroll = try XCTUnwrap(controller.tableView.enclosingScrollView)
-        XCTAssertFalse(scroll.frame.intersects(controller.content.bottomButtonsStackView.frame))
+        XCTAssertTrue(controller.presentation.showsNetwork)
+        XCTAssertEqual(controller.presentation.networkName, identity)
+        let button = NSHostingView(rootView: AccountNetworkButton(presentation: controller.presentation, select: {}))
+        XCTAssertEqual(button.fittingSize.width, 32)
+        let scroll = controller.list.scroll.frameInWallet(controller.view)
+        XCTAssertGreaterThan(scroll.height, 0)
+        XCTAssertGreaterThanOrEqual(controller.view.bounds.maxY - scroll.maxY, 60)
     }
 
     func testAccountSelectionSubmissionImmediatelyFencesControls() async throws {
@@ -646,14 +623,13 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let controller = NativeAccountSelectionViewController(accountSelection: session, access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         _ = controller.view
 
-        controller.didClickSecondaryButton(controller.secondaryButton as Any)
-        controller.didClickPrimaryButton(controller.primaryButton as Any)
+        controller.cancelOrDisconnect()
+        controller.submit()
 
         XCTAssertEqual(completionCount, 1)
-        XCTAssertFalse(controller.content.addButton.isEnabled)
-        XCTAssertFalse(controller.networkButton.isEnabled)
-        XCTAssertFalse(controller.primaryButton.isEnabled)
-        XCTAssertFalse(controller.secondaryButton.isEnabled)
+        XCTAssertFalse(controller.presentation.canSelectNetwork)
+        XCTAssertFalse(controller.presentation.canSubmit)
+        XCTAssertFalse(controller.presentation.canCancel)
         XCTAssertFalse(controller.tableView.isEnabled)
     }
 
@@ -703,7 +679,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
             try clickAccountRow(1, in: controller.tableView, window: window)
             XCTAssertEqual(controller.accountSelection.selectedAccounts, [accounts[0], accounts[2]])
-            XCTAssertTrue(controller.primaryButton.isEnabled)
+            XCTAssertTrue(controller.presentation.canSubmit)
         }
     }
 
@@ -716,12 +692,11 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         defer { window.close() }
         let table = try XCTUnwrap(controller.tableView)
         let row = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: true) as? AccountCellView)
-        let label = try XCTUnwrap(row.addressTextField)
-        let content = try XCTUnwrap(label.superview)
+        let content = row.labelView
 
         func assertPickerLayout() throws {
             let button = try XCTUnwrap(row.selectionButton)
-            label.stringValue = "Long-term savings and retirement contributions account 0123"
+            content.rootView.title = "Long-term savings and retirement contributions account 0123"
             controller.view.layoutSubtreeIfNeeded()
             let checkbox = button.alignmentRect(forFrame: button.frame)
             let visible = row.convert(table.visibleRect, from: table)
@@ -733,9 +708,9 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(content.frame.midX, (start + end) / 2, accuracy: 1)
             XCTAssertGreaterThanOrEqual(content.frame.minX - start, 7)
             XCTAssertGreaterThanOrEqual(end - content.frame.maxX, 7)
-            XCTAssertLessThan(label.alignmentRect(forFrame: label.frame).width, label.intrinsicContentSize.width,
+            let full = NSHostingView(rootView: content.rootView.fixedSize()).fittingSize
+            XCTAssertLessThan(content.frame.width, full.width,
                               "Row \(row.bounds), visible \(visible), content \(content.frame), checkbox \(checkbox)")
-            XCTAssertEqual(label.lineBreakMode, .byTruncatingMiddle)
         }
 
         try assertPickerLayout()
@@ -743,7 +718,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         controller.view.layoutSubtreeIfNeeded()
         XCTAssertNil(row.selectionButton)
         XCTAssertEqual(content.frame.midX, row.bounds.midX, accuracy: 1)
-        XCTAssertEqual(label.lineBreakMode, .byClipping)
+        XCTAssertEqual(content.rootView.title, account.nameOrCroppedAddress(walletId: wallet.id))
 
         row.setup(account: account, walletId: wallet.id, isSelected: true, isDisabled: false) { _ in }
         try assertPickerLayout()
@@ -809,7 +784,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         XCTAssertFalse(solana.isAccessibilityEnabled())
         XCTAssertFalse(solana.accessibilityPerformPress())
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [selected])
-        controller.didClickPrimaryButton(controller.primaryButton)
+        controller.submit()
         XCTAssertFalse(ethereum.isEnabled)
         XCTAssertFalse(ethereum.accessibilityPerformPress())
         XCTAssertFalse(solana.isEnabled)
@@ -829,16 +804,16 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let checked = try XCTUnwrap((table.rowView(atRow: 1, makeIfNecessary: true) as? AccountCellView)?.selectionButton)
         let unchecked = try XCTUnwrap((table.rowView(atRow: 2, makeIfNecessary: true) as? AccountCellView)?.selectionButton)
         XCTAssertTrue(checked.isEnabled && unchecked.isEnabled)
-        XCTAssertTrue(controller.primaryButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canSubmit)
 
         controller.accountSelection.review.invalidate()
 
         XCTAssertTrue(window.contentViewController === controller)
         XCTAssertFalse(table.isEnabled)
         XCTAssertNil(table.keyboardActivation)
-        XCTAssertFalse(controller.primaryButton.isEnabled)
-        XCTAssertFalse(controller.secondaryButton.isEnabled)
-        XCTAssertFalse(controller.networkButton.isEnabled)
+        XCTAssertFalse(controller.presentation.canSubmit)
+        XCTAssertFalse(controller.presentation.canCancel)
+        XCTAssertFalse(controller.presentation.canSelectNetwork)
         for button in [checked, unchecked] {
             XCTAssertFalse(button.isEnabled)
             XCTAssertFalse(button.isAccessibilityEnabled())
@@ -846,8 +821,8 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         }
         activate()
         try clickAccountRow(2, in: table, window: window)
-        controller.didClickPrimaryButton(controller.primaryButton)
-        controller.didClickSecondaryButton(controller.secondaryButton)
+        controller.submit()
+        controller.cancelOrDisconnect()
         XCTAssertEqual(checked.state, .on)
         XCTAssertEqual(unchecked.state, .off)
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [selected])
@@ -869,14 +844,13 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager, succeeds: false)
         let controller = try accountSelectionController(manager: manager, mode: .selectAccount, selectedAccounts: [])
-        let retry = try XCTUnwrap(controller.content.loadRetryButton)
-        XCTAssertTrue(retry.isEnabled)
+        XCTAssertTrue(controller.list.status?.canRetry == true)
 
         controller.accountSelection.review.invalidate()
         controller.viewDidAppear()
 
-        XCTAssertFalse(retry.isEnabled)
-        XCTAssertFalse(controller.secondaryButton.isEnabled)
+        XCTAssertFalse(controller.list.status?.canRetry == true)
+        XCTAssertFalse(controller.presentation.canCancel)
     }
 
     func testAccountPickerKeyboardNavigatesAndActivatesWithoutSubmitting() async throws {
@@ -891,7 +865,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             defer { window.close() }
             let table = try XCTUnwrap(controller.tableView)
             XCTAssertTrue(window.makeFirstResponder(table))
-            XCTAssertFalse(controller.primaryButton.isEnabled)
+            XCTAssertFalse(controller.presentation.canSubmit)
 
             try pressDownArrow(in: table, window: window)
             XCTAssertEqual(table.selectedRow, 1)
@@ -900,7 +874,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.accountSelection.selectedAccounts, [])
             try pressKey(" ", keyCode: 49, in: table, window: window)
             XCTAssertEqual(controller.accountSelection.selectedAccounts, [accounts[0]])
-            XCTAssertTrue(controller.primaryButton.isEnabled)
+            XCTAssertTrue(controller.presentation.canSubmit)
 
             try pressDownArrow(in: table, window: window)
             XCTAssertEqual(table.selectedRow, 2)
@@ -921,7 +895,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(table.selectedRow, 2)
             try pressKey("\u{3}", keyCode: 76, in: table, window: window)
             XCTAssertEqual(controller.accountSelection.selectedAccounts, [])
-            XCTAssertFalse(controller.primaryButton.isEnabled)
+            XCTAssertFalse(controller.presentation.canSubmit)
         }
     }
 
@@ -952,7 +926,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [account])
         try pressKey(" ", keyCode: 49, in: table, window: window)
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [])
-        XCTAssertFalse(controller.primaryButton.isEnabled)
+        XCTAssertFalse(controller.presentation.canSubmit)
 
         controller.accountSelection.review.invalidate()
         XCTAssertFalse(table.isEnabled)
@@ -980,11 +954,11 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
 
         try clickAccountRow(2, in: controller.tableView, window: window)
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [replacement])
-        XCTAssertTrue(controller.primaryButton.isEnabled)
+        XCTAssertTrue(controller.presentation.canSubmit)
 
         try clickAccountRow(2, in: controller.tableView, window: window)
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [])
-        XCTAssertFalse(controller.primaryButton.isEnabled)
+        XCTAssertFalse(controller.presentation.canSubmit)
     }
 
     func testAccountSelectionTeardownFencesNavigationAndClosesItsSheet() async throws {

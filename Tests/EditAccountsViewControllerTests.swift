@@ -14,6 +14,33 @@ import UIKit
 @MainActor
 final class EditAccountsViewControllerTests: XCTestCase {
 #if os(macOS)
+    func testClickingAPreviewRowOrItsCheckboxChangesOnlyThatAccount() async throws {
+        let fixture = try AccountEditorFixture()
+        addTeardownBlock { try await fixture.tearDown() }
+        await assertWalletReload(fixture.manager)
+        let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access)
+        defer { host.close() }
+        host.showWindow()
+        let window = try XCTUnwrap(host.windowController.window)
+        let preview = try XCTUnwrap(host.controller.previewState)
+        guard await expectEventually(timeout: 5, { preview.canEdit && preview.accounts.count >= 2 }) else { return }
+        let table = host.controller.tableView
+        host.controller.view.layoutSubtreeIfNeeded()
+        let original = preview.enabledAccounts
+        let row = try XCTUnwrap(preview.accounts.prefix(2).firstIndex { !preview.isEnabled($0) })
+        let account = preview.accounts[row]
+        let width = table.rect(ofRow: row).width
+        try clickAccountRow(row, in: table, window: window, horizontalOffset: width / 2)
+        await expectEventually { preview.isEnabled(account) }
+        XCTAssertEqual(Set(preview.enabledAccounts), Set(original + [account]))
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        let checkmark = table.userInterfaceLayoutDirection == .rightToLeft ? 20 : width - 20
+        try clickAccountRow(row, in: table, window: window, horizontalOffset: checkmark)
+        await expectEventually { !preview.isEnabled(account) }
+        XCTAssertEqual(preview.enabledAccounts, original)
+        XCTAssertEqual(host.departures, 0)
+    }
+
     func testConflictingStoredAddressesCloseEditorAfterInstallation() async throws {
         let fixture = try AccountEditorFixture()
         addTeardownBlock { try await fixture.tearDown() }
@@ -25,9 +52,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         let wallet = try XCTUnwrap(fixture.manager.wallets.first)
         XCTAssertEqual(wallet.accounts.count, 2)
         let access = NativeWalletAccess(fixture.accessFixture.access)
-        let editor = EditAccountsViewController.with(access: access)
-        editor.wallet = wallet
-        editor.walletsManager = fixture.manager
+        let editor = EditAccountsViewController(wallet: wallet, walletsManager: fixture.manager, access: access)
         let window = AccountEditorWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -47,9 +72,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
         let fixture = try AccountEditorFixture()
         addTeardownBlock { try await fixture.tearDown() }
         await assertWalletReload(fixture.manager)
-        let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access) { editor in
-            editor.wallet = WalletSnapshot(id: "removed", isMnemonic: true, accounts: [])
-        }
+        let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access,
+                                         wallet: WalletSnapshot(id: "removed", isMnemonic: true, accounts: []))
         defer { host.close() }
         let replacement = NSViewController()
         replacement.view = NSView(frame: host.controller.view.bounds)
@@ -79,7 +103,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         await expectEventually(timeout: 5) { state.canEdit && state.accounts.contains { !state.isEnabled($0) } }
         let index = try XCTUnwrap(state.accounts.firstIndex { !state.isEnabled($0) })
         state.toggle(at: index)
-        host.controller.okButtonTapped(host.controller.okButton as Any)
+        host.controller.save()
         await fulfillment(of: [entered], timeout: 5)
         host.closeWindow()
         XCTAssertFalse(state.canEdit, "Closing the editor should retire its decrypted preview session")
@@ -126,7 +150,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertEqual(host.departures, 0)
         XCTAssertFalse(state.accounts.isEmpty)
         XCTAssertFalse(state.hasChanges)
-        XCTAssertTrue(host.controller.okButton.isEnabled)
+        XCTAssertTrue(host.controller.previewState?.canSave == true)
         XCTAssertTrue(state.canEdit)
         XCTAssertFalse(state.canRetry)
     }
@@ -289,8 +313,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertEqual(state.accounts, loaded)
         XCTAssertEqual(state.enabledAccounts, enabled)
         XCTAssertTrue(state.hasChanges)
-        XCTAssertTrue(host.controller.okButton.isEnabled)
-        XCTAssertTrue(host.controller.previewRetryButton.isHidden)
+        XCTAssertTrue(host.controller.previewState?.canSave == true)
+        XCTAssertNotEqual(host.controller.previewState?.loadPresentation, .failed)
         XCTAssertTrue(state.canEdit)
         XCTAssertFalse(state.canRetry)
         XCTAssertEqual(state.enabledAccounts, enabled)
@@ -317,10 +341,10 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertEqual(state.accounts, loaded)
         XCTAssertEqual(state.enabledAccounts, enabled)
         XCTAssertFalse(state.canEdit)
-        XCTAssertFalse(host.controller.okButton.isEnabled)
-        XCTAssertTrue(host.controller.previewRetryButton.isEnabled)
-        XCTAssertFalse(host.controller.previewRetryButton.isHidden)
-        host.controller.okButtonTapped(host.controller.okButton as Any)
+        XCTAssertFalse(host.controller.previewState?.canSave == true)
+        XCTAssertTrue(host.controller.previewState?.canRetry == true)
+        XCTAssertEqual(host.controller.previewState?.loadPresentation, .failed)
+        host.controller.save()
         state.toggle(at: addedIndex)
         XCTAssertEqual(state.enabledAccounts, enabled)
 
@@ -331,8 +355,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertEqual(host.departures, 0)
         XCTAssertEqual(state.accounts, loaded)
         XCTAssertEqual(state.enabledAccounts, enabled)
-        XCTAssertTrue(host.controller.okButton.isEnabled)
-        XCTAssertTrue(host.controller.previewRetryButton.isHidden)
+        XCTAssertTrue(host.controller.previewState?.canSave == true)
+        XCTAssertNotEqual(host.controller.previewState?.loadPresentation, .failed)
     }
 
     func testWalletRemovedBeforeOpeningEditorRefreshesWalletListAndClosesEditor() async throws {
@@ -395,9 +419,9 @@ final class EditAccountsViewControllerTests: XCTestCase {
         await expectEventually(timeout: 5) { state.canRetry }
         XCTAssertEqual(host.departures, 0)
         XCTAssertTrue(state.accounts.isEmpty)
-        XCTAssertFalse(host.controller.okButton.isEnabled)
-        XCTAssertTrue(host.controller.previewRetryButton.isEnabled)
-        XCTAssertFalse(host.controller.previewRetryButton.isHidden)
+        XCTAssertFalse(host.controller.previewState?.canSave == true)
+        XCTAssertTrue(host.controller.previewState?.canRetry == true)
+        XCTAssertEqual(host.controller.previewState?.loadPresentation, .failed)
 
         fixture.reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
         host.controller.retryPreview()
@@ -406,7 +430,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertEqual(host.departures, 0)
         XCTAssertFalse(state.accounts.isEmpty)
         XCTAssertFalse(state.hasChanges)
-        XCTAssertTrue(host.controller.okButton.isEnabled)
+        XCTAssertTrue(host.controller.previewState?.canSave == true)
     }
 
     func testCancelRemainsAvailableAfterStorageFailure() async throws {
@@ -419,9 +443,9 @@ final class EditAccountsViewControllerTests: XCTestCase {
         fixture.reader.attributesStatus = errSecInteractionNotAllowed
         let loaded = await fixture.manager.reloadFromStore()
         XCTAssertFalse(loaded)
-        XCTAssertFalse(host.controller.okButton.isEnabled)
+        XCTAssertFalse(host.controller.previewState?.canSave == true)
 #if os(macOS)
-        XCTAssertTrue(host.controller.cancelButton.isEnabled)
+        XCTAssertTrue(host.controller.previewState?.isSaving == false)
 #else
         XCTAssertTrue(host.controller.navigationItem.leftBarButtonItem?.isEnabled == true)
 #endif
@@ -453,7 +477,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         XCTAssertTrue(state.isEnabled(local))
         XCTAssertTrue(state.isEnabled(external))
         XCTAssertTrue(state.hasChanges)
-        XCTAssertTrue(host.controller.okButton.isEnabled)
+        XCTAssertTrue(host.controller.previewState?.canSave == true)
         XCTAssertEqual(Set(state.enabledAccounts.map(\.previewAccountKey)), Set((original + [local, external]).map(\.previewAccountKey)))
 
         fixture.reader.attributes = []
@@ -476,8 +500,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
             NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
             guard let controller = observedHost?.controller else { return XCTFail("Missing editor during save") }
 #if os(macOS)
-            XCTAssertFalse(controller.cancelButton.isEnabled)
-            controller.cancelButtonTapped(controller.cancelButton as Any)
+            XCTAssertFalse(controller.previewState?.isSaving == false)
+            controller.cancelEditing()
 #else
             XCTAssertTrue(controller.navigationController?.isModalInPresentation == true)
             guard let cancel = controller.navigationItem.leftBarButtonItem, let action = cancel.action else {
@@ -489,7 +513,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
             departuresDuringPublication.append(observedHost?.departures ?? -1)
             cancellationDuringPublication.append(Task.isCancelled)
             savingDuringPublication.append(controller.previewState?.isSaving == true)
-            saveEnabledDuringPublication.append(controller.okButton.isEnabled)
+            saveEnabledDuringPublication.append(controller.previewState?.canSave == true)
         })
         addTeardownBlock { try await fixture.tearDown() }
         await assertWalletReload(fixture.manager)
@@ -506,7 +530,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         let index = try XCTUnwrap(state.accounts.firstIndex { $0.previewAccountKey == added.previewAccountKey })
         state.toggle(at: index)
 
-        host.controller.okButtonTapped(host.controller.okButton as Any)
+        host.controller.save()
 
         await expectEventually(timeout: 5) { host.departures == 1 }
 #if os(iOS) || os(visionOS)
@@ -540,10 +564,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
         let waitingForLayout = expectation(description: "Initial page is waiting for layout")
         let finishedLayout = expectation(description: "Initial layout completes during store reload")
         let layout = TestGate<Void>()
-        let controller = AccountEditorController()
-        controller.wallet = try XCTUnwrap(fixture.manager.wallets.first)
-        controller.walletsManager = fixture.manager
-        controller.access = fixture.accessFixture.access
+        let controller = AccountEditorController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
+                                                 walletsManager: fixture.manager, access: NativeWalletAccess(fixture.accessFixture.access))
         var firstLayout = true
         controller.waitForPreviewLayout = {
             guard firstLayout else { await Task.yield(); return }
@@ -590,28 +612,44 @@ final class EditAccountsViewControllerTests: XCTestCase {
         await assertWalletReload(fixture.manager)
         let host = try AccountEditorHost(manager: fixture.manager, access: fixture.accessFixture.access)
         defer { host.close() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host.controller.inNavigationController
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
         let controller = host.controller
         let state = try XCTUnwrap(controller.previewState)
         await expectEventually(timeout: 5) { state.canEdit }
         controller.view.layoutIfNeeded()
         controller.tableView.layoutIfNeeded()
         XCTAssertGreaterThan(controller.tableView.contentSize.height, controller.tableView.bounds.height)
-        let offset = controller.tableView.contentOffset
+        let table = controller.tableView
+        let original = table.convert(table.bounds, to: controller.view)
+        let offset = table.contentOffset
 
         fixture.reader.attributesStatus = errSecInteractionNotAllowed
         await assertWalletReload(fixture.manager, succeeds: false)
+        await expectEventually {
+            window.layoutIfNeeded()
+            return state.canRetry && table.bounds.height < original.height
+        }
+        let adjusted = table.convert(table.bounds, to: controller.view)
+        let retryRegion = CGRect(x: adjusted.minX, y: adjusted.maxY, width: adjusted.width,
+                                 height: original.maxY - adjusted.maxY)
+        XCTAssertEqual(state.loadPresentation, .failed)
+        XCTAssertGreaterThanOrEqual(retryRegion.height, 92)
+        XCTAssertTrue(controller.view.bounds.contains(retryRegion))
+        XCTAssertEqual(table.contentOffset, offset)
+        table.setContentOffset(CGPoint(x: 0, y: 300), animated: false)
         controller.view.layoutIfNeeded()
-        let button = controller.previewRetryButton
-        let firstFrame = button.convert(button.bounds, to: controller.view)
-
-        XCTAssertFalse(button.isHidden)
-        XCTAssertTrue(button.isEnabled)
-        XCTAssertTrue(controller.view.bounds.contains(firstFrame))
-        XCTAssertEqual(controller.tableView.contentOffset, offset)
-        controller.tableView.setContentOffset(CGPoint(x: 0, y: 300), animated: false)
-        controller.view.layoutIfNeeded()
-        XCTAssertEqual(button.convert(button.bounds, to: controller.view), firstFrame)
-        XCTAssertTrue(controller.view.bounds.contains(firstFrame))
+        XCTAssertEqual(table.convert(table.bounds, to: controller.view), adjusted)
+        let center = controller.view.convert(CGPoint(x: retryRegion.midX, y: retryRegion.midY), to: window)
+        let hit = try XCTUnwrap(window.hitTest(center, with: nil))
+        XCTAssertTrue(hit.isDescendant(of: controller.view))
+        XCTAssertFalse(hit.isDescendant(of: table))
     }
 
     func testThresholdDemandCoalescesWithPendingInitialLayout() async throws {
@@ -622,10 +660,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
         try access.unlock()
         let waitingForLayout = expectation(description: "Initial paging activation waits for layout")
         let layout = TestGate<Void>()
-        let controller = AccountEditorController()
-        controller.wallet = try XCTUnwrap(fixture.manager.wallets.first)
-        controller.walletsManager = fixture.manager
-        controller.access = access.access
+        let controller = AccountEditorController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
+                                                 walletsManager: fixture.manager, access: NativeWalletAccess(access.access))
         var firstLayout = true
         controller.waitForPreviewLayout = {
             guard firstLayout else { await Task.yield(); return }
@@ -678,10 +714,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
             let fixture = try AccountEditorFixture()
             addTeardownBlock { try await fixture.tearDown() }
             await assertWalletReload(fixture.manager)
-            let controller = AccountEditorController()
-            controller.wallet = try XCTUnwrap(fixture.manager.wallets.first)
-            controller.walletsManager = fixture.manager
-            controller.access = fixture.accessFixture.access
+            let controller = AccountEditorController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
+                                                 walletsManager: fixture.manager, access: NativeWalletAccess(fixture.accessFixture.access))
             func beginPresentation() {
                 controller.loadViewIfNeeded()
                 controller.beginAppearanceTransition(true, animated: true)
@@ -693,11 +727,11 @@ final class EditAccountsViewControllerTests: XCTestCase {
             if removedBeforeLoading { beginPresentation() }
 
             XCTAssertEqual(controller.dismissals, 0)
-            XCTAssertFalse(controller.okButton.isEnabled)
+            XCTAssertFalse(controller.previewState?.canSave == true)
             controller.endAppearanceTransition()
 
             XCTAssertEqual(controller.dismissals, 1)
-            XCTAssertFalse(controller.previewState.canEdit)
+            XCTAssertNil(controller.previewState)
         }
     }
 
@@ -719,10 +753,8 @@ final class EditAccountsViewControllerTests: XCTestCase {
             window.rootViewController = nil
             previousKeyWindow?.makeKey()
         }
-        let controller = instantiate(EditAccountsViewController.self, from: .main)
-        controller.access = fixture.accessFixture.access
-        controller.wallet = try XCTUnwrap(fixture.manager.wallets.first)
-        controller.walletsManager = fixture.manager
+        let controller = EditAccountsViewController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
+                                                    walletsManager: fixture.manager, access: NativeWalletAccess(fixture.accessFixture.access))
         let navigation = controller.inNavigationController
         let editorPresented = expectation(description: "Editor presented")
         presenter.present(navigation, animated: false) { editorPresented.fulfill() }
@@ -978,24 +1010,22 @@ private final class AccountEditorHost {
     let windowController: WalletWindowController
     var departures: Int { window.departures }
 #else
-    let controller = AccountEditorController()
+    let controller: AccountEditorController
     var departures: Int { controller.dismissals }
 #endif
 
-    init(manager: WalletsManager, access: WalletAccessController,
+    init(manager: WalletsManager, access: WalletAccessController, wallet: WalletSnapshot? = nil,
          configure: (EditAccountsViewController) -> Void = { _ in }) throws {
+        let initial = try XCTUnwrap(wallet ?? manager.wallets.first)
 #if os(macOS)
-        controller = EditAccountsViewController.with(access: NativeWalletAccess(access))
+        controller = EditAccountsViewController(wallet: initial, walletsManager: manager, access: NativeWalletAccess(access))
         window = AccountEditorWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         windowController = WalletWindowController(window: window)
         windowController.bindAccess(access, unlock: {})
-#endif
-        controller.wallet = try XCTUnwrap(manager.wallets.first)
-        controller.walletsManager = manager
-#if os(iOS) || os(visionOS)
-        controller.access = access
+#else
+        controller = AccountEditorController(wallet: initial, walletsManager: manager, access: NativeWalletAccess(access))
 #endif
         configure(controller)
         _ = controller.view
@@ -1003,6 +1033,8 @@ private final class AccountEditorHost {
         windowController.installProtectedContent(controller, access: controller.walletAccess)
         XCTAssertTrue(windowController.contentViewController === controller)
 #else
+        controller.view.frame = CGRect(x: 0, y: 0, width: 320, height: 400)
+        controller.view.layoutIfNeeded()
         controller.beginAppearanceTransition(true, animated: false)
         controller.endAppearanceTransition()
 #endif
@@ -1015,11 +1047,11 @@ private final class AccountEditorHost {
 
     func close() {
 #if os(macOS)
-        if window.contentViewController === controller { controller.cancelButtonTapped(controller.cancelButton as Any) }
+        if window.contentViewController === controller { controller.cancelEditing() }
         window.contentViewController = nil
         window.close()
 #else
-        if departures == 0 { _ = controller.perform(NSSelectorFromString("closeEditor")) }
+        if departures == 0 { controller.cancelEditing() }
 #endif
     }
 }
@@ -1039,16 +1071,6 @@ private final class AccountEditorWindow: NSPanel {
 @MainActor
 private final class AccountEditorController: EditAccountsViewController {
     private(set) var dismissals = 0
-
-    override func loadView() {
-        view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
-        let table = UITableView(frame: view.bounds)
-        view.addSubview(table)
-        tableView = table
-        let ok = UIButton(type: .system)
-        view.addSubview(ok)
-        okButton = ok
-    }
 
     override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
         dismissals += 1

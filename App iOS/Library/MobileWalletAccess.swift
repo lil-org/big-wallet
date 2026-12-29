@@ -191,7 +191,7 @@ private final class WalletActivityGestureRecognizer: UIGestureRecognizer {
         delaysTouchesEnded = false
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
@@ -212,62 +212,6 @@ final class WalletActivityScrollView: UIScrollView {
         guard accessibilityInteraction?() == true else { return false }
         return super.accessibilityScroll(direction)
     }
-}
-
-@MainActor
-final class WalletActivityTableView: UITableView {
-    var accessibilityInteraction: (() -> Bool)?
-
-    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
-        guard accessibilityInteraction?() == true else { return false }
-        return super.accessibilityScroll(direction)
-    }
-}
-
-@MainActor
-class WalletAccessViewController: UIViewController, WalletAccessObserver {
-    var access = ApplicationServices.shared.access
-    private(set) var accessGeneration: UInt64?
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        accessGeneration = access.generation
-        access.addObserver(self)
-    }
-
-    isolated deinit {
-        access.removeObserver(self)
-    }
-
-    @discardableResult
-    func validateCurrentAccess() -> Bool {
-        guard let accessGeneration else { return false }
-        return access.validateCurrentAccess(expectedGeneration: accessGeneration)
-    }
-
-    var hasCurrentWalletPresentation: Bool {
-        accessGeneration.map(access.matchesPresentation) == true
-    }
-
-    @discardableResult
-    func beginWalletAction() -> Bool {
-        guard let accessGeneration else { return false }
-        return access.recordInteraction(expectedGeneration: accessGeneration)
-    }
-
-    func requireCurrentAccess() throws -> WalletAccessSession {
-        guard let accessGeneration else { throw WalletCredentialError.authorizationUnavailable }
-        return try access.requireCurrentAccess(expectedGeneration: accessGeneration)
-    }
-
-    func walletAccessDidLock() {
-        viewIfLoaded?.endEditing(true)
-        viewIfLoaded?.isUserInteractionEnabled = false
-        clearPresentedWalletInputs()
-        dismissPresentedWalletContent()
-    }
-
-    func walletAccessDidUnlock() {}
 }
 
 extension UIViewController {
@@ -308,12 +252,10 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
         access: WalletAccessController,
         registerWindow: @escaping (UIWindow) -> Void = { MobileWalletSceneRegistry.shared.register($0) },
         makeAccounts: @escaping (WalletAccessController) -> UIViewController = { access in
-            let accounts = instantiate(AccountsListViewController.self, from: .main)
-            accounts.access = access
-            return accounts.inNavigationController
+            AccountsListViewController(access: NativeWalletAccess(access)).inNavigationController
         },
         makeAuthentication: @escaping (WalletAccessController) -> UIViewController = { access in
-            let password = instantiate(PasswordViewController.self, from: .main)
+            let password = PasswordViewController()
             password.access = access
             return password.inNavigationController
         }
@@ -325,7 +267,7 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
         super.init(nibName: nil, bundle: nil)
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -399,7 +341,7 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
         defer { preparingContent = nil }
         guard accepts(presentation) else { discard(next); return }
         next.loadViewIfNeeded()
-        let nextView = next.view!
+        guard let nextView = next.viewIfLoaded else { discard(next); return }
         nextView.isHidden = true
         nextView.accessibilityElementsHidden = true
         guard accepts(presentation) else { discard(next); return }
@@ -446,35 +388,15 @@ final class MobileWalletLockedViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        let title = UILabel()
-        title.text = Strings.walletLocked
-        title.font = .preferredFont(forTextStyle: .title2)
-        title.adjustsFontForContentSizeCategory = true
-        title.numberOfLines = 0
-        title.textAlignment = .center
-        let button = UIButton(type: .system)
-        button.setTitle(Strings.unlock, for: .normal)
-        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        button.accessibilityIdentifier = "wallet-unlock"
-        button.addTarget(self, action: #selector(unlockTapped), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [title, button])
-        stack.axis = .vertical
-        stack.spacing = 24
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
-        ])
+        hostWalletScreen {
+            WalletLockedScreen { [weak self] in self?.unlockWallet() }
+        }
     }
 
-    @objc private func unlockTapped() { unlock(self) }
+    func unlockWallet() { unlock(self) }
 }

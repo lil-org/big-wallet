@@ -5,19 +5,19 @@ import WalletNetworking
 
 import Cocoa
 
-class ApproveTransactionViewController: NSViewController, NativeWalletProtectedContent {
+final class ApproveTransactionViewController: WalletAccessViewController, NativeWalletProtectedContent, WalletDialog {
 
-    let walletAccess: NativeWalletAccess
 
-    private init?(coder: NSCoder, action: SendTransactionAction, review: NativeApprovalReview,
-                  access: NativeWalletAccess, operations: TransactionApprovalOperations) {
-        walletAccess = access
+    init(action: SendTransactionAction, review: NativeApprovalReview, access: NativeWalletAccess,
+         operations: TransactionApprovalOperations = ApplicationServices.shared.ethereum.makePreparationOperations(),
+         completion: @escaping (ApprovedTransaction?) -> Void) {
+        self.completion = completion
         self.action = action
         self.review = review
         let coordinator = TransactionApprovalCoordinator(action: action, operations: operations)
         self.coordinator = coordinator
         approvalSnapshot = coordinator.snapshot
-        super.init(coder: coder)
+        super.init(access: access)
         coordinator.onSnapshot = { [weak self] snapshot in self?.render(snapshot) }
     }
 
@@ -32,19 +32,9 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         case transactionEditor(NSWindow)
         case endingTransactionEditor(NSWindow, () -> Void)
     }
-    
-    @IBOutlet weak var infoTextViewBottomConstraint: NSLayoutConstraint!
-    @IBOutlet weak var speedContainerStackView: NSStackView!
-    
-    @IBOutlet weak var titleLabel: NSTextField!
-    @IBOutlet var metaTextView: NSTextView!
-    @IBOutlet weak var okButton: NSButton!
-    @IBOutlet weak var cancelButton: NSButton!
-    @IBOutlet weak var editTransactionButton: NSButton!
-    @IBOutlet weak var speedSlider: NSSlider!
-    @IBOutlet weak var slowSpeedLabel: NSTextField!
-    @IBOutlet weak var fastSpeedLabel: NSTextField!
-    @IBOutlet weak var peerNameLabel: NSTextField!
+
+    let presentation = ApprovalPresentation()
+    private let speedSlider = NSSlider()
 
     private let ethereum = ApplicationServices.shared.ethereum
     var priceService = ApplicationServices.shared.prices
@@ -101,25 +91,20 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         isRetiredForAccess = true
         invalidateNativeApprovalReview()
         balance = nil
-        if isViewLoaded { Window.clearText(in: view) }
+        displayedText = ("", "", "")
+        presentation.clear()
     }
 
     private var transaction: TransactionDraft {
         approvalSnapshot.transaction
     }
-    
-    static func with(
-        action: SendTransactionAction,
-        review: NativeApprovalReview,
-        access: NativeWalletAccess,
-        operations: TransactionApprovalOperations = ApplicationServices.shared.ethereum.makePreparationOperations(),
-        completion: @escaping (ApprovedTransaction?) -> Void
-    ) -> ApproveTransactionViewController {
-        let controller = instantiate(ApproveTransactionViewController.self) {
-            ApproveTransactionViewController(coder: $0, action: action, review: review, access: access, operations: operations)
+
+    override func loadView() {
+        hostWalletScreen(size: WalletWindowSize.transaction) {
+            ApprovalScreen(presentation: presentation,
+                           options: .transaction(chain.isEthMainnet ? speedSlider : nil, edit: { [weak self] in self?.editFees() }),
+                           cancel: { [weak self] in self?.cancel() }, submit: { [weak self] in self?.submit() })
         }
-        controller.completion = completion
-        return controller
     }
 
     func render(_ snapshot: TransactionApprovalSnapshot) {
@@ -128,7 +113,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         approvalSnapshot = snapshot
         updateInterface(revealNotice: revealNotice)
     }
-    
+
     isolated deinit {
         approvalAttempt?.task.cancel()
         balanceTask?.cancel()
@@ -142,23 +127,21 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         guard validateReview() else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletDisplayNamesChanged, object: nil)
-        (metaTextView.enclosingScrollView?.verticalScroller as? WalletActivityScroller)?.accessibilityInteraction = { [weak self] in
+        (presentation.details.verticalScroller as? WalletActivityScroller)?.accessibilityInteraction = { [weak self] in
             guard let self, !isRetiredForAccess, review.isActive,
                   viewIfLoaded?.window?.contentViewController === self else { return false }
             return walletAccess.beginAction()
         }
-        
-        okButton.title = Strings.ok
-        cancelButton.title = Strings.cancel
-        okButton.setAccessibilityIdentifier("safari.approval.approve")
-        cancelButton.setAccessibilityIdentifier("safari.approval.reject")
-        
+
         let network = chain
         priceTask = Task { [weak self, priceService] in
             await priceService.updateIfNeeded(for: network)
             guard let self, !Task.isCancelled, validateReview() else { return }
             updateTextView()
         }
+        speedSlider.controlSize = .mini
+        speedSlider.target = self
+        speedSlider.action = #selector(sliderValueChanged(_:))
         speedSlider.isContinuous = true
         speedSlider.minValue = 0
         speedSlider.maxValue = GasSpeedConfiguration.maximumSliderPosition
@@ -167,16 +150,11 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         speedSlider.setAccessibilityLabel(Strings.priorityFee)
         speedSlider.setAccessibilityHelp(Strings.transactionSpeedHint)
         speedSlider.setAccessibilityIdentifier("transactionSpeedSlider")
-        editTransactionButton.setAccessibilityLabel(Strings.editFees)
-        editTransactionButton.setAccessibilityIdentifier(
-            "editTransactionFeesButton"
-        )
-        editTransactionButton.toolTip = Strings.editFees
         _ = speedSlider.sendAction(on: [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
         setSpeedConfigurationViews(enabled: false)
         updateInterface()
         coordinator.startPreparation(forceGasCheck: review.isRetryingReplacementTransaction)
-        
+
         let address = action.account.address
         balanceTask = Task { [weak self, ethereum] in
             guard let balance = try? await ethereum.getBalance(network: network, address: address),
@@ -184,21 +162,15 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
             self.balance = network.balanceWithSymbol(balance)
             updateTextView()
         }
-        
+
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
         guard validateReview() else { return }
-        updateRequester()
+        presentation.origin.setApprovalOrigin(nativeApprovalPeer?.name)
         view.window?.delegate = self
         view.window?.makeFirstResponder(view)
-    }
-
-    private func updateRequester() {
-        let peer = nativeApprovalPeer
-        peerNameLabel.setApprovalOrigin(peer?.name)
-        peerNameLabel.superview?.isHidden = peer == nil
     }
 
     private func startApproval() {
@@ -302,20 +274,15 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         editorWindow.orderOut(nil)
         completion?()
     }
-    
+
     private func updateInterface(revealNotice: Bool = false) {
         guard !isRetiredForAccess else { return }
-        if !chain.isEthMainnet {
-            speedContainerStackView.isHidden = true
-            infoTextViewBottomConstraint.constant = 30
-        }
-        
         updateTextView(revealNotice: revealNotice)
         let primaryAction = Self.primaryAction(for: approvalSnapshot)
-        titleLabel.stringValue = authenticationFailed ? Strings.failedToVerify : Strings.sendTransaction
-        okButton.title = authenticationFailed && primaryAction == .approve ? Strings.tryAgain : primaryAction.title
-        okButton.isEnabled = approvalAttempt == nil && primaryAction != .unavailable
-        editTransactionButton.isEnabled = approvalAttempt == nil && approvalSnapshot.canEdit
+        presentation.title = authenticationFailed ? Strings.failedToVerify : Strings.sendTransaction
+        presentation.submitTitle = authenticationFailed && primaryAction == .approve ? Strings.tryAgain : primaryAction.title
+        presentation.canSubmit = approvalAttempt == nil && primaryAction != .unavailable
+        presentation.canEditFees = approvalAttempt == nil && approvalSnapshot.canEdit
         updateSpeedConfigurationState()
         updateSpeedAccessibilityDetail()
     }
@@ -341,7 +308,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         }
         priceExpiry = (deadline, task)
     }
-    
+
     private func updateTextView(revealNotice: Bool = false) {
         guard !isRetiredForAccess else { return }
         let quote = priceService.quote(for: chain)
@@ -356,24 +323,10 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         let name = metadata.getAccountName(walletId: action.walletId, account: action.account) ?? action.account.croppedAddress
         let text = (name: name, meta: meta, balance: balanceString)
         guard displayedText != text else { return }
-        
-        let fullString = NSMutableAttributedString(attributedString: accountImageAttachmentString)
-        fullString.insert(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 5)]), at: 0)
-        let addressString = NSAttributedString(string: " " + name,
-                                               attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
-        let balanceAttributedString = NSAttributedString(string: "\n" + balanceString + "\n\n",
-                                               attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.tertiaryLabelColor])
-        let metaString = NSAttributedString(string: meta,
-                                            attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
-        fullString.append(addressString)
-        fullString.append(balanceAttributedString)
-        let noticeStart = fullString.length
-        fullString.append(metaString)
-        metaTextView.textStorage?.setAttributedString(fullString)
+
+        presentation.show(account: accountImageAttachmentString, name: name, balance: balanceString,
+                          message: meta, revealNotice: revealNotice)
         displayedText = text
-        if revealNotice {
-            metaTextView.scrollRangeToVisible(NSRange(location: noticeStart, length: 0))
-        }
     }
 
     static func approvalDescription(
@@ -412,7 +365,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         }
         return result.joined(separator: "\n\n")
     }
-    
+
     private var isSpeedConfigurationEnabled: Bool {
         guard approvalAttempt == nil, approvalSnapshot.allowsMutation,
               chain.isEthMainnet,
@@ -446,8 +399,7 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
     }
 
     private func setSpeedConfigurationViews(enabled: Bool) {
-        slowSpeedLabel.alphaValue = enabled ? 1 : 0.5
-        fastSpeedLabel.alphaValue = enabled ? 1 : 0.5
+        presentation.canAdjustSpeed = enabled
         speedSlider.isEnabled = enabled
     }
 
@@ -467,8 +419,8 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
             "\($0) \(Strings.gwei)"
         } ?? fee
     }
-    
-    @IBAction func editTransactionButtonTapped(_ sender: Any) {
+
+    func editFees() {
         guard acceptsReview, walletAccess.beginAction() else { return }
         presentTransactionEditor()
     }
@@ -525,8 +477,8 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
             transactionEditorDidEnd(editWindow)
         }
     }
-    
-    @IBAction func sliderValueChanged(_ sender: NSSlider) {
+
+    @objc private func sliderValueChanged(_ sender: NSSlider) {
         guard validateReview() else { return }
         walletAccess.controller.recordContinuousInteraction()
         guard acceptsReview, approvalSnapshot.allowsMutation,
@@ -602,22 +554,22 @@ class ApproveTransactionViewController: NSViewController, NativeWalletProtectedC
         gasSliderInteractionDidMove = false
     }
 
-    @IBAction func actionButtonTapped(_ sender: Any) {
+    func submit() {
         guard acceptsReview, walletAccess.beginAction() else { return }
         guard acceptsReview, approvalAttempt == nil else { return }
         switch Self.primaryAction(for: approvalSnapshot) {
         case .approve: startApproval()
         case .retry: coordinator.retryPreparation()
         case .edit: presentTransactionEditor()
-        case .unavailable: okButton.isEnabled = false
+        case .unavailable: presentation.canSubmit = false
         }
     }
 
-    @IBAction func cancelButtonTapped(_ sender: NSButton) {
+    func cancel() {
         guard acceptsReview, walletAccess.beginAction() else { return }
         complete(nil)
     }
-    
+
 }
 
 extension ApproveTransactionViewController:
@@ -633,10 +585,14 @@ extension ApproveTransactionViewController:
         cancelApproval()
         sheetState = .idle
         resetGasSliderInteraction()
+        presentation.canSubmit = false
+        presentation.canCancel = false
+        presentation.canEditFees = false
+        setSpeedConfigurationViews(enabled: false)
         coordinator.onSnapshot = { _ in }
         completion = nil
         coordinator.invalidate()
-        endAllSheets()
+        if isViewLoaded { endAllSheets() }
     }
 
 }
@@ -658,6 +614,4 @@ extension ApproveTransactionViewController: NSWindowDelegate {
         )
         updateInterface()
     }
-
-    
 }

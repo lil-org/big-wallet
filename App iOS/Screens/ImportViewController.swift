@@ -1,8 +1,6 @@
 import WalletDomain
 import WalletAuthority
-import WalletNetworking
-// ∅ 2026 lil org
-
+import SwiftUI
 import UIKit
 
 final class SecretImportTextView: UITextView {
@@ -50,8 +48,8 @@ class ImportViewController: WalletAccessViewController {
 
     private var layoutTask: Task<Void, Never>?
     private var passwordPrompt: LocalAuthentication.AlertRequest?
-    private lazy var importState = WalletImportState(
-        readInput: { [weak self] in self?.textView?.text },
+    private(set) lazy var importState = WalletImportState(
+        readInput: { [weak self] in self?.textView.text },
         validateAccess: { [weak self] in self?.validateCurrentAccess() == true },
         requireAccess: { [weak self] in
             guard let self else { throw CancellationError() }
@@ -61,25 +59,8 @@ class ImportViewController: WalletAccessViewController {
     )
     private var phase: WalletImportState.Phase { importState.phase }
     var isRetired: Bool { phase == .retired }
-    let validationLabel = UILabel()
-    private let titleHeader = AdaptiveLargeTitleHeaderView()
-
-    @IBOutlet private weak var formScrollView: WalletActivityScrollView?
-    @IBOutlet private weak var inputTopConstraint: NSLayoutConstraint?
-    @IBOutlet weak var placeholderLabel: UILabel! {
-        didSet { placeholderLabel.text = Strings.importWalletTextFieldPlaceholder }
-    }
-    @IBOutlet weak var pasteButton: UIButton!
-    @IBOutlet weak var okButton: UIButton!
-    @IBOutlet weak var textView: UITextView! {
-        didSet {
-            textView.delegate = self
-            textView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
-            textView.layer.cornerRadius = 5
-            textView.layer.borderWidth = CGFloat.pixel(displayScale: textView.traitCollection.displayScale)
-            textView.layer.borderColor = UIColor.separator.cgColor
-        }
-    }
+    let textView = SecretImportTextView()
+    let formScrollView = WalletActivityScrollView()
 
     isolated deinit {
         layoutTask?.cancel()
@@ -111,47 +92,53 @@ class ImportViewController: WalletAccessViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        okButton.setTitle(Strings.ok, for: .normal)
-        pasteButton.setTitle(Strings.paste, for: .normal)
-        hideSystemTitleForAdaptiveLargeTitle()
-        if let formScrollView {
-            formScrollView.accessibilityInteraction = { [weak self] in
-                guard let self, phase.acceptsInput else { return false }
-                return beginWalletAction()
-            }
-            formScrollView.contentInsetAdjustmentBehavior = .never
-            formScrollView.addSubview(titleHeader)
-            formScrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor).isActive = true
-        }
-        validationLabel.font = .preferredFont(forTextStyle: .footnote)
-        validationLabel.adjustsFontForContentSizeCategory = true
-        validationLabel.textColor = .systemRed
-        validationLabel.numberOfLines = 0
-        validationLabel.translatesAutoresizingMaskIntoConstraints = false
-        validationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        textView.superview?.addSubview(validationLabel)
-        NSLayoutConstraint.activate([
-            validationLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
-            validationLabel.trailingAnchor.constraint(equalTo: textView.trailingAnchor),
-            validationLabel.topAnchor.constraint(equalTo: textView.bottomAnchor, constant: 6),
-            validationLabel.bottomAnchor.constraint(lessThanOrEqualTo: okButton.topAnchor, constant: -6)
-        ])
+        guard hasCurrentWalletPresentation else { retireImport(); return }
+        view.backgroundColor = .systemBackground
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: Strings.cancel, style: .plain, target: self, action: #selector(cancelImport))
-        okButton.configurationUpdateHandler = { [weak self] button in
-            let isWaiting = self?.phase.isWaiting == true
-            let title = self?.importState.submitTitle ?? Strings.ok
-            button.configuration?.title = isWaiting ? "" : title
-            button.configuration?.showsActivityIndicator = isWaiting
+        textView.delegate = self
+        textView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
+        textView.autocapitalizationType = .none
+        textView.autocorrectionType = .no
+        textView.spellCheckingType = .no
+        textView.smartQuotesType = .no
+        textView.smartDashesType = .no
+        textView.smartInsertDeleteType = .no
+        textView.backgroundColor = .clear
+        textView.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: 21))
+        textView.adjustsFontForContentSizeCategory = true
+        textView.accessibilityLabel = Strings.importWalletTextFieldPlaceholder
+        textView.accessibilityIdentifier = "wallet.import.input"
+        formScrollView.accessibilityInteraction = { [weak self] in
+            guard let self, phase.acceptsInput else { return false }
+            return beginWalletAction()
         }
+        formScrollView.contentInsetAdjustmentBehavior = .never
+        formScrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(formScrollView)
+        let screen = WalletImportScreen(state: importState, field: textView,
+                                        paste: { [weak self] in self?.paste() },
+                                        submit: { [weak self] in self?.submit() })
+        let host = UIHostingController(rootView: screen)
+        host.sizingOptions = [.intrinsicContentSize]
+        host.safeAreaRegions = []
+        addChild(host)
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        formScrollView.addSubview(host.view)
+        let content = formScrollView.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            formScrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            formScrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            formScrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            formScrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            host.view.widthAnchor.constraint(equalTo: formScrollView.frameLayoutGuide.widthAnchor),
+            host.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: content.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
+        host.didMove(toParent: self)
         updatePhasePresentation()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        if let formScrollView, let inputTopConstraint, formScrollView.bounds.width > 0 {
-            let top = titleHeader.update(title: Strings.importWallet, width: formScrollView.bounds.width) + 18
-            if inputTopConstraint.constant != top { inputTopConstraint.constant = top }
-        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -161,12 +148,11 @@ class ImportViewController: WalletAccessViewController {
         layoutTask = Task { [weak self] in
             await Task.yield()
             guard let self, !Task.isCancelled, !isRetired, validateCurrentAccess() else { return }
-            navigationController?.navigationBar.sizeToFit()
-            textView.becomeFirstResponder()
+            _ = textView.becomeFirstResponder()
         }
     }
 
-    @IBAction func pasteButtonTapped(_ sender: Any) {
+    private func paste() {
         guard phase.acceptsInput, beginWalletAction() else { return }
         if let text = UIPasteboard.general.string {
             textView.text = text
@@ -174,7 +160,7 @@ class ImportViewController: WalletAccessViewController {
         }
     }
 
-    @IBAction func okButtonTapped(_ sender: Any) {
+    func submit() {
         guard !isRetired, beginWalletAction() else { return }
         attemptImportWithCurrentInput()
     }
@@ -229,8 +215,7 @@ class ImportViewController: WalletAccessViewController {
         layoutTask = nil
         passwordPrompt?.cancel()
         passwordPrompt = nil
-        if let textView = textView as? SecretImportTextView { textView.clearSecretDraft() }
-        else { textView?.text = nil }
+        textView.clearSecretDraft()
         clearPresentedWalletInputs()
         viewIfLoaded?.endEditing(true)
         completion = nil
@@ -243,14 +228,9 @@ class ImportViewController: WalletAccessViewController {
         let presentedImport: UIViewController = navigationController ?? self
         presentedImport.isModalInPresentation = phase.isWaiting
         navigationItem.leftBarButtonItem?.isEnabled = phase.allowsCancellation
-        okButton?.isEnabled = importState.canSubmit
-        validationLabel.text = importState.inputError
-        pasteButton?.isEnabled = phase.acceptsInput
-        okButton?.setNeedsUpdateConfiguration()
     }
 
     private func validateInput(proceedIfValid: Bool) {
-        placeholderLabel.isHidden = !textView.text.isEmpty
         importState.validate(using: validateWalletInput) { [weak self] in
             if proceedIfValid { self?.attemptImportWithCurrentInput() }
         }
