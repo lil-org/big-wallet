@@ -7,9 +7,10 @@ import test from "node:test";
 import vm from "node:vm";
 import {deferred, nativeError, nativeAdmissionRejection} from "./test_helpers.mjs";
 
-const [bridgeSource, protocolSource, contentSource] = await Promise.all([
+const [bridgeSource, protocolSource, recoverySource, contentSource] = await Promise.all([
     readFile(new URL("../Resources/bridge_wire.js", import.meta.url), "utf8"),
     readFile(new URL("../Resources/protocol.generated.js", import.meta.url), "utf8"),
+    readFile(new URL("../Resources/request_recovery.js", import.meta.url), "utf8"),
     readFile(new URL("../Resources/content.js", import.meta.url), "utf8"),
 ]);
 const wireSource = protocolSource + "\n" + bridgeSource;
@@ -212,8 +213,12 @@ function makeHarness({
             return timer;
         },
     });
-    new vm.Script(evaluatedWireSource).runInContext(context);
-    new vm.Script(contentSource).runInContext(context);
+    function reevaluate() {
+        new vm.Script(evaluatedWireSource).runInContext(context);
+        new vm.Script(recoverySource).runInContext(context);
+        new vm.Script(contentSource).runInContext(context);
+    }
+    reevaluate();
     return {
         context,
         installedGenerations,
@@ -269,10 +274,7 @@ function makeHarness({
                 if (!delivery.returns.includes(true)) { resolve(undefined); }
             });
         },
-        reevaluate() {
-            new vm.Script(evaluatedWireSource).runInContext(context);
-            new vm.Script(contentSource).runInContext(context);
-        },
+        reevaluate,
         focus(event = {isTrusted: true}) {
             focusListeners.forEach(listener => listener(event));
         },
@@ -431,8 +433,8 @@ test("native polling overload keeps the request waiting without acknowledging or
     await settle();
     await harness.runTimer();
     const state = [...harness.context.bigWalletRequests.values()][0];
-    assert.equal(state.phase, "waiting");
-    assert.equal(state.responseFailureMilliseconds, 0);
+    assert.equal(state.model.phase, "waiting");
+    assert.equal(state.model.responseFailureMilliseconds, 0);
     assert.equal(harness.postedMessages.some(value => value.message.response?.id === 7), false);
     await harness.runTimer();
     assert.equal(polls, 2);
@@ -1069,7 +1071,7 @@ test("late enqueue acknowledgement after provider replacement preserves current 
     await settle();
     assert.equal(typeof finishEnqueue, "function");
     const oldRequest = [...harness.context.bigWalletRequests.values()][0];
-    assert.equal(oldRequest.phase, "enqueuing");
+    assert.equal(oldRequest.model.phase, "enqueuing");
 
     configuration = current;
     vm.runInContext(`{
@@ -1090,8 +1092,8 @@ test("late enqueue acknowledgement after provider replacement preserves current 
     await settle();
     assert.deepEqual(clone(harness.context.bigWalletConfigurationState), expectedCache);
     assert.equal(harness.postedMessages.length, published);
-    assert.equal(oldRequest.requestToken, requestToken);
-    assert.equal(oldRequest.phase, "waiting");
+    assert.equal(oldRequest.model.requestToken, requestToken);
+    assert.equal(oldRequest.model.phase, "waiting");
 
     harness.dispatchPage("request", dappRequest(), currentGeneration);
     await settle();
@@ -1178,6 +1180,48 @@ test("a new native context replaces the provider generation before publishing ac
     }
 });
 
+test("provider replacement only starts polls for transfers when ordinary acknowledgements arrive", async () => {
+    const ethereum = {address: "0x" + "1".repeat(40), chainId: "0x1"};
+    const accounts = {...dappRequest(), body: {...ethereum, object: {}}};
+    const transaction = {from: ethereum.address, to: "0x" + "2".repeat(40), value: "0x1", data: "0x"};
+    const transfer = {id: 8, provider: "ethereum", name: "signTransaction", body: {...ethereum, object: transaction}};
+    for (const trigger of ["refresh", "acknowledgement"]) {
+        const initial = {...configurationState({ethereum: 1, solana: 0}), ethereum, ethereumNonceEpoch: "b".repeat(64)};
+        const replacement = configurationState(undefined, "c".repeat(64));
+        const ordinary = deferred();
+        let state = initial;
+        const harness = makeHarness({
+            configurationResponse: () => ({kind: "configuration", state}),
+            sendMessage: request => {
+                if (request.subject === "message-to-wallet") {
+                    return request.message.id === 7 ? ordinary.promise :
+                        {id: 8, requestToken, admissionKind: "new", approvalRequired: true, state: initial};
+                }
+                if (isResponsePoll(request)) { return {id: request.id, missing: true}; }
+            },
+        });
+        await settle();
+        const original = harness.generation();
+        harness.dispatchPage("request", accounts);
+        harness.dispatchPage("request", transfer);
+        await settle();
+        const enqueues = harness.runtimeMessages.filter(request => request.subject === "message-to-wallet");
+        assert.deepEqual(enqueues.map(request => request.message), [accounts, transfer]);
+        state = replacement;
+        if (trigger === "refresh") {
+            harness.focus();
+            await settle();
+        }
+        ordinary.resolve({id: 7, requestToken: "223e4567-e89b-12d3-a456-426614174000",
+            admissionKind: "replay", approvalRequired: false, state: trigger === "refresh" ? initial : replacement});
+        await settle();
+        await harness.runTimer();
+        assert.deepEqual(harness.runtimeMessages.filter(isResponsePoll).map(request => request.id), [8]);
+        assert.notEqual(harness.generation(), original);
+        assert.equal(harness.context.bigWalletRequests.size, 0);
+    }
+});
+
 test("a recovered hash and a transfer in uncertain enqueue backoff both reach the page before replacement", async () => {
     let state = {...configurationState(), ethereumNonceEpoch: "b".repeat(64)};
     const hash = "0x" + "ab".repeat(32);
@@ -1199,9 +1243,9 @@ test("a recovered hash and a transfer in uncertain enqueue backoff both reach th
     harness.dispatchPage("request", {...dappRequest(), name: "signTransaction"});
     harness.dispatchPage("request", {...dappRequest(9), name: "signTransaction"});
     await settle();
-    const [transfer] = harness.context.bigWalletRequests.values();
+    const [{model: transfer}] = harness.context.bigWalletRequests.values();
     assert.equal(transfer.enqueueSent, true);
-    assert.equal(transfer.running, false);
+    assert.equal(transfer.operation.kind, "scheduled");
     assert.ok(harness.nextTimerDelay() > 0);
 
     state = {...state, context: "c".repeat(64)};
@@ -1624,7 +1668,7 @@ test("a lost transaction acknowledgement retains one projected attempt and expir
     assertAdmissionRetry(attempts[0], attempts[1], harness.now());
     assert.deepEqual(attempts[0].message.body.object, {to, data});
     const [waiting] = harness.context.bigWalletRequests.values();
-    assert.equal(Object.hasOwn(waiting.message, "body"), false);
+    assert.equal(Object.hasOwn(waiting.model.message, "body"), false);
     harness.advance(900_000);
     await harness.runTimer();
     const expiry = harness.runtimeMessages.at(-1);
@@ -1928,8 +1972,8 @@ test("an unstamped transfer retains its identity and deadline through a configur
     await settle();
     const enqueues = () => harness.runtimeMessages.filter(message => message.subject === "message-to-wallet");
     assert.deepEqual(enqueues().map(message => message.message.id), [11]);
-    const waiting = [...harness.context.bigWalletRequests.values()].find(request => request.message.id === transfer.id);
-    const token = waiting.enqueueAttempt;
+    const waiting = [...harness.context.bigWalletRequests.values()].find(request => request.model.message.id === transfer.id);
+    const token = waiting.model.enqueueAttempt;
     const documentSession = harness.context.bigWalletDocumentSession;
     harness.context.bigWalletPublishConfiguration({...latest, ethereumNonceEpoch: "c".repeat(64)},
         "https://wallet.example", harness.generation());
@@ -2108,7 +2152,7 @@ test("an enqueue first reaching the wallet after a clock rollback has only its l
     assert.equal(first.admissionDeadline - harness.now(), 901_000);
     assert.deepEqual(first.approvalWindow, {deadline: first.admissionDeadline, remaining: 900_000});
     assert.deepEqual(retry, {...first, approvalWindow: {deadline: harness.now() + 1_000, remaining: 1_000}});
-    assert.equal([...harness.context.bigWalletRequests.values()][0].phase, "waiting");
+    assert.equal([...harness.context.bigWalletRequests.values()][0].model.phase, "waiting");
 });
 
 test("a late pending acknowledgement expires its attempt without losing a committed transfer during replacement", async () => {
@@ -2179,7 +2223,7 @@ test("after admission the document drops the request body and retries expiry by 
     harness.dispatchPage("request", dappRequest());
     await settle();
     const [waiting] = harness.context.bigWalletRequests.values();
-    assert.deepEqual(Object.keys(waiting.message).sort(), ["id", "name", "provider"]);
+    assert.deepEqual(Object.keys(waiting.model.message).sort(), ["id", "name", "provider"]);
     harness.advance(900_000);
     harness.advance(-60_000);
     for (const expected of [1, 2, 3, 4]) {
@@ -3563,7 +3607,7 @@ test("response polling retries the same identity and waits for the explicit deli
     harness.dispatchPage("request", dappRequest());
     await settle();
     await harness.runTimer();
-    assert.equal([...harness.context.bigWalletRequests.values()][0].phase, "waiting");
+    assert.equal([...harness.context.bigWalletRequests.values()][0].model.phase, "waiting");
     assert.equal(harness.postedMessages.some(value => value.message.response?.id === 7), false);
     await harness.runTimer();
     assert.equal(completions, 2);
@@ -3646,7 +3690,7 @@ for (const [provider, name] of [
         assert.equal(sent.length, 2);
         assert.notEqual(sent[0].enqueueAttempt, sent[1].enqueueAttempt);
         assert.deepEqual(sent[1].authority, {context: state.context, revisions: state.revisions});
-        assert.equal([...harness.context.bigWalletRequests.values()][0].phase, "waiting");
+        assert.equal([...harness.context.bigWalletRequests.values()][0].model.phase, "waiting");
     });
 }
 

@@ -29,6 +29,7 @@
       "js": [
         "protocol.generated.js",
         "bridge_wire.js",
+        "request_recovery.js",
         "content.js"
       ]
     },

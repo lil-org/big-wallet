@@ -88,6 +88,20 @@ earlier invocation may already be committed. A first definite rejection becomes
 a provider resource-limit error. Popup decisions require observation and another
 explicit action; overload never means missing, completed, acknowledged, or empty.
 
+The [request recovery state machine](../Resources/request_recovery.js) owns
+each document request from admission through delivery. It takes clock readings,
+visibility and the current configuration as inputs. The
+[content script](../Resources/content.js) runs the resulting operations and
+returns timer and transport events with the operation that started them.
+The model ignores callbacks for superseded operations and coalesces notifications
+that arrive during a poll.
+
+An acknowledgement publishes its configuration before the first poll.
+That publication can trigger provider replacement. Only broadcasts already
+sent to the wallet may keep polling during replacement, and an uncertain
+enqueue cannot start another attempt. The old provider receives its outstanding
+transfer results before the replacement marker.
+
 The document tracks both wall time and elapsed time from the initial request.
 Every site request carries an `approvalWindow` with the projected Unix
 deadline and the remaining elapsed time, both in milliseconds. The worker

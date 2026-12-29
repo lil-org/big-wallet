@@ -11,7 +11,7 @@ const base58Module = providerRequire("bs58");
 const base58 = base58Module.default || base58Module;
 const resources = new URL("../../Safari Shared/Resources/", import.meta.url);
 const contentScripts = providerRequire("../Resources/manifest.json").content_scripts;
-const sourceNames = ["protocol.generated.js", "bridge_wire.js", "content.js", "service_worker.js"];
+const sourceNames = [...contentScripts.flatMap(({world, js}) => world === "MAIN" ? [] : js), "service_worker.js"];
 const sources = new Map(await Promise.all(sourceNames.map(async name => [name, await readFile(new URL(name, resources), "utf8")])));
 sources.set("inpage.js", buildSync({
     entryPoints: [fileURLToPath(new URL("../../Safari Shared/Inpage Provider/index.js", import.meta.url))],

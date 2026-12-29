@@ -12,7 +12,7 @@ const execute = promisify(execFile);
 const instrumenter = fileURLToPath(new URL("../instrument_content.py", import.meta.url));
 const resources = new URL("../../../Safari Shared/Resources/", import.meta.url);
 const source = await readFile(new URL("content.js", resources), "utf8");
-const dependencies = await Promise.all(["protocol.generated.js", "bridge_wire.js"].map(async name =>
+const dependencies = await Promise.all(["protocol.generated.js", "bridge_wire.js", "request_recovery.js"].map(async name =>
     new vm.Script(await readFile(new URL(name, resources), "utf8"), {filename: name})));
 const normalized = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const configuration = {

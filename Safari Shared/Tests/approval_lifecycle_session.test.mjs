@@ -1685,7 +1685,7 @@ test("admission correlation separates transport kinds and provider generations w
     const disconnect = {...operation, wireKind: "disconnect"};
     const retired = {...operation, providerGeneration: "retired"};
     session.admissions.set("attempt", {message});
-    session.tabs = [{document: {owner: "document", contentContext: {bigWalletRequests: new Map([["current", {enqueueAttempt: "attempt", generation: "current", message}]])}}}];
+    session.tabs = [{document: {owner: "document", contentContext: {bigWalletRequests: new Map([["current", {generation: "current", model: {enqueueAttempt: "attempt", message}}]])}}}];
     session.browser = {operations: new Map([["retired", retired], ["signing", operation], ["disconnect", disconnect]])};
     await session.nativeEvent({event: "admission", details: {handle, enqueueAttempt: "attempt", configurationKey: message.configurationKey,
         provider: "solana", name: "signTransaction", payloadDigest: "payload"}}, {role: "bridge", epoch: "bridge-1"});

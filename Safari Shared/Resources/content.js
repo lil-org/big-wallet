@@ -1,6 +1,7 @@
 // ∅ 2026 lil org
 
 var bigWalletWire = BigWalletBridgeWire;
+var bigWalletRecovery = BigWalletRequestRecovery;
 var bigWalletWorkflowVersion = bigWalletWire.WORKFLOW_VERSION;
 var bigWalletPageDirection = bigWalletWire.PAGE_TO_CONTENT_DIRECTION;
 var bigWalletContentDirection = bigWalletWire.CONTENT_TO_PAGE_DIRECTION;
@@ -17,9 +18,9 @@ var bigWalletConfigurationRefreshSerial;
 var bigWalletProviderReplacement;
 var bigWalletConfigurationRetryDelays = [1000, 5000];
 if (!Number.isSafeInteger(bigWalletConfigurationRefreshSerial)) { bigWalletConfigurationRefreshSerial = 0; }
-var bigWalletTransportTimeout = 5000;
+var bigWalletTransportTimeout = bigWalletRecovery.transportTimeout;
 var bigWalletDisconnectTimeout = bigWalletTransportTimeout * 3;
-var bigWalletResponsePollTimeout = bigWalletTransportTimeout * 4;
+var bigWalletResponsePollTimeout = bigWalletRecovery.responsePollTimeout;
 var bigWalletNativeOperationRelayTimeout = 190 * 1000;
 
 if (!(bigWalletRequests instanceof Map)) { bigWalletRequests = new Map; }
@@ -115,7 +116,8 @@ function bigWalletSubmissionUnknownMessage() {
 
 function bigWalletQueueProviderReplacement(configurationKey, generation, chainId) {
     const waiting = new Set([...bigWalletRequests.values()].filter(request => request.generation === generation &&
-        request.configurationKey === configurationKey && !request.delivered && request.enqueueSent && bigWalletWire.isBroadcastRequest(request.message)));
+        request.configurationKey === configurationKey && request.model.phase !== "delivered" &&
+        bigWalletRecovery.isSentBroadcast(request.model)));
     const replacement = {token: bigWalletWire.genPrivateToken(), generation, waiting, attempts: 0};
     bigWalletProviderReplacement = replacement;
     // Clear the old generation's cached reads before its verified transfer replies drain.
@@ -129,12 +131,9 @@ function bigWalletQueueProviderReplacement(configurationKey, generation, chainId
         return;
     }
     replacement.timer = setTimeout(() => {
-        for (const request of waiting) { bigWalletFail(request); }
+        for (const request of waiting) { bigWalletDispatch(request, {type: "fail"}); }
     }, bigWalletResponsePollTimeout);
-    for (const request of waiting) {
-        if (request.phase === "waiting") { bigWalletSchedule(request, 0); }
-        else if (!request.running) { bigWalletFail(request); }
-    }
+    for (const request of waiting) { bigWalletDispatch(request, {type: "replace"}); }
 }
 
 function bigWalletPostReplacementMarker(replacement) {
@@ -157,7 +156,7 @@ function bigWalletFinishProviderReplacement(replacement) {
     clearTimeout(replacement.timer);
     const next = bigWalletNextGeneration();
     replacement.attempts += 1;
-    for (const request of bigWalletRequests.values()) { bigWalletFail(request); }
+    for (const request of bigWalletRequests.values()) { bigWalletDispatch(request, {type: "fail"}); }
     if (!bigWalletInstallProvider(next)) {
         const delay = bigWalletConfigurationRetryDelays[replacement.attempts - 1];
         if (delay !== undefined) {
@@ -214,31 +213,11 @@ function bigWalletConfigurationDelivery(
         bigWalletConfigurationState = {configurationKey, providerGeneration, state};
         if (fromConfigurationRead && acceptedEpoch) {
             for (const request of bigWalletRequests.values()) {
-                if (request.phase === "awaitingNonceEpoch") { bigWalletRun(request); }
+                if (request.model.phase === "awaitingNonceEpoch") { bigWalletDispatch(request, {type: "wake"}); }
             }
         }
     }
     return {response: decoded, providerGeneration};
-}
-
-function bigWalletErrorResponse(id, provider, name, message = "Failed to communicate with Big Wallet") {
-    return {
-        kind: "error", id, provider, name, state: null,
-        error: {code: -32603, message},
-    };
-}
-
-function bigWalletTerminal(response, id) {
-    const decoded = bigWalletWire.decodePageResponse(response, id);
-    if (decoded?.kind === "result" || decoded?.kind === "error") { return decoded; }
-    if (bigWalletWire.isRecord(response) && response.id === id &&
-        (response.kind === "result" || response.kind === "error")) {
-        return bigWalletErrorResponse(id,
-            response.provider === "solana" ? "solana" : "ethereum",
-            typeof response.name === "string" ? response.name : null,
-            "Failed to process provider response");
-    }
-    return null;
 }
 
 function bigWalletShouldInstallProvider() {
@@ -299,14 +278,14 @@ function bigWalletPageMessage(event) {
 
 function bigWalletRPC({message, providerGeneration: generation}) {
     if (!bigWalletMatchesGeneration(generation)) {
-        bigWalletPostRPC(message.id, bigWalletErrorResponse(message.id, "ethereum", null), generation);
+        bigWalletPostRPC(message.id, bigWalletRecovery.errorResponse(message.id, "ethereum", null), generation);
         return;
     }
     const bytes = bigWalletWire.rpcRequestByteCount(message.body);
     const release = bytes === null ? null : bigWalletRPCBudget.reserve("document", bytes);
     if (!release) {
         bigWalletPostRPC(message.id, {
-            ...bigWalletErrorResponse(message.id, "ethereum", null),
+            ...bigWalletRecovery.errorResponse(message.id, "ethereum", null),
             error: bigWalletWire.rpcAdmissionError(bytes === null ? "request_too_large" : "busy"),
         }, generation);
         return;
@@ -339,7 +318,7 @@ function bigWalletPostRPC(id, response, generation) {
     window.postMessage({
         direction: bigWalletContentDirection,
         kind: "rpc",
-        response: bigWalletPageResponse(bigWalletTerminal(response, id) || bigWalletErrorResponse(id, "ethereum", null)),
+        response: bigWalletPageResponse(bigWalletRecovery.terminal(response, id) || bigWalletRecovery.errorResponse(id, "ethereum", null)),
         id,
         providerGeneration: generation,
     }, "*");
@@ -362,10 +341,6 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
     }
     const authority = {context: cached.state.context,
         revisions: {...cached.state.revisions, [message.provider]: observedRevision}};
-    const needsNonceEpoch = message.provider === "ethereum" && bigWalletWire.isBroadcastRequest(message);
-    if (needsNonceEpoch && cached.state.ethereumNonceEpoch) {
-        authority.ethereumNonceEpoch = cached.state.ethereumNonceEpoch;
-    }
     const key = `${generation}:${message.provider}:${message.id}`;
     const existing = bigWalletRequests.get(key);
     if (existing) { return; }
@@ -378,331 +353,101 @@ function bigWalletEnqueue({message, providerGeneration: generation, observedRevi
     if (projection.error) {
         window.postMessage({
             direction: bigWalletContentDirection, kind: "response", id: message.id, providerGeneration: generation,
-            response: {...bigWalletErrorResponse(message.id, message.provider, message.name), error: projection.error},
+            response: {...bigWalletRecovery.errorResponse(message.id, message.provider, message.name), error: projection.error},
         }, "*");
         return;
     }
-    const requestLifetime = bigWalletWire.WORKFLOW_POLICY.requestTTLMilliseconds;
-    const admissionDeadline = Date.now() + requestLifetime;
-    const state = {
-        configurationKey: identity.configurationKey,
-        admissionDeadline,
-        monotonicAdmissionDeadline: performance.now() + requestLifetime,
-        replayOnly: false,
-        delivered: false,
-        generation,
-        key,
-        message: {
-            body: projection.body,
-            id: message.id,
-            name: message.name,
-            provider: message.provider,
-        },
-        phase: needsNonceEpoch && !authority.ethereumNonceEpoch ? "awaitingNonceEpoch" : "enqueuing",
-        requestToken: null,
-        responseFailureMilliseconds: 0,
-        lastResponseFailureAt: null,
-        enqueueSent: false,
-        authority,
-        rerunRequested: false,
-        retryDelay: 500,
-        running: false,
-        timer: null,
-    };
-    state.enqueueAttempt = bigWalletWire.genPrivateToken();
-    bigWalletRequests.set(key, state);
-    bigWalletRun(state);
+    const model = bigWalletRecovery.initial({
+        message: {body: projection.body, id: message.id, name: message.name, provider: message.provider},
+        authority, enqueueAttempt: bigWalletWire.genPrivateToken(),
+    }, {now: Date.now(), elapsed: performance.now()});
+    const request = {key, generation, configurationKey: identity.configurationKey, model, timer: null};
+    bigWalletRequests.set(key, request);
+    bigWalletDispatch(request, {type: "start"});
 }
 
-function bigWalletAdmissionRemaining(state, now = Date.now()) {
-    return Math.min(state.admissionDeadline - now, state.monotonicAdmissionDeadline - performance.now());
-}
-
-function bigWalletRecoveryRemaining(state, admissionRemaining = bigWalletAdmissionRemaining(state)) {
-    return admissionRemaining + (state.message.name === "ecRecover" ? 0 : bigWalletWire.WORKFLOW_POLICY.responseExpiryMilliseconds);
-}
-
-function bigWalletRun(state) {
-    if (state.delivered || bigWalletRequests.get(state.key) !== state ||
-        (bigWalletProviderReplacement && (state.phase !== "waiting" || !bigWalletProviderReplacement.waiting.has(state)))) {
-        return;
-    }
-    if (state.phase === "awaitingNonceEpoch") {
-        const remaining = bigWalletAdmissionRemaining(state);
-        if (remaining <= 0 || !bigWalletMatchesGeneration(state.generation) ||
-            bigWalletCurrentIdentity()?.configurationKey !== state.configurationKey ||
-            !bigWalletHasAcceptedConfiguration(state.generation, state.configurationKey) ||
-            bigWalletConfigurationState.state.context !== state.authority.context) {
-            bigWalletFail(state);
-            return;
-        }
-        const epoch = bigWalletConfigurationState.state.ethereumNonceEpoch;
-        if (!epoch) {
-            bigWalletSchedule(state, Math.min(state.retryDelay, remaining));
-            state.retryDelay = Math.min(state.retryDelay * 2, 5000);
-            void bigWalletLoadConfiguration(state.generation, 0);
-            return;
-        }
-        clearTimeout(state.timer);
-        state.timer = null;
-        state.authority.ethereumNonceEpoch = epoch;
-        state.phase = "enqueuing";
-        state.retryDelay = 500;
-    }
-    if (state.phase === "enqueuing" && bigWalletRecoveryRemaining(state) <= 0) {
-        bigWalletFail(state);
-        return;
-    }
-    if (state.running) {
-        state.rerunRequested = true;
-        return;
-    }
-    state.running = true;
-    const operation = state.phase === "enqueuing"
-        ? bigWalletSendEnqueue(state)
-        : bigWalletReadResponse(state);
-    Promise.resolve(operation).finally(() => {
-        state.running = false;
-        if (state.rerunRequested) {
-            state.rerunRequested = false;
-            clearTimeout(state.timer);
-            state.timer = null;
-            bigWalletRun(state);
-        }
+function bigWalletDispatch(request, event) {
+    if (bigWalletRequests.get(request.key) !== request) { return; }
+    const {generation, configurationKey, model} = request;
+    const blocked = bigWalletProviderReplacement && !bigWalletProviderReplacement.waiting.has(request);
+    if (blocked && event.type !== "reply" && event.type !== "fail") { return; }
+    const configuration = model.phase === "awaitingNonceEpoch" && bigWalletMatchesGeneration(generation) &&
+        bigWalletCurrentIdentity()?.configurationKey === configurationKey &&
+        bigWalletHasAcceptedConfiguration(generation, configurationKey) ? bigWalletConfigurationState.state : null;
+    const next = bigWalletRecovery.transition(model, event, {
+        now: Date.now(), elapsed: performance.now(), visible: document.visibilityState === "visible", configuration,
     });
-}
+    request.model = next;
+    const {operation} = next;
+    if (operation === model.operation) { return; }
+    clearTimeout(request.timer);
+    request.timer = null;
 
-function bigWalletSendAttempt(state, now, budget) {
-    return bigWalletSendRuntimeMessage({
-        admissionDeadline: state.admissionDeadline,
-        approvalWindow: {deadline: Math.min(state.admissionDeadline, now + budget), remaining: budget},
-        authority: state.authority,
-        subject: "message-to-wallet",
-        message: state.message,
-        enqueueAttempt: state.enqueueAttempt,
-        ...(budget === 0 ? {replayOnly: true} : {}),
-        workflowVersion: bigWalletWorkflowVersion,
-    });
-}
-
-function bigWalletBeginExpiry(state) {
-    if (state.expiring || !state.approvalPending || bigWalletAdmissionRemaining(state) >= 1) { return false; }
-    state.expiring = true;
-    return true;
-}
-
-async function bigWalletSendEnqueue(state) {
-    const now = Date.now();
-    const admissionRemaining = Math.floor(bigWalletAdmissionRemaining(state, now));
-    const remaining = bigWalletRecoveryRemaining(state, admissionRemaining);
-    if (remaining <= 0 || (!state.enqueueSent && admissionRemaining <= 0)) {
-        bigWalletFail(state);
-        return;
+    if (blocked && operation.kind !== "deliver") { return; }
+    switch (operation.kind) {
+    case "publish":
+        bigWalletPublishConfiguration(operation.configuration, configurationKey, generation);
+        bigWalletDispatch(request, {type: "published", operation});
+        break;
+    case "scheduled":
+        request.timer = setTimeout(() => bigWalletDispatch(request, {type: "timer", operation}), operation.delay);
+        if (operation.refreshConfiguration) { void bigWalletLoadConfiguration(generation, 0); }
+        break;
+    case "enqueue":
+    case "poll":
+        void bigWalletSendOperation(request, operation);
+        break;
+    case "deliver":
+        bigWalletDeliver(request);
+        break;
     }
-    const previouslySent = state.enqueueSent;
-    if (admissionRemaining <= 0) { state.replayOnly = true; }
-    const budget = state.replayOnly ? 0 : admissionRemaining;
+}
+
+async function bigWalletSendOperation(request, operation) {
     let response;
     try {
-        const pending = bigWalletSendAttempt(state, now, budget);
-        state.enqueueSent = true;
-        response = await bigWalletWire.withTimeout(pending, Math.min(bigWalletTransportTimeout, remaining));
+        const pending = bigWalletSendRuntimeMessage(operation.request);
+        if (operation.kind === "enqueue") { bigWalletDispatch(request, {type: "sent", operation}); }
+        response = await bigWalletWire.withTimeout(pending, operation.timeout);
     } catch {}
-    if (!bigWalletIsCurrent(state, "enqueuing")) { return; }
-    if (bigWalletRecoveryRemaining(state) <= 0) {
-        bigWalletFail(state);
-        return;
-    }
-    const rejection = bigWalletWire.decodeNativeAdmissionRejection(response, state.message.id);
-    if (rejection) {
-        if (!previouslySent) {
-            bigWalletDeliver(state, {
-                ...bigWalletErrorResponse(state.message.id, state.message.provider, state.message.name),
-                error: bigWalletWire.nativeAdmissionError(rejection),
-            });
-            return;
-        }
-        bigWalletSchedule(state, Math.max(state.retryDelay, rejection.retryAfterMilliseconds || 0));
-        state.retryDelay = Math.min(state.retryDelay * 2, 5000);
-        return;
-    }
-    if (bigWalletWire.isNativeEnqueueAcknowledgement(response, state.message.id)) {
-        state.requestToken = response.requestToken;
-        state.phase = "waiting";
-        state.approvalPending = response.approvalRequired;
-        state.expiring = response.approvalRequired && state.replayOnly;
-        const {id, provider, name} = state.message;
-        state.message = {id, provider, name};
-        state.authority = null;
-        state.enqueueAttempt = null;
-        bigWalletPublishConfiguration(response.state, state.configurationKey, state.generation);
-        if (bigWalletIsCurrent(state, "waiting")) {
-            bigWalletBeginExpiry(state);
-            const immediate = state.expiring || !state.approvalPending || bigWalletProviderReplacement;
-            bigWalletSchedule(state, immediate ? 0 : 1000);
-        }
-        return;
-    }
-    const delivery = bigWalletWire.hasAdmissionRefusal(response)
-        ? bigWalletWire.decodeAdmissionRefusal("PageAdmissionRefusal", response, state.message)
-        : {terminal: bigWalletTerminal(response, state.message.id)};
-    if (delivery?.terminal) {
-        const {admissionRefusal, terminal} = delivery;
-        const broadcast = bigWalletWire.isBroadcastRequest(state.message) &&
-            terminal.provider === state.message.provider && terminal.name === state.message.name;
-        if (admissionRefusal === "staleNonceEpoch" && bigWalletHasAcceptedConfiguration(state.generation, state.configurationKey) &&
-            bigWalletConfigurationState.state.ethereumNonceEpoch === state.authority.ethereumNonceEpoch) {
-            delete bigWalletConfigurationState.state.ethereumNonceEpoch;
-            if (bigWalletConfigurationFlight) { bigWalletConfigurationRefreshSerial += 1; }
-            void bigWalletLoadConfiguration(state.generation, 0, true);
-        }
-        const result = previouslySent && admissionRefusal
-            ? {...terminal, error: {code: -32603, message: bigWalletSubmissionUnknownMessage()}}
-            : terminal;
-        bigWalletDeliver(state, result, broadcast && !previouslySent && terminal.kind === "error");
-        return;
-    }
-    bigWalletSchedule(state, state.retryDelay);
-    state.retryDelay = Math.min(state.retryDelay * 2, 5000);
+    bigWalletDispatch(request, {type: "reply", operation, response});
 }
 
-async function bigWalletReadResponse(state) {
-    const startedAt = Date.now();
-    bigWalletBeginExpiry(state);
-    let response;
-    try {
-        response = await bigWalletWire.withTimeout(bigWalletSendRuntimeMessage({
-            subject: state.expiring ? "expireResponse" : "getResponse",
-            id: state.message.id,
-            requestToken: state.requestToken,
-            workflowVersion: bigWalletWorkflowVersion,
-        }), bigWalletResponsePollTimeout);
-    } catch {}
-    if (!bigWalletIsCurrent(state, "waiting")) { return; }
-    const rejection = bigWalletWire.decodeNativeAdmissionRejection(response, state.message.id);
-    if (rejection) {
-        bigWalletRetryResponse(state, null, startedAt);
-        return;
+function bigWalletDeliver(request) {
+    const {key, generation, configurationKey, model} = request;
+    const {message, requestToken, operation} = model;
+    const {response, staleNonceEpoch} = operation;
+    if (staleNonceEpoch && bigWalletHasAcceptedConfiguration(generation, configurationKey) &&
+        bigWalletConfigurationState.state.ethereumNonceEpoch === staleNonceEpoch) {
+        delete bigWalletConfigurationState.state.ethereumNonceEpoch;
+        if (bigWalletConfigurationFlight) { bigWalletConfigurationRefreshSerial += 1; }
+        void bigWalletLoadConfiguration(generation, 0, true);
     }
-    const status = bigWalletWire.decodeMessage("NativeStatus", response);
-    const correlatedStatus = status?.id === state.message.id ? status : null;
-    if (correlatedStatus?.missing === true) {
-        bigWalletFail(state);
-        return;
-    }
-    const terminal = bigWalletTerminal(response, state.message.id);
-    if (terminal) {
-        bigWalletDeliver(state, terminal);
-        return;
-    }
-    bigWalletRetryResponse(state, correlatedStatus, startedAt);
-}
-
-function bigWalletRetryResponse(state, status, startedAt) {
-    // Avoid repeatedly colliding with the native claim observer's one-second storage checks.
-    const retryDelay = (document.visibilityState === "visible" ? 1000 : 5000) + (status?.unavailable ? 250 : 0);
-    if (status?.pending) {
-        state.responseFailureMilliseconds = 0;
-        state.lastResponseFailureAt = null;
-        if (bigWalletBeginExpiry(state)) {
-            bigWalletSchedule(state, 0);
-            return;
-        }
-    } else {
-        const now = Date.now();
-        state.responseFailureMilliseconds += Math.min(
-            Math.max(0, now - (state.lastResponseFailureAt ?? startedAt)),
-            bigWalletResponsePollTimeout + retryDelay
-        );
-        state.lastResponseFailureAt = now;
-        if (state.responseFailureMilliseconds >=
-            bigWalletWire.WORKFLOW_POLICY.responseExpiryMilliseconds) {
-            bigWalletFail(state);
-            return;
-        }
-    }
-    bigWalletSchedule(state, retryDelay);
-}
-
-function bigWalletSchedule(state, delay) {
-    if (state.phase === "enqueuing") {
-        if (bigWalletProviderReplacement?.waiting.has(state)) {
-            bigWalletFail(state);
-            return;
-        }
-        const remaining = bigWalletRecoveryRemaining(state);
-        if (remaining <= 0) {
-            bigWalletFail(state);
-            return;
-        }
-        delay = Math.min(delay, remaining);
-    }
-    if (delay === 0 && state.running) {
-        bigWalletRun(state);
-        return;
-    }
-    clearTimeout(state.timer);
-    state.timer = setTimeout(() => {
-        state.timer = null;
-        bigWalletRun(state);
-    }, delay);
-}
-
-function bigWalletIsCurrent(state, phase) {
-    return !state.delivered && state.phase === phase &&
-        bigWalletRequests.get(state.key) === state;
-}
-
-function bigWalletDeliver(state, response, firstAdmissionError = false) {
-    if (state.delivered || bigWalletRequests.get(state.key) !== state) { return; }
-    state.delivered = true;
-    state.phase = "delivered";
-    clearTimeout(state.timer);
-    const delivery = state.generation === bigWalletProviderGeneration
-        ? bigWalletConfigurationDelivery(response, state.configurationKey, state.generation, true)
+    const delivery = generation === bigWalletProviderGeneration
+        ? bigWalletConfigurationDelivery(response, configurationKey, generation, true)
         : {response};
-    let prepared = delivery?.response;
-    const broadcastReceipt = !prepared && state.requestToken && bigWalletWire.isBroadcastRequest(state.message) &&
-        response.provider === state.message.provider && response.name === state.message.name &&
-        (response.kind === "error" || (response.approvalCommitted === true && typeof response.result === "string" &&
-            (response.provider === "ethereum" ? /^0x[0-9a-f]{64}$/i : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/).test(response.result)));
-    if (broadcastReceipt || (!prepared && firstAdmissionError) || (delivery?.replacing && response.kind === "error")) {
-        prepared = {...response, state: null};
-    }
-    prepared ??= bigWalletRequestFailure(state);
-    const envelope = {
-        direction: bigWalletContentDirection,
-        kind: "response",
-        response: bigWalletPageResponse(prepared),
-        id: state.message.id,
-        providerGeneration: delivery?.providerGeneration || state.generation,
-    };
-    window.postMessage(envelope, "*");
-    if (state.requestToken && prepared === response && response.state && !bigWalletWire.isBroadcastRequest(state.message) &&
-        response.provider === state.message.provider && response.name === state.message.name &&
-        state.generation === bigWalletProviderGeneration) {
+    const prepared = bigWalletRecovery.prepareDelivery(model, delivery);
+    const result = prepared.unknownSubmission
+        ? {...prepared.response, error: {code: -32603, message: bigWalletSubmissionUnknownMessage()}}
+        : prepared.response;
+    window.postMessage({
+        direction: bigWalletContentDirection, kind: "response",
+        response: bigWalletPageResponse(result), id: message.id,
+        providerGeneration: delivery?.providerGeneration || generation,
+    }, "*");
+    if (prepared.release && generation === bigWalletProviderGeneration) {
         try {
             Promise.resolve(bigWalletSendRuntimeMessage({
-                subject: "releaseResponse", id: state.message.id, requestToken: state.requestToken,
-                workflowVersion: bigWalletWorkflowVersion,
+                subject: "releaseResponse", id: message.id, requestToken, workflowVersion: bigWalletWorkflowVersion,
             })).catch(() => {});
         } catch {}
     }
-    bigWalletRequests.delete(state.key);
-    bigWalletFinishedTransfer(state);
-}
-
-function bigWalletRequestFailure(state) {
-    const reason = state.enqueueSent && bigWalletWire.isBroadcastRequest(state.message) ? bigWalletSubmissionUnknownMessage() : undefined;
-    return bigWalletErrorResponse(state.message.id, state.message.provider, state.message.name, reason);
-}
-
-function bigWalletFail(state) {
-    bigWalletDeliver(state, bigWalletRequestFailure(state));
+    bigWalletRequests.delete(key);
+    bigWalletFinishedTransfer(request);
 }
 
 function bigWalletDeliverFailure(message, generation) {
-    const response = bigWalletErrorResponse(message.id, message.provider, message.name);
+    const response = bigWalletRecovery.errorResponse(message.id, message.provider, message.name);
     window.postMessage({
         direction: bigWalletContentDirection,
         kind: "response",
@@ -737,12 +482,12 @@ function bigWalletDisconnect({message, providerGeneration: generation, observedR
             const rejection = bigWalletWire.decodeNativeAdmissionRejection(response, id);
             if (rejection) {
                 terminal = lostReplies === 0 ? {
-                    ...bigWalletErrorResponse(id, message.provider, "revokePermissions"),
+                    ...bigWalletRecovery.errorResponse(id, message.provider, "revokePermissions"),
                     error: bigWalletWire.nativeAdmissionError(rejection),
                 } : null;
                 break;
             }
-            terminal = bigWalletTerminal(response, id);
+            terminal = bigWalletRecovery.terminal(response, id);
             if (!bigWalletMatchesGeneration(generation)) { break; }
             if (!terminal) {
                 if (lostReplies++ === 0) { continue; }
@@ -760,7 +505,7 @@ function bigWalletPostDisconnect(message, terminal, generation, configurationKey
         return;
     }
     const valid = terminal?.name === "revokePermissions" && terminal.provider === message.provider;
-    const prepared = valid ? terminal : bigWalletErrorResponse(
+    const prepared = valid ? terminal : bigWalletRecovery.errorResponse(
         message.id, message.provider, "revokePermissions", "Failed to revoke permissions"
     );
     const delivery = generation !== bigWalletProviderGeneration
@@ -871,9 +616,9 @@ function bigWalletRuntimeMessage(
             const refresh = request.subject === "configurationInvalidated"
                 ? bigWalletLoadConfiguration(generation, 0, true) : null;
             if (request.subject === "responsesReady" || request.responsesReady) {
-                for (const state of bigWalletRequests.values()) {
-                    if (state.phase === "waiting" && state.configurationKey === identity.configurationKey) {
-                        bigWalletSchedule(state, 0);
+                for (const pending of bigWalletRequests.values()) {
+                    if (pending.model.phase === "waiting" && pending.configurationKey === identity.configurationKey) {
+                        bigWalletDispatch(pending, {type: "wake"});
                     }
                 }
             }
@@ -919,10 +664,8 @@ function bigWalletVisibilityChanged(event) {
         bigWalletFinishProviderReplacement(bigWalletProviderReplacement);
         return;
     }
-    for (const state of bigWalletRequests.values()) {
-        if (state.phase === "waiting") {
-            bigWalletSchedule(state, 0);
-        }
+    for (const request of bigWalletRequests.values()) {
+        if (request.model.phase === "waiting") { bigWalletDispatch(request, {type: "wake"}); }
     }
     const generation = bigWalletProviderGeneration;
     if (bigWalletMatchesGeneration(generation)) {

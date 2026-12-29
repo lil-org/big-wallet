@@ -769,9 +769,13 @@ test("flat native transport preserves the full domain nesting budget", async () 
 test("keeps the real platform manifests on their intended MV3 routes", async () => {
     const root = fileURLToPath(new URL("../../", import.meta.url));
     const project = readProject(join(root, "Wallet.xcodeproj/project.xcproj"));
+    const isolatedScripts = ["protocol.generated.js", "bridge_wire.js", "request_recovery.js", "content.js"];
     const manifestPathForTarget = (targetName, platform) => {
-        const manifests = filesInPhase(project, root, targetName, "resources", platform)
-            .filter(path => basename(path) === "manifest.json");
+        const resources = filesInPhase(project, root, targetName, "resources", platform);
+        for (const script of isolatedScripts) {
+            assert.ok(resources.includes(join(root, "Safari Shared/Resources", script)), `${targetName} must bundle ${script}`);
+        }
+        const manifests = resources.filter(path => basename(path) === "manifest.json");
         assert.equal(manifests.length, 1, `${targetName} must contain exactly one manifest.json`);
         return relative(root, manifests[0]);
     };
@@ -792,7 +796,7 @@ test("keeps the real platform manifests on their intended MV3 routes", async () 
             all_frames: false,
         };
         assert.deepEqual(manifest.content_scripts, [
-            {...documents, js: ["protocol.generated.js", "bridge_wire.js", "content.js"]},
+            {...documents, js: isolatedScripts},
             {...documents, world: "MAIN", js: ["inpage.js"]},
         ]);
         assert.equal(Object.hasOwn(manifest, "web_accessible_resources"), false);

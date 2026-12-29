@@ -346,11 +346,11 @@ export class LifecycleSession {
     }
     operationForAttempt(enqueueAttempt) {
         for (const tab of this.tabs || []) {
-            const request = [...tab.document.contentContext.bigWalletRequests.values()].find(value => value.enqueueAttempt === enqueueAttempt);
+            const request = [...tab.document.contentContext.bigWalletRequests.values()].find(value => value.model.enqueueAttempt === enqueueAttempt);
             if (!request) { continue; }
             return [...this.browser.operations.values()].find(value => value.document === tab.document.owner &&
-                value.provider === request.message.provider && value.wireKind === "request" &&
-                value.providerGeneration === request.generation && value.wireID === request.message.id);
+                value.provider === request.model.message.provider && value.wireKind === "request" &&
+                value.providerGeneration === request.generation && value.wireID === request.model.message.id);
         }
     }
     observeSettlement(operation) {

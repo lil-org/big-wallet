@@ -1019,6 +1019,13 @@
                 "Safari visionOS/resources",
               ],
             }, {
+              "path": "request_recovery.js",
+              "target-membership": [
+                "Safari macOS/resources",
+                "Safari iOS/resources",
+                "Safari visionOS/resources",
+              ],
+            }, {
               "path": "content.js",
               "target-membership": [
                 "Safari macOS/resources",
