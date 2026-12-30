@@ -58,7 +58,7 @@ struct WalletAccountLabel: View {
     var isSelected = false
     var isDisabled = false
     var identifier: String?
-    var fullAddress: String?
+    var accessibleName: String?
 
     var body: some View {
         HStack(spacing: spacing) {
@@ -72,7 +72,7 @@ struct WalletAccountLabel: View {
 #else
                 .font(.title3.weight(.medium))
 #endif
-                .accessibilityLabel(fullAddress ?? title)
+                .accessibilityLabel(accessibleName ?? title)
                 .accessibilityIdentifier(identifier ?? "wallet.account.name")
         }
         .opacity(isDisabled ? 0.4 : 1)

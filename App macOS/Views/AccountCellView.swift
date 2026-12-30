@@ -55,9 +55,10 @@ final class AccountCellView: NSTableRowView {
                toggleSelection: ((AccountCellView) -> Void)? = nil) {
         self.toggleSelection = toggleSelection
         let name = account.name(walletId: walletId)
+        let accessibleName = [name, account.coin.name, account.address].compactMap { $0 }.joined(separator: ", ")
         if showsAccountSelection {
             let button = selectionButton ?? makeSelectionButton()
-            button.setAccessibilityLabel([name, account.coin.name, account.address].compactMap { $0 }.joined(separator: ", "))
+            button.setAccessibilityLabel(accessibleName)
             button.isEnabled = !isDisabled
             button.state = isSelected ? .on : .off
         } else if let selectionButton {
@@ -73,7 +74,7 @@ final class AccountCellView: NSTableRowView {
         identifier = nil
 #endif
         labelView.rootView = WalletAccountLabel(title: name ?? account.croppedAddress, image: account.image,
-            isSelected: isSelected, isDisabled: isDisabled, identifier: identifier, fullAddress: account.address)
+            isSelected: isSelected, isDisabled: isDisabled, identifier: identifier, accessibleName: accessibleName)
         layer?.backgroundColor = (isSelected ? NSColor.selectedContentBackgroundColor : NSColor.clear).cgColor
         needsLayout = true
     }

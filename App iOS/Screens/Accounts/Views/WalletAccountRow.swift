@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WalletAccountRow: View {
     let title: String
+    let coinName: String
     let image: UIImage?
     let showActions: () -> Void
 
@@ -17,7 +18,8 @@ struct WalletAccountRow: View {
                     .contentShape(Rectangle())
             }
             .walletMenuButton()
-            .accessibilityLabel(title)
+            .accessibilityLabel("\(title), \(coinName)")
+            .accessibilityIdentifier("wallet.account.actions")
         }
         .frame(minHeight: 50)
         .padding(.leading, 16)

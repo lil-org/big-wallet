@@ -117,6 +117,8 @@ final class AccountsListViewController: WalletAccessViewController {
         isModalInPresentation = true
         let addItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addWallet))
         let preferencesItem = UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(preferencesButtonTapped))
+        addItem.accessibilityLabel = Strings.addWallet
+        preferencesItem.accessibilityLabel = Strings.bigWallet
         self.addWalletItem = addItem
         self.preferencesItem = preferencesItem
         navigationItem.rightBarButtonItems = [addItem, preferencesItem]
@@ -449,7 +451,7 @@ final class AccountsListViewController: WalletAccessViewController {
     }
 
     @objc private func addWallet() {
-        guard beginStoreAction() else { return }
+        guard presentedViewController == nil, beginStoreAction() else { return }
         let actionSheet = UIAlertController(title: Strings.addWallet, message: nil, preferredStyle: .actionSheet)
         actionSheet.popoverPresentationController?.barButtonItem = addWalletItem
         let newAccountAction = UIAlertAction(title: Strings.createNew, style: .default) { [weak self] _ in
@@ -642,7 +644,7 @@ final class AccountsListViewController: WalletAccessViewController {
     }
 
     private func showActionsForWallet(wallet: WalletSnapshot, headerView: AccountsHeaderView) {
-        guard canStartWalletAction, beginWalletAction() else { return }
+        guard canStartWalletAction, presentedViewController == nil, beginWalletAction() else { return }
         if walletsManager.isWalletUnreadable(wallet) { showUnlockRecovery(for: wallet); return }
         let currentName = ApplicationServices.shared.metadata.getWalletName(wallet: wallet)
 
@@ -778,7 +780,7 @@ final class AccountsListViewController: WalletAccessViewController {
     }
 
     private func showActionsForAccount(_ account: WalletAccount, wallet: WalletSnapshot, cell: UITableViewCell?) {
-        guard canStartWalletAction, beginWalletAction() else { return }
+        guard canStartWalletAction, presentedViewController == nil, beginWalletAction() else { return }
         let canUseAddress = walletsManager.canUsePublicAccount(account, wallet: wallet)
         if !canUseAddress && !walletsManager.canExport(wallet) {
             if walletsManager.isWalletUnreadable(wallet) { showUnlockRecovery(for: wallet) }
@@ -994,7 +996,8 @@ extension AccountsListViewController: UITableViewDelegate, UITableViewDataSource
         let title = item.account.nameOrCroppedAddress(walletId: item.wallet.id)
         let needsRecovery = walletsManager.isWalletUnreadable(item.wallet) || walletsManager.exceedsAutomaticVerificationLimit(item.wallet)
         let cell = self.tableView.accountCell(at: indexPath, separatorInset: 58) { cell in
-            WalletAccountRow(title: needsRecovery ? "⚠️ " + title : title, image: item.account.image) { [weak self, weak cell] in
+            WalletAccountRow(title: needsRecovery ? "⚠️ " + title : title, coinName: item.account.coin.name,
+                             image: item.account.image) { [weak self, weak cell] in
                 guard let self, let cell, let index = self.tableView.indexPath(for: cell),
                       let entry = entry(at: index), entry.represents(item) else { return }
                 showActionsForAccount(entry.account, wallet: entry.wallet, cell: cell)

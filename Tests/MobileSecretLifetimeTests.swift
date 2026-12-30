@@ -63,6 +63,42 @@ final class MobileSecretLifetimeTests: XCTestCase {
     }
 #endif
 
+    func testImportScrollAreaTracksWrappedContentAfterResizing() async throws {
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        controller.validateWalletInput = { _ in .inputTooLarge }
+        let navigation = controller.inNavigationController
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let container = UIViewController()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        container.addChild(navigation)
+        navigation.view.frame = CGRect(x: 0, y: 0, width: 320, height: 540)
+        container.view.addSubview(navigation.view)
+        navigation.didMove(toParent: container)
+        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        window.layoutIfNeeded()
+        controller.textView.text = "oversized test input"
+        controller.textViewDidChange(controller.textView)
+        guard await expectEventually({ controller.importState.inputError != nil }) else { return }
+        let host = try XCTUnwrap(controller.children.first as? UIHostingController<WalletImportScreen>)
+        let scroll = controller.formScrollView
+        for width: CGFloat in [320, 620, 320] {
+            navigation.view.frame.size.width = width
+            navigation.view.layoutIfNeeded()
+            controller.view.layoutIfNeeded()
+            await Task.yield()
+            let expected = host.sizeThatFits(in: CGSize(width: scroll.bounds.width, height: .greatestFiniteMagnitude))
+            XCTAssertEqual(scroll.contentSize.height, expected.height, accuracy: 2, "Width \(width)")
+            let field = controller.textView.convert(controller.textView.bounds, to: scroll)
+            XCTAssertGreaterThan(field.minY, 0)
+            XCTAssertLessThan(field.maxY, scroll.contentSize.height - 44)
+        }
+    }
+
     func testOversizedImportExplainsTheLimitUntilTheInputIsCorrected() async throws {
         let controller = try makeImportController()
         controller.validateWalletInput = { $0 == "oversized" ? .inputTooLarge : .valid }

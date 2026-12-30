@@ -797,6 +797,7 @@ final class MobileWalletAccessTests: XCTestCase {
 
         XCTAssertEqual(controller.presentation.state, .failedToLoad)
         XCTAssertEqual(controller.tableView.numberOfSections, 0)
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityLabel), [Strings.addWallet, Strings.bigWallet])
         XCTAssertFalse(controller.navigationItem.rightBarButtonItems?.first?.isEnabled ?? true)
 
         reader.attributesStatus = errSecSuccess
@@ -977,6 +978,28 @@ final class MobileWalletAccessTests: XCTestCase {
             }
         }
         return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    func testOverlappingMenuRequestsKeepTheVisibleAccountSheetBoundToStoreUpdates() async throws {
+        let host = try await MobileWalletOperationHost()
+        addTeardownBlock { @MainActor in try await host.tearDown() }
+        defer { host.close() }
+        let controller = host.controller
+        let table = controller.tableView
+        table.layoutIfNeeded()
+        let header = try XCTUnwrap(table.headerView(forSection: 0) as? AccountsHeaderView)
+        let row = IndexPath(row: 0, section: 0)
+        controller.tableView(table, didSelectRowAt: row)
+        let sheet = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(sheet.message, try XCTUnwrap(host.manager.wallets.first?.accounts.first).address)
+        controller.tableView(table, didSelectRowAt: row)
+        try XCTUnwrap(header.editWallet)()
+        XCTAssertTrue(controller.presentedViewController === sheet)
+        await expectEventually { !sheet.isBeingPresented }
+
+        host.reader.attributesStatus = errSecInteractionNotAllowed
+        await host.manager.handleExternalWalletStoreChange().value
+        await expectEventually { controller.presentedViewController == nil }
     }
 
     func testRetainedHeaderActionCannotOpenAReplacementWalletAtTheSameIndex() async throws {

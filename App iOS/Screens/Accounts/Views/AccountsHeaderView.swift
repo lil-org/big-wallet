@@ -31,7 +31,7 @@ final class AccountsHeaderView: UITableViewHeaderFooterView {
     }
 
     private func render() {
-        let label = title.uppercased()
+        let label = title
         let enabled = canEdit
         let action = editWallet
         contentConfiguration = UIHostingConfiguration {
@@ -39,7 +39,7 @@ final class AccountsHeaderView: UITableViewHeaderFooterView {
                 if let action {
                     Button(action: action) {
                         HStack(spacing: 8) {
-                            Text(verbatim: label).foregroundStyle(Color(uiColor: .secondaryLabel))
+                            Text(verbatim: label.uppercased()).foregroundStyle(Color(uiColor: .secondaryLabel))
                             Image(systemName: "ellipsis.rectangle").foregroundStyle(.tint).fixedSize()
                         }
                         .frame(minHeight: 36, alignment: .bottomLeading)
@@ -49,7 +49,7 @@ final class AccountsHeaderView: UITableViewHeaderFooterView {
                     .accessibilityLabel(label)
                     .disabled(!enabled)
                 } else {
-                    Text(verbatim: label).foregroundStyle(Color(uiColor: .secondaryLabel))
+                    Text(verbatim: label.uppercased()).foregroundStyle(Color(uiColor: .secondaryLabel))
                 }
                 Spacer(minLength: 0)
             }
