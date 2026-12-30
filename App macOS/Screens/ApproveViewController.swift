@@ -121,6 +121,7 @@ final class ApproveViewController: WalletAccessViewController, NativeWalletProte
         case .cancelled: break
         case .granted: return false
         }
+        presentation.attemptID &+= 1
         decisionState = .reviewing
         updateActions()
         return true

@@ -137,7 +137,9 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
         presentation.needsNetwork = accountSelection.needsNetworkSelection
         presentation.primaryTitle = presentation.needsNetwork ? Strings.selectNetwork : (presentation.connected ? Strings.ok : Strings.connect)
         presentation.secondaryTitle = presentation.connected ? Strings.disconnect : Strings.cancel
-        presentation.canSubmit = hasReadySelection && !accountSelection.selectedAccounts.isEmpty
+        let accounts = accountSelection.selectedAccounts
+        presentation.selection = hasReadySelection && !accounts.isEmpty
+            ? .init(accounts: accounts, network: accountSelection.network) : nil
         presentation.showsNetwork = !presentation.needsNetwork && canSelectEthereumNetwork
         presentation.canSelectNetwork = hasReadySelection
         presentation.canCancel = true
@@ -154,7 +156,7 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
         guard isViewLoaded else { return }
         list.status?.canRetry = false
         presentation.canSelectNetwork = false
-        presentation.canSubmit = false
+        presentation.selection = nil
         presentation.canCancel = false
         tableView.isEnabled = false
         tableView.keyboardActivation = nil

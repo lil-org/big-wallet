@@ -1729,18 +1729,26 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         var selections = [Solana.Cluster?]()
         var rejections = 0
         let controller = ApproveViewController(subject: .approveTransaction, meta: "Cluster review",
-            account: account, walletId: "cluster", solanaClusterOptions: .init(suggestedCluster: .devnet, availableClusters: [.devnet]),
+            account: account, walletId: "cluster", solanaClusterOptions: .init(suggestedCluster: .devnet, availableClusters: [.devnet, .testnet]),
             review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting())) { _, decision in
                 switch decision {
                 case .approved(let cluster): selections.append(cluster)
                 case .rejected: rejections += 1
                 }
             }
-        _ = controller.view
-        controller.submit()
+        let screen = try XCTUnwrap(controller.view.descendant(of: NSHostingView<ApprovalScreen>.self)).rootView
+        let devnetAction = screen.submitButton.action
+        controller.selectCluster(.testnet)
+        XCTAssertEqual(controller.presentation.selectedCluster, .testnet)
+        devnetAction()
+        guard selections.isEmpty else { return XCTFail("An earlier button submitted a different cluster") }
+        let testnetAction = screen.submitButton.action
+        testnetAction()
         XCTAssertTrue(controller.resumeReview(after: .cancelled))
-        controller.submit()
-        XCTAssertEqual(selections, [.devnet, .devnet])
+        testnetAction()
+        XCTAssertEqual(selections, [.testnet])
+        screen.submitButton.action()
+        XCTAssertEqual(selections, [.testnet, .testnet])
         XCTAssertTrue(controller.resumeReview(after: .cancelled))
         controller.cancel()
         controller.cancel()

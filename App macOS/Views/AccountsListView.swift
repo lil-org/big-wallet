@@ -67,6 +67,11 @@ struct WalletManagementHeader: View {
 
 @MainActor @Observable
 final class AccountSelectionPresentation {
+    struct Selection: Equatable {
+        let accounts: Set<SpecificWalletAccount>
+        let network: EthereumNetwork?
+    }
+
     let title: String
     let origin = NSTextField(labelWithString: "")
     var connected = false
@@ -74,7 +79,8 @@ final class AccountSelectionPresentation {
     var showsNetwork = false
     var networkName = Strings.selectNetwork
     var mainnet = true
-    var canSubmit = false
+    var selection: Selection?
+    var canSubmit: Bool { selection != nil }
     var canCancel = true
     var canSelectNetwork = false
 
@@ -112,6 +118,15 @@ struct AccountSelectionActions: View {
     let selectNetwork: () -> Void
     let submit: () -> Void
 
+    var primaryAction: () -> Void {
+        let action = presentation.needsNetwork ? selectNetwork : submit
+        let selection = presentation.selection
+        return { [presentation] in
+            guard let selection, presentation.selection == selection else { return }
+            action()
+        }
+    }
+
     var secondaryAction: () -> Void { presentation.connected ? disconnect : cancel }
 
     var body: some View {
@@ -137,8 +152,9 @@ struct AccountSelectionActions: View {
         WalletSubmitButton(
             title: presentation.primaryTitle,
             identifier: presentation.needsNetwork ? "safari.approval.selectNetwork" : "safari.approval.approve",
-            isEnabled: presentation.canSubmit, action: submit
+            isEnabled: presentation.canSubmit, action: primaryAction
         )
+        .id(presentation.needsNetwork)
     }
 }
 

@@ -279,6 +279,7 @@ final class ApproveTransactionViewController: WalletAccessViewController, Native
         guard !isRetiredForAccess else { return }
         updateTextView(revealNotice: revealNotice)
         let primaryAction = Self.primaryAction(for: approvalSnapshot)
+        presentation.attemptID = approvalSnapshot.attemptID
         presentation.title = authenticationFailed ? Strings.failedToVerify : Strings.sendTransaction
         presentation.submitTitle = authenticationFailed && primaryAction == .approve ? Strings.tryAgain : primaryAction.title
         presentation.canSubmit = approvalAttempt == nil && primaryAction != .unavailable

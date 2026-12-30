@@ -4,7 +4,7 @@ import Synchronization
 import WalletDomain
 @testable import WalletAuthority
 #if os(macOS)
-import AppKit
+import SwiftUI
 @testable import Big_Wallet
 @testable import WalletNetworking
 
@@ -40,17 +40,17 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         guard await expectEventually({ controller.presentation.canSubmit }) else { return }
 
         var challenges = [WalletAuthenticationChallenge]()
-        var outcome = WalletAuthenticationResult.failed
-        controller.authenticate = { [weak controller] _, challenge, currentReview in
-            XCTAssertTrue(currentReview === review)
-            XCTAssertEqual(controller?.presentation.title, Strings.sendTransaction)
-            challenges.append(challenge)
-            return outcome
-        }
+        let screen = try XCTUnwrap(controller.view.descendant(of: NSHostingView<ApprovalScreen>.self)).rootView
         for failure in [WalletAuthenticationResult.failed, .interactionUnavailable, .cancelled] {
-            outcome = failure
+            controller.authenticate = { [weak controller] _, challenge, currentReview in
+                XCTAssertTrue(currentReview === review)
+                XCTAssertEqual(controller?.presentation.title, Strings.sendTransaction)
+                challenges.append(challenge)
+                return failure
+            }
             let calls = challenges.count
-            controller.submit()
+            let presentedAction = screen.submitButton.action
+            presentedAction()
             guard await expectEventually({ challenges.count == calls + 1 && controller.presentation.canSubmit }) else { return }
             let cancelled = if case .cancelled = failure { true } else { false }
             XCTAssertEqual(controller.presentation.title, cancelled ? Strings.sendTransaction : Strings.failedToVerify)
@@ -59,6 +59,8 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             XCTAssertEqual(approvals, 0)
             let challenge = try XCTUnwrap(challenges.last)
             XCTAssertFalse(challenge.isPending(for: challenge.authorityID))
+            presentedAction()
+            guard controller.presentation.canSubmit else { return XCTFail("An earlier button started a new approval attempt") }
         }
 
         controller.authenticate = { _, challenge, _ in
@@ -69,7 +71,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
             }
             return .granted(grant)
         }
-        controller.submit()
+        screen.submitButton.action()
         await waitForCalls(stub, .preflight, count: 1)
         XCTAssertEqual(challenges.count, 4)
         XCTAssertEqual(Set(challenges.map(ObjectIdentifier.init)).count, 4)

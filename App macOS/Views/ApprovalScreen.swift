@@ -6,6 +6,7 @@ final class ApprovalPresentation {
     var title = ""
     var submitTitle = Strings.ok
     var canSubmit = false
+    var attemptID = 0
     var canCancel = true
     var isSending = false
     var selectedCluster: Solana.Cluster?
@@ -77,6 +78,19 @@ struct ApprovalScreen: View {
     let cancel: () -> Void
     let submit: () -> Void
 
+    var submitButton: WalletSubmitButton {
+        let attemptID = presentation.attemptID
+        let cluster = presentation.selectedCluster
+        let enabled = presentation.canSubmit
+        return WalletSubmitButton(
+            title: presentation.submitTitle, identifier: "safari.approval.approve", isEnabled: enabled
+        ) { [presentation, submit] in
+            guard enabled, presentation.canSubmit, presentation.attemptID == attemptID,
+                  presentation.selectedCluster == cluster else { return }
+            submit()
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             WalletControl(presentation.origin)
@@ -99,8 +113,7 @@ struct ApprovalScreen: View {
                 optionsView
                 WalletDialogActions(
                     canCancel: presentation.canCancel, cancelIdentifier: "safari.approval.reject", cancel: cancel,
-                    submit: WalletSubmitButton(title: presentation.submitTitle, identifier: "safari.approval.approve",
-                                               isEnabled: presentation.canSubmit, action: submit)
+                    submit: submitButton
                 )
             }
         }

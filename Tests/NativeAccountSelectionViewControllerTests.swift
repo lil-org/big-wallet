@@ -524,7 +524,8 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertNil(session.network)
             XCTAssertEqual(controller.presentation.primaryTitle, Strings.selectNetwork)
 
-            controller.submit()
+            let chooseNetwork = controller.selectionActions.primaryAction
+            chooseNetwork()
             guard await expectEventually({ window.attachedSheet != nil }) else { return }
             controller.completeNetworkSelection(chosen)
             await expectEventually { window.attachedSheet == nil }
@@ -533,7 +534,12 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.presentation.primaryTitle, mode == .selectAccount ? Strings.connect : Strings.ok)
             XCTAssertTrue(controller.presentation.showsNetwork)
             XCTAssertEqual(controller.presentation.networkName, ApprovalTextSanitizer.networkLabel(chosen))
-            controller.submit()
+
+            chooseNetwork()
+            XCTAssertTrue(decisions.isEmpty)
+            XCTAssertFalse(session.hasCompleted)
+            XCTAssertNil(window.attachedSheet)
+            controller.selectionActions.primaryAction()
             XCTAssertEqual(decisions, [chosen])
         }
     }
@@ -877,6 +883,38 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
 
         XCTAssertFalse(controller.list.status?.canRetry == true)
         XCTAssertFalse(controller.presentation.canCancel)
+    }
+
+    func testConnectButtonStaysBoundToTheDisplayedAccountsAndNetwork() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let first = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
+        let second = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[1])
+        let network = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 10))
+        var decisions = [[SpecificWalletAccount]?]()
+        let controller = try accountSelectionController(manager: manager, mode: .selectAccount,
+            selectedAccounts: [first], coinType: .ethereum) { accounts, chosen in
+                XCTAssertEqual(chosen, network)
+                decisions.append(accounts)
+            }
+        let window = accountSelectionWindow(controller: controller)
+        defer { window.close() }
+
+        let firstAccountAction = controller.selectionActions.primaryAction
+        try clickAccountRow(2, in: controller.tableView, window: window)
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [second])
+        firstAccountAction()
+        guard decisions.isEmpty else { return XCTFail("An earlier button connected a different account") }
+
+        let firstNetworkAction = controller.selectionActions.primaryAction
+        controller.selectNetwork()
+        guard await expectEventually({ window.attachedSheet != nil }) else { return }
+        controller.completeNetworkSelection(network)
+        guard await expectEventually({ window.attachedSheet == nil }) else { return }
+        firstNetworkAction()
+        XCTAssertTrue(decisions.isEmpty)
+        controller.selectionActions.primaryAction()
+        XCTAssertEqual(decisions, [[second]])
     }
 
     func testApplicationReturnInFocusedPickerChangesSelectionWithoutApproving() async throws {
