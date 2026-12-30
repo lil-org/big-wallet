@@ -73,9 +73,11 @@ struct WalletControl<Control: UIView>: UIViewRepresentable {
 
 struct WalletScreenTitle: View {
     let title: String
+    private let lineLimit: Int?
 
-    init(_ title: String) {
+    init(_ title: String, lineLimit: Int? = 2) {
         self.title = title
+        self.lineLimit = lineLimit
     }
 
     var body: some View {
@@ -83,7 +85,7 @@ struct WalletScreenTitle: View {
 #if os(macOS)
             .font(.system(size: 29, weight: .heavy))
             .multilineTextAlignment(.center)
-            .lineLimit(2)
+            .lineLimit(lineLimit)
             .minimumScaleFactor(0.62)
             .frame(maxWidth: .infinity)
 #else

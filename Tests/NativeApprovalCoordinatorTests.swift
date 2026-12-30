@@ -2379,6 +2379,28 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertEqual(controller.presentation.submitTitle, Strings.ok)
     }
 
+    func testLongRecoveryMessageScrollsWithoutCoveringItsAction() throws {
+        let message = String(repeating: Strings.approvalInterrupted + "\n", count: 6)
+        var retries = 0
+        let controller = WaitingViewController(reason: message, isWorking: false, retryAction: { retries += 1 })
+        let owner = Window.makeController()
+        owner.contentViewController = controller
+        owner.showWindow(nil)
+        defer { owner.close() }
+        let view = controller.view
+        view.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(view.descendant(of: NSScrollView.self))
+        let document = try XCTUnwrap(scroll.documentView)
+        let button = controller.actionButton
+        XCTAssertEqual(view.bounds.size, NSSize(width: 250, height: 350))
+        XCTAssertGreaterThan(document.frame.height, scroll.contentSize.height)
+        XCTAssertGreaterThan(scroll.contentSize.height, 0)
+        XCTAssertTrue(view.bounds.contains(button.frameInWallet(view)))
+        XCTAssertFalse(scroll.frameInWallet(view).intersects(button.frameInWallet(view)))
+        _ = button.accessibilityPerformPress()
+        XCTAssertEqual(retries, 1)
+    }
+
     func testTransactionRetryExplanationLeavesRoomForTheRetryButton() throws {
         var retries = 0
         let controller = WaitingViewController(reason: Strings.sendTransaction, detail: Strings.preflightExpired,

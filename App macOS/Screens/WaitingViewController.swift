@@ -76,10 +76,36 @@ private struct WaitingScreen: View {
     let presentation: WaitingPresentation
     let action: NSButton
 
+    private var heading: some View {
+        WalletScreenTitle(presentation.title, lineLimit: nil)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var instruction: some View {
+        Text(verbatim: presentation.title)
+            .font(.title.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("wallet.screen.title")
+    }
+
     var body: some View {
         VStack(spacing: 12) {
-            WalletScreenTitle(presentation.title)
-                .fixedSize(horizontal: false, vertical: true)
+            if presentation.detail == nil && !presentation.isWorking {
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 0) {
+                        heading
+                        Spacer(minLength: 120)
+                    }
+                    instruction
+                    ScrollView { instruction }.id(presentation.title)
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                heading
+            }
             if let detail = presentation.detail {
                 ScrollView {
                     Text(verbatim: detail)
@@ -94,8 +120,6 @@ private struct WaitingScreen: View {
                 ProgressView()
                     .controlSize(.large)
                     .frame(maxHeight: .infinity)
-            } else if presentation.detail == nil {
-                Spacer(minLength: 0)
             }
             WalletControl(action)
                 .fixedSize()
