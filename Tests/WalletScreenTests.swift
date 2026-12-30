@@ -1,5 +1,6 @@
 import SwiftUI
 import WalletDomain
+@testable import WalletAuthority
 import XCTest
 @testable import Big_Wallet
 
@@ -123,6 +124,103 @@ final class WalletScreenTests: XCTestCase {
         XCTAssertTrue(root.content is MobileWalletLockedViewController)
         XCTAssertNil(navigation.parent)
     }
+
+    func testKeyboardReturnRetiresThePasswordFieldAndInstallsOneAccountList() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let fixture = WalletAccessTestFixture()
+        let form = PasswordViewController()
+        form.access = fixture.access
+        form.credentials = WalletCredentials(
+            keychain: fixture.keychain.keychain, messages: .testingEnglish, authorityID: fixture.authorityID,
+            vaultHost: SafariApprovalVaultHost(vault: SafariApprovalVault(fileURL: nil), sourceSnapshot: { nil }),
+            authentication: .init(canUseBiometrics: { false }, attemptBiometrics: { _ in .failed })
+        )
+        var installations = 0
+        let accounts = UIViewController()
+        let root = MobileWalletRootViewController(
+            access: fixture.access, registerWindow: { _ in },
+            makeAccounts: { _ in installations += 1; return accounts },
+            makeAuthentication: { _ in form.inNavigationController }
+        )
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer {
+            fixture.access.lock(reason: .background)
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let field = form.passwordTextField
+        guard await expectEventually(timeout: 5, { field.isFirstResponder && !form.presentation.showsLogo }) else { return }
+        field.insertText("password")
+        XCTAssertFalse(form.textFieldShouldReturn(field))
+        XCTAssertTrue(field.text?.isEmpty == true)
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertFalse(form.view.isUserInteractionEnabled)
+        guard await expectEventually({ root.content === accounts }) else { return }
+        XCTAssertNil(field.window)
+        XCTAssertEqual(installations, 1)
+        XCTAssertFalse(form.textFieldShouldReturn(field))
+        XCTAssertEqual(installations, 1)
+    }
+
+#if os(iOS)
+    func testKeyboardHandoffIsBoundedAndALockAlwaysTakesPrecedence() async throws {
+        enum Outcome { case hidden, locked, missingNotification }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        for outcome in [Outcome.hidden, .locked, .missingNotification] {
+            let window = UIWindow(windowScene: scene)
+            let fixture = WalletAccessTestFixture()
+            let notifications = NotificationCenter()
+            let authentication = UIViewController()
+            var installations = 0
+            var registered = false
+            let accounts = UIViewController()
+            let root = MobileWalletRootViewController(
+                access: fixture.access, keyboardNotifications: notifications, registerWindow: { _ in registered = true },
+                makeAccounts: { _ in installations += 1; return accounts },
+                makeAuthentication: { _ in authentication }
+            )
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+            defer {
+                fixture.access.lock(reason: .background)
+                window.isHidden = true
+                window.rootViewController = nil
+                previous?.makeKey()
+            }
+            guard await expectEventually({ registered && window.isKeyWindow && root.content === authentication }) else { return }
+            notifications.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+            try fixture.unlock()
+            XCTAssertTrue(root.content === authentication)
+            XCTAssertEqual(installations, 0)
+
+            switch outcome {
+            case .hidden:
+                notifications.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+            case .locked:
+                fixture.access.lock(reason: .background)
+                XCTAssertTrue(root.content is MobileWalletLockedViewController)
+                notifications.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+                XCTAssertTrue(root.content is MobileWalletLockedViewController)
+                XCTAssertEqual(installations, 0)
+                try fixture.unlock()
+            case .missingNotification:
+                await expectEventually(timeout: 3) { root.content === accounts }
+            }
+            XCTAssertTrue(root.content === accounts)
+            notifications.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+            XCTAssertEqual(installations, 1)
+        }
+    }
+#endif
 
     func testRecoveryHeaderFitsACompactWidthAndRespondsToResizing() throws {
         let table = WalletActivityTableView()

@@ -244,12 +244,16 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
     private let makeAccounts: (WalletAccessController) -> UIViewController
     private let makeAuthentication: (WalletAccessController) -> UIViewController
     private var pendingPresentation: Presentation?
+    private let keyboardNotifications: NotificationCenter
+    private var authenticationKeyboardVisible = false
+    private var deferredUnlock: (generation: UInt64, timeout: Task<Void, Never>)?
     private var isReplacingContent = false
     private var preparingContent: UIViewController?
     private(set) var content: UIViewController?
 
     init(
         access: WalletAccessController,
+        keyboardNotifications: NotificationCenter = .default,
         registerWindow: @escaping (UIWindow) -> Void = { MobileWalletSceneRegistry.shared.register($0) },
         makeAccounts: @escaping (WalletAccessController) -> UIViewController = { access in
             AccountsListViewController(access: NativeWalletAccess(access)).inNavigationController
@@ -261,6 +265,7 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
         }
     ) {
         self.access = access
+        self.keyboardNotifications = keyboardNotifications
         self.registerWindow = registerWindow
         self.makeAccounts = makeAccounts
         self.makeAuthentication = makeAuthentication
@@ -273,6 +278,10 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         access.addObserver(self)
+#if os(iOS)
+        keyboardNotifications.addObserver(self, selector: #selector(keyboardDidShow), name: UIResponder.keyboardDidShowNotification, object: nil)
+        keyboardNotifications.addObserver(self, selector: #selector(keyboardDidHide), name: UIResponder.keyboardDidHideNotification, object: nil)
+#endif
         if access.validateCurrentAccess() { walletAccessDidUnlock() }
         else if access.hasLocked { walletAccessDidLock() }
         else { showAuthentication() }
@@ -284,15 +293,51 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
         access.validateCurrentAccess()
     }
 
-    isolated deinit { access.removeObserver(self) }
+    isolated deinit {
+        deferredUnlock?.timeout.cancel()
+        access.removeObserver(self)
+        keyboardNotifications.removeObserver(self)
+    }
+
+    @objc private func keyboardDidShow() {
+        guard access.isLocked, viewIfLoaded?.window?.isKeyWindow == true else { return }
+        authenticationKeyboardVisible = true
+    }
+
+    @objc private func keyboardDidHide() {
+        deferredUnlock?.timeout.cancel()
+        finishKeyboardDismissal()
+    }
+
+    private func finishKeyboardDismissal() {
+        authenticationKeyboardVisible = false
+        guard let unlock = deferredUnlock else { return }
+        deferredUnlock = nil
+        replaceContent(with: .accounts(generation: unlock.generation))
+    }
 
     func walletAccessDidLock() {
+        deferredUnlock?.timeout.cancel()
+        deferredUnlock = nil
+        authenticationKeyboardVisible = false
         replaceContent(with: .locked)
     }
 
     func walletAccessDidUnlock() {
         guard access.validateCurrentAccess() else { return }
-        replaceContent(with: .accounts(generation: access.generation))
+        let generation = access.generation
+        guard authenticationKeyboardVisible else {
+            replaceContent(with: .accounts(generation: generation))
+            return
+        }
+        // Keep the scrubbed form mounted until UIKit finishes dismissing its keyboard.
+        deferredUnlock?.timeout.cancel()
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let self, deferredUnlock?.generation == generation else { return }
+            finishKeyboardDismissal()
+        }
+        deferredUnlock = (generation, timeout)
     }
 
     private func showAuthentication() {

@@ -371,7 +371,7 @@ extension PasswordViewController: UITextFieldDelegate {
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         submit()
-        return true
+        return false
     }
 
 }

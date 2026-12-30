@@ -114,12 +114,6 @@ final class AccountsListViewController: WalletAccessViewController {
         tableView.accessibilityInteraction = { [weak self] in self?.beginWalletAction() == true }
         tableView.delegate = self
         tableView.dataSource = self
-        hostWalletScreen {
-            AccountsListScreen(presentation: presentation, table: tableView,
-                               addWallet: { [weak self] in self?.addWallet() },
-                               retry: { [weak self] in self?.retryWalletLoad() })
-        }
-
         isModalInPresentation = true
         let addItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addWallet))
         let preferencesItem = UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(preferencesButtonTapped))
@@ -127,6 +121,11 @@ final class AccountsListViewController: WalletAccessViewController {
         self.preferencesItem = preferencesItem
         navigationItem.rightBarButtonItems = [addItem, preferencesItem]
         reloadData()
+        hostWalletScreen {
+            AccountsListScreen(presentation: presentation, table: tableView,
+                               addWallet: { [weak self] in self?.addWallet() },
+                               retry: { [weak self] in self?.retryWalletLoad() })
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged(_:)), name: .walletsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged(_:)), name: .walletDisplayNamesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(walletLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
