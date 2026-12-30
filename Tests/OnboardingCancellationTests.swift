@@ -335,23 +335,23 @@ final class OnboardingCancellationTests: XCTestCase {
         let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: fixture.credentials, attemptBiometrics: { _, _ in nil }, access: fixture.access
         ))
-        let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
         defer {
-            NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            windowSnapshot.closeNewWindows()
         }
         agent.open()
         await waitUntil {
-            NSApp.windows.contains { !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController }
+            windowSnapshot.newWindows.contains { $0.contentViewController is PasswordViewController }
         }
-        let startup = try XCTUnwrap(NSApp.windows.first {
-            !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController
+        let startup = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.contentViewController is PasswordViewController
         })
         fixture.access.lock(reason: .systemSleep)
         let locked = try XCTUnwrap(startup.contentViewController as? WalletLockedViewController)
         agent.applicationDidBecomeActive()
         XCTAssertTrue(startup.contentViewController === locked)
-        XCTAssertFalse(NSApp.windows.contains {
-            !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController
+        XCTAssertFalse(windowSnapshot.newWindows.contains {
+            $0.isVisible && $0.contentViewController is AccountsListViewController
         })
 
         locked.unlockWallet()
@@ -361,12 +361,12 @@ final class OnboardingCancellationTests: XCTestCase {
         password.submit()
 
         await waitUntil {
-            NSApp.windows.contains { !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController }
+            windowSnapshot.newWindows.contains { $0.isVisible && $0.contentViewController is AccountsListViewController }
         }
         XCTAssertFalse(startup.isVisible)
         XCTAssertTrue(fixture.access.validateCurrentAccess())
-        XCTAssertEqual(NSApp.windows.filter {
-            !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController
+        XCTAssertEqual(windowSnapshot.newWindows.filter {
+            $0.isVisible && $0.contentViewController is AccountsListViewController
         }.count, 1)
     }
 
@@ -379,19 +379,19 @@ final class OnboardingCancellationTests: XCTestCase {
                 credentials: fixture.credentials, canCreatePassword: true,
                 attemptBiometrics: { _, _ in nil }, access: fixture.access
             ))
-            let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let windowSnapshot = TestWindowSnapshot()
             defer {
-                NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+                windowSnapshot.closeNewWindows()
             }
             agent.open()
-            let accountsWindow = try XCTUnwrap(NSApp.windows.first {
-                !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController
+            let accountsWindow = try XCTUnwrap(windowSnapshot.newWindows.first {
+                $0.isVisible && $0.contentViewController is AccountsListViewController
             })
             let unavailable: WaitingViewController?
             if change == .replacementAfterRetry {
                 fixture.keychain.readStatus = errSecInteractionNotAllowed
                 agent.open()
-                unavailable = try XCTUnwrap(NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }
+                unavailable = try XCTUnwrap(windowSnapshot.newWindows
                     .compactMap { $0.contentViewController as? WaitingViewController }.first)
                 XCTAssertTrue(fixture.access.session === previous)
                 XCTAssertFalse(fixture.access.isLocked)
@@ -406,17 +406,17 @@ final class OnboardingCancellationTests: XCTestCase {
             XCTAssertFalse(fixture.credentials.validateAccess(previous))
             XCTAssertTrue(accountsWindow.contentViewController is WalletLockedViewController)
             if change == .removal {
-                XCTAssertTrue(NSApp.windows.contains {
-                    !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is WelcomeViewController
+                XCTAssertTrue(windowSnapshot.newWindows.contains {
+                    $0.isVisible && $0.contentViewController is WelcomeViewController
                 })
                 fixture.keychain.passwordData = Data("replacement".utf8)
                 agent.applicationDidBecomeActive()
             }
             await waitUntil {
-                NSApp.windows.contains { !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController }
+                windowSnapshot.newWindows.contains { $0.contentViewController is PasswordViewController }
             }
-            let startup = try XCTUnwrap(NSApp.windows.first {
-                !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController
+            let startup = try XCTUnwrap(windowSnapshot.newWindows.first {
+                $0.contentViewController is PasswordViewController
             })
             let password = try XCTUnwrap(startup.contentViewController as? PasswordViewController)
             password.passwordTextField.stringValue = "replacement"
@@ -426,8 +426,8 @@ final class OnboardingCancellationTests: XCTestCase {
             XCTAssertFalse(startup.isVisible)
             XCTAssertTrue(accountsWindow.isVisible)
             XCTAssertTrue(accountsWindow.contentViewController is AccountsListViewController)
-            XCTAssertEqual(NSApp.windows.filter {
-                !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController
+            XCTAssertEqual(windowSnapshot.newWindows.filter {
+                $0.isVisible && $0.contentViewController is AccountsListViewController
             }.count, 1)
         }
     }
@@ -439,17 +439,17 @@ final class OnboardingCancellationTests: XCTestCase {
             let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                 credentials: fixture.credentials, attemptBiometrics: { _, _ in nil }, access: fixture.access
             ))
-            let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let windowSnapshot = TestWindowSnapshot()
             defer {
-                NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+                windowSnapshot.closeNewWindows()
             }
             agent.open()
             fixture.keychain.passwordData = Data("replacement".utf8)
             agent.open()
             await waitUntil {
-                NSApp.windows.contains { !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController }
+                windowSnapshot.newWindows.contains { $0.contentViewController is PasswordViewController }
             }
-            let password = try XCTUnwrap(NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }
+            let password = try XCTUnwrap(windowSnapshot.newWindows
                 .compactMap { $0.contentViewController as? PasswordViewController }.first)
             password.passwordTextField.stringValue = "replacement"
 
@@ -460,8 +460,8 @@ final class OnboardingCancellationTests: XCTestCase {
 
             XCTAssertTrue(fixture.access.isLocked)
             XCTAssertTrue(password.passwordTextField.stringValue.isEmpty)
-            XCTAssertFalse(NSApp.windows.contains {
-                !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController
+            XCTAssertFalse(windowSnapshot.newWindows.contains {
+                $0.isVisible && $0.contentViewController is AccountsListViewController
             })
         }
     }
@@ -593,7 +593,7 @@ final class OnboardingCancellationTests: XCTestCase {
         for stage in [Stage.welcome, .create, .repeatPassword, .returnedWelcome] {
             let fixture = OnboardingKeychainFixture()
             let agent = makeAgent(fixture)
-            let priorWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let windowSnapshot = TestWindowSnapshot()
             let window = try await openOnboarding(agent)
             defer { window.close() }
             try advance(window, to: stage)
@@ -605,8 +605,8 @@ final class OnboardingCancellationTests: XCTestCase {
                 NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
             }
             XCTAssertEqual(fixture.passwordReads, reads)
-            XCTAssertFalse(NSApp.windows.contains {
-                !priorWindows.contains(ObjectIdentifier($0)) && $0.isVisible
+            XCTAssertFalse(windowSnapshot.newWindows.contains {
+                $0.isVisible
             })
         }
     }
@@ -1027,10 +1027,10 @@ final class OnboardingCancellationTests: XCTestCase {
     }
 
     private func openOnboarding(_ agent: Agent) async throws -> NSWindow {
-        let priorWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
         agent.open()
-        let window = try XCTUnwrap(NSApp.windows.first {
-            !priorWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is WelcomeViewController
+        let window = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.contentViewController is WelcomeViewController
         })
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
         return window

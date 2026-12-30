@@ -37,11 +37,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                     credentials: credentials,
                     attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil }, access: access
                 ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
-                let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+                let windowSnapshot = TestWindowSnapshot()
                 defer {
                     fixture.coordinator.onEvent = nil
                     fixture.coordinator.reject()
-                    NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+                    windowSnapshot.closeNewWindows()
                 }
                 agent.start(openOnLaunch: false, runtimeIdentity: .init(
                     instanceIdentifier: fixture.runtime, processIdentifier: 42,
@@ -54,7 +54,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                     handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
                 await waitForState(fixture.coordinator, .finished)
 
-                let visible = NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible }
+                let visible = windowSnapshot.newWindows.filter(\.isVisible)
                 XCTAssertEqual(visible.count, locked ? 1 : 0)
                 XCTAssertTrue(visible.allSatisfy { $0.contentViewController is WalletLockedViewController })
                 XCTAssertEqual(authenticationAttempts, 0)
@@ -88,14 +88,14 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         ), makeApprovalCoordinator: { handle, _ in
             handle == fixture.key.handle ? fixture.coordinator : nextFixture.coordinator
         })
-        let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
         defer {
             fixture.coordinator.onEvent = nil
             fixture.coordinator.reject()
             nextFixture.coordinator.onEvent = nil
             nextFixture.store.rejectHandler = { _, _, _ in .persisted }
             nextFixture.coordinator.reject()
-            NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            windowSnapshot.closeNewWindows()
         }
         agent.start(openOnLaunch: false, runtimeIdentity: .init(
             instanceIdentifier: fixture.runtime, processIdentifier: 42,
@@ -103,27 +103,27 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             workflowVersion: ExtensionBridge.workflowVersion,
             launchedAt: Date(timeIntervalSince1970: 1_800_000_000)
         ))
-        XCTAssertTrue(NSApp.windows.allSatisfy { originalWindows.contains(ObjectIdentifier($0)) })
+        XCTAssertTrue(windowSnapshot.newWindows.isEmpty)
 
         agent.process(route: .toolbarApproval(workflowVersion: ExtensionBridge.workflowVersion,
             handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
         await waitForState(fixture.coordinator, .finished)
 
-        let lockedWindow = try XCTUnwrap(NSApp.windows.first {
-            !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is WalletLockedViewController
+        let lockedWindow = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.isVisible && $0.contentViewController is WalletLockedViewController
         })
         XCTAssertEqual(authenticationAttempts, 0)
         XCTAssertEqual(rejections, 1)
         XCTAssertTrue(access.isLocked)
-        XCTAssertFalse(NSApp.windows.contains {
-            !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is NativeAccountSelectionViewController
+        XCTAssertFalse(windowSnapshot.newWindows.contains {
+            $0.contentViewController is NativeAccountSelectionViewController
         })
         let locked = try XCTUnwrap(lockedWindow.contentViewController as? WalletLockedViewController)
         locked.unlockWallet()
         await expectEventually {
-            NSApp.windows.contains { !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController }
+            windowSnapshot.newWindows.contains { $0.contentViewController is PasswordViewController }
         }
-        let password = try XCTUnwrap(NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }
+        let password = try XCTUnwrap(windowSnapshot.newWindows
             .compactMap { $0.contentViewController as? PasswordViewController }.first)
         password.passwordTextField.stringValue = "test-password"
         password.submit()
@@ -134,7 +134,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         agent.process(route: .toolbarApproval(workflowVersion: ExtensionBridge.workflowVersion,
             handle: nextFixture.key.handle, nativeDeliveryNonce: nextFixture.key.nativeDeliveryNonce))
         await waitForState(nextFixture.coordinator, .reviewing)
-        let visible = NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible }
+        let visible = windowSnapshot.newWindows.filter(\.isVisible)
         XCTAssertEqual(visible.filter { $0.contentViewController is AccountsListViewController }.count, 1)
         XCTAssertEqual(visible.filter { $0.contentViewController is NativeAccountSelectionViewController }.count, 1)
         XCTAssertEqual(authenticationAttempts, 1)
@@ -153,12 +153,12 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             credentials: credentials,
             attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil }, access: access
         ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
-        let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
         defer {
             fixture.coordinator.onEvent = nil
             fixture.store.rejectHandler = { _, _, _ in .persisted }
             fixture.coordinator.reject()
-            NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            windowSnapshot.closeNewWindows()
         }
         agent.start(openOnLaunch: false, runtimeIdentity: .init(
             instanceIdentifier: fixture.runtime, processIdentifier: 42,
@@ -171,7 +171,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
         await waitForState(fixture.coordinator, .reviewing)
 
-        let visible = NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible }
+        let visible = windowSnapshot.newWindows.filter(\.isVisible)
         XCTAssertEqual(visible.filter { $0.contentViewController is NativeAccountSelectionViewController }.count, 1)
         XCTAssertFalse(visible.contains { $0.contentViewController is AccountsListViewController || $0.contentViewController is WalletLockedViewController })
         XCTAssertEqual(authenticationAttempts, 0)
@@ -184,12 +184,12 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: credentials, attemptBiometrics: { _, _ in nil }, access: access
         ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
-        let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
         defer {
             fixture.coordinator.onEvent = nil
             fixture.store.rejectHandler = { _, _, _ in .persisted }
             fixture.coordinator.reject()
-            NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            windowSnapshot.closeNewWindows()
         }
         agent.start(openOnLaunch: false, runtimeIdentity: .init(
             instanceIdentifier: fixture.runtime, processIdentifier: 42,
@@ -200,17 +200,17 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         agent.process(route: .approval(workflowVersion: ExtensionBridge.workflowVersion,
             handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
         await expectEventually {
-            NSApp.windows.contains { !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController }
+            windowSnapshot.newWindows.contains { $0.contentViewController is PasswordViewController }
         }
-        let authenticationWindow = try XCTUnwrap(NSApp.windows.first {
-            !originalWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController
+        let authenticationWindow = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.contentViewController is PasswordViewController
         })
         let password = try XCTUnwrap(authenticationWindow.contentViewController as? PasswordViewController)
         password.passwordTextField.stringValue = "test-password"
         password.submit()
         await waitForState(fixture.coordinator, .reviewing)
 
-        let visible = NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible }
+        let visible = windowSnapshot.newWindows.filter(\.isVisible)
         XCTAssertEqual(visible.filter { $0.contentViewController is NativeAccountSelectionViewController }.count, 1)
         XCTAssertFalse(visible.contains { $0.contentViewController is AccountsListViewController })
         XCTAssertFalse(authenticationWindow.isVisible)
@@ -267,7 +267,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             })
             let route = NativeAgentRoute.approval(workflowVersion: ExtensionBridge.workflowVersion,
                 handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce)
-            let priorWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let windowSnapshot = TestWindowSnapshot()
             let priorKeyWindow = NSApp.keyWindow
             defer {
                 fixture.coordinator.onEvent = nil
@@ -303,7 +303,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             XCTAssertEqual(creations, 1)
             XCTAssertEqual(authenticationAttempts, 0)
             XCTAssertEqual(fixture.store.recordCount, 0)
-            XCTAssertTrue(NSApp.windows.allSatisfy { priorWindows.contains(ObjectIdentifier($0)) })
+            XCTAssertTrue(windowSnapshot.newWindows.isEmpty)
             XCTAssertTrue(NSApp.keyWindow === priorKeyWindow)
             XCTAssertTrue(accessFixture.access.isLocked)
         }
@@ -318,29 +318,29 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil },
             access: fixture.access
         ))
-        let priorWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
         defer {
-            NSApp.windows.filter { !priorWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            windowSnapshot.closeNewWindows()
         }
         agent.process(route: .showWallet(workflowVersion: ExtensionBridge.workflowVersion))
-        let original = try XCTUnwrap(NSApp.windows.first {
-            !priorWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is AccountsListViewController
+        let original = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.contentViewController is AccountsListViewController
         })
         original.close()
         fixture.access.lock(reason: .idle)
 
         agent.process(route: .showWallet(workflowVersion: ExtensionBridge.workflowVersion))
 
-        let reopened = try XCTUnwrap(NSApp.windows.first {
-            !priorWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is WalletLockedViewController
+        let reopened = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.isVisible && $0.contentViewController is WalletLockedViewController
         })
         XCTAssertFalse(reopened === original)
         XCTAssertTrue(fixture.access.isLocked)
         XCTAssertEqual(authenticationAttempts, 0)
         reopened.close()
         agent.process(route: .showWallet(workflowVersion: ExtensionBridge.workflowVersion))
-        XCTAssertTrue(NSApp.windows.contains {
-            $0 !== reopened && !priorWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is WalletLockedViewController
+        XCTAssertTrue(windowSnapshot.newWindows.contains {
+            $0 !== reopened && $0.isVisible && $0.contentViewController is WalletLockedViewController
         })
     }
 
@@ -364,13 +364,13 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         ), makeApprovalCoordinator: { handle, _ in
             handle == first.key.handle ? first.coordinator : second.coordinator
         })
-        let priorWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
         defer {
             for fixture in [first, second] {
                 fixture.coordinator.onEvent = nil
                 fixture.coordinator.reject()
             }
-            NSApp.windows.filter { !priorWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+            windowSnapshot.closeNewWindows()
         }
         agent.start(openOnLaunch: true, runtimeIdentity: .init(
             instanceIdentifier: first.runtime, processIdentifier: 42,
@@ -378,8 +378,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             workflowVersion: ExtensionBridge.workflowVersion,
             launchedAt: Date(timeIntervalSince1970: 1_800_000_000)
         ))
-        let primary = try XCTUnwrap(NSApp.windows.first {
-            !priorWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is AccountsListViewController
+        let primary = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.contentViewController is AccountsListViewController
         })
         var approvals = [NSWindow]()
         for fixture in [first, second] {
@@ -387,8 +387,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             agent.process(route: .approval(workflowVersion: ExtensionBridge.workflowVersion,
                 handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
             await waitForState(fixture.coordinator, .reviewing)
-            let window = try XCTUnwrap(NSApp.windows.first {
-                !priorWindows.contains(ObjectIdentifier($0)) && !approvals.contains($0) &&
+            let window = try XCTUnwrap(windowSnapshot.newWindows.first {
+                !approvals.contains($0) &&
                     $0.isVisible && $0.contentViewController is NativeAccountSelectionViewController
             })
             approvals.append(window)
@@ -410,7 +410,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         locked.unlockWallet()
 
         await expectEventually { access.access.validateCurrentAccess() }
-        let visible = NSApp.windows.filter { !priorWindows.contains(ObjectIdentifier($0)) && $0.isVisible }
+        let visible = windowSnapshot.newWindows.filter(\.isVisible)
         XCTAssertEqual(visible.count, 1)
         let wallet = try XCTUnwrap(visible.first)
         XCTAssertTrue(wallet === initiator)
@@ -427,12 +427,12 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil },
             access: fixture.access
         ))
-        let priorWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let windowSnapshot = TestWindowSnapshot()
 
         agent.process(route: .showWallet(workflowVersion: ExtensionBridge.workflowVersion))
 
-        let window = try XCTUnwrap(NSApp.windows.first {
-            !priorWindows.contains(ObjectIdentifier($0)) && $0.contentViewController is WalletLockedViewController
+        let window = try XCTUnwrap(windowSnapshot.newWindows.first {
+            $0.contentViewController is WalletLockedViewController
         })
         defer { window.close() }
         let locked = window.contentViewController
@@ -921,19 +921,19 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             ), makeApprovalCoordinator: { handle, _ in
                 handle == first.key.handle ? first.coordinator : second.coordinator
             })
-            let prior = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let windowSnapshot = TestWindowSnapshot()
             defer {
                 first.coordinator.onEvent = nil
                 second.coordinator.onEvent = nil
-                NSApp.windows.filter { !prior.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+                windowSnapshot.closeNewWindows()
             }
             startApproval(first, in: agent)
             await waitForScheduledWait(expiry, count: 1)
             await expectEventually {
-                NSApp.windows.contains { !prior.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController }
+                windowSnapshot.newWindows.contains { $0.contentViewController is PasswordViewController }
             }
-            let window = try XCTUnwrap(NSApp.windows.first {
-                !prior.contains(ObjectIdentifier($0)) && $0.contentViewController is PasswordViewController
+            let window = try XCTUnwrap(windowSnapshot.newWindows.first {
+                $0.contentViewController is PasswordViewController
             })
             let password = try XCTUnwrap(window.contentViewController as? PasswordViewController)
             password.passwordTextField.stringValue = "test-password"
@@ -973,8 +973,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 await waitForState(second.coordinator, .finished)
             case .wallet:
                 XCTAssertTrue(access.validateCurrentAccess())
-                XCTAssertTrue(NSApp.windows.contains {
-                    !prior.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is AccountsListViewController
+                XCTAssertTrue(windowSnapshot.newWindows.contains {
+                    $0.isVisible && $0.contentViewController is AccountsListViewController
                 })
             }
             withExtendedLifetime(agent) {}
@@ -1069,13 +1069,13 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 credentials: credentials, attemptBiometrics: { _, _ in XCTFail("Access is already unlocked"); return nil },
                 access: access
             ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
-            let originalWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let windowSnapshot = TestWindowSnapshot()
             var rejections = 0
             fixture.store.rejectHandler = { _, _, _ in rejections += 1; return .persisted }
             defer {
                 fixture.coordinator.onEvent = nil
                 fixture.coordinator.reject()
-                NSApp.windows.filter { !originalWindows.contains(ObjectIdentifier($0)) }.forEach { $0.close() }
+                windowSnapshot.closeNewWindows()
             }
             agent.start(openOnLaunch: false, runtimeIdentity: .init(
                 instanceIdentifier: fixture.runtime, processIdentifier: 42,
@@ -1087,8 +1087,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             agent.process(route: .approval(workflowVersion: ExtensionBridge.workflowVersion,
                 handle: fixture.key.handle, nativeDeliveryNonce: fixture.key.nativeDeliveryNonce))
             await waitForState(fixture.coordinator, .awaitingAuthentication)
-            let window = try XCTUnwrap(NSApp.windows.first {
-                !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentViewController is WaitingViewController
+            let window = try XCTUnwrap(windowSnapshot.newWindows.first {
+                $0.isVisible && $0.contentViewController is WaitingViewController
             })
             let unavailable = try XCTUnwrap(window.contentViewController as? WaitingViewController)
             XCTAssertEqual(unavailable.presentation.submitTitle, Strings.tryAgain)
@@ -1100,9 +1100,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 clock.advance(to: clock.date.addingTimeInterval(301))
                 expiryWaits.resume(0)
                 await waitForState(fixture.coordinator, .finished)
-                let retries = NSApp.windows.filter {
-                    !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible &&
-                        $0.contentViewController is WaitingViewController
+                let retries = windowSnapshot.newWindows.filter {
+                    $0.isVisible && $0.contentViewController is WaitingViewController
                 }
                 XCTAssertEqual(retries.count, outcome == .expireWithWalletOpen ? 1 : 0)
                 XCTAssertEqual(rejections, 0)
@@ -1110,9 +1109,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 if outcome == .expireWithWalletOpen {
                     let retry = try XCTUnwrap(retries.first?.contentViewController as? WaitingViewController)
                     retry.submit()
-                    XCTAssertTrue(NSApp.windows.contains {
-                        !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible &&
-                            $0.contentViewController is AccountsListViewController
+                    XCTAssertTrue(windowSnapshot.newWindows.contains {
+                        $0.isVisible && $0.contentViewController is AccountsListViewController
                     })
                 } else {
                     XCTAssertFalse(unavailable.presentation.canSubmit)
@@ -1127,9 +1125,8 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 unavailable.submit()
                 await waitForState(fixture.coordinator, .reviewing)
                 XCTAssertFalse(window.isVisible)
-                XCTAssertTrue(NSApp.windows.contains {
-                    !originalWindows.contains(ObjectIdentifier($0)) && $0.isVisible &&
-                        $0.contentViewController is NativeAccountSelectionViewController
+                XCTAssertTrue(windowSnapshot.newWindows.contains {
+                    $0.isVisible && $0.contentViewController is NativeAccountSelectionViewController
                 })
                 fixture.coordinator.reject()
             } else {

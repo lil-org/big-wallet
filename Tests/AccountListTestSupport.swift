@@ -63,6 +63,21 @@ func managementController(manager: WalletsManager, access: NativeWalletAccess? =
 }
 
 @MainActor
+struct TestWindowSnapshot {
+    private let original = NSHashTable<NSWindow>(options: [.weakMemory, .objectPointerPersonality])
+
+    init() {
+        for window in NSApp.windows { original.add(window) }
+    }
+
+    var newWindows: [NSWindow] { NSApp.windows.filter { !original.contains($0) } }
+
+    func closeNewWindows() {
+        newWindows.forEach { $0.close() }
+    }
+}
+
+@MainActor
 func accountSelectionWindow(controller: NSViewController) -> NSWindow {
     let window = AccountSelectionWindow(
         contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
