@@ -79,8 +79,7 @@ final class AccountSelectionPresentation {
     var canSelectNetwork = false
 
     init(mode: NativeAccountSelectionMode) {
-        let label = mode == .selectAccount ? Strings.selectAccount : Strings.switchAccount
-        title = label.replacingOccurrences(of: " ", with: "\n")
+        title = mode == .selectAccount ? Strings.selectAccount : Strings.switchAccount
         origin.textColor = .secondaryLabelColor
         origin.alignment = .center
         origin.setApprovalOrigin(nil)
@@ -98,7 +97,7 @@ struct AccountSelectionHeader: View {
             WalletControl(presentation.origin)
                 .frame(height: 16)
             WalletScreenTitle(presentation.title)
-                .frame(height: 68)
+                .frame(maxWidth: 200, minHeight: 68, maxHeight: 68)
         }
         .padding(.horizontal, 16)
         .padding(.top, 16)
@@ -108,9 +107,12 @@ struct AccountSelectionHeader: View {
 
 struct AccountSelectionActions: View {
     let presentation: AccountSelectionPresentation
-    let secondary: () -> Void
+    let cancel: () -> Void
+    let disconnect: () -> Void
     let selectNetwork: () -> Void
     let submit: () -> Void
+
+    var secondaryAction: () -> Void { presentation.connected ? disconnect : cancel }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -124,7 +126,8 @@ struct AccountSelectionActions: View {
     }
 
     @ViewBuilder private var actions: some View {
-        Button(presentation.secondaryTitle, action: secondary)
+        Button(presentation.secondaryTitle, action: secondaryAction)
+            .id(presentation.connected)
             .keyboardShortcut(presentation.connected ? nil : .cancelAction)
             .disabled(!presentation.canCancel)
             .accessibilityIdentifier("safari.approval.reject")
@@ -174,6 +177,19 @@ enum WalletAccountListRow: Equatable {
     var account: WalletAccount? {
         guard case .account(_, let account) = self else { return nil }
         return account
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.mnemonicWalletHeader(let left), .mnemonicWalletHeader(let right)):
+            left.hasSameAccountSource(as: right)
+        case (.privateKeyWalletsHeader, .privateKeyWalletsHeader):
+            true
+        case (.account(let left, let first), .account(let right, let second)):
+            left.hasSameAccountSource(as: right) && first == second
+        default:
+            false
+        }
     }
 
     static func makeRows(wallets: [WalletSnapshot]) -> [Self] {

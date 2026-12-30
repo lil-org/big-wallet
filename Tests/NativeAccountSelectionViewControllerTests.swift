@@ -58,9 +58,37 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         controller.submit()
         XCTAssertTrue(decisions.isEmpty)
 
-        controller.cancelOrDisconnect()
+        controller.selectionActions.secondaryAction()
         XCTAssertEqual(decisions.count, 1)
         XCTAssertNil(decisions.first!)
+    }
+
+    func testCancelCapturedDuringStoreFailureCannotDisconnectAfterRecovery() async throws {
+        let reader = KeychainCopyMatchingStub()
+        reader.attributesStatus = errSecInteractionNotAllowed
+        reader.attributes = [reader.walletAttributes(id: "retry-connection")]
+        reader.walletData = ["retry-connection": WalletCoreProxyTestVectors.walletCoreJSONMnemonicFixture]
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager, succeeds: false)
+        var decisions = [[SpecificWalletAccount]?]()
+        let session = NativeAccountSelectionSession(
+            action: .init(coinType: .ethereum, selectedAccounts: [], initiallyConnectedProviders: [.ethereum], network: nil),
+            mode: .switchAccount, review: try nativeReviewForTesting()
+        ) { accounts, _ in decisions.append(accounts) }
+        let controller = NativeAccountSelectionViewController(accountSelection: session,
+            access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
+        _ = controller.view
+        XCTAssertEqual(controller.presentation.secondaryTitle, Strings.cancel)
+        let cancel = controller.selectionActions.secondaryAction
+        controller.disconnect()
+        XCTAssertTrue(decisions.isEmpty)
+
+        reader.attributesStatus = errSecSuccess
+        await assertWalletReload(manager)
+        XCTAssertEqual(controller.presentation.secondaryTitle, Strings.disconnect)
+        cancel()
+
+        XCTAssertEqual(decisions, [nil])
     }
 
     func testStoreRetryRestoresAccountSelectionWithoutReplacingApproval() async throws {
@@ -335,9 +363,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.presentation.origin.lineBreakMode, .byTruncatingMiddle)
             XCTAssertTrue(controller.presentation.origin.isSelectable)
             XCTAssertTrue(controller.presentation.origin.window === window)
-            XCTAssertEqual(controller.presentation.title,
-                           (mode == .selectAccount ? Strings.selectAccount : Strings.switchAccount)
-                            .replacingOccurrences(of: " ", with: "\n"))
+            XCTAssertEqual(controller.presentation.title, mode == .selectAccount ? Strings.selectAccount : Strings.switchAccount)
             XCTAssertFalse(controller.presentation.canSubmit)
             XCTAssertFalse(controller.responds(to: NSSelectorFromString("addButtonTapped:")))
             XCTAssertEqual(controller.numberOfRows(in: controller.tableView), 2)
@@ -431,7 +457,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
 
         let controller = NativeAccountSelectionViewController(accountSelection: session, access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         _ = controller.view
-        XCTAssertEqual(controller.presentation.title, Strings.switchAccount.replacingOccurrences(of: " ", with: "\n"))
+        XCTAssertEqual(controller.presentation.title, Strings.switchAccount)
     }
 
     func testAccountSelectionCompletionUsesSessionNetwork() async throws {
@@ -534,7 +560,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.presentation.primaryTitle, Strings.selectNetwork)
             if disconnect {
                 XCTAssertEqual(controller.presentation.secondaryTitle, Strings.disconnect)
-                controller.cancelOrDisconnect()
+                controller.selectionActions.secondaryAction()
                 XCTAssertEqual(decisions, [[]])
             } else {
                 try clickAccountRow(1, in: controller.tableView, window: window)
@@ -548,7 +574,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
     func testAccountPickerFitsLocalizedNetworkActionsAtWindowWidth() throws {
         let presentation = AccountSelectionPresentation(mode: .selectAccount)
         func size() -> NSSize {
-            let actions = AccountSelectionActions(presentation: presentation, secondary: {}, selectNetwork: {}, submit: {})
+            let actions = AccountSelectionActions(presentation: presentation, cancel: {}, disconnect: {}, selectNetwork: {}, submit: {})
             return NSHostingView(rootView: actions.frame(width: 250)).fittingSize
         }
         presentation.showsNetwork = false
@@ -623,7 +649,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let controller = NativeAccountSelectionViewController(accountSelection: session, access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         _ = controller.view
 
-        controller.cancelOrDisconnect()
+        controller.cancel()
         controller.submit()
 
         XCTAssertEqual(completionCount, 1)
@@ -822,7 +848,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         activate()
         try clickAccountRow(2, in: table, window: window)
         controller.submit()
-        controller.cancelOrDisconnect()
+        controller.cancel()
         XCTAssertEqual(checked.state, .on)
         XCTAssertEqual(unchecked.state, .off)
         XCTAssertEqual(controller.accountSelection.selectedAccounts, [selected])
@@ -851,6 +877,40 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
 
         XCTAssertFalse(controller.list.status?.canRetry == true)
         XCTAssertFalse(controller.presentation.canCancel)
+    }
+
+    func testApplicationReturnInFocusedPickerChangesSelectionWithoutApproving() async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let first = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
+        let second = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[1])
+        var decisions = [[SpecificWalletAccount]?]()
+        let controller = try accountSelectionController(manager: manager, mode: .selectAccount, selectedAccounts: [first]) {
+            accounts, _ in decisions.append(accounts)
+        }
+        let owner = Window.makeController()
+        let window = try XCTUnwrap(owner.window)
+        defer { owner.close() }
+        owner.bindAccess(controller.walletAccess.controller, unlock: {})
+        owner.installProtectedContent(controller, access: controller.walletAccess)
+        Window.activateWindow(window)
+        guard await expectEventually({ window.isKeyWindow }) else { return }
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).size, NSSize(width: 250, height: 468))
+        let table = controller.tableView
+        XCTAssertTrue(window.makeFirstResponder(table))
+        try pressDownArrow(in: table, window: window)
+        XCTAssertEqual(table.selectedRow, 2)
+        try sendKeyToWindow("\r", keyCode: 36, window: window, throughApplication: true)
+        XCTAssertTrue(decisions.isEmpty)
+        XCTAssertTrue(table.isEnabled)
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [second])
+        try sendKeyToWindow("\r", keyCode: 36, window: window, isRepeat: true, throughApplication: true)
+        XCTAssertTrue(decisions.isEmpty)
+        XCTAssertEqual(controller.accountSelection.selectedAccounts, [second])
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        try sendKeyToWindow("\r", keyCode: 36, window: window, throughApplication: true)
+        await expectEventually { decisions.count == 1 }
+        XCTAssertEqual(decisions, [[second]])
     }
 
     func testAccountPickerKeyboardNavigatesAndActivatesWithoutSubmitting() async throws {

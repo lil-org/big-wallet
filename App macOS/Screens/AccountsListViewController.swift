@@ -103,9 +103,10 @@ final class AccountsListViewController: WalletAccessViewController, NativeWallet
         case addAccountOption(AddAccountOption)
     }
 
-    private struct AccountExplorer {
-        let account: SpecificWalletAccount
-        let url: URL
+    private struct AccountMenuTarget {
+        let wallet: WalletSnapshot
+        let account: WalletAccount
+        let explorerURL: URL?
     }
     
     enum AddAccountOption: Equatable {
@@ -508,19 +509,18 @@ final class AccountsListViewController: WalletAccessViewController, NativeWallet
     }
 
     private func menuAccount(_ item: NSMenuItem) -> (wallet: WalletSnapshot, account: WalletAccount)? {
-        guard let target = item.representedObject as? SpecificWalletAccount ??
-                (item.representedObject as? AccountExplorer)?.account,
-              let wallet = wallets.first(where: { $0.id == target.walletId }),
-              wallet.hasAccountMatching(target.account) else { return nil }
+        guard item.isEnabled, item.target === self, let target = item.representedObject as? AccountMenuTarget,
+              let wallet = wallets.first(where: { $0.hasSameAccountSource(as: target.wallet) }),
+              wallet.accounts.contains(target.account) else { return nil }
         return (wallet, target.account)
     }
     
     @objc private func didClickViewOnExplorer(_ sender: NSMenuItem) {
         guard hasCurrentPresentation, !customNetworkRecovery.isActive, walletAccess.beginAction() else { return }
-        guard let explorer = sender.representedObject as? AccountExplorer,
+        guard let url = (sender.representedObject as? AccountMenuTarget)?.explorerURL,
               let (wallet, account) = menuAccount(sender),
               walletsManager.canUsePublicAccount(account, wallet: wallet) else { return }
-        openExplorer(explorer.url)
+        openExplorer(url)
     }
 
     @objc private func didClickEnableSafariExtension() {
@@ -704,8 +704,7 @@ final class AccountsListViewController: WalletAccessViewController, NativeWallet
     }
 
     private func configureHeader(_ header: AccountsHeaderRowView, for wallet: WalletSnapshot) {
-        header.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet),
-            multicoinWallet: true, delegate: hasCurrentPresentation && walletsManager.canExportWallets ? self : nil,
+        header.setup(wallet: wallet, delegate: hasCurrentPresentation && walletsManager.canExportWallets ? self : nil,
             canEditAccounts: !walletCreation.isActive && walletsManager.isStoreReady,
             canExport: !walletCreation.isActive && walletsManager.canExport(wallet),
             canRename: !walletCreation.isActive && !isSavingName && walletsManager.canRename(wallet))
@@ -920,42 +919,33 @@ extension AccountsListViewController: TableViewMenuSource {
         let nameItem = NSMenuItem(title: account.coin.name, action: nil, keyEquivalent: "")
         menu.addItem(nameItem)
         menu.addItem(.separator())
+        func add(_ title: String, action: Selector, enabled: Bool, explorerURL: URL? = nil) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = AccountMenuTarget(wallet: wallet, account: account, explorerURL: explorerURL)
+            item.isEnabled = enabled
+        }
+
         let permitsPublicActions = walletsManager.canUsePublicAccount(account, wallet: wallet)
-        let copy = NSMenuItem(title: Strings.copyAddress, action: #selector(didClickCopyAddress(_:)), keyEquivalent: "")
-        copy.isEnabled = permitsPublicActions
-        menu.addItem(copy)
+        add(Strings.copyAddress, action: #selector(didClickCopyAddress(_:)), enabled: permitsPublicActions)
         menu.addItem(.separator())
-        let target = SpecificWalletAccount(walletId: wallet.id, account: account)
         for (name, url) in account.coin.explorersFor(address: account.address) {
-            let menuItem = NSMenuItem(title: name, action: #selector(didClickViewOnExplorer(_:)), keyEquivalent: "")
-            menuItem.representedObject = AccountExplorer(account: target, url: url)
-            menuItem.isEnabled = permitsPublicActions
-            menu.addItem(menuItem)
+            add(name, action: #selector(didClickViewOnExplorer(_:)), enabled: permitsPublicActions, explorerURL: url)
         }
-        
+
         menu.addItem(.separator())
-        let currentName = account.name(walletId: wallet.id)
-        let nameActionTitle = currentName == nil ? Strings.setName : Strings.editName
-        let rename = NSMenuItem(title: nameActionTitle, action: #selector(didClickEditAccountName(_:)), keyEquivalent: "")
-        rename.isEnabled = !walletCreation.isActive && !isSavingName && walletsManager.canRename(wallet, account: account)
-        menu.addItem(rename)
+        let nameActionTitle = account.name(walletId: wallet.id) == nil ? Strings.setName : Strings.editName
+        add(nameActionTitle, action: #selector(didClickEditAccountName(_:)),
+            enabled: !walletCreation.isActive && !isSavingName && walletsManager.canRename(wallet, account: account))
         menu.addItem(.separator())
-        let showKey = NSMenuItem(title: wallet.isMnemonic ? Strings.showSecretWords : Strings.showPrivateKey, action: #selector(didClickShowKey(_:)), keyEquivalent: "")
-        showKey.isEnabled = !walletCreation.isActive && walletsManager.canExport(wallet)
-        menu.addItem(showKey)
-        
+        let canExport = !walletCreation.isActive && walletsManager.canExport(wallet)
+        add(wallet.isMnemonic ? Strings.showSecretWords : Strings.showPrivateKey, action: #selector(didClickShowKey(_:)), enabled: canExport)
         if wallet.isMnemonic {
-            let showPrivateKey = NSMenuItem(title: Strings.showPrivateKey, action: #selector(didClickShowSpecificPrivateKey(_:)), keyEquivalent: "")
-            showPrivateKey.isEnabled = showKey.isEnabled
-            menu.addItem(showPrivateKey)
+            add(Strings.showPrivateKey, action: #selector(didClickShowSpecificPrivateKey(_:)), enabled: canExport)
         }
-        let remove = NSMenuItem(title: wallet.isMnemonic ? Strings.removeAccount : Strings.removeWallet,
-            action: wallet.isMnemonic ? #selector(didClickRemoveAccount(_:)) : #selector(didClickRemoveWallet(_:)), keyEquivalent: "")
-        remove.isEnabled = canStartWalletMutation
-        menu.addItem(remove)
-        for item in menu.items where item.action != nil && item.representedObject == nil {
-            item.representedObject = target
-        }
+        add(wallet.isMnemonic ? Strings.removeAccount : Strings.removeWallet,
+            action: wallet.isMnemonic ? #selector(didClickRemoveAccount(_:)) : #selector(didClickRemoveWallet(_:)),
+            enabled: canStartWalletMutation)
         return menu
     }
     
@@ -963,10 +953,15 @@ extension AccountsListViewController: TableViewMenuSource {
 
 extension AccountsListViewController: AccountsHeaderDelegate {
     
+    private func walletForHeader(_ sender: NSTableRowView) -> WalletSnapshot? {
+        guard let source = (sender as? AccountsHeaderRowView)?.wallet,
+              let wallet = walletForRow(tableView.row(for: sender)), wallet.hasSameAccountSource(as: source) else { return nil }
+        return wallet
+    }
+
     func didClickEditName(sender: NSTableRowView) {
         guard hasCurrentPresentation, !customNetworkRecovery.isActive, !isSavingName, walletAccess.beginAction() else { return }
-        let row = tableView.row(for: sender)
-        guard let wallet = walletForRow(row) else { return }
+        guard let wallet = walletForHeader(sender) else { return }
         
         editName(for: wallet, initialName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet))
     }
@@ -974,8 +969,7 @@ extension AccountsListViewController: AccountsHeaderDelegate {
     func didClickEditAccounts(sender: NSTableRowView) {
         guard canStartWalletMutation, walletAccess.beginAction() else { return }
         guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController else { return }
-        let row = tableView.row(for: sender)
-        guard let wallet = walletForRow(row) else { return }
+        guard let wallet = walletForHeader(sender) else { return }
         
         let editAccountsViewController = EditAccountsViewController(wallet: wallet, walletsManager: walletsManager, access: walletAccess)
         editAccountsViewController.getBackToRect = tableView.visibleRect
@@ -984,15 +978,13 @@ extension AccountsListViewController: AccountsHeaderDelegate {
     
     func didClickShowSecretWords(sender: NSTableRowView) {
         guard validateExportActions(), walletAccess.beginAction() else { return }
-        let row = tableView.row(for: sender)
-        guard let wallet = walletForRow(row) else { return }
+        guard let wallet = walletForHeader(sender) else { return }
         warnBeforeShowingKey(wallet: wallet, specificAccount: nil)
     }
     
     func didClickRemoveWallet(sender: NSTableRowView) {
         guard canStartWalletMutation, walletAccess.beginAction() else { return }
-        let row = tableView.row(for: sender)
-        guard let wallet = walletForRow(row) else { return }
+        guard let wallet = walletForHeader(sender) else { return }
         beginRemoval(wallet: wallet)
     }
     
@@ -1033,7 +1025,7 @@ extension AccountsListViewController: NSTableViewDataSource {
             return rowView
         case .wallet(.privateKeyWalletsHeader):
             let rowView = tableView.reusableRow(AccountsHeaderRowView())
-            rowView.setup(walletName: nil, multicoinWallet: false, delegate: nil)
+            rowView.setup(wallet: nil)
             return rowView
         case .addAccountOption(let option):
             return tableView.walletRow(AccountOptionRow(title: option.title, isEnabled: canStartWalletMutation) { [weak self] in

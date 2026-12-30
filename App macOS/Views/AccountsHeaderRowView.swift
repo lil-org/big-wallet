@@ -1,4 +1,6 @@
 import AppKit
+import WalletDomain
+import WalletAuthority
 
 @MainActor
 protocol AccountsHeaderDelegate: AnyObject {
@@ -13,7 +15,8 @@ protocol AccountsHeaderDelegate: AnyObject {
 final class AccountsHeaderRowView: NSTableRowView {
 
     private weak var headerDelegate: AccountsHeaderDelegate?
-    private var walletName: String?
+    private(set) var wallet: WalletSnapshot?
+    private var hasName = false
     private var canEditAccounts = false
     private var canExport = false
     private var canRename = false
@@ -44,79 +47,79 @@ final class AccountsHeaderRowView: NSTableRowView {
 
     required init?(coder: NSCoder) { nil }
 
-    @objc func showMenu() {
-        let sender = titleButton
-        guard headerDelegate != nil else { return }
-        let menu = sender.menu
-        menu?.autoenablesItems = false
-
-        let editAccountsItem = NSMenuItem(title: Strings.editAccounts, action: #selector(didClickEditAccounts), keyEquivalent: "")
-
-        let nameItemTitle = walletName == nil ? Strings.setName : Strings.editName
-        let editNameItem = NSMenuItem(title: nameItemTitle, action: #selector(didClickEditName), keyEquivalent: "")
-        let showSecretWordsItem = NSMenuItem(title: Strings.showSecretWords, action: #selector(didClickShowSecretWords), keyEquivalent: "")
-        let removeWalletItem = NSMenuItem(title: Strings.removeWallet, action: #selector(didClickRemoveWallet), keyEquivalent: "")
-
-        editAccountsItem.target = self
-        editNameItem.target = self
-        showSecretWordsItem.target = self
-        removeWalletItem.target = self
-        editAccountsItem.isEnabled = canEditAccounts
-        editNameItem.isEnabled = canRename
-        showSecretWordsItem.isEnabled = canExport
-        removeWalletItem.isEnabled = canEditAccounts
-
-        menu?.addItem(editAccountsItem)
-        menu?.addItem(.separator())
-        menu?.addItem(editNameItem)
-        menu?.addItem(.separator())
-        menu?.addItem(showSecretWordsItem)
-        menu?.addItem(removeWalletItem)
-
-        var origin = sender.frame.origin
-        origin.x += sender.frame.width
-        origin.y += sender.frame.height
-        menu?.popUp(positioning: nil, at: origin, in: self)
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        cancelMenuTracking()
+        wallet = nil
+        headerDelegate = nil
+        titleButton.title = ""
+        titleButton.image = nil
+        titleButton.isEnabled = false
     }
 
-    func setup(walletName: String?, multicoinWallet: Bool, delegate: AccountsHeaderDelegate?, canEditAccounts: Bool = false, canExport: Bool = false, canRename: Bool = false) {
-        self.walletName = walletName
+    @objc func showMenu() {
+        guard let wallet, let menu = titleButton.menu, headerDelegate != nil else { return }
+        menu.removeAllItems()
+        menu.autoenablesItems = false
+
+        func add(_ title: String, action: Selector, enabled: Bool) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = wallet
+            item.isEnabled = enabled
+        }
+
+        add(Strings.editAccounts, action: #selector(didClickEditAccounts), enabled: canEditAccounts)
+        menu.addItem(.separator())
+        add(hasName ? Strings.editName : Strings.setName, action: #selector(didClickEditName), enabled: canRename)
+        menu.addItem(.separator())
+        add(Strings.showSecretWords, action: #selector(didClickShowSecretWords), enabled: canExport)
+        add(Strings.removeWallet, action: #selector(didClickRemoveWallet), enabled: canEditAccounts)
+
+        let origin = NSPoint(x: titleButton.frame.maxX, y: titleButton.frame.maxY)
+        menu.popUp(positioning: nil, at: origin, in: self)
+    }
+
+    func setup(wallet: WalletSnapshot?, delegate: AccountsHeaderDelegate? = nil,
+               canEditAccounts: Bool = false, canExport: Bool = false, canRename: Bool = false) {
+        self.wallet = wallet
         self.canEditAccounts = canEditAccounts
         self.canExport = canExport
         self.canRename = canRename
         headerDelegate = delegate
-        if multicoinWallet {
-            if let name = walletName {
-                titleButton.title = name
-            } else {
-                titleButton.title = Strings.multicoinWallet
-            }
-            titleButton.isEnabled = delegate != nil
-            titleButton.image = delegate == nil ? nil : NSImage(systemSymbolName: "ellipsis.rectangle", accessibilityDescription: nil)
-        } else {
-            titleButton.title = Strings.privateKeyWallets
-            titleButton.isEnabled = false
-            titleButton.image = nil
-        }
+        let name = wallet.flatMap { ApplicationServices.shared.metadata.getWalletName(wallet: $0) }
+        hasName = name != nil
+        titleButton.title = name ?? (wallet == nil ? Strings.privateKeyWallets : Strings.multicoinWallet)
+        titleButton.isEnabled = wallet != nil && delegate != nil
+        titleButton.image = titleButton.isEnabled ? NSImage(systemSymbolName: "ellipsis.rectangle", accessibilityDescription: nil) : nil
     }
 
     func cancelMenuTracking() {
         titleButton.menu?.cancelTrackingWithoutAnimation()
     }
 
-    @objc private func didClickEditName() {
+    private func isCurrent(_ item: NSMenuItem) -> Bool {
+        guard item.isEnabled, item.target === self, let source = item.representedObject as? WalletSnapshot else { return false }
+        return wallet?.hasSameAccountSource(as: source) == true
+    }
+
+    @objc private func didClickEditName(_ item: NSMenuItem) {
+        guard canRename, isCurrent(item) else { return }
         headerDelegate?.didClickEditName(sender: self)
     }
 
-    @objc private func didClickEditAccounts() {
+    @objc private func didClickEditAccounts(_ item: NSMenuItem) {
+        guard canEditAccounts, isCurrent(item) else { return }
         headerDelegate?.didClickEditAccounts(sender: self)
     }
 
-    @objc private func didClickShowSecretWords() {
+    @objc private func didClickShowSecretWords(_ item: NSMenuItem) {
+        guard canExport, isCurrent(item) else { return }
         headerDelegate?.didClickShowSecretWords(sender: self)
     }
 
-    @objc private func didClickRemoveWallet() {
+    @objc private func didClickRemoveWallet(_ item: NSMenuItem) {
+        guard canEditAccounts, isCurrent(item) else { return }
         headerDelegate?.didClickRemoveWallet(sender: self)
     }
 

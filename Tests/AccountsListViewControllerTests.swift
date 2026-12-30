@@ -461,6 +461,65 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertNil(host.window.attachedSheet)
     }
 
+    func testReusingHeaderRejectsItsOldMenuActions() throws {
+        let header = AccountsHeaderRowView()
+        let recorder = HeaderActionRecorder()
+        let menu = PopupRecordingMenu()
+        header.titleButton.menu = menu
+        menu.delegate = header
+        var items = [NSMenuItem]()
+        menu.onPopup = { [weak menu] in items = menu?.items.filter { !$0.isSeparatorItem } ?? [] }
+        header.setup(wallet: WalletSnapshot(id: "First", isMnemonic: true, accounts: []), delegate: recorder,
+                     canEditAccounts: true, canExport: true, canRename: true)
+        header.showMenu()
+        XCTAssertEqual(items.count, 4)
+        header.prepareForReuse()
+        header.setup(wallet: WalletSnapshot(id: "Second", isMnemonic: true, accounts: []), delegate: recorder,
+                     canEditAccounts: true, canExport: true, canRename: true)
+        for item in items {
+            _ = NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
+        }
+        XCTAssertEqual(recorder.actions, [])
+        header.showMenu()
+        for item in items {
+            _ = NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
+        }
+        XCTAssertEqual(recorder.actions, ["edit", "rename", "export", "remove"])
+    }
+
+    func testRetainedMenuCannotRebindToReplacementWithTheSameIDAndAddress() async throws {
+        let host = try await WalletOperationRecoveryHost()
+        defer { host.close() }
+        let previous = try XCTUnwrap(host.manager.wallets.first)
+        let copy = NSSelectorFromString("didClickCopyAddress:")
+        let explore = NSSelectorFromString("didClickViewOnExplorer:")
+        let menu = try XCTUnwrap(host.controller.menuForRow(1))
+        let copyItem = try XCTUnwrap(menu.items.first { $0.action == copy })
+        let explorerItem = try XCTUnwrap(menu.items.first { $0.action == explore })
+        let records = try accountlessRecoveryWalletRecords()
+        let replacement = try XCTUnwrap(WalletStoredKey.importJSON(json: records.replacement))
+        replacement.replaceAccounts(previous.accounts)
+        host.reader.walletData[previous.id] = try XCTUnwrap(replacement.exportJSON())
+        await assertWalletReload(host.manager)
+        let current = try XCTUnwrap(host.manager.currentWallet(id: previous.id))
+        XCTAssertFalse(current.hasSameAccountSource(as: previous))
+        XCTAssertEqual(current.accounts, previous.accounts)
+        XCTAssertNotEqual(WalletAccountListRow.makeRows(wallets: [current]), WalletAccountListRow.makeRows(wallets: [previous]))
+        var openedURLs = [URL]()
+        host.controller.openExplorer = { openedURLs.append($0) }
+        let pasteboardChanges = NSPasteboard.general.changeCount
+        _ = host.controller.perform(copy, with: copyItem)
+        _ = host.controller.perform(explore, with: explorerItem)
+        XCTAssertEqual(NSPasteboard.general.changeCount, pasteboardChanges)
+        XCTAssertTrue(openedURLs.isEmpty)
+
+        let fresh = try XCTUnwrap(host.controller.menuForRow(1))
+        let freshExplorer = try XCTUnwrap(fresh.items.first { $0.action == explore })
+        XCTAssertTrue(freshExplorer.target === host.controller)
+        XCTAssertTrue(NSApp.sendAction(explore, to: freshExplorer.target, from: freshExplorer))
+        XCTAssertEqual(openedURLs.count, 1)
+    }
+
     func testRetainedMenuActionCannotCopyAnAccountFromAReusedRow() async throws {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }
@@ -855,7 +914,7 @@ final class AccountsListViewControllerTests: XCTestCase {
                 var menuOpenCount = 0
                 menu.onPopup = {
                     menuOpenCount += 1
-                    for action in ["didClickEditAccounts", "didClickEditName", "didClickShowSecretWords", "didClickRemoveWallet"] {
+                    for action in ["didClickEditAccounts:", "didClickEditName:", "didClickShowSecretWords:", "didClickRemoveWallet:"] {
                         XCTAssertEqual(menu.items.first { $0.action == NSSelectorFromString(action) }?.isEnabled, false, action)
                     }
                 }
@@ -1785,6 +1844,15 @@ final class AccountsListViewControllerTests: XCTestCase {
         XCTAssertEqual(menu.cancellationCount, 1)
     }
 
+}
+
+@MainActor
+private final class HeaderActionRecorder: AccountsHeaderDelegate {
+    var actions = [String]()
+    func didClickEditAccounts(sender: NSTableRowView) { actions.append("edit") }
+    func didClickEditName(sender: NSTableRowView) { actions.append("rename") }
+    func didClickShowSecretWords(sender: NSTableRowView) { actions.append("export") }
+    func didClickRemoveWallet(sender: NSTableRowView) { actions.append("remove") }
 }
 
 @MainActor

@@ -71,12 +71,17 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
             AccountsListView(list: list, retry: { [weak self] in self?.retryWalletLoad() }) {
                 AccountSelectionHeader(presentation: presentation)
             } footer: {
-                AccountSelectionActions(presentation: presentation,
-                                        secondary: { [weak self] in self?.cancelOrDisconnect() },
-                                        selectNetwork: { [weak self] in self?.selectNetwork() },
-                                        submit: { [weak self] in self?.submit() })
+                selectionActions
             }
         }
+    }
+
+    var selectionActions: AccountSelectionActions {
+        AccountSelectionActions(presentation: presentation,
+                                cancel: { [weak self] in self?.cancel() },
+                                disconnect: { [weak self] in self?.disconnect() },
+                                selectNetwork: { [weak self] in self?.selectNetwork() },
+                                submit: { [weak self] in self?.submit() })
     }
 
     override func viewDidLoad() {
@@ -246,13 +251,9 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
         selectNetwork(selectedNetwork)
     }
 
-    func cancelOrDisconnect() {
-        guard hasCurrentPresentation, walletAccess.beginAction() else { return }
-        if walletsManager.isStoreReady && accountSelection.initiallyConnectedProviders.isEmpty == false {
-            callCompletion(specificWalletAccounts: [])
-        } else {
-            callCompletion(specificWalletAccounts: nil)
-        }
+    func disconnect() {
+        guard hasReadySelection, !accountSelection.initiallyConnectedProviders.isEmpty, walletAccess.beginAction() else { return }
+        callCompletion(specificWalletAccounts: [])
     }
 
     func submit() {
@@ -430,11 +431,11 @@ extension NativeAccountSelectionViewController: NSTableViewDataSource {
             return rowView
         case .wallet(.mnemonicWalletHeader(let wallet)):
             let rowView = tableView.reusableRow(AccountsHeaderRowView())
-            rowView.setup(walletName: ApplicationServices.shared.metadata.getWalletName(wallet: wallet), multicoinWallet: true, delegate: nil)
+            rowView.setup(wallet: wallet)
             return rowView
         case .wallet(.privateKeyWalletsHeader):
             let rowView = tableView.reusableRow(AccountsHeaderRowView())
-            rowView.setup(walletName: nil, multicoinWallet: false, delegate: nil)
+            rowView.setup(wallet: nil)
             return rowView
         case .manageWallets:
             let enabled = hasReadySelection && !isOpeningWalletManagement

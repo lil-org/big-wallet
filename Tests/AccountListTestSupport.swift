@@ -113,7 +113,8 @@ func pressKey(
 }
 
 @MainActor
-func sendKeyToWindow(_ characters: String, keyCode: UInt16, window: NSWindow, isRepeat: Bool = false) throws {
+func sendKeyToWindow(_ characters: String, keyCode: UInt16, window: NSWindow, isRepeat: Bool = false,
+                     throughApplication: Bool = false) throws {
     let down = try XCTUnwrap(NSEvent.keyEvent(
         with: .keyDown,
         location: .zero,
@@ -133,7 +134,8 @@ func sendKeyToWindow(_ characters: String, keyCode: UInt16, window: NSWindow, is
         inMode: .default,
         dequeue: true
     ))
-    window.sendEvent(keyEvent)
+    if throughApplication { NSApp.sendEvent(keyEvent) }
+    else { window.sendEvent(keyEvent) }
 }
 
 @MainActor
