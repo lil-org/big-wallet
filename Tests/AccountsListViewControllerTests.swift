@@ -471,6 +471,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         menu.onPopup = { [weak menu] in items = menu?.items.filter { !$0.isSeparatorItem } ?? [] }
         header.setup(wallet: WalletSnapshot(id: "First", isMnemonic: true, accounts: []), delegate: recorder,
                      canEditAccounts: true, canExport: true, canRename: true)
+        XCTAssertEqual(header.titleButton.accessibilityLabel(), header.titleButton.title)
         header.showMenu()
         XCTAssertEqual(items.count, 4)
         header.prepareForReuse()
@@ -1719,8 +1720,13 @@ final class AccountsListViewControllerTests: XCTestCase {
 
         try clickAccountRow(2, in: controller.tableView, window: window)
         await fulfillment(of: [opened[0]], timeout: 1)
+        XCTAssertTrue(menu.sourceView === table)
+        XCTAssertTrue(table.rect(ofRow: 2).contains(menu.anchor))
         try pressDownArrow(in: table, window: window)
         await fulfillment(of: [opened[1]], timeout: 1)
+        XCTAssertTrue(menu.sourceView === table)
+        let first = table.rect(ofRow: 1)
+        XCTAssertEqual(menu.anchor, NSPoint(x: first.midX, y: first.midY))
         XCTAssertEqual(table.selectedRow, -1)
 
         try clickAccountRow(3, in: controller.tableView, window: window)

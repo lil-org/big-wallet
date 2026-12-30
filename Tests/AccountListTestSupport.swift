@@ -243,9 +243,13 @@ final class TrackingMenu: NSMenu {
 
 final class PopupRecordingMenu: NSMenu {
     var onPopup: (() -> Void)?
+    private(set) weak var sourceView: NSView?
+    private(set) var anchor = NSPoint.zero
 
     override func popUp(positioning item: NSMenuItem?, at location: NSPoint, in view: NSView?) -> Bool {
         MainActor.preconditionIsolated()
+        sourceView = view
+        anchor = location
         onPopup?()
         let selector = #selector(NSMenuDelegate.menuDidClose(_:))
         if let delegate, delegate.responds(to: selector) {

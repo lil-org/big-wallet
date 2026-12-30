@@ -53,6 +53,7 @@ final class AccountsHeaderRowView: NSTableRowView {
         wallet = nil
         headerDelegate = nil
         titleButton.title = ""
+        titleButton.setAccessibilityLabel(nil)
         titleButton.image = nil
         titleButton.isEnabled = false
     }
@@ -90,6 +91,7 @@ final class AccountsHeaderRowView: NSTableRowView {
         let name = wallet.flatMap { ApplicationServices.shared.metadata.getWalletName(wallet: $0) }
         hasName = name != nil
         titleButton.title = name ?? (wallet == nil ? Strings.privateKeyWallets : Strings.multicoinWallet)
+        titleButton.setAccessibilityLabel(titleButton.title)
         titleButton.isEnabled = wallet != nil && delegate != nil
         titleButton.image = titleButton.isEnabled ? NSImage(systemSymbolName: "ellipsis.rectangle", accessibilityDescription: nil) : nil
     }

@@ -853,16 +853,16 @@ final class AccountsListViewController: WalletAccessViewController, NativeWallet
         return changed
     }
     
-    private func showMenuOnCellSelection(row: Int) {
+    private func showMenuOnCellSelection(row: Int, click: NSPoint? = nil) {
         guard !isClosed else { return }
         menuTask?.cancel()
         menuTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
             guard let self, !Task.isCancelled, validateManagementActions(),
-                  tableView.selectedRow == row else { return }
-            var point = NSEvent.mouseLocation
-            point.x += 1
-            menuForRow(row)?.popUp(positioning: nil, at: point, in: nil)
+                  tableView.selectedRow == row, tableView.window != nil else { return }
+            let bounds = tableView.rect(ofRow: row)
+            let anchor = click ?? NSPoint(x: bounds.midX, y: bounds.midY)
+            menuForRow(row)?.popUp(positioning: nil, at: anchor, in: tableView)
         }
     }
 
@@ -883,10 +883,14 @@ final class AccountsListViewController: WalletAccessViewController, NativeWallet
             tableView.deselectAll(nil)
             return
         }
-        activateRow(at: tableView.clickedRow)
+        let click = NSApp.currentEvent.map { event in
+            let point = tableView.convert(event.locationInWindow, from: nil)
+            return NSPoint(x: point.x + 1, y: point.y)
+        }
+        activateRow(at: tableView.clickedRow, click: click)
     }
 
-    private func activateRow(at row: Int) {
+    private func activateRow(at row: Int, click: NSPoint? = nil) {
         guard hasCurrentPresentation, !customNetworkRecovery.isActive, walletAccess.beginAction() else { return }
         guard cellModels.indices.contains(row) else { return }
         switch cellModels[row] {
@@ -898,7 +902,7 @@ final class AccountsListViewController: WalletAccessViewController, NativeWallet
             }
         case .wallet(.account):
             guard tableView.selectedRow == row else { return }
-            showMenuOnCellSelection(row: row)
+            showMenuOnCellSelection(row: row, click: click)
         case .wallet:
             break
         }
