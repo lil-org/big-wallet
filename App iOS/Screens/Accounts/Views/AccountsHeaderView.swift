@@ -45,7 +45,7 @@ final class AccountsHeaderView: UITableViewHeaderFooterView {
                         .frame(minHeight: 36, alignment: .bottomLeading)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .walletMenuButton()
                     .accessibilityLabel(label)
                     .disabled(!enabled)
                 } else {

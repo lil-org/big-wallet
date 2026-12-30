@@ -98,10 +98,20 @@ struct WalletImportActions: View {
             Button(action: paste) {
                 Text(Strings.paste)
                     .foregroundStyle(Color(uiColor: .label))
+#if os(visionOS)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color(uiColor: .systemGray2), in: RoundedRectangle(cornerRadius: 12))
+#else
                     .frame(maxWidth: .infinity, minHeight: 36)
+#endif
             }
+#if os(visionOS)
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+#else
             .buttonStyle(.bordered)
             .buttonBorderShape(.roundedRectangle(radius: 12))
+#endif
             .disabled(!canPaste)
             .accessibilityIdentifier("wallet.import.paste")
             submit

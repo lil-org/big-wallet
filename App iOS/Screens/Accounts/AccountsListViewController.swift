@@ -993,13 +993,17 @@ extension AccountsListViewController: UITableViewDelegate, UITableViewDataSource
         let item = sections[indexPath.section].entries[indexPath.row]
         let title = item.account.nameOrCroppedAddress(walletId: item.wallet.id)
         let needsRecovery = walletsManager.isWalletUnreadable(item.wallet) || walletsManager.exceedsAutomaticVerificationLimit(item.wallet)
-        return self.tableView.accountCell(at: indexPath, separatorInset: 58) { cell in
+        let cell = self.tableView.accountCell(at: indexPath, separatorInset: 58) { cell in
             WalletAccountRow(title: needsRecovery ? "⚠️ " + title : title, image: item.account.image) { [weak self, weak cell] in
                 guard let self, let cell, let index = self.tableView.indexPath(for: cell),
                       let entry = entry(at: index), entry.represents(item) else { return }
                 showActionsForAccount(entry.account, wallet: entry.wallet, cell: cell)
             }
         }
+#if os(visionOS)
+        cell.backgroundColor = .secondarySystemGroupedBackground
+#endif
+        return cell
     }
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
