@@ -222,7 +222,7 @@ final class MobileWalletAccessTests: XCTestCase {
                 host.access.access.lock(reason: .background)
                 try host.access.unlock()
             } else {
-                host.controller.viewWillDisappear(false)
+                host.controller.simulateAppearance(false)
             }
             gate.resolve(())
             await fulfillment(of: [returned], timeout: 3)
@@ -2230,7 +2230,7 @@ final class MobileWalletAccessTests: XCTestCase {
         first.access = fixture.access
         let firstNavigation = first.inNavigationController
         first.loadViewIfNeeded()
-        first.viewDidAppear(false)
+        first.simulateAppearance(true)
         first.passwordTextField.text = "discarded draft"
 
         let second = PasswordViewController()
@@ -2238,20 +2238,20 @@ final class MobileWalletAccessTests: XCTestCase {
         second.access = fixture.access
         let secondNavigation = second.inNavigationController
         second.loadViewIfNeeded()
-        second.viewDidAppear(false)
+        second.simulateAppearance(true)
 
         XCTAssertFalse(first.presentation.showsLogo)
         XCTAssertFalse(firstNavigation.isNavigationBarHidden)
         XCTAssertTrue(first.passwordTextField.isEnabled)
         XCTAssertTrue(first.presentation.canSubmit)
         XCTAssertTrue(first.passwordTextField.text?.isEmpty ?? true)
-        second.viewDidDisappear(false)
+        second.simulateAppearance(false)
         XCTAssertTrue(fixture.access.isLocked)
         first.passwordTextField.text = "password"
         first.submit()
         XCTAssertFalse(fixture.access.isLocked)
         XCTAssertNotNil(fixture.access.session)
-        first.viewDidDisappear(false)
+        first.simulateAppearance(false)
         withExtendedLifetime(secondNavigation) {}
     }
 

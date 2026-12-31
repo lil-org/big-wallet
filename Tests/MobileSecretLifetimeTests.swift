@@ -7,6 +7,13 @@ import WalletDomain
 @testable import WalletAuthority
 @testable import Big_Wallet
 
+extension UIViewController {
+    func simulateAppearance(_ appearing: Bool, animated: Bool = false) {
+        beginAppearanceTransition(appearing, animated: animated)
+        endAppearanceTransition()
+    }
+}
+
 @MainActor
 final class MobileSecretLifetimeTests: XCTestCase {
     private enum Failure: Error { case failed }
@@ -493,7 +500,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             let transition = RemovalTransition()
             controller.removalTransition = transition
             controller.removing = true
-            controller.viewWillDisappear(true)
+            controller.beginAppearanceTransition(false, animated: true)
             validation.resolve(())
             await fulfillment(of: [returned], timeout: 2)
             XCTAssertFalse(controller.importState.canSubmit)
@@ -501,6 +508,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             XCTAssertTrue(controller.presentedAlerts.isEmpty)
 
             controller.removing = false
+            controller.endAppearanceTransition()
             transition.finish(cancelled: true)
             await expectEventually { validations == 2 && controller.importState.canSubmit }
             XCTAssertEqual(controller.textView.text, "pending import")
@@ -514,22 +522,20 @@ final class MobileSecretLifetimeTests: XCTestCase {
     func testTransientAndCanceledRemovalPreserveDraftUntilRemovalCompletes() throws {
         let controller = try makeImportController()
         controller.textView.text = "retained import"
-        controller.viewWillDisappear(false)
-        controller.viewDidDisappear(false)
+        controller.simulateAppearance(false)
         XCTAssertFalse(controller.isRetired)
         XCTAssertEqual(controller.textView.text, "retained import")
 
         let transition = RemovalTransition()
         controller.removalTransition = transition
         controller.removing = true
-        controller.viewWillDisappear(true)
-        controller.viewDidDisappear(true)
+        controller.simulateAppearance(false, animated: true)
         XCTAssertFalse(controller.isRetired)
         transition.finish(cancelled: true)
         XCTAssertFalse(controller.isRetired)
         XCTAssertEqual(controller.textView.text, "retained import")
 
-        controller.viewWillDisappear(true)
+        controller.simulateAppearance(false, animated: true)
         transition.finish(cancelled: false)
         XCTAssertTrue(controller.isRetired)
         XCTAssertTrue(controller.textView.text.isEmpty)
@@ -592,15 +598,14 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.removalTransition = transition
         controller.removing = true
 
-        controller.viewWillDisappear(true)
-        controller.viewDidDisappear(true)
+        controller.simulateAppearance(false, animated: true)
         XCTAssertEqual(controller.passwordToRepeat, "draft-password")
         XCTAssertEqual(controller.passwordTextField.text, "draft-password")
         transition.finish(cancelled: true)
         XCTAssertEqual(controller.passwordToRepeat, "draft-password")
         XCTAssertEqual(controller.passwordTextField.text, "draft-password")
 
-        controller.viewWillDisappear(true)
+        controller.simulateAppearance(false, animated: true)
         transition.finish(cancelled: false)
         XCTAssertNil(controller.passwordToRepeat)
         XCTAssertTrue(controller.passwordTextField.text?.isEmpty ?? true)
@@ -627,7 +632,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         controller.validateWalletInput = { _ in .invalid }
-        let host = UIViewController()
+        let host = InputHost()
         window.rootViewController = host
         host.addChild(controller)
         host.view.addSubview(controller.view)
@@ -657,6 +662,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         secretUndo.redo()
         XCTAssertEqual(input.text, "disposable secret")
         unrelatedWindow.makeKeyAndVisible()
+        let unrelatedHost = try XCTUnwrap(unrelatedWindow.rootViewController as? InputHost)
+        guard await expectEventually({ host.appeared && unrelatedHost.appeared }) else { return }
         XCTAssertTrue(unrelated.becomeFirstResponder())
         let unrelatedUndo = try XCTUnwrap(unrelated.undoManager)
         unrelatedUndo.beginUndoGrouping()
@@ -678,7 +685,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         XCTAssertTrue(unrelatedUndo.canRedo)
     }
 
-    func testLockedPasswordControlCannotRestoreAnAuthenticEditThroughUndo() throws {
+    func testLockedPasswordControlCannotRestoreAnAuthenticEditThroughUndo() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
@@ -689,7 +696,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.credentials = fixture.credentials
         controller.access = fixture.access
         controller.passwordToRepeat = "confirmation draft"
-        let host = UIViewController()
+        let host = InputHost()
         window.rootViewController = host
         host.addChild(controller)
         host.view.addSubview(controller.view)
@@ -715,6 +722,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
         XCTAssertEqual(field.text, "disposable password")
 
         unrelatedWindow.makeKeyAndVisible()
+        let unrelatedHost = try XCTUnwrap(unrelatedWindow.rootViewController as? InputHost)
+        guard await expectEventually({ host.appeared && unrelatedHost.appeared }) else { return }
         XCTAssertTrue(unrelated.becomeFirstResponder())
         let unrelatedUndo = try XCTUnwrap(unrelated.undoManager)
         unrelatedUndo.beginUndoGrouping()
@@ -843,9 +852,18 @@ final class MobileSecretLifetimeTests: XCTestCase {
         return controller
     }
 
+    private final class InputHost: UIViewController {
+        private(set) var appeared = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            appeared = true
+        }
+    }
+
     private func unrelatedInput(in scene: UIWindowScene) -> (UIWindow, UITextView) {
         let window = UIWindow(windowScene: scene)
-        let controller = UIViewController()
+        let controller = InputHost()
         let input = UITextView(frame: CGRect(x: 0, y: 100, width: 300, height: 100))
         controller.view.addSubview(input)
         window.rootViewController = controller

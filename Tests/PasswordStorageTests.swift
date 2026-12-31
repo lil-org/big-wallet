@@ -182,8 +182,7 @@ final class PasswordStorageTests: XCTestCase {
         controller.loadViewIfNeeded()
         controller.passwordTextField.text = "password"
 
-        controller.viewWillDisappear(false)
-        controller.viewDidDisappear(false)
+        controller.simulateAppearance(false)
 
         XCTAssertEqual(controller.passwordTextField.text, "password")
         controller.submit()
@@ -330,9 +329,9 @@ final class PasswordStorageTests: XCTestCase {
         XCTAssertEqual(navigation.viewControllers.count, 2)
         XCTAssertNil(repeated.passwordToRepeat)
         XCTAssertEqual(fixture.addCount, 0)
-        repeated.viewDidAppear(false)
+        repeated.simulateAppearance(true)
         await expectEventually { navigation.viewControllers.count == 1 }
-        repeated.viewDidDisappear(false)
+        repeated.simulateAppearance(false)
         XCTAssertEqual(navigation.viewControllers.count, 1)
         XCTAssertTrue(navigation.topViewController === repeated)
         XCTAssertEqual(fixture.addCount, 0)
