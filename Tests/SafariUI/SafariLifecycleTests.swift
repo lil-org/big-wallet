@@ -1481,7 +1481,11 @@ final class SafariLifecycleTests: XCTestCase {
 #endif
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
+#if os(macOS)
+            try await authenticateIfPresent(awaitingApproval: true)
+#else
             try await authenticateIfPresent()
+#endif
             if approvalButton.exists {
 #if os(macOS)
                 let app = helperIsRunning ? helper : wallet
@@ -1622,7 +1626,8 @@ final class SafariLifecycleTests: XCTestCase {
     }
 
     @MainActor
-    private func authenticateIfPresent(in application: XCUIApplication? = nil, required: Bool = false) async throws {
+    private func authenticateIfPresent(in application: XCUIApplication? = nil, required: Bool = false,
+                                       awaitingApproval: Bool = false) async throws {
         let app = application ?? (helperIsRunning && helper.secureTextFields["safari.authentication.password"].exists ? helper : wallet)
         let field = app.secureTextFields["safari.authentication.password"]
         let deadline = Date().addingTimeInterval(12)
@@ -1638,8 +1643,18 @@ final class SafariLifecycleTests: XCTestCase {
         }
         field.click()
         field.typeText("approval-fixture-password")
-        try click(app.buttons["safari.authentication.confirm"], "wallet password confirmation")
-        try require(field.waitForNonExistence(timeout: 8), "The wallet did not accept the fixture password")
+        let confirm = app.buttons["safari.authentication.confirm"]
+        let confirmationDeadline = Date().addingTimeInterval(12)
+        while field.exists {
+            if confirm.exists && confirm.isEnabled && confirm.isHittable {
+                confirm.click()
+                try require(field.waitForNonExistence(timeout: 8), "The wallet did not accept the fixture password")
+                return
+            }
+            try require(Date() < confirmationDeadline, "The wallet did not enable password confirmation")
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try require(awaitingApproval && !required && app === helper, "The wallet password prompt closed before confirmation")
     }
 #else
     @MainActor
