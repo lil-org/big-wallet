@@ -8,6 +8,11 @@ import WalletDomain
 
 @MainActor
 final class MacSecretLifetimeTests: XCTestCase {
+    private static func editableField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { editableField(in: $0) }.first
+    }
+
     func testNameConfirmationSavesInModalAndSheetEditors() async throws {
         for usesSheet in [false, true] {
             let host = try await NameSaveHost()
@@ -18,15 +23,11 @@ final class MacSecretLifetimeTests: XCTestCase {
             let saved = expectation(description: "Confirmed name saved")
             var savedNames = [String]()
             var didConfirm = false
-            func editableField(in view: NSView) -> NSTextField? {
-                if let field = view as? NSTextField, field.isEditable { return field }
-                return view.subviews.lazy.compactMap { editableField(in: $0) }.first
-            }
             let confirm = Timer(timeInterval: 0.05, repeats: true) { _ in
                 MainActor.assumeIsolated {
                     guard !didConfirm, let prompt = usesSheet ? host.window.attachedSheet : NSApp.modalWindow else { return }
                     didConfirm = true
-                    guard let field = prompt.contentView.flatMap({ editableField(in: $0) }) else {
+                    guard let field = prompt.contentView.flatMap({ Self.editableField(in: $0) }) else {
                         XCTFail("Expected a name editor")
                         if usesSheet { host.window.endSheet(prompt, returnCode: .alertSecondButtonReturn) }
                         else { NSApp.abortModal() }
@@ -219,7 +220,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             XCTAssertEqual(manager.wallets.first?.accounts.count, 2)
             var controller: AccountsListViewController? = AccountsListViewController(access: NativeWalletAccess(fixture.access))
             controller?.walletsManager = manager
-            weak var retiredController = controller
+            weak let retiredController = controller
             let window = SecretLifetimeWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false

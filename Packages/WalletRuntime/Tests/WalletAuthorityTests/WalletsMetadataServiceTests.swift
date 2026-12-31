@@ -409,7 +409,7 @@ final class MetadataPreferenceStorage: SharedPreferenceStorage, @unchecked Senda
     func dictionaryRepresentation() -> [String: Any] { withState { $0.values } }
     func bool(forKey key: String) -> Bool { object(forKey: key) as? Bool ?? false }
     func set(_ value: Any?, forKey key: String) { withState { $0.values[key] = value } }
-    func removeObject(forKey key: String) { withState { $0.values.removeValue(forKey: key) } }
+    func removeObject(forKey key: String) { withState { $0.values[key] = nil } }
     func synchronize() -> Bool {
         let count = withState { $0.synchronizations += 1; return $0.synchronizations }
         return onSynchronize(count)

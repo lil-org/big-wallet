@@ -509,7 +509,7 @@ private final class DescriptorTracker: Sendable {
     }
 
     private func opened(_ descriptor: Int32) -> Int32 {
-        state.withLock { $0.descriptors.insert(descriptor) }
+        _ = state.withLock { $0.descriptors.insert(descriptor) }
         return descriptor
     }
 

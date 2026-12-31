@@ -192,7 +192,7 @@ final class PopupRequestSessionsTests: XCTestCase {
             let release = TestGate<PopupNetworkCatalog?>()
             defer { release.resolve(nil) }
             var suspendNetworkRead = false
-            var changeCatalogOnRead = false
+            let changeCatalogOnRead = LockedTestValue(false)
             var networkReads = 0
             let controller = makePopupSessionsForTesting(
                 store: store, walletEnvironment: popupWalletEnvironment(reviewCatalog: { catalog }),
@@ -203,7 +203,7 @@ final class PopupRequestSessionsTests: XCTestCase {
                         entered.fulfill()
                         return await release.wait()
                     }
-                    if changeCatalogOnRead { catalog = WalletReviewCatalog(account: popupTestAccount()) }
+                    if changeCatalogOnRead.value { catalog = WalletReviewCatalog(account: popupTestAccount()) }
                     return networks
                 },
                 executionEnvironment: popupExecutionEnvironment(requestProcessor: requestProcessorForTesting())
@@ -215,7 +215,7 @@ final class PopupRequestSessionsTests: XCTestCase {
             let pending = Task { await controller.dispatchJSON(request: request, profileIdentifier: nil) }
             await fulfillment(of: [entered], timeout: 2)
             catalog = WalletReviewCatalog(account: popupTestAccount())
-            changeCatalogOnRead = keepsChanging
+            changeCatalogOnRead.value = keepsChanging
             release.resolve(networks)
             let late = await pending.value
             XCTAssertEqual(late["status"] as? String, "ok")
@@ -2543,13 +2543,13 @@ final class PopupRequestSessionsTests: XCTestCase {
             .legacy(gasPrice: 10),
             provenance: .init(gasPrice: .manual)
         )
-        var pendingNonce: String?
+        let pendingNonce = LockedTestValue<String?>(nil)
         let session = await makeTransactionApprovalSession(
             transaction: transaction,
             prepare: { transaction, _, _ in
                 let source = PopupPreparationSource()
                 if transaction.nonce == nil {
-                    guard let pendingNonce else {
+                    guard let pendingNonce = pendingNonce.value else {
                         source.fail(.nonceUnavailable)
                         return source.stream
                     }
@@ -2591,7 +2591,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         XCTAssertEqual(session.snapshot.notice, .preparationFailed(.nonceUnavailable))
         XCTAssertNil(session.snapshot.transaction.nonce)
         XCTAssertNil(session.snapshot.suggestedNonce)
-        pendingNonce = "0x8"
+        pendingNonce.value = "0x8"
         XCTAssertTrue(session.retryPreparation())
         await settleTransactionPreparation(session)
         XCTAssertEqual(session.snapshot.transaction.decimalNonceString, "8")
@@ -2609,12 +2609,12 @@ final class PopupRequestSessionsTests: XCTestCase {
     func testSuggestedFeesPreserveManualNonceAfterFailedLookup() async {
         var transaction = popupReadyTransaction()
         transaction.nonce = nil
-        var pendingNonce: String?
+        let pendingNonce = LockedTestValue<String?>(nil)
         let session = await makeTransactionApprovalSession(transaction: transaction, prepare: { current, _, _ in
             let source = PopupPreparationSource()
             source.estimate(popupTransactionEstimate())
             if current.nonce == nil {
-                guard let pendingNonce else {
+                guard let pendingNonce = pendingNonce.value else {
                     source.fail(.nonceUnavailable)
                     return source.stream
                 }
@@ -2636,7 +2636,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         XCTAssertFalse(session.snapshot.transaction.nonceIsAutomatic)
         XCTAssertTrue(session.snapshot.canResetNonce)
 
-        pendingNonce = "0x8"
+        pendingNonce.value = "0x8"
         XCTAssertTrue(session.applyEdits(.resetNonce, chain: network))
         await settleTransactionPreparation(session)
         XCTAssertEqual(session.snapshot.transaction.decimalNonceString, "8")
@@ -2648,17 +2648,18 @@ final class PopupRequestSessionsTests: XCTestCase {
         var transaction = popupReadyTransaction()
         transaction.nonce = nil
         transaction.gas = nil
-        var pendingNonce = "0x5"
-        var gasFails = true
+        let pendingNonce = LockedTestValue("0x5")
+        let gasFails = LockedTestValue(true)
         var fetchedNonces = [String]()
         let session = await makeTransactionApprovalSession(transaction: transaction, prepare: { current, _, _ in
             let source = PopupPreparationSource()
             source.estimate(popupTransactionEstimate())
             if current.nonce == nil {
-                fetchedNonces.append(pendingNonce)
-                source.yield(.nonce(pendingNonce))
+                let nonce = pendingNonce.value
+                fetchedNonces.append(nonce)
+                source.yield(.nonce(nonce))
             }
-            if gasFails { source.fail(.gasEstimationFailed) }
+            if gasFails.value { source.fail(.gasEstimationFailed) }
             else {
                 source.yield(.gasLimit("0x5208"))
                 source.ready()
@@ -2670,14 +2671,14 @@ final class PopupRequestSessionsTests: XCTestCase {
         })
         XCTAssertEqual(session.snapshot.notice, .preparationFailed(.gasEstimationFailed))
         XCTAssertNil(session.snapshot.suggestedNonce)
-        gasFails = false
+        gasFails.value = false
         let chain = popupTransactionNetwork()
         XCTAssertTrue(session.applyEdits(.custom(.init(nonce: "7", gasPriceGwei: "0.00000001",
             maxPriorityFeePerGasGwei: nil, maxFeePerGasGwei: nil)), chain: chain))
         await settleTransactionPreparation(session)
         XCTAssertEqual(session.snapshot.transaction.manualNonceDecimalString, "7")
         XCTAssertTrue(session.snapshot.canResetNonce)
-        pendingNonce = "0x9"
+        pendingNonce.value = "0x9"
         XCTAssertTrue(session.applyEdits(.resetNonce, chain: chain))
         await settleTransactionPreparation(session)
         XCTAssertEqual(fetchedNonces, ["0x5", "0x9"])
@@ -2693,13 +2694,13 @@ final class PopupRequestSessionsTests: XCTestCase {
         let action = SendTransactionAction(transaction: pinned, resolvedNetwork: .init(network: chain, source: .custom),
             walletId: "wallet", account: popupTestAccount())
         var preparedNonces: [String?] = []
-        var lookupFails = true
+        let lookupFails = LockedTestValue(true)
         let session = PopupTransactionSession(action: action, operations: .init(prepare: { transaction, forceGasCheck, _ in
             XCTAssertTrue(forceGasCheck)
             let source = PopupPreparationSource()
             preparedNonces.append(transaction.nonce)
             if transaction.nonce != nil { source.fail(.gasEstimationFailed) }
-            else if lookupFails { source.fail(.nonceUnavailable) }
+            else if lookupFails.value { source.fail(.nonceUnavailable) }
             else {
                 source.yield(.nonce("0x8"))
                 source.yield(.gasLimit("0x5208"))
@@ -2726,7 +2727,7 @@ final class PopupRequestSessionsTests: XCTestCase {
         XCTAssertEqual(session.snapshot.transaction.feeProvenance.gasPrice, .manual)
         XCTAssertNil(session.snapshot.transaction.nonce)
         XCTAssertFalse(session.snapshot.canApprove)
-        lookupFails = false
+        lookupFails.value = false
         XCTAssertTrue(session.retryPreparation())
         await settleTransactionPreparation(session)
         XCTAssertEqual(preparedNonces, ["0x7", "0x7", nil, nil])
@@ -6753,12 +6754,12 @@ extension PopupRequestSessionsTests {
             transaction: transaction, resolvedNetwork: .init(network: network, source: .custom),
             walletId: "wallet", account: popupTestAccount()
         )
-        var pendingNonce = "0x5"
+        let pendingNonce = LockedTestValue("0x5")
         let operations = TransactionApprovalOperations(
             prepare: { transaction, _, _ in
                 let source = PopupPreparationSource()
                 var prepared = transaction
-                prepared.nonce = prepared.nonce ?? pendingNonce
+                prepared.nonce = prepared.nonce ?? pendingNonce.value
                 source.estimate(popupTransactionEstimate())
                 source.yieldPreparedFields(prepared)
                 source.ready()
@@ -6776,7 +6777,7 @@ extension PopupRequestSessionsTests {
         XCTAssertEqual(original.snapshot.transaction.decimalNonceString, "5")
         let token = try XCTUnwrap(original.reserveForPreflight())
         XCTAssertTrue(original.releaseReservation(token))
-        pendingNonce = "0x6"
+        pendingNonce.value = "0x6"
         let restored = PopupTransactionSession(action: action, operations: operations)
         restored.start()
         await settleTransactionPreparation(restored)
@@ -8511,20 +8512,20 @@ extension PopupRequestSessionsTests {
         var preparations = 0
         var authenticationCount = 0
         var resolveCount = 0
-        var mismatchedEndpoint = true
+        let mismatchedEndpoint = LockedTestValue(true)
         let signing = PopupSigningProbe()
         let operations = TransactionApprovalOperations(
             prepare: { transaction, _, _ in
                 let source = PopupPreparationSource()
                 let prepared = popupPreparedTransaction(transaction)
-                if !mismatchedEndpoint { source.estimate(popupTransactionEstimate()) }
+                if !mismatchedEndpoint.value { source.estimate(popupTransactionEstimate()) }
                 source.yieldPreparedFields(prepared)
                 source.ready()
                 return source.stream
             },
             preflight: { canonical, _ in
                 let source = PopupPreflightSource()
-                let estimate = mismatchedEndpoint
+                let estimate = mismatchedEndpoint.value
                     ? GasEstimate(info: nil, nextBaseFee: nil, support: .legacy, endpointChainID: 99)
                     : popupTransactionEstimate()
                 source.resolve(.safe(estimate))
@@ -8622,7 +8623,7 @@ extension PopupRequestSessionsTests {
         XCTAssertEqual(stale["status"] as? String, "ignored")
         XCTAssertEqual(authenticationCount, 1)
 
-        mismatchedEndpoint = false
+        mismatchedEndpoint.value = false
         let retry = try await controller.dispatchPreparedJSON(request: try popupCommand(
             subject: "retryTransaction", id: snapshot.handle.id,
             requestToken: snapshot.handle.requestToken, reviewToken: retryToken
@@ -8837,13 +8838,13 @@ extension PopupRequestSessionsTests {
         let network = popupTransactionNetwork()
         var resolveCount = 0
         var authentications = 0
-        var pendingNonce = "0x1"
+        let pendingNonce = LockedTestValue("0x1")
         var forcedGasChecks = [Bool]()
         let operations = TransactionApprovalOperations(
             prepare: { transaction, forceGasCheck, _ in
                 let source = PopupPreparationSource()
                 forcedGasChecks.append(forceGasCheck)
-                if transaction.nonce == nil { source.yield(.nonce(pendingNonce)) }
+                if transaction.nonce == nil { source.yield(.nonce(pendingNonce.value)) }
                 source.yield(.gasLimit("0x5208"))
                 source.yield(.resolvedFee(.init(preparedFee: .legacy(gasPrice: 10), provenance: .init(gasPrice: .dapp))))
                 source.ready()
@@ -8929,7 +8930,7 @@ extension PopupRequestSessionsTests {
             XCTAssertEqual(stopped["error"] as? String, Strings.nonceConflict)
             XCTAssertEqual(stopped["actions"] as? [String], ["retry", "reject"])
         }
-        pendingNonce = "0x8"
+        pendingNonce.value = "0x8"
         let state = try await retryApproval(controller: controller, snapshot: snapshot)
         let review = try XCTUnwrap(state["review"] as? [String: Any])
         var secondToken = try XCTUnwrap(review["reviewToken"] as? String)

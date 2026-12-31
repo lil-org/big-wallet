@@ -142,11 +142,11 @@ final class SecretAlertPresentationTests: XCTestCase {
     func testReadFailureWhileRecheckingOpenBackupReportsOnlyForCurrentPresentation() async throws {
         for remainsActive in [true, false] {
             var active = true
-            var failRead = false
+            let failRead = LockedTestValue(false)
             var failures = [Bool]()
             let presenter = Presenter()
             let presentation = SecretAlertPresentation(validateSource: { active }, validateExport: { _ in
-                if failRead { throw WalletCredentialError.failedToRead(errSecIO) }
+                if failRead.value { throw WalletCredentialError.failedToRead(errSecIO) }
                 return true
             })
             let secret = WalletExportedSecret(text: "seed words")
@@ -155,7 +155,7 @@ final class SecretAlertPresentationTests: XCTestCase {
             await expectEventually { presentation.alert != nil }
             let alert = try XCTUnwrap(presentation.alert)
             active = remainsActive
-            failRead = true
+            failRead.value = true
 
             presentation.sourceDidChange()
 
@@ -222,11 +222,11 @@ final class SecretAlertPresentationTests: XCTestCase {
 
     func testReplacingRevealWhileCopyValidationIsPendingKeepsNewSecret() async throws {
         var copies = [String]()
-        var holdCopy = false
+        let holdCopy = LockedTestValue(false)
         var checkedOldCopy = false
         var pending: CheckedContinuation<Bool, Never>?
         let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _ in
-            guard holdCopy else { return true }
+            guard holdCopy.value else { return true }
             let result = await withCheckedContinuation { pending = $0 }
             checkedOldCopy = true
             return result
@@ -234,13 +234,13 @@ final class SecretAlertPresentationTests: XCTestCase {
         let presenter = Presenter()
         let old = try XCTUnwrap(presentation.begin())
         let oldAlert = try await presenter.show("old secret", with: presentation, token: old)
-        holdCopy = true
+        holdCopy.value = true
         presentation.finish(old, copying: true)
         guard await expectEventually({ pending != nil }) else { return }
         defer { pending?.resume(returning: false) }
         XCTAssertNil(oldAlert.message)
 
-        holdCopy = false
+        holdCopy.value = false
         let current = try XCTUnwrap(presentation.begin())
         let currentAlert = try await presenter.show("current secret", with: presentation, token: current)
         pending?.resume(returning: true)
@@ -281,14 +281,14 @@ final class SecretAlertPresentationTests: XCTestCase {
     }
 
     func testCopyRevalidatesTheExportBeforeCatalogNotification() async throws {
-        var isCurrent = true
-        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _ in isCurrent },
+        let isCurrent = LockedTestValue(true)
+        let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _ in isCurrent.value },
             copy: { _ in XCTFail("A replaced source must not be copied"); return false })
         let token = try XCTUnwrap(presentation.begin())
         let presenter = Presenter()
         let alert = try await presenter.show("secret", with: presentation, token: token)
 
-        isCurrent = false
+        isCurrent.value = false
         presentation.finish(token, copying: true)
         await expectEventually { presentation.alert == nil }
 
@@ -300,10 +300,10 @@ final class SecretAlertPresentationTests: XCTestCase {
         let pasteboard = UIPasteboard.withUniqueName()
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         var starts = 0
-        var holdCopy = false
+        let holdCopy = LockedTestValue(false)
         var pending: CheckedContinuation<Bool, Never>?
         let presentation = SecretAlertPresentation(validateSource: { true }, validateExport: { _ in
-            guard holdCopy else { return true }
+            guard holdCopy.value else { return true }
             return await withCheckedContinuation { pending = $0 }
         }, beginCopy: { starts += 1; return true },
            pasteboardChangeCount: { pasteboard.changeCount }, copy: { pasteboard.string = $0; return true })
@@ -315,7 +315,7 @@ final class SecretAlertPresentationTests: XCTestCase {
         await expectEventually { presentation.alert != nil }
         let alert = try XCTUnwrap(presentation.alert)
 
-        holdCopy = true
+        holdCopy.value = true
         presentation.finish(token, copying: true)
         guard await expectEventually({ pending != nil }) else { return }
         pasteboard.string = "public address"

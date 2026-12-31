@@ -1861,7 +1861,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         }
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let (agent, approval, window) = try attachApprovalWindow(to: fixture)
+        let (agent, _, window) = try attachApprovalWindow(to: fixture)
         defer {
             fixture.coordinator.onEvent = nil
             window.close()

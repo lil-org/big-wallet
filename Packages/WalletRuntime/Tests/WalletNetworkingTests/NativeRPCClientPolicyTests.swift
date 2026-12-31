@@ -591,7 +591,8 @@ final class NativeRPCClientPolicyTests: XCTestCase {
         let delegate = try XCTUnwrap(task.delegate as? any URLSessionDataDelegate)
         pending.cancel()
         let response = try XCTUnwrap(HTTPURLResponse(url: endpointURL(.ethereum), statusCode: 200, httpVersion: nil, headerFields: nil))
-        delegate.urlSession?(session, dataTask: task, didReceive: response) { disposition in XCTAssertEqual(disposition, .allow) }
+        let headers = expectDisposition(.allow, for: response, delegate: delegate, session: session, task: task)
+        await fulfillment(of: [headers], timeout: 2)
         delegate.urlSession?(session, dataTask: task, didReceive: Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"invalid sender"}}"#.utf8))
         delegate.urlSession?(session, task: task, didCompleteWithError: nil)
         let result = await pending.value
@@ -828,11 +829,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
                         url: endpointURL(chain), statusCode: status, httpVersion: "HTTP/1.1",
                         headerFields: ["Content-Type": "application/json", "Content-Length": String(body.count + 1)]
                     ))
-                    let headers = expectation(description: "Delivered headers for \(context)")
-                    delegate.urlSession?(session, dataTask: task, didReceive: response) { disposition in
-                        XCTAssertEqual(disposition, .allow)
-                        headers.fulfill()
-                    }
+                    let headers = expectDisposition(.allow, for: response, delegate: delegate, session: session, task: task)
                     await fulfillment(of: [headers], timeout: 2)
                     delegate.urlSession?(session, dataTask: task, didReceive: body)
                     delegate.urlSession?(session, task: task, didCompleteWithError: URLError(.networkConnectionLost))
@@ -1020,11 +1017,7 @@ final class NativeRPCClientPolicyTests: XCTestCase {
             url: keylessSolanaEndpoint.url, statusCode: 401, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json", "Content-Length": String(Self.unauthorized.count + 1)]
         ))
-        let headers = expectation(description: "Delivered keyless rejection headers")
-        delegate.urlSession?(session, dataTask: task, didReceive: response) { disposition in
-            XCTAssertEqual(disposition, .allow)
-            headers.fulfill()
-        }
+        let headers = expectDisposition(.allow, for: response, delegate: delegate, session: session, task: task)
         await fulfillment(of: [headers], timeout: 2)
         delegate.urlSession?(session, dataTask: task, didReceive: Self.unauthorized)
         delegate.urlSession?(session, task: task, didCompleteWithError: URLError(.timedOut))

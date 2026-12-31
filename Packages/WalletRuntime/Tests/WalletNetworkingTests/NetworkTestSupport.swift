@@ -53,3 +53,16 @@ struct RejectingRPCAuth: AlchemyAuthorizationProviding {
         XCTFail("Unexpected RPC authorization invalidation for \(url)")
     }
 }
+
+extension XCTestCase {
+    func expectDisposition(_ expected: URLSession.ResponseDisposition, for response: HTTPURLResponse,
+                           delegate: any URLSessionDataDelegate, session: URLSession, task: URLSessionDataTask,
+                           file: StaticString = #filePath, line: UInt = #line) -> XCTestExpectation {
+        let result = expectation(description: "Response disposition for HTTP \(response.statusCode)")
+        delegate.urlSession?(session, dataTask: task, didReceive: response) { disposition in
+            XCTAssertEqual(disposition, expected, file: file, line: line)
+            result.fulfill()
+        }
+        return result
+    }
+}

@@ -696,7 +696,7 @@ final class WalletsManagerPreviewTests: XCTestCase {
         var session: WalletPreviewSession? = try await manager.previewSession(
             wallet: try XCTUnwrap(manager.wallets.first), access: manager.accessForTesting()
         )
-        weak var releasedSession = session
+        weak let releasedSession = session
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Vectors.walletCoreJSONMnemonicFixture) as? [String: Any])
         object["name"] = "Changed public name"
         reader.walletData["wallet"] = try JSONSerialization.data(withJSONObject: object)

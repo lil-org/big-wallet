@@ -243,16 +243,20 @@ class Agent: NSObject, WalletAccessObserver {
         func run() async {
             defer { running = false }
             guard isActive else { return }
-            if preparation.showPreferences {
-                SFSafariApplication.showPreferencesForExtension(
-                    withIdentifier: Identifiers.safariExtensionBundle, completionHandler: nil
-                )
-            }
+            openPreferencesIfRequested()
             while !Task.isCancelled && isActive {
                 if !queryInFlight { query() }
                 do { try await Task.sleep(for: .seconds(1)) }
                 catch { return }
             }
+        }
+
+        private func openPreferencesIfRequested() {
+            guard preparation.showPreferences else { return }
+            // Keep polling extension state while Safari handles the preferences request.
+            SFSafariApplication.showPreferencesForExtension(
+                withIdentifier: Identifiers.safariExtensionBundle, completionHandler: nil
+            )
         }
 
         private func query() {

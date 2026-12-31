@@ -13817,21 +13817,21 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
                 try replace(data, destination)
             }
         })
-        var restored = false
+        let restored = LockedTestValue(false)
         var preparations = 0
         let coordinator = NativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: pending.nativeDeliveryNonce, store: writer,
             environment: nativeApprovalEnvironmentForTesting(now: { testClock.date }, authorityID: NativeApprovalTestAuthorization.authorityID,
                 wait: { _ in await Task.yield() }, prepare: { current, _ in
                     XCTAssertEqual(current, binding)
                     preparations += 1
-                    return await (restored ? original : changed).prepare(current, catalog: catalog)
+                    return await (restored.value ? original : changed).prepare(current, catalog: catalog)
                 }))
         coordinator.start(nativeDeliveryOwner: receipt.owner)
         guard await expectEventually({ coordinator.isAwaitingAuthentication }) else { return }
         coordinator.resumeAfterAuthentication(authorization: NativeApprovalTestAuthorization.accessSession())
         guard await expectEventually({ coordinator.requiresExplicitReviewRetry }) else { return }
         XCTAssertEqual(failures.value, 1)
-        restored = true
+        restored.value = true
         outage.value = false
         coordinator.retryRecovery()
         guard await expectEventually({ coordinator.phase == .reviewing }),

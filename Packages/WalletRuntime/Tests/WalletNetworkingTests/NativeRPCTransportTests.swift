@@ -104,11 +104,7 @@ final class NativeRPCTransportTests: XCTestCase {
         let headers = try XCTUnwrap(HTTPURLResponse(
             url: request.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]
         ))
-        let accepted = expectation(description: "Headers delivered")
-        delegate.urlSession?(session, dataTask: task, didReceive: headers) { disposition in
-            XCTAssertEqual(disposition, .allow)
-            accepted.fulfill()
-        }
+        let accepted = expectDisposition(.allow, for: headers, delegate: delegate, session: session, task: task)
         await fulfillment(of: [accepted], timeout: 2)
         delegate.urlSession?(session, dataTask: task, didReceive: data)
         delegate.urlSession?(session, task: task, didCompleteWithError: URLError(.networkConnectionLost))
@@ -336,11 +332,7 @@ final class NativeRPCTransportTests: XCTestCase {
                 delegate.urlSession?(session, task: task, didCompleteWithError: nil)
             } else {
                 let headers = try XCTUnwrap(HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil))
-                let rejected = expectation(description: "Expired headers rejected")
-                delegate.urlSession?(session, dataTask: task, didReceive: headers) { disposition in
-                    XCTAssertEqual(disposition, .cancel)
-                    rejected.fulfill()
-                }
+                let rejected = expectDisposition(.cancel, for: headers, delegate: delegate, session: session, task: task)
                 await fulfillment(of: [rejected], timeout: 2)
             }
             let response = try await pending.value
@@ -390,12 +382,7 @@ final class NativeRPCTransportTests: XCTestCase {
                 delegate.urlSession?(session, dataTask: task, didReceive: Data(" ".utf8))
             } else {
                 let redirect = try XCTUnwrap(HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil, headerFields: nil))
-                let rejected = expectation(description: "Redirect rejected")
-                delegate.urlSession?(session, task: task, willPerformHTTPRedirection: redirect,
-                                     newRequest: URLRequest(url: URL(string: "https://redirect.example/metadata")!)) { request in
-                    XCTAssertNil(request)
-                    rejected.fulfill()
-                }
+                let rejected = expectRejectedRedirect(redirect, delegate: delegate, session: session, task: task)
                 await fulfillment(of: [rejected], timeout: 2)
             }
             let response = try await pending.value
@@ -413,6 +400,17 @@ final class NativeRPCTransportTests: XCTestCase {
         URLRequest(url: URL(string: "https://native-rpc.example/test")!)
     }
 
+    private func expectRejectedRedirect(_ response: HTTPURLResponse, delegate: any URLSessionDataDelegate,
+                                        session: URLSession, task: URLSessionDataTask) -> XCTestExpectation {
+        let rejected = expectation(description: "Redirect rejected")
+        let target = URLRequest(url: URL(string: "https://redirect.example/metadata")!)
+        delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: target) { request in
+            XCTAssertNil(request)
+            rejected.fulfill()
+        }
+        return rejected
+    }
+
     private func deliverHeaders(
         to delegate: any URLSessionDataDelegate,
         session: URLSession,
@@ -422,11 +420,7 @@ final class NativeRPCTransportTests: XCTestCase {
         let response = try XCTUnwrap(HTTPURLResponse(
             url: request().url!, statusCode: status, httpVersion: nil, headerFields: nil
         ))
-        let accepted = expectation(description: "Headers accepted")
-        delegate.urlSession?(session, dataTask: task, didReceive: response) { disposition in
-            XCTAssertEqual(disposition, .allow)
-            accepted.fulfill()
-        }
+        let accepted = expectDisposition(.allow, for: response, delegate: delegate, session: session, task: task)
         await fulfillment(of: [accepted], timeout: 2)
     }
 

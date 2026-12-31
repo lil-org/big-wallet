@@ -226,11 +226,7 @@ final class SafariRPCStreamingTests: XCTestCase {
         let headers = try XCTUnwrap(HTTPURLResponse(
             url: endpoint.url, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]
         ))
-        let accepted = expectation(description: "Unauthorized headers accepted")
-        delegate.urlSession?(session, dataTask: task, didReceive: headers) { disposition in
-            XCTAssertEqual(disposition, .allow)
-            accepted.fulfill()
-        }
+        let accepted = expectDisposition(.allow, for: headers, delegate: delegate, session: session, task: task)
         await fulfillment(of: [accepted], timeout: 2)
         delegate.urlSession?(session, dataTask: task, didReceive: data)
         XCTAssertEqual(budget.bufferedBytes, data.count)

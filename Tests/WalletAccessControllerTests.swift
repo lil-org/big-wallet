@@ -358,7 +358,7 @@ final class WalletAccessControllerTests: XCTestCase {
         let fixture = WalletAccessTestFixture()
         let credentials = fixture.credentials
         var access: WalletAccessController? = WalletAccessController(credentials: credentials)
-        weak var retained = access
+        weak let retained = access
         var cancellations = 0
         let attempt = try XCTUnwrap(access?.beginAuthentication { _ in cancellations += 1 })
         let challenge = credentials.makeWalletAccessChallenge()

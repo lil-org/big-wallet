@@ -1269,7 +1269,7 @@ final class SafariApprovalVaultTests: XCTestCase {
             canEvaluateAuthentication: { _, _ in true },
             authentication: { _, _, _ in true }
         )
-        weak var retainedVault = vault
+        weak let retainedVault = vault
         try vault?.publish(source: fixture().source, integrityKey: integrityKey)
         let unlocked = await vault?.unlockSignerForTesting(reason: "Approve")
         let signer = try XCTUnwrap(unlocked)
@@ -5372,7 +5372,7 @@ final class SafariApprovalVaultTests: XCTestCase {
             for index in snapshot.wallets.indices {
                 let storedKeyJSON = snapshot.wallets[index].storedKeyJSON
                 let key = try XCTUnwrap(WalletStoredKey.importJSON(json: storedKeyJSON))
-                var secret = try XCTUnwrap(key.decryptPrivateKey(password: snapshot.password))
+                let secret = try XCTUnwrap(key.decryptPrivateKey(password: snapshot.password))
                 defer { secret.invalidate() }
                 let encrypted = try XCTUnwrap(EncryptedPayload.encrypt(
                     payload: secret,
