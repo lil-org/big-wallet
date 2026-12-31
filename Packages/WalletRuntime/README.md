@@ -733,8 +733,9 @@ Renaming validates current access and its target wallet immediately before the
 write, and updates only the selected label. Changes to other enabled accounts in
 the same wallet, unrelated catalog failures, and external wallet changes do not
 cancel a queued rename. A removed or changed selected account, a removed or
-unreadable wallet, a changed wallet type, revoked access, and cancelled tasks
-still prevent the write.
+unreadable wallet, a different wallet source, revoked access, and cancelled tasks
+still prevent the write. Replacing a wallet invalidates pending edits even when
+its ID and visible accounts stay the same.
 The last saved name wins when multiple windows edit the same label. A pending
 rename does not disable unrelated wallet actions. On macOS, the unlocked
 window owns confirmed renames and removals. Opening Import or Edit Accounts

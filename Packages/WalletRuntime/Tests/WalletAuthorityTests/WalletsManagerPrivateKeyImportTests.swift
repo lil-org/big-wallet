@@ -1231,6 +1231,41 @@ final class WalletRemovalIntegrationTests: XCTestCase {
         try await checkQueuedRename(interruption: .accountRemoved)
     }
 
+    func testPendingRenameCannotApplyToAReplacementWithTheSameIDAndAccounts() async throws {
+        let fixture = try makeRemovalFixture()
+        let manager = fixture.manager { _ in XCTFail("Rename revoked wallet authority") }
+        await assertWalletReload(manager)
+        let original = try XCTUnwrap(manager.currentWallet(id: fixture.walletID))
+        let account = try XCTUnwrap(original.accounts.first)
+        let access = manager.accessForTesting()
+        defer { access.invalidate() }
+        try await manager.rename(original, account: nil, to: "Original wallet", access: access)
+        try await manager.rename(original, account: account, to: "Original account", access: access)
+
+        let replacement = try XCTUnwrap(WalletStoredKey.importHDWallet(mnemonic: Vectors.walletCoreJSONMnemonic,
+            name: "", password: Vectors.walletCoreJSONMnemonicPassword, coin: .ethereum))
+        replacement.replaceAccounts(original.accounts)
+        fixture.keychain.walletData[original.id] = try XCTUnwrap(replacement.exportJSON())
+        let current = try fixture.persistedWallet()
+        XCTAssertEqual(current.accounts, original.accounts)
+        XCTAssertFalse(current.hasSameAccountSource(as: original))
+
+        for target in [nil, account] as [WalletAccount?] {
+            do {
+                try await manager.rename(original, account: target, to: "Stale", access: access)
+                XCTFail("A pending rename followed the replaced wallet")
+            } catch WalletKeyStoreError.accountNotFound {}
+        }
+        await assertWalletReload(manager)
+        XCTAssertFalse(manager.canRename(original))
+        XCTAssertFalse(manager.canRename(original, account: account))
+        XCTAssertTrue(manager.canRename(current, account: account))
+        XCTAssertEqual(fixture.metadata.getWalletName(wallet: current), "Original wallet")
+        XCTAssertEqual(fixture.metadata.getAccountName(walletId: current.id, account: account), "Original account")
+        try await manager.rename(current, account: account, to: "Current account", access: access)
+        XCTAssertEqual(fixture.metadata.getAccountName(walletId: current.id, account: account), "Current account")
+    }
+
     func testWalletAndAccountRenameSurviveChangesToOtherEnabledAccounts() async throws {
         let fixture = try makeRemovalFixture()
         let manager = fixture.manager { _ in XCTFail("Rename revoked wallet authority") }

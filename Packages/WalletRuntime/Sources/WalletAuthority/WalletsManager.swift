@@ -177,9 +177,9 @@ public final class WalletsManager: NSObject {
 
     public func canRename(_ wallet: WalletSnapshot, account: WalletAccount? = nil) -> Bool {
         let presentation = walletPresentation
-        guard presentation.isAvailable,
-              let current = presentation.wallets.first(where: { $0.id == wallet.id && $0.isMnemonic == wallet.isMnemonic }) else { return false }
-        return account.map { current.hasAccountMatching($0) } ?? true
+        return presentation.isAvailable && presentation.wallets.contains {
+            $0.matchesRenameTarget(wallet, account: account)
+        }
     }
 
     public func canExport(_ wallet: WalletSnapshot) -> Bool {
@@ -1389,8 +1389,7 @@ actor WalletRepository {
         guard let current = WalletContainer(validating: wallet.id, data: data) else {
             throw WalletRecordFailure(wallet.id, .corrupt, reason: WalletKeyStoreError.accountNotFound)
         }
-        guard current.isMnemonic == wallet.isMnemonic,
-              account.map({ current.hasAccountMatching($0) }) != false else {
+        guard WalletSnapshot(current).matchesRenameTarget(wallet, account: account) else {
             throw WalletRecordFailure(wallet.id, .replacement(Data(SHA256.hash(data: data))), reason: WalletKeyStoreError.accountNotFound)
         }
     }
@@ -2346,6 +2345,12 @@ enum WalletAccountDerivation {
 }
 
 private extension WalletSnapshot {
+    func matchesRenameTarget(_ original: Self, account: WalletAccount?) -> Bool {
+        guard encryptedMaterialDigest != nil, hasSameAccountSource(as: original) else { return false }
+        guard let account else { return true }
+        return original.hasAccountMatching(account) && hasAccountMatching(account)
+    }
+
     func validateExportSource(_ current: WalletContainer, account: WalletAccount?) throws {
         guard let encryptedMaterialDigest, current.id == id, current.isMnemonic == isMnemonic,
               current.encryptedMaterialDigest == encryptedMaterialDigest else {
