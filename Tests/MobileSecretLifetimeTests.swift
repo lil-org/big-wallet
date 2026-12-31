@@ -7,6 +7,23 @@ import WalletDomain
 @testable import WalletAuthority
 @testable import Big_Wallet
 
+final class MobileTestWindowHost: UIViewController {
+    private(set) var appeared = false
+
+    func embed(_ controller: UIViewController, frame: CGRect? = nil) {
+        addChild(controller)
+        controller.view.frame = frame ?? view.bounds
+        if frame == nil { controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight] }
+        view.addSubview(controller.view)
+        controller.didMove(toParent: self)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared = true
+    }
+}
+
 extension UIViewController {
     func simulateAppearance(_ appearing: Bool, animated: Bool = false) {
         beginAppearanceTransition(appearing, animated: animated)
@@ -26,10 +43,13 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         let navigation = controller.inNavigationController
-        window.rootViewController = navigation
+        let container = MobileTestWindowHost()
+        window.rootViewController = container
+        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        container.embed(navigation)
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
-        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        guard await expectEventually({ container.appeared }) else { return }
         window.layoutIfNeeded()
         controller.textView.text = String(repeating: "A", count: WalletImportLimits.maximumInputBytes + 1)
         controller.textViewDidChange(controller.textView)
@@ -78,15 +98,13 @@ final class MobileSecretLifetimeTests: XCTestCase {
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let container = UIViewController()
+        let container = MobileTestWindowHost()
         window.rootViewController = container
+        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        container.embed(navigation, frame: CGRect(x: 0, y: 0, width: 320, height: 540))
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
-        container.addChild(navigation)
-        navigation.view.frame = CGRect(x: 0, y: 0, width: 320, height: 540)
-        container.view.addSubview(navigation.view)
-        navigation.didMove(toParent: container)
-        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        guard await expectEventually({ container.appeared }) else { return }
         window.layoutIfNeeded()
         controller.textView.text = "oversized test input"
         controller.textViewDidChange(controller.textView)
@@ -632,16 +650,13 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         controller.validateWalletInput = { _ in .invalid }
-        let host = InputHost()
+        let host = MobileTestWindowHost()
         window.rootViewController = host
-        host.addChild(controller)
-        host.view.addSubview(controller.view)
-        controller.view.frame = host.view.bounds
-        controller.didMove(toParent: host)
+        host.embed(controller)
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         let input = controller.textView
-        let (unrelatedWindow, unrelated) = unrelatedInput(in: scene)
+        let (unrelatedWindow, unrelated, unrelatedHost) = unrelatedInput(in: scene)
         defer {
             controller.cancelImport()
             unrelatedWindow.isHidden = true
@@ -662,7 +677,6 @@ final class MobileSecretLifetimeTests: XCTestCase {
         secretUndo.redo()
         XCTAssertEqual(input.text, "disposable secret")
         unrelatedWindow.makeKeyAndVisible()
-        let unrelatedHost = try XCTUnwrap(unrelatedWindow.rootViewController as? InputHost)
         guard await expectEventually({ host.appeared && unrelatedHost.appeared }) else { return }
         XCTAssertTrue(unrelated.becomeFirstResponder())
         let unrelatedUndo = try XCTUnwrap(unrelated.undoManager)
@@ -696,16 +710,13 @@ final class MobileSecretLifetimeTests: XCTestCase {
         controller.credentials = fixture.credentials
         controller.access = fixture.access
         controller.passwordToRepeat = "confirmation draft"
-        let host = InputHost()
+        let host = MobileTestWindowHost()
         window.rootViewController = host
-        host.addChild(controller)
-        host.view.addSubview(controller.view)
-        controller.view.frame = host.view.bounds
-        controller.didMove(toParent: host)
+        host.embed(controller)
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         let field = try XCTUnwrap(controller.passwordTextField)
-        let (unrelatedWindow, unrelated) = unrelatedInput(in: scene)
+        let (unrelatedWindow, unrelated, unrelatedHost) = unrelatedInput(in: scene)
         defer {
             fixture.access.lock(reason: .background)
             unrelatedWindow.isHidden = true
@@ -722,7 +733,6 @@ final class MobileSecretLifetimeTests: XCTestCase {
         XCTAssertEqual(field.text, "disposable password")
 
         unrelatedWindow.makeKeyAndVisible()
-        let unrelatedHost = try XCTUnwrap(unrelatedWindow.rootViewController as? InputHost)
         guard await expectEventually({ host.appeared && unrelatedHost.appeared }) else { return }
         XCTAssertTrue(unrelated.becomeFirstResponder())
         let unrelatedUndo = try XCTUnwrap(unrelated.undoManager)
@@ -769,14 +779,11 @@ final class MobileSecretLifetimeTests: XCTestCase {
             let window = UIWindow(windowScene: scene)
             let fixture = WalletAccessTestFixture()
             try fixture.unlock()
-            let host = UIViewController()
+            let host = MobileTestWindowHost()
             let presenter = PasswordPromptOwner(access: NativeWalletAccess(fixture.access))
             window.rootViewController = host
-            host.addChild(presenter)
-            host.view.addSubview(presenter.view)
-            presenter.view.frame = host.view.bounds
-            presenter.didMove(toParent: host)
-            let (unrelatedWindow, unrelated) = unrelatedInput(in: scene)
+            host.embed(presenter)
+            let (unrelatedWindow, unrelated, unrelatedHost) = unrelatedInput(in: scene)
             unrelated.inputView = UIView()
             window.makeKeyAndVisible()
             window.layoutIfNeeded()
@@ -789,6 +796,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
                 previous?.makeKey()
             }
             unrelatedWindow.makeKeyAndVisible()
+            guard await expectEventually({ host.appeared && unrelatedHost.appeared }) else { return }
             XCTAssertTrue(unrelated.becomeFirstResponder())
             let unrelatedUndo = try XCTUnwrap(unrelated.undoManager)
             unrelatedUndo.beginUndoGrouping()
@@ -852,22 +860,13 @@ final class MobileSecretLifetimeTests: XCTestCase {
         return controller
     }
 
-    private final class InputHost: UIViewController {
-        private(set) var appeared = false
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            appeared = true
-        }
-    }
-
-    private func unrelatedInput(in scene: UIWindowScene) -> (UIWindow, UITextView) {
+    private func unrelatedInput(in scene: UIWindowScene) -> (UIWindow, UITextView, MobileTestWindowHost) {
         let window = UIWindow(windowScene: scene)
-        let controller = InputHost()
+        let controller = MobileTestWindowHost()
         let input = UITextView(frame: CGRect(x: 0, y: 100, width: 300, height: 100))
         controller.view.addSubview(input)
         window.rootViewController = controller
-        return (window, input)
+        return (window, input, controller)
     }
 
     private func wallet() -> WalletSnapshot { .init(id: "imported", isMnemonic: true, accounts: []) }

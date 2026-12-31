@@ -1246,18 +1246,17 @@ final class MobileWalletAccessTests: XCTestCase {
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let host = UIViewController()
+        let host = MobileTestWindowHost()
         window.rootViewController = host
+        let navigation = controller.inNavigationController
+        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        host.embed(navigation, frame: CGRect(x: 0, y: 0, width: 375, height: 667))
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        guard await expectEventually({ host.appeared }) else { return }
         window.layoutIfNeeded()
-        let navigation = controller.inNavigationController
-        host.addChild(navigation)
-        host.view.addSubview(navigation.view)
-        navigation.didMove(toParent: host)
         let area = host.view.safeAreaLayoutGuide.layoutFrame
         navigation.view.frame = CGRect(origin: area.origin, size: CGSize(width: min(375, area.width), height: min(667, area.height)))
-        navigation.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
         navigation.view.layoutIfNeeded()
 
         let greek = try XCTUnwrap(Bundle.main.url(forResource: "el", withExtension: "lproj").flatMap(Bundle.init(url:)))
