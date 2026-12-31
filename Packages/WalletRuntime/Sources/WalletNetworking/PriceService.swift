@@ -10,7 +10,7 @@ public final class PriceService {
         maximumResponseBytes: 65_536, maximumJSONDepth: 16, maximumJSONTokens: 4_096
     )
 
-    private struct Prices: Codable, Sendable {
+    private struct Prices: Decodable, Sendable {
         let eth: Price?
         let bnb: Price?
         let matic: Price?
@@ -26,15 +26,20 @@ public final class PriceService {
         }
     }
 
-    private struct Price: Codable, Sendable {
-        let usd: Double
+    private struct Price: Decodable, Sendable {
+        private enum CodingKeys: String, CodingKey { case usd }
+        let usd: Double?
+
+        init(from decoder: Decoder) {
+            usd = try? decoder.container(keyedBy: CodingKeys.self).decode(Double.self, forKey: .usd)
+        }
     }
 
     public typealias PriceFetcher = @Sendable () async -> [String: Double]?
 
     private let fetchPrices: PriceFetcher
     private let now: @Sendable () -> ContinuousClock.Instant
-    private var batch: (prices: [String: Double], expiresAt: ContinuousClock.Instant)?
+    private var quotes = [String: (usd: Double, expiresAt: ContinuousClock.Instant)]()
     private var request: (id: UUID, task: Task<[String: Double]?, Never>)?
 
     public convenience init(fetchPrices: @escaping PriceFetcher) {
@@ -59,8 +64,7 @@ public final class PriceService {
     }
 
     public func updateIfNeeded(for network: EthereumNetwork) async {
-        guard network.mightShowPrice, !Task.isCancelled else { return }
-        if let batch, now() < batch.expiresAt { return }
+        guard network.mightShowPrice, !Task.isCancelled, quote(for: network) == nil else { return }
         await update()
     }
 
@@ -77,8 +81,10 @@ public final class PriceService {
         let prices = await current.task.value
         guard request?.id == current.id else { return }
         request = nil
-        if let prices, !prices.isEmpty {
-            batch = (prices, now() + .seconds(300))
+        guard let prices else { return }
+        let expiresAt = now() + .seconds(300)
+        for (symbol, usd) in prices where usd.isFinite && usd > 0 {
+            quotes[symbol] = (usd, expiresAt)
         }
     }
 
@@ -87,9 +93,8 @@ public final class PriceService {
     }
 
     public func quote(for network: EthereumNetwork) -> (usd: Double, expiresAt: ContinuousClock.Instant)? {
-        guard network.mightShowPrice, let batch, now() < batch.expiresAt,
-              let usd = batch.prices[network.symbol] else { return nil }
-        return (usd, batch.expiresAt)
+        guard network.mightShowPrice, let quote = quotes[network.symbol], now() < quote.expiresAt else { return nil }
+        return quote
     }
 
     @concurrent

@@ -133,7 +133,7 @@ final class PopupStringsTests: XCTestCase {
             accountName: accountName, icon: { _ in nil },
             transactionValue: { $0.valueWithSymbol(network: $1, price: $2, withLabel: true) },
             transactionFeeLines: { $0.feeSummaryLines(network: $1, price: $2) },
-            transactionDataInterpretation: { $0.diplayDataInterpretation },
+            transactionDataInterpretation: { $0.displayDataInterpretation },
             solanaClusterDescription: { $0.description(for: $1) }, approvalSubjectTitle: { $0.title },
             transactionNotice: { PopupTransactionNotice(title: $0.title, message: $0.message) },
             popupStrings: Strings.popup, layoutDirection: .ltr)
@@ -605,7 +605,7 @@ final class PopupStringsTests: XCTestCase {
         coordinator.startPreparation(forceGasCheck: false)
         await expectEventually { coordinator.snapshot.canApprove }
         let review = PopupReviewSnapshot(reviewToken: UUID(), content: .approveTransaction(
-            action: action, transaction: .init(snapshot: coordinator.snapshot, balance: network.network.balanceWithSymbol(BigUInt(1)))),
+            action: action, transaction: .init(snapshot: coordinator.snapshot, balance: network.network.amountWithSymbol(BigUInt(1)))),
             reviewCatalog: nil, feedback: nil)
         let presenter = PopupApprovalStatePresenter(environment: presentationEnvironment(), messages: messages)
         let state = presenter.state(id: 91, presentation: .review(review))

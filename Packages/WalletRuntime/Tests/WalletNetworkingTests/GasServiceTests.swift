@@ -1748,7 +1748,7 @@ final class GasServiceTests: XCTestCase {
         XCTAssertEqual(TransactionDraft.gasPriceWei(fromGwei: try XCTUnwrap(transaction.editableGasPriceGwei)), largeGasPrice)
 
         transaction.setPreparedFee(.legacy(gasPrice: 1_234_567_890), source: .automatic)
-        XCTAssertEqual(transaction.gasPriceGwei, "1")
+        XCTAssertEqual(transaction.gasPriceGwei, "1\(Locale.current.decimalSeparator ?? ".")23456789")
         XCTAssertEqual(transaction.editableGasPriceGwei, "1.23456789")
     }
 

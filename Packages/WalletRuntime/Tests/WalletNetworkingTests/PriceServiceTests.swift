@@ -46,6 +46,52 @@ final class PriceServiceTests: XCTestCase {
         XCTAssertEqual(service.quote(for: ethereum)?.expiresAt, clock.timing.now() + .seconds(300))
     }
 
+    func testPartialPriceBatchRetriesMissingSymbolAndPreservesOtherDeadlines() async throws {
+        let calls = Mutex(0)
+        let clock = MetadataTestClock()
+        let service = PriceService(fetchPrices: {
+            switch calls.withLock({ $0 += 1; return $0 }) {
+            case 1: return ["ETH": 1500, "BNB": 0]
+            case 2: return ["ETH": -1, "BNB": 200]
+            default: return ["ETH": .infinity]
+            }
+        }, now: clock.timing.now)
+        let resolver = RuntimeTestCatalog.resolver()
+        let ethereum = try XCTUnwrap(resolver.network(chainId: 1))
+        let bnb = try XCTUnwrap(resolver.network(chainId: 56))
+        await service.updateIfNeeded(for: ethereum)
+        XCTAssertEqual(service.forNetwork(ethereum), 1500)
+        XCTAssertNil(service.forNetwork(bnb))
+        let expiry = try XCTUnwrap(service.quote(for: ethereum)?.expiresAt)
+        clock.advance(by: .seconds(10))
+        await service.updateIfNeeded(for: bnb)
+        XCTAssertEqual(calls.withLock { $0 }, 2)
+        XCTAssertEqual(service.forNetwork(bnb), 200)
+        XCTAssertEqual(service.forNetwork(ethereum), 1500)
+        XCTAssertEqual(service.quote(for: ethereum)?.expiresAt, expiry)
+        clock.advance(by: .seconds(290))
+        await service.updateIfNeeded(for: ethereum)
+        XCTAssertNil(service.forNetwork(ethereum))
+        XCTAssertEqual(service.forNetwork(bnb), 200)
+        XCTAssertEqual(calls.withLock { $0 }, 3)
+    }
+
+    func testAnUnavailableQuoteDoesNotDiscardValidQuotesInTheSameResponse() async throws {
+        let session = makeMetadataSession()
+        defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }
+        let service = PriceService(urlSession: session)
+        let resolver = RuntimeTestCatalog.resolver()
+        let ethereum = try XCTUnwrap(resolver.network(chainId: 1))
+        let bnb = try XCTUnwrap(resolver.network(chainId: 56))
+        for unavailable in ["null", "{}", #"{"usd":null}"#, #"{"usd":"unavailable"}"#, #"{"usd":0}"#] {
+            let value = 100 + unavailable.count
+            let body = #"{"ethereum":{"usd":\#(value)},"binancecoin":\#(unavailable)}"#
+            await update(service, data: Data(body.utf8))
+            XCTAssertEqual(service.forNetwork(ethereum), Double(value))
+            XCTAssertNil(service.forNetwork(bnb))
+        }
+    }
+
     func testPriceResponsesAcceptExactByteBudgetAndRejectOneExtraByte() async throws {
         let session = makeMetadataSession()
         defer { session.invalidateAndCancel(); MetadataURLProtocol.reset() }

@@ -159,7 +159,7 @@ final class ApproveTransactionViewController: WalletAccessViewController, Native
         balanceTask = Task { [weak self, ethereum] in
             guard let balance = try? await ethereum.getBalance(network: network, address: address),
                   let self, !Task.isCancelled, validateReview() else { return }
-            self.balance = network.balanceWithSymbol(balance)
+            self.balance = network.amountWithSymbol(balance)
             updateTextView()
         }
 
@@ -361,7 +361,7 @@ final class ApproveTransactionViewController: WalletAccessViewController, Native
             )
         )
 
-        if let interpretation = transaction.diplayDataInterpretation {
+        if let interpretation = transaction.displayDataInterpretation {
             result.append(interpretation)
         }
         return result.joined(separator: "\n\n")
@@ -415,10 +415,7 @@ final class ApproveTransactionViewController: WalletAccessViewController, Native
     private func speedAccessibilityDetail() -> String {
         let priority = approvalSnapshot.speedPriorityFeePerGas
         guard let priority else { return Strings.calculating.withEllipsis }
-        let fee = "\(priority.compactGwei()) \(Strings.gwei)"
-        return TransactionDraft.editableGwei(fromWei: priority).map {
-            "\($0) \(Strings.gwei)"
-        } ?? fee
+        return "\(priority.gwei) \(Strings.gwei)"
     }
 
     func editFees() {

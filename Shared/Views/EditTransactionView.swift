@@ -173,7 +173,7 @@ struct EditTransactionView: View {
                 placeholder: Strings.customGasPrice,
                 text: $gasPrice,
                 keyboard: .decimal,
-                suffix: nil,
+                suffix: Strings.gwei,
                 identifier: "transactionGasPriceField"
             )
         }

@@ -18,7 +18,7 @@ enum PopupPresentation {
             },
             transactionValue: { $0.valueWithSymbol(network: $1, price: $2, withLabel: true) },
             transactionFeeLines: { $0.feeSummaryLines(network: $1, price: $2) },
-            transactionDataInterpretation: { $0.diplayDataInterpretation },
+            transactionDataInterpretation: { $0.displayDataInterpretation },
             solanaClusterDescription: { $0.description(for: $1) },
             approvalSubjectTitle: { $0.title },
             transactionNotice: { PopupTransactionNotice(title: $0.title, message: $0.message) },

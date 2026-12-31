@@ -85,7 +85,7 @@ final class BigUIntTests: XCTestCase {
 
         XCTAssertEqual(BigUInt(1).gwei, "0.000000001")
         XCTAssertEqual(BigUInt(decimalString: "1000000000")?.gwei, "1")
-        XCTAssertEqual(BigUInt(decimalString: "1500000000")?.gwei, "1")
+        XCTAssertEqual(BigUInt(decimalString: "1500000000")?.gwei, "1\(Locale.current.decimalSeparator ?? ".")5")
         XCTAssertEqual(BigUInt(decimalString: "2500000000000000000000000000000")?.gwei, "2500000000000000000000")
 
         let english = Locale(identifier: "en_US")
@@ -131,6 +131,17 @@ final class BigUIntTests: XCTestCase {
                        "0." + String(repeating: "0", count: 177) + "12")
         XCTAssertEqual(BigUInt(1_000_000).unitsDouble(decimals: 6), 1)
         XCTAssertGreaterThan(BigUInt(1).unitsDouble(decimals: 255), 0)
+    }
+
+    func testExactUnitsNeverRoundTheLowDigitsOfAReview() throws {
+        let english = Locale(identifier: "en_US")
+        let amount = try XCTUnwrap(BigUInt(decimalString: "999999999999999999"))
+        XCTAssertEqual(amount.exactUnits(decimals: 18, locale: english), "0.999999999999999999")
+        XCTAssertEqual(amount.exactUnits(decimals: 0, locale: english), amount.description)
+        XCTAssertEqual(BigUInt(123).exactUnits(decimals: 255, locale: english), "0." + String(repeating: "0", count: 252) + "123")
+        XCTAssertEqual(BigUInt(1_000_000_001).exactUnits(decimals: 9, locale: Locale(identifier: "fr_FR")), "1,000000001")
+        XCTAssertEqual(BigUInt(1_230_000).exactUnits(decimals: 6, locale: english), "1.23")
+        XCTAssertEqual(BigUInt().exactUnits(decimals: 18, locale: english), "0")
     }
 
     func testNativeUnitsRoundHalfEvenAndCarryAcrossTheDecimalPoint() {

@@ -968,12 +968,18 @@ evidence keeps the poll pending, including after `AlreadyProcessed`. A
 transaction error takes precedence over an unrecognized confirmation status.
 
 Eligible transaction reviews share one in-flight CoinGecko price request per
-`PriceService`. A successful, nonempty batch stays available for five minutes.
+`PriceService`. Each finite, positive quote stays available for five minutes.
+A missing or invalid quote leaves the other quotes and their deadlines intact.
+A later review can request a missing price.
 An open macOS review redraws at the displayed quote's original deadline
-to hide expired estimates without fetching again. A later review can retry
-after failure. There is no periodic price request. The fetch rejects redirects and limits responses
+to hide expired estimates without fetching again. There is no periodic price
+request. The fetch rejects redirects and limits responses
 to 64 KiB, 10 seconds, 16 JSON nesting levels and 4,096 tokens. The byte limit
 also applies after UTF-8 normalization.
+
+Both review surfaces show exact native balances, transfers and fees, using
+each network's currency decimals. The gas price and fee editor use gwei. Fiat
+estimates are approximate.
 
 Both review surfaces use `TransactionInspector` locally. It matches the
 four-byte selector and exact argument length against a bundled set of common

@@ -129,15 +129,22 @@ public struct BigUInt: Equatable, Hashable, Comparable, Sendable, ExpressibleByI
     }
 
     public func formattedUnits(decimals: Int, shortest: Bool = false, locale: Locale = .current) -> String {
+        formattedUnits(decimals: decimals, significantDigits: shortest ? 2 : 10, locale: locale)
+    }
+
+    public func exactUnits(decimals: Int, locale: Locale = .current) -> String {
+        formattedUnits(decimals: decimals, significantDigits: nil, locale: locale)
+    }
+
+    private func formattedUnits(decimals: Int, significantDigits: Int?, locale: Locale) -> String {
         precondition((0...255).contains(decimals))
         guard !isZero else { return Self.localizedUnitDigits(.zero, locale: locale) }
         var digits = Array(description.utf8)
-        let significantDigits = shortest ? 2 : 10
-        if digits.count > significantDigits {
-            let discarded = digits.dropFirst(significantDigits)
-            let roundUp = discarded.first! > 53 ||
-                (discarded.first! == 53 &&
-                    (discarded.dropFirst().contains(where: { $0 != 48 }) ||
+        if let significantDigits, digits.count > significantDigits {
+            let firstDiscarded = digits[significantDigits]
+            let roundUp = firstDiscarded > 53 ||
+                (firstDiscarded == 53 &&
+                    (digits.dropFirst(significantDigits + 1).contains(where: { $0 != 48 }) ||
                         (digits[significantDigits - 1] - 48) % 2 == 1))
             let zeroCount = digits.count - significantDigits
             digits.removeLast(zeroCount)
@@ -189,7 +196,7 @@ public struct BigUInt: Equatable, Hashable, Comparable, Sendable, ExpressibleByI
     }
 
     public var gwei: String {
-        formattedGwei(locale: .current)
+        exactUnits(decimals: 9)
     }
 
     public func compactGwei(locale: Locale = .current) -> String {
@@ -208,29 +215,11 @@ public struct BigUInt: Equatable, Hashable, Comparable, Sendable, ExpressibleByI
 
         guard !fraction.isEmpty else {
             return division.quotient.isZero
-                ? formattedGwei(locale: locale)
+                ? exactUnits(decimals: 9, locale: locale)
                 : division.quotient.description
         }
         let separator = locale.decimalSeparator ?? "."
         return "\(division.quotient)\(separator)\(String(fraction))"
-    }
-
-    private func formattedGwei(locale: Locale) -> String {
-        let division = quotientAndRemainder(dividingBy: Self.decimalBase)
-        if !division.quotient.isZero {
-            return division.quotient.description
-        }
-
-        let gweiDecimal = decimal.multiplying(byPowerOf10: -9)
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.minimumSignificantDigits = 1
-        formatter.maximumSignificantDigits = 1
-        return formatter.string(from: gweiDecimal) ?? .zero
-    }
-
-    private var decimal: NSDecimalNumber {
-        NSDecimalNumber(string: description)
     }
 
     public static func < (lhs: BigUInt, rhs: BigUInt) -> Bool {

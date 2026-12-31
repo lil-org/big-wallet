@@ -128,7 +128,7 @@ public struct EthereumRPCEndpoint: Equatable, Hashable, Sendable {
 }
 
 public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
-    
+
     public let chainId: Int
     public let name: String
     public let symbol: String
@@ -220,12 +220,11 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
         try container.encode(mightShowPrice, forKey: .mightShowPrice)
         try container.encodeIfPresent(explorer, forKey: .explorer)
     }
-    
-    public var symbolIsETH: Bool { return symbol == "ETH" }
+
     public var chainIdHexString: String { String.hex(chainId, withPrefix: true) }
     public var isEthMainnet: Bool { return chainId == EthereumNetwork.ethMainnetChainId }
     public var supportsNativeBalance: Bool { return !Self.tempoChainIds.contains(chainId) }
-    
+
     public static let ethMainnetChainId = 1
     private static let tempoChainIds: Set<Int> = [
         4_217,
@@ -233,7 +232,7 @@ public struct EthereumNetwork: Codable, Equatable, Hashable, Sendable {
         42_429,
         42_431,
     ]
-    
+
 }
 
 public struct EthereumNetworkFromDapp: Codable, Sendable {
@@ -242,7 +241,7 @@ public struct EthereumNetworkFromDapp: Codable, Sendable {
     public var blockExplorerUrls: [String]
     public var nativeCurrency: Currency
     public var chainName: String
-    
+
     public struct Currency: Codable, Sendable {
         public var decimals: Int
         public var name: String
@@ -256,7 +255,7 @@ public struct EthereumNetworkFromDapp: Codable, Sendable {
             self.symbol = symbol
         }
     }
-    
+
     public static func from(_ dict: [String: Any]?) -> EthereumNetworkFromDapp? {
         guard let dict,
               let chainId = dict["chainId"] as? String,
@@ -278,7 +277,7 @@ public struct EthereumNetworkFromDapp: Codable, Sendable {
         ["chainId": chainId, "chainName": chainName, "rpcUrls": rpcUrls,
          "nativeCurrency": ["name": nativeCurrency.name, "decimals": nativeCurrency.decimals, "symbol": nativeCurrency.symbol]]
     }
-    
+
     public var defaultRpcURL: URL? {
         return CustomEthereumRPC.preferredURL(in: rpcUrls)
     }
@@ -286,7 +285,7 @@ public struct EthereumNetworkFromDapp: Codable, Sendable {
     public var defaultRpcUrl: String {
         return defaultRpcURL?.absoluteString ?? ""
     }
-    
+
 
     public init(chainId: String, rpcUrls: [String], blockExplorerUrls: [String], nativeCurrency: Currency, chainName: String) {
         self.chainId = chainId

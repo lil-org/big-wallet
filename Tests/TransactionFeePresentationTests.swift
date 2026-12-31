@@ -36,6 +36,28 @@ final class TransactionFeePresentationTests: XCTestCase {
         }
     }
 
+    func testApprovalShowsEveryTransferAndFeeDigitAndFractionalGasPrices() throws {
+        let presentation = PopupPresentation.make(prices: PriceService(fetchPrices: { nil }), accountName: { _, _ in nil })
+        let separator = Locale.current.decimalSeparator ?? "."
+        let network = makeNetwork(chainID: 1)
+        XCTAssertEqual(network.network.amountWithSymbol(BigUInt(1_999_999_999_999_999_999)),
+                       "1\(separator)999999999999999999 ETH")
+        for fee in [PreparedTransactionFee.legacy(gasPrice: 1_500_000_000),
+                    .eip1559(maxPriorityFeePerGas: 100_000_000, maxFeePerGas: 1_500_000_000)] {
+            let transaction = TransactionDraft(from: "0x0", to: "0x1", gas: "0x5208", value: "0xde0b6b3a7640001", data: "0x",
+                preparedFee: fee, currentBaseFeePerGas: 1_000_000_000)
+            let value = "1\(separator)000000000000000001 ETH"
+            var fees = ["\(Strings.fee): 0\(separator)0000315 ETH"]
+            if case .legacy = fee { fees.append("\(Strings.gasPrice): 1\(separator)5 \(Strings.gwei)") }
+            XCTAssertEqual(presentation.transactionValue(transaction, network, nil), "\(Strings.value): \(value)")
+            XCTAssertEqual(presentation.transactionFeeLines(transaction, network, nil), fees)
+#if os(macOS)
+            let summary = ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
+            for line in [value] + fees { XCTAssertTrue(summary.components(separatedBy: "\n\n").contains(line), line) }
+#endif
+        }
+    }
+
     func testSixDecimalAmountsAndFeesUseNativeUnitsInBothPresentations() throws {
         let chain = makeNetwork(chainID: 64_240, decimals: 6)
         let transaction = TransactionDraft(from: "0x0", to: "0x1", nonce: "0x0", gas: "0x3e8", value: "0xf4240", data: "0x",
@@ -86,6 +108,14 @@ final class TransactionFeePresentationTests: XCTestCase {
         XCTAssertFalse(summary().contains(Strings.customNonce))
     }
 #endif
+
+    func testInvalidOrOverflowingFiatQuotesLeaveTheNativeAmountVisible() {
+        let chain = makeNetwork(chainID: 1, mightShowPrice: true)
+        let transaction = TransactionDraft(from: "0x0", to: "0x1", value: "0x1bc16d674ec80000", data: "0x")
+        for price in [0, -1, .nan, .infinity, Double.greatestFiniteMagnitude] {
+            XCTAssertEqual(transaction.valueWithSymbol(network: chain, price: price, withLabel: false), "2 ETH")
+        }
+    }
 
     func testFiatConversionUsesTheNativeCurrencyScale() throws {
         let chain = makeNetwork(chainID: 64_240, mightShowPrice: true, decimals: 6)
@@ -201,7 +231,7 @@ final class TransactionFeePresentationTests: XCTestCase {
             transaction.feeSummaryLines(network: chain, price: nil),
             [
                 transaction.feeWithSymbol(network: chain, price: nil),
-                transaction.gasPriceWithLabel(chain: chain.network),
+                "\(Strings.gasPrice): 1 \(Strings.gwei)",
             ]
         )
     }
