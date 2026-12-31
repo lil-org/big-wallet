@@ -62,7 +62,7 @@ final class PopupStringsTests: XCTestCase {
     private func oversizedResponse() -> PopupResponse {
         reviewResponse(.signMessage(PopupMessageReview(
             meta: String(repeating: "x", count: PopupResponseEncoder.maximumResponseBytes),
-            account: .init(name: "Primary", croppedAddress: "1111...1111", icon: nil),
+            account: .init(name: "Primary", address: "0x" + String(repeating: "1", count: 40), icon: nil),
             clusterSelection: nil
         )))
     }
@@ -76,8 +76,8 @@ final class PopupStringsTests: XCTestCase {
         reviewResponse(.accountSelection(PopupSelectionReview(
             accounts: (0..<count).map { index in
                 .init(
-                    display: .init(name: name(index), croppedAddress: "0000...0000", icon: icon),
-                    choice: .init(accountIndex: index, address: "0x" + String(format: "%040x", index), coin: .ethereum)
+                    display: .init(name: name(index), address: "0x" + String(format: "%040x", index), icon: icon),
+                    accountIndex: index, coin: .ethereum
                 )
             },
             networks: (0..<(networkCount ?? count)).map { index in
@@ -636,7 +636,7 @@ final class PopupStringsTests: XCTestCase {
         for response in [
             selectionResponse(count: 1, name: { _ in "Account" }, icon: icon),
             reviewResponse(.signMessage(.init(
-                meta: "Preserve this message", account: .init(name: "Account", croppedAddress: "1111", icon: icon),
+                meta: "Preserve this message", account: .init(name: "Account", address: "0x" + String(repeating: "1", count: 40), icon: icon),
                 clusterSelection: nil
             ))),
             reviewResponse(.sendTransaction(transaction)),
@@ -695,6 +695,8 @@ final class PopupStringsTests: XCTestCase {
         let bounded = try boundedResponse(response, for: approvalStateRequest())
         XCTAssertEqual(bounded as NSDictionary, popupApprovalJSON(response) as NSDictionary)
         XCTAssertEqual((bounded["review"] as? [String: Any])?["dataInterpretation"] as? String, "Transfer 1 token")
+        let signer = (bounded["review"] as? [String: Any])?["account"] as? [String: Any]
+        XCTAssertEqual(signer?["address"] as? String, "0x" + String(repeating: "1", count: 40))
     }
 
     @MainActor
@@ -839,7 +841,7 @@ final class PopupStringsTests: XCTestCase {
 
     private func transactionReview(position: Double = 100, type2: Bool = false, manualNonce: String? = nil) -> PopupTransactionReview {
         .init(
-            account: .init(name: "Primary", croppedAddress: "0x1111…1111", icon: nil),
+            account: .init(name: "Primary", address: "0x" + String(repeating: "1", count: 40), icon: nil),
             networkName: "Ethereum",
             destination: type2 ? "" : "0x" + String(repeating: "2", count: 40),
             manualNonce: manualNonce,
@@ -877,8 +879,8 @@ final class PopupStringsTests: XCTestCase {
             "rejectError": .command(.init(status: .ok(), approvalState: .init(id: 91, content: .error(message: "Review unavailable", actions: [.reject])))),
             "selectAccount": reviewResponse(.accountSelection(.init(
                 accounts: [.init(
-                    display: .init(name: "Primary", croppedAddress: "0x1111…1111", icon: nil),
-                    choice: .init(accountIndex: 0, address: "0x" + String(repeating: "1", count: 40), coin: .ethereum)
+                    display: .init(name: "Primary", address: "0x" + String(repeating: "1", count: 40), icon: nil),
+                    accountIndex: 0, coin: .ethereum
                 )],
                 selectedAccounts: [.init(accountIndex: 0, address: "0x" + String(repeating: "1", count: 40), coin: .ethereum)],
                 networks: [.init(chainId: "0x1", name: "Ethereum", isCustom: false, isSelected: true)],
@@ -891,11 +893,11 @@ final class PopupStringsTests: XCTestCase {
                 allowsEmptySelection: true, emptyMessage: "No accounts", primaryTitle: nil
             )), title: "Switch Account"),
             "signMessage": reviewResponse(.signMessage(.init(
-                meta: "Hello", account: .init(name: "Primary", croppedAddress: "0x1111…1111", icon: "data:image/png;base64,AA=="),
+                meta: "Hello", account: .init(name: "Primary", address: "0x" + String(repeating: "1", count: 40), icon: "data:image/png;base64,AA=="),
                 clusterSelection: nil
             )), title: "Sign Message"),
             "solanaSignMessage": reviewResponse(.signMessage(.init(
-                meta: "Transaction", account: .init(name: "Solana", croppedAddress: "1111…1111", icon: nil),
+                meta: "Transaction", account: .init(name: "Solana", address: String(repeating: "1", count: 32), icon: nil),
                 clusterSelection: .init(clusters: [
                     .init(value: .mainnetBeta, label: "Mainnet", isSelected: false),
                     .init(value: .devnet, label: "Devnet", isSelected: false),

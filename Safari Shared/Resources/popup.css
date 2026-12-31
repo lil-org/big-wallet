@@ -199,6 +199,15 @@ button.account-row {
     white-space: nowrap;
 }
 
+.account-address,
+#tx-destination[dir="ltr"] {
+    direction: ltr;
+    unicode-bidi: isolate;
+    font-family: ui-monospace, monospace;
+    text-wrap: balance;
+    word-break: break-all;
+}
+
 .account-address {
     display: block;
     font-size: 13px;

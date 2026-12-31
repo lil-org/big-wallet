@@ -4282,7 +4282,6 @@
           "accounts": [
             {
               "name": "Primary",
-              "croppedAddress": "0x1111…1111",
               "coin": "ethereum",
               "address": "0x1111111111111111111111111111111111111111",
               "accountIndex": 0
@@ -4333,7 +4332,6 @@
         "accounts": [
           {
             "name": "Primary",
-            "croppedAddress": "0x1111…1111",
             "coin": "ethereum",
             "address": "0x1111111111111111111111111111111111111111",
             "accountIndex": 0
@@ -4376,7 +4374,6 @@
       "accounts": [
         {
           "name": "Primary",
-          "croppedAddress": "0x1111…1111",
           "coin": "ethereum",
           "address": "0x1111111111111111111111111111111111111111",
           "accountIndex": 0
@@ -4413,7 +4410,6 @@
     "valid": true,
     "value": {
       "name": "Primary",
-      "croppedAddress": "0x1111…1111",
       "coin": "ethereum",
       "address": "0x1111111111111111111111111111111111111111",
       "accountIndex": 0
@@ -4528,7 +4524,7 @@
           "title": "Sign Message",
           "account": {
             "name": "Primary",
-            "croppedAddress": "0x1111…1111",
+            "address": "0x1111111111111111111111111111111111111111",
             "icon": "data:image/png;base64,AA=="
           },
           "meta": "Hello",
@@ -4555,7 +4551,7 @@
         "title": "Sign Message",
         "account": {
           "name": "Primary",
-          "croppedAddress": "0x1111…1111",
+          "address": "0x1111111111111111111111111111111111111111",
           "icon": "data:image/png;base64,AA=="
         },
         "meta": "Hello",
@@ -4574,7 +4570,7 @@
       "title": "Sign Message",
       "account": {
         "name": "Primary",
-        "croppedAddress": "0x1111…1111",
+        "address": "0x1111111111111111111111111111111111111111",
         "icon": "data:image/png;base64,AA=="
       },
       "meta": "Hello",
@@ -4588,7 +4584,7 @@
     "valid": true,
     "value": {
       "name": "Primary",
-      "croppedAddress": "0x1111…1111",
+      "address": "0x1111111111111111111111111111111111111111",
       "icon": "data:image/png;base64,AA=="
     }
   },
@@ -4611,7 +4607,7 @@
           "title": "Sign Message",
           "account": {
             "name": "Solana",
-            "croppedAddress": "1111…1111"
+            "address": "11111111111111111111111111111111"
           },
           "meta": "Transaction",
           "clusters": [
@@ -4655,7 +4651,7 @@
         "title": "Sign Message",
         "account": {
           "name": "Solana",
-          "croppedAddress": "1111…1111"
+          "address": "11111111111111111111111111111111"
         },
         "meta": "Transaction",
         "clusters": [
@@ -4691,7 +4687,7 @@
       "title": "Sign Message",
       "account": {
         "name": "Solana",
-        "croppedAddress": "1111…1111"
+        "address": "11111111111111111111111111111111"
       },
       "meta": "Transaction",
       "clusters": [
@@ -4722,7 +4718,7 @@
     "valid": true,
     "value": {
       "name": "Solana",
-      "croppedAddress": "1111…1111"
+      "address": "11111111111111111111111111111111"
     }
   },
   {
@@ -4881,7 +4877,7 @@
           "title": "Send Transaction",
           "account": {
             "name": "Primary",
-            "croppedAddress": "0x1111…1111"
+            "address": "0x1111111111111111111111111111111111111111"
           },
           "networkName": "Ethereum",
           "destination": "0x2222222222222222222222222222222222222222",
@@ -4927,7 +4923,7 @@
         "title": "Send Transaction",
         "account": {
           "name": "Primary",
-          "croppedAddress": "0x1111…1111"
+          "address": "0x1111111111111111111111111111111111111111"
         },
         "networkName": "Ethereum",
         "destination": "0x2222222222222222222222222222222222222222",
@@ -4963,7 +4959,7 @@
       "title": "Send Transaction",
       "account": {
         "name": "Primary",
-        "croppedAddress": "0x1111…1111"
+        "address": "0x1111111111111111111111111111111111111111"
       },
       "networkName": "Ethereum",
       "destination": "0x2222222222222222222222222222222222222222",
@@ -4994,7 +4990,7 @@
     "valid": true,
     "value": {
       "name": "Primary",
-      "croppedAddress": "0x1111…1111"
+      "address": "0x1111111111111111111111111111111111111111"
     }
   },
   {
@@ -5039,7 +5035,7 @@
           "title": "Send Transaction",
           "account": {
             "name": "Primary",
-            "croppedAddress": "0x1111…1111"
+            "address": "0x1111111111111111111111111111111111111111"
           },
           "networkName": "Ethereum",
           "destination": "",
@@ -5087,7 +5083,7 @@
         "title": "Send Transaction",
         "account": {
           "name": "Primary",
-          "croppedAddress": "0x1111…1111"
+          "address": "0x1111111111111111111111111111111111111111"
         },
         "networkName": "Ethereum",
         "destination": "",
@@ -5125,7 +5121,7 @@
       "title": "Send Transaction",
       "account": {
         "name": "Primary",
-        "croppedAddress": "0x1111…1111"
+        "address": "0x1111111111111111111111111111111111111111"
       },
       "networkName": "Ethereum",
       "destination": "",
@@ -5158,7 +5154,7 @@
     "valid": true,
     "value": {
       "name": "Primary",
-      "croppedAddress": "0x1111…1111"
+      "address": "0x1111111111111111111111111111111111111111"
     }
   },
   {
@@ -5214,7 +5210,7 @@
           "title": "Send Transaction",
           "account": {
             "name": "Primary",
-            "croppedAddress": "0x1111…1111"
+            "address": "0x1111111111111111111111111111111111111111"
           },
           "networkName": "Ethereum",
           "destination": "0x2222222222222222222222222222222222222222",
@@ -5260,7 +5256,7 @@
         "title": "Send Transaction",
         "account": {
           "name": "Primary",
-          "croppedAddress": "0x1111…1111"
+          "address": "0x1111111111111111111111111111111111111111"
         },
         "networkName": "Ethereum",
         "destination": "0x2222222222222222222222222222222222222222",
@@ -5295,7 +5291,7 @@
       "title": "Send Transaction",
       "account": {
         "name": "Primary",
-        "croppedAddress": "0x1111…1111"
+        "address": "0x1111111111111111111111111111111111111111"
       },
       "networkName": "Ethereum",
       "destination": "0x2222222222222222222222222222222222222222",
@@ -5325,7 +5321,7 @@
     "valid": true,
     "value": {
       "name": "Primary",
-      "croppedAddress": "0x1111…1111"
+      "address": "0x1111111111111111111111111111111111111111"
     }
   },
   {
@@ -6684,7 +6680,7 @@
     "valid": false,
     "value": {
       "name": "Account",
-      "croppedAddress": "1234...5678",
+      "address": "0x1111111111111111111111111111111111111111",
       "unknown": "drop?"
     }
   },
@@ -6694,7 +6690,7 @@
     "valid": false,
     "value": {
       "name": "Account",
-      "croppedAddress": "1234...5678",
+      "address": "0x1111111111111111111111111111111111111111",
       "icon": 7
     }
   },
@@ -9231,7 +9227,7 @@
       "title": "Sign Message",
       "account": {
         "name": "Primary",
-        "croppedAddress": "0x1111…1111",
+        "address": "0x1111111111111111111111111111111111111111",
         "icon": "data:image/png;base64,AA=="
       },
       "meta": "Final page of the same review",

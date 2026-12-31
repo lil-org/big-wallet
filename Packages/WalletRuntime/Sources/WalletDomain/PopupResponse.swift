@@ -239,12 +239,12 @@ public struct PopupReview: Encodable, Sendable {
 
 public struct PopupDisplayAccount: Encodable, Sendable {
     public let name: String
-    public let croppedAddress: String
+    public let address: String
     public var icon: String?
 
-    public init(name: String, croppedAddress: String, icon: String?) {
+    public init(name: String, address: String, icon: String?) {
         self.name = name
-        self.croppedAddress = croppedAddress
+        self.address = address
         self.icon = icon
     }
 }
@@ -263,16 +263,22 @@ public struct PopupAccountChoice: Encodable, Sendable {
 
 public struct PopupSelectableAccount: Encodable, Sendable {
     public var display: PopupDisplayAccount
-    public let choice: PopupAccountChoice
+    public let accountIndex: Int
+    public let coin: InpageProvider
+
+    private enum CodingKeys: String, CodingKey { case accountIndex, coin }
 
     public func encode(to encoder: Encoder) throws {
         try display.encode(to: encoder)
-        try choice.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(accountIndex, forKey: .accountIndex)
+        try container.encode(coin, forKey: .coin)
     }
 
-    public init(display: PopupDisplayAccount, choice: PopupAccountChoice) {
+    public init(display: PopupDisplayAccount, accountIndex: Int, coin: InpageProvider) {
         self.display = display
-        self.choice = choice
+        self.accountIndex = accountIndex
+        self.coin = coin
     }
 }
 

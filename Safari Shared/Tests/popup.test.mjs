@@ -1930,7 +1930,7 @@ function messageState(request = pendingRequest(), overrides = {}, envelope = {})
         state: "review",
         actions: ["approve", "reject"],
         review: {
-            account: {name: "Primary", croppedAddress: "0x1234"},
+            account: {name: "Primary", address: "0x" + "1".repeat(40)},
             kind: "signMessage",
             meta: "Hello from the dapp",
             messagePage: 0,
@@ -1960,7 +1960,6 @@ function selectedIdentity(account) {
 function selectionState(request = pendingRequest(), overrides = {}, envelope = {}) {
     const accounts = overrides.accounts ?? [{
         name: "Primary",
-        croppedAddress: "1111…1111",
         accountIndex: 0,
         address: "11111111111111111111111111111111",
         coin: "solana",
@@ -1994,7 +1993,7 @@ function transactionState(request = pendingRequest(), overrides = {}, envelope =
         state: "review",
         actions: ["approve", "reject", "editTransaction", "setTransactionSpeed"],
         review: {
-            account: {name: "Primary", croppedAddress: "0x1234"},
+            account: {name: "Primary", address: "0x" + "1".repeat(40)},
             editor: {
                 gasPriceGwei: "2",
                 nonce: "1",
@@ -2138,16 +2137,28 @@ test("retiring a request clears its rendered data, choices and row listeners bef
     }
 });
 
+test("message and transaction reviews show the complete signing address under the saved label", async () => {
+    for (const [state, id] of [[messageState, "signing-account"], [transactionState, "tx-account"]]) {
+        const account = {name: "Savings", address: "0x" + "1234567890".repeat(4)};
+        const harness = await reviewedPopup(request => state(request, {account}));
+        const [label, address] = harness.get(id).children[0].children;
+        assert.equal(label.textContent, account.name);
+        assert.equal(address.className, "account-address");
+        assert.equal(address.textContent, account.address);
+    }
+});
+
 test("the account picker shows the full address below an unnamed account's short address", async () => {
     const account = selectionState().review.accounts[0];
+    const shortName = "1111…1111";
     const harness = await reviewedPopup(request => selectionState(request, {
-        accounts: [{...account, name: account.croppedAddress}],
+        accounts: [{...account, name: shortName}],
     }));
     const row = harness.get("accounts-list").children[0];
     const [name, address] = row.children[0].children;
-    assert.equal(name.textContent, account.croppedAddress);
+    assert.equal(name.textContent, shortName);
     assert.equal(address.textContent, account.address);
-    assert.equal(row["aria-label"], `${account.croppedAddress} ${account.address}`);
+    assert.equal(row["aria-label"], `${shortName} ${account.address}`);
 });
 
 test("an account named with its full address wraps and announces that address once", async () => {
@@ -2264,7 +2275,7 @@ test("a replacement review requires a choice even when the first review had no a
 });
 
 test("Ethereum approval requires a network choice when the initial review has no suggestion", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const account = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: false};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
@@ -2296,7 +2307,7 @@ test("Ethereum approval requires a network choice when the initial review has no
 });
 
 test("Solana-only approval and disconnect remain available without a suggested Ethereum network", async () => {
-    const ethereum = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const ethereum = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const solana = selectionState().review.accounts[0];
     for (const disconnect of [false, true]) {
@@ -2321,7 +2332,7 @@ test("Solana-only approval and disconnect remain available without a suggested E
 });
 
 test("a review refresh needs a fresh network choice when the selected chain disappears", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const account = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
@@ -2363,7 +2374,7 @@ test("a review refresh needs a fresh network choice when the selected chain disa
 });
 
 test("an untouched Ethereum network stays selected until it disappears and requires a new choice", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const account = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: false};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: true, isCustom: true};
@@ -2401,7 +2412,7 @@ test("an untouched Ethereum network stays selected until it disappears and requi
 });
 
 test("removing the edited Ethereum network leaves a Solana-only selection available", async () => {
-    const ethereum = {name: "Ethereum", accountIndex: 1, coin: "ethereum", croppedAddress: "0x1111",
+    const ethereum = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const solana = selectionState().review.accounts[0];
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
@@ -2495,7 +2506,7 @@ test("paging during a late review read ignores its old page and displays recover
     const pageState = (request, page, ready) => selectionState(request, {
         accountPage: page,
         accountPageCount: 2,
-        accounts: page === 0 ? [initial] : [{...second, name: ready ? "Savings" : second.croppedAddress}],
+        accounts: page === 0 ? [initial] : [{...second, name: ready ? "Savings" : "1111…1111"}],
         selectedAccounts: [selectedIdentity(initial)],
     });
     const harness = await reviewedPopup(request => pageState(request, 0, false));
@@ -2530,7 +2541,7 @@ test("a message review refresh keeps the chosen Solana cluster", async () => {
     const harness = await reviewedPopup(request => messageState(request, {clusters, requiresClusterSelection: false}));
     await harness.get("clusters").children[1].click();
     const request = harness.controller.request;
-    harness.setState(request, messageState(request, {account: {name: "Savings", croppedAddress: "0x1234"},
+    harness.setState(request, messageState(request, {account: {name: "Savings", address: "0x" + "1".repeat(40)},
         clusters, requiresClusterSelection: false}));
     await harness.controller.readState({refresh: true});
     assert.equal(harness.get("signing-account").children[0].children[0].textContent, "Savings");
@@ -2780,7 +2791,7 @@ test("approval reviews preserve account images", async () => {
     for (const images of [{}, {icon: "data:image/png;base64,aW1hZ2U="}]) {
         const request = pendingRequest();
         const response = messageState(request, {
-            account: {name: "Primary", croppedAddress: "0x1234", ...(images.icon ? {icon: images.icon} : {})},
+            account: {name: "Primary", address: "0x" + "1".repeat(40), ...(images.icon ? {icon: images.icon} : {})},
         });
         const harness = popupHarness({requests: [request]});
         harness.setState(request, response);
@@ -2799,7 +2810,7 @@ test("poll and edit replies reject malformed account images consistently", async
         const harness = await reviewedPopup(transactionState);
         const controller = harness.controller;
         const response = transactionState(controller.request, {
-            account: {name: "Primary", croppedAddress: "0x1234", icon: false},
+            account: {name: "Primary", address: "0x" + "1".repeat(40), icon: false},
             reviewToken: requestToken(102), valueLine: "Value: 1 ETH",
         });
         const before = normalized(response);
@@ -2823,7 +2834,7 @@ test("malformed image metadata never makes invalid approval content actionable",
     for (const response of [
         messageState(request, {}, {id: request.id + 1}),
         messageState(request, {reviewToken: "invalid"}),
-        messageState(request, {account: {name: 7, croppedAddress: "0x1234", icon: null}}),
+        messageState(request, {account: {name: 7, address: "0x" + "1".repeat(40), icon: null}}),
         selectionState(request, {accounts: [{...selectionState(request).review.accounts[0], address: 7, icon: null}]}),
         messageState(request, {meta: {message: "invalid"}}),
         messageState(request, {title: 7}),
@@ -4115,7 +4126,7 @@ test("switching accounts during a press requires a new press even after switchin
 });
 
 test("a held approval cannot move to a different Ethereum network", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const account = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const networks = [{chainId: "0x1", name: "Ethereum", isSelected: true},
         {chainId: "0xa", name: "Optimism", isSelected: false}];
@@ -4128,7 +4139,7 @@ test("a held approval cannot move to a different Ethereum network", async () => 
 });
 
 test("switching accounts while a network is missing cancels a held rejection", async () => {
-    const first = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const first = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const second = {...first, accountIndex: 2, name: "Second"};
     const harness = await reviewedPopup(request => selectionState(request, {
@@ -4430,6 +4441,7 @@ test("transaction review shows the full destination or contract creation before 
             destination, dataInterpretation: "Transfer 3 tokens",
         }));
         assert.equal(harness.get("tx-destination").textContent, expected);
+        assert.equal(harness.get("tx-destination").dir, destination ? "ltr" : "auto");
         assert.equal(harness.get("tx-data").textContent, "Transfer 3 tokens");
         assert.equal(harness.get("tx-data-row").classList.contains("hidden"), false);
         assert.equal(harness.get("button-approve").disabled, false);
@@ -4623,9 +4635,9 @@ test("transaction notices update without stealing focus or opening the editor", 
 
 test("account selection belongs to one controller and old rows cannot change its replacement", async () => {
     const accounts = [
-        {name: "Ethereum", croppedAddress: "0x1234", address: "0x" + "1".repeat(40),
+        {name: "Ethereum", address: "0x" + "1".repeat(40),
             accountIndex: 1, coin: "ethereum"},
-        {name: "Solana", croppedAddress: "So1234", address: "SolanaAddress",
+        {name: "Solana", address: "SolanaAddress",
             accountIndex: 0, coin: "solana"},
     ];
     const selectionState = (request, selected = null) => ({
@@ -4790,7 +4802,7 @@ test("a failed message page hides stale approval until the review is recovered",
 
 test("account paging preserves off-page selections and replaces only the selected coin", async () => {
     const solana = selectionState().review.accounts[0];
-    const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", accountIndex: 1,
+    const ethereum = {name: "Ethereum", accountIndex: 1,
         coin: "ethereum", address: "0x" + "1".repeat(40)};
     const replacement = {...ethereum, name: "Second Ethereum", address: "0x" + "2".repeat(40),
         accountIndex: 2};
@@ -4826,7 +4838,7 @@ test("account paging preserves off-page selections and replaces only the selecte
 });
 
 test("network paging preserves the chosen chain independently of account pages and refreshes", async () => {
-    const ethereum = {name: "Ethereum", croppedAddress: "1111…1111", accountIndex: 1,
+    const ethereum = {name: "Ethereum", accountIndex: 1,
         coin: "ethereum", address: "0x" + "1".repeat(40)};
     const solana = selectionState().review.accounts[0];
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
@@ -4878,7 +4890,7 @@ test("network paging preserves the chosen chain independently of account pages a
 });
 
 test("a network catalog change clears an off-page chain without changing the page count or review token", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const account = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
@@ -4920,7 +4932,7 @@ test("a network catalog change clears an off-page chain without changing the pag
 });
 
 test("a changed network review clears an off-page chain choice", async () => {
-    const account = {name: "Ethereum", croppedAddress: "0x1111", accountIndex: 1, coin: "ethereum",
+    const account = {name: "Ethereum", accountIndex: 1, coin: "ethereum",
         address: "0x" + "1".repeat(40)};
     const main = {chainId: "0x1", name: "Ethereum", isSelected: true};
     const custom = {chainId: "0xfaf0", name: "Custom", isSelected: false, isCustom: true};
@@ -5002,7 +5014,7 @@ test("an off-page default is visible and removable before connecting", async () 
 
 test("account focus follows the chosen identity when a pinned row disappears", async () => {
     const accounts = [1, 2, 3].map(index => ({
-        name: `Account ${index}`, croppedAddress: String(index), accountIndex: index, coin: "ethereum",
+        name: `Account ${index}`, accountIndex: index, coin: "ethereum",
         address: "0x" + String(index).repeat(40),
     }));
     for (const index of [0, 1]) {

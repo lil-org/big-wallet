@@ -163,6 +163,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         let details = [(try XCTUnwrap(signing.presentation.text), message), (try XCTUnwrap(sending.presentation.text), transaction.to)]
         for (view, detail) in details {
             XCTAssertTrue(view.string.contains(account.croppedAddress))
+            XCTAssertTrue(view.string.contains(account.address))
             XCTAssertTrue(view.string.contains(detail))
         }
 
@@ -172,6 +173,7 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         NotificationCenter.default.post(name: .walletDisplayNamesChanged, object: nil)
         for (view, detail) in details {
             XCTAssertTrue(view.string.contains(name))
+            XCTAssertTrue(view.string.contains(account.address))
             XCTAssertTrue(view.string.contains(detail))
         }
     }
@@ -229,6 +231,50 @@ final class TransactionApprovalCoordinatorTests: XCTestCase {
         await expectEventually { text.string.contains("$") && clock.pendingSleeps.count == 1 }
         controller.retire()
         await expectEventually { clock.activeSleepCount == 0 }
+    }
+
+    func testStandardTransferShowsSignerAmountAndFeeBeforeScrolling() async throws {
+        let network = EthereumNetwork(chainId: 1, name: "Ethereum", symbol: "ETH", nativeCurrencyDecimals: 18,
+            rpcEndpoint: Self.makeNetwork().rpcEndpoint, isTestnet: false, mightShowPrice: true, explorer: nil)
+        let transaction = TransactionDraft(from: "0x1234567890abcdef1234567890abcdef12345678",
+            to: "0x456789abcdef456789abcdef456789abcdef1234", nonce: "0x3", gas: "0x5208",
+            value: "0xde0b6b3a7640001", data: "0x", preparedFee: .legacy(gasPrice: 1_500_000_000))
+        let account = WalletAccount(address: transaction.from, coin: .ethereum, derivation: .default,
+            derivationPath: "m/44'/60'/0'/0/0", publicKey: "", extendedPublicKey: "")
+        let review = try nativeReviewForTesting()
+        let action = SendTransactionAction(transaction: transaction,
+            resolvedNetwork: .init(network: network, source: .fallback), walletId: "layout", account: account)
+        let stub = ApprovalOperationsStub()
+        let access = NativeWalletAccess(try unlockedWalletAccessForTesting())
+        let controller = ApproveTransactionViewController(action: action, review: review, access: access,
+            operations: stub.operations) { _ in XCTFail("Inspecting a transaction must not approve it") }
+        controller.priceService = PriceService(fetchPrices: { nil })
+        let owner = Window.makeController()
+        let window = try XCTUnwrap(owner.window)
+        defer { review.invalidate(); owner.close() }
+        owner.bindAccess(access.controller, unlock: {})
+        owner.installProtectedContent(controller, access: access)
+        owner.showWindow(nil)
+        try XCTUnwrap(stub.preparationCalls.last).ready()
+        let text = controller.presentation.text
+        guard await expectEventually({ text.string.contains(Strings.gwei) && text.window === window }) else { return }
+        controller.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).size, CGSize(width: 250, height: 407))
+        let layout = try XCTUnwrap(text.layoutManager)
+        let container = try XCTUnwrap(text.textContainer)
+        layout.ensureLayout(for: container)
+        let amount = try XCTUnwrap(transaction.valueWithSymbol(network: action.resolvedNetwork, price: nil, withLabel: false))
+        let fees = transaction.feeSummaryLines(network: action.resolvedNetwork, price: nil)
+        for field in [account.address, transaction.to, amount] + fees {
+            let range = (text.string as NSString).range(of: field)
+            guard range.location != NSNotFound else { return XCTFail("Missing review field \(field)") }
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let bounds = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                .offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
+            XCTAssertGreaterThan(bounds.height, 0)
+            XCTAssertGreaterThanOrEqual(bounds.minY, text.visibleRect.minY - 1)
+            XCTAssertLessThanOrEqual(bounds.maxY, text.visibleRect.maxY + 1, field)
+        }
     }
 
     func testNewFeeNoticeIsVisibleAfterScrollingTransactionDetails() async throws {

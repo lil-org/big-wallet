@@ -1710,24 +1710,23 @@
     }
 
     function n195(value, context) {
-        record(value, ["name","croppedAddress"], ["icon"]);
+        record(value, ["name","address"], ["icon"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "name", n17(read(value, "name"), context));
-            put(result, "croppedAddress", n17(read(value, "croppedAddress"), context));
+            put(result, "address", n17(read(value, "address"), context));
             if (descriptor(value, "icon")) { put(result, "icon", n17(read(value, "icon"), context)); }
             return freeze(result);
         } finally { context.path = previous; }
     }
 
     function n196(value, context) {
-        record(value, ["name","croppedAddress","address","coin","accountIndex"], ["icon"]);
+        record(value, ["name","address","coin","accountIndex"], ["icon"]);
         const previous = enter(value, context);
         try {
             const result = create(null);
             put(result, "name", n17(read(value, "name"), context));
-            put(result, "croppedAddress", n17(read(value, "croppedAddress"), context));
             put(result, "address", n17(read(value, "address"), context));
             put(result, "coin", n27(read(value, "coin"), context));
             put(result, "accountIndex", n28(read(value, "accountIndex"), context));
@@ -3470,8 +3469,8 @@
     /** @typedef {({id: RequestID, active: boolean, completedOrigins: Array<string>, manual: Array<{id: RequestID, configurationKey: string, requestToken: RequestToken}>, hasDeferredRequests?: true, hasNotifications?: true}|{id: RequestID, unavailable: true})} NativeRecoveryReply */
     /** @typedef {({id: RequestID, notifications: Array<{configurationKey: string, token: RequestToken}>}|{id: RequestID, unavailable: true})} NativeConfigurationNotificationsReply */
     /** @typedef {({id: RequestID, result: ProtocolJSONValue, jsonrpc?: "2.0"}|{id: RequestID, error: ProtocolJSONValue, jsonrpc?: "2.0"})} RPCResponse */
-    /** @typedef {{name: string, croppedAddress: string, icon?: string}} PopupDisplayAccount */
-    /** @typedef {{name: string, croppedAddress: string, address: string, coin: Provider, accountIndex: number, icon?: string}} PopupSelectableAccount */
+    /** @typedef {{name: string, address: string, icon?: string}} PopupDisplayAccount */
+    /** @typedef {{name: string, address: string, coin: Provider, accountIndex: number, icon?: string}} PopupSelectableAccount */
     /** @typedef {{chainId: EthereumChainID, name: string, isSelected: boolean, isCustom?: boolean}} PopupNetworkOption */
     /** @typedef {{value: SolanaCluster, label: string, isSelected: boolean}} PopupClusterOption */
     /** @typedef {{visible: boolean, position: number, maximum: number}} PopupTransactionSlider */

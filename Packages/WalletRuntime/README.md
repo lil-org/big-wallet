@@ -977,9 +977,11 @@ request. The fetch rejects redirects and limits responses
 to 64 KiB, 10 seconds, 16 JSON nesting levels and 4,096 tokens. The byte limit
 also applies after UTF-8 normalization.
 
-Both review surfaces show exact native balances, transfers and fees, using
-each network's currency decimals. The gas price and fee editor use gwei. Fiat
-estimates are approximate.
+The Mac and Safari approval screens show the full signing address for messages
+and transactions. They display native balances, transfers and fees using each
+network's currency decimals, without rounding. The gas price and fee editor
+use gwei. Fiat estimates are approximate, with positive amounts below one
+cent shown as less than $0.01.
 
 Both review surfaces use `TransactionInspector` locally. It matches the
 four-byte selector and exact argument length against a bundled set of common

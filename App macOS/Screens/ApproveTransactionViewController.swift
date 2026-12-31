@@ -325,8 +325,8 @@ final class ApproveTransactionViewController: WalletAccessViewController, Native
         let text = (name: name, meta: meta, balance: balanceString)
         guard displayedText != text else { return }
 
-        presentation.show(account: accountImageAttachmentString, name: name, balance: balanceString,
-                          message: meta, revealNotice: revealNotice)
+        presentation.show(icon: accountImageAttachmentString, name: name, address: action.account.address,
+                          balance: balance, message: meta, revealNotice: revealNotice)
         displayedText = text
     }
 
@@ -362,9 +362,9 @@ final class ApproveTransactionViewController: WalletAccessViewController, Native
         )
 
         if let interpretation = transaction.displayDataInterpretation {
-            result.append(interpretation)
+            result.append("\n" + interpretation)
         }
-        return result.joined(separator: "\n\n")
+        return result.joined(separator: "\n")
     }
 
     private var isSpeedConfigurationEnabled: Bool {

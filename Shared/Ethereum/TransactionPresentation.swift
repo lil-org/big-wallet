@@ -94,20 +94,12 @@ extension TransactionDraft {
         let usd = price * value.unitsDouble(decimals: decimals)
         guard usd.isFinite, usd > 0 || value.isZero else { return "" }
         let formatter = NumberFormatter()
-        if usd >= 1 {
-            formatter.maximumFractionDigits = 2
-            formatter.minimumFractionDigits = 2
-        } else {
-            formatter.minimumFractionDigits = 2
-            formatter.minimumSignificantDigits = 1
-            formatter.maximumSignificantDigits = 1
-        }
-        if let costString = formatter.string(from: NSNumber(value: usd)) {
-            let sign = value.isZero ? "=" : "≈"
-            return " \(sign) $\(costString)"
-        } else {
-            return ""
-        }
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        let belowCent = usd > 0 && usd < 0.01
+        guard let amount = formatter.string(from: NSNumber(value: belowCent ? 0.01 : usd)) else { return "" }
+        let sign = belowCent ? "<" : (value.isZero ? "=" : "≈")
+        return " \(sign) $\(amount)"
     }
 
     var displayDataInterpretation: String? {

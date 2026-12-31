@@ -40,12 +40,19 @@ final class ApprovalPresentation {
         details.documentView = text
     }
 
-    func show(account: NSAttributedString, name: String, balance: String? = nil, message: String, revealNotice: Bool = false) {
+    func show(icon: NSAttributedString, name: String, address: String, balance: String? = nil,
+              message: String, revealNotice: Bool = false) {
         let body = NSMutableAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 5)])
-        body.append(account)
+        body.append(icon)
         let regular: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]
         body.append(NSAttributedString(string: " " + name, attributes: regular))
-        if let balance {
+        if name != address {
+            body.append(NSAttributedString(string: "\n" + address, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]))
+        }
+        if let balance, !balance.isEmpty {
             body.append(NSAttributedString(string: "\n" + balance,
                 attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.tertiaryLabelColor]))
         }
@@ -78,6 +85,11 @@ struct ApprovalScreen: View {
     let cancel: () -> Void
     let submit: () -> Void
 
+    private var isTransaction: Bool {
+        if case .transaction = options { return true }
+        return false
+    }
+
     var submitButton: WalletSubmitButton {
         let attemptID = presentation.attemptID
         let cluster = presentation.selectedCluster
@@ -95,16 +107,16 @@ struct ApprovalScreen: View {
         VStack(spacing: 0) {
             WalletControl(presentation.origin)
                 .frame(height: 16)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, isTransaction ? 32 : 24)
                 .padding(.top, 16)
-            WalletScreenTitle(presentation.title)
+            WalletScreenTitle(presentation.title, fontSize: isTransaction ? 22 : 29)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 18)
+                .padding(.top, isTransaction ? 8 : 14)
+                .padding(.bottom, isTransaction ? 10 : 18)
             WalletControl(presentation.details)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 30)
+                .padding(.horizontal, 16)
             if presentation.isSending {
                 ProgressView()
                     .controlSize(.large)
@@ -117,7 +129,7 @@ struct ApprovalScreen: View {
                 )
             }
         }
-        .padding(.bottom, 32)
+        .padding(.bottom, isTransaction ? 20 : 32)
         .overlay(alignment: .topTrailing) {
             if case let .transaction(_, edit) = options {
                 Button(action: edit) {
@@ -157,7 +169,7 @@ struct ApprovalScreen: View {
                 Text("🐇").accessibilityHidden(true)
             }
             .opacity(presentation.canAdjustSpeed ? 1 : 0.5)
-            .frame(height: 78)
+            .frame(height: 44)
         default:
             Color.clear.frame(height: 30)
         }

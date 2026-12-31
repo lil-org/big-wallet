@@ -1448,7 +1448,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             price: nil
         )
 
-        XCTAssertTrue(description.hasPrefix("🌐 0x1 · \(chain.name)\n\n\(Strings.to): \(destination)\n\n1 ETH"))
+        XCTAssertTrue(description.hasPrefix("🌐 0x1 · \(chain.name)\n\(Strings.to): \(destination)\n1 ETH"))
         XCTAssertTrue(description.contains("\(Strings.fee):"))
         XCTAssertTrue(description.contains("\(Strings.gasPrice):"))
     }

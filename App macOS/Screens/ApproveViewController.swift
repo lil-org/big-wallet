@@ -106,7 +106,7 @@ final class ApproveViewController: WalletAccessViewController, NativeWalletProte
         guard !isRetiredForAccess, decisionState != .finished, review.isActive, walletAccess.validateCurrentAccess() else { return }
         let name = metadata.getAccountName(walletId: walletId, account: account) ?? account.croppedAddress
         guard name != displayedAccountName else { return }
-        presentation.show(account: .accountImageAttachment(account: account), name: name, message: meta)
+        presentation.show(icon: .accountImageAttachment(account: account), name: name, address: account.address, message: meta)
         displayedAccountName = name
     }
 

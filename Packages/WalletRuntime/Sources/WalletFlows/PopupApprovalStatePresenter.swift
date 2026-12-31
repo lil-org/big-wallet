@@ -218,7 +218,7 @@ public final class PopupApprovalStatePresenter {
             let specific = catalog[index]
             return PopupSelectableAccount(
                 display: accountModel(walletId: specific.walletId, account: specific.account),
-                choice: choice(at: index)
+                accountIndex: index, coin: specific.account.coin.correspondingInpageProvider
             )
         }
         let networks = canSelectNetwork ? networksList(catalog: networkCatalog, selected: draft.network, requestedPage: requestedNetworkPage) : nil
@@ -333,7 +333,7 @@ public final class PopupApprovalStatePresenter {
     ) -> PopupDisplayAccount {
         PopupDisplayAccount(
             name: String(String.UnicodeScalarView(environment.accountName(walletId, account).unicodeScalars.prefix(256))),
-            croppedAddress: account.croppedAddress,
+            address: account.address,
             icon: iconDataURL(for: account)
         )
     }

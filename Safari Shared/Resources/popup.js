@@ -831,6 +831,7 @@ class PopupRequestController {
         const review = state.review;
         renderAccountRow("tx-account", review.account);
         setText("tx-network", review.networkName || "");
+        document.getElementById("tx-destination").dir = review.destination ? "ltr" : "auto";
         setText("tx-destination", review.destination || localized("contractCreation", "Contract creation"));
         setOptionalText("tx-manual-nonce", "tx-manual-nonce-row", review.manualNonce);
         setHidden("tx-reset-nonce", review.editor.canResetNonce !== true);
@@ -1362,18 +1363,17 @@ function fillAccountRow(container, account) {
     const text = document.createElement("span");
     text.className = "account-text";
     const nameIsAddress = account.name === account.address;
-    if (account.address) {
+    if (account.accountIndex !== undefined) {
         container.setAttribute("aria-label", nameIsAddress ? account.address : `${account.name} ${account.address}`);
     }
     const name = document.createElement("span");
     name.className = nameIsAddress ? "account-address" : "account-name";
     name.textContent = account.name;
     text.appendChild(name);
-    const addressText = account.address ?? account.croppedAddress;
-    if (addressText && addressText !== account.name) {
+    if (!nameIsAddress) {
         const address = document.createElement("span");
         address.className = "account-address";
-        address.textContent = addressText;
+        address.textContent = account.address;
         text.appendChild(address);
     }
     container.appendChild(text);

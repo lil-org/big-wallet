@@ -53,7 +53,7 @@ final class TransactionFeePresentationTests: XCTestCase {
             XCTAssertEqual(presentation.transactionFeeLines(transaction, network, nil), fees)
 #if os(macOS)
             let summary = ApproveTransactionViewController.approvalDescription(transaction: transaction, network: network, price: nil)
-            for line in [value] + fees { XCTAssertTrue(summary.components(separatedBy: "\n\n").contains(line), line) }
+            for line in [value] + fees { XCTAssertTrue(summary.components(separatedBy: "\n").contains(line), line) }
 #endif
         }
     }
@@ -115,6 +115,16 @@ final class TransactionFeePresentationTests: XCTestCase {
         for price in [0, -1, .nan, .infinity, Double.greatestFiniteMagnitude] {
             XCTAssertEqual(transaction.valueWithSymbol(network: chain, price: price, withLabel: false), "2 ETH")
         }
+    }
+
+    func testSmallFiatEstimatesKeepCentsAndMarkSubCentAmounts() throws {
+        let network = makeNetwork(chainID: 1, mightShowPrice: true)
+        let transfer = TransactionDraft(from: "0x0", to: "0x1", value: "0xde0b6b3a7640000", data: "0x")
+        let tiny = TransactionDraft(from: "0x0", to: "0x1", value: "0x1", data: "0x")
+        let separator = Locale.current.decimalSeparator ?? "."
+        XCTAssertEqual(transfer.valueWithSymbol(network: network, price: 0.23, withLabel: false), "1 ETH ≈ $0\(separator)23")
+        XCTAssertEqual(tiny.valueWithSymbol(network: network, price: 2000, withLabel: false),
+                       "0\(separator)000000000000000001 ETH < $0\(separator)01")
     }
 
     func testFiatConversionUsesTheNativeCurrencyScale() throws {

@@ -1825,20 +1825,19 @@ public enum WireProtocol {
     }
 
     private static func n195(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["name", "croppedAddress"], optional: ["icon"]) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["name", "address"], optional: ["icon"]) else { return false }
         guard let field0 = value["name"], n17(field0) else { return false }
-        guard let field1 = value["croppedAddress"], n17(field1) else { return false }
+        guard let field1 = value["address"], n17(field1) else { return false }
         if let field = value["icon"], !n17(field) { return false }
         return true
     }
 
     private static func n196(_ value: Any) -> Bool {
-        guard let value = value as? [String: Any], exactKeys(value, required: ["name", "croppedAddress", "address", "coin", "accountIndex"], optional: ["icon"]) else { return false }
+        guard let value = value as? [String: Any], exactKeys(value, required: ["name", "address", "coin", "accountIndex"], optional: ["icon"]) else { return false }
         guard let field0 = value["name"], n17(field0) else { return false }
-        guard let field1 = value["croppedAddress"], n17(field1) else { return false }
-        guard let field2 = value["address"], n17(field2) else { return false }
-        guard let field3 = value["coin"], n27(field3) else { return false }
-        guard let field4 = value["accountIndex"], n28(field4) else { return false }
+        guard let field1 = value["address"], n17(field1) else { return false }
+        guard let field2 = value["coin"], n27(field2) else { return false }
+        guard let field3 = value["accountIndex"], n28(field3) else { return false }
         if let field = value["icon"], !n17(field) { return false }
         return true
     }

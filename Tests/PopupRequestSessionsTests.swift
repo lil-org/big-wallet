@@ -8118,6 +8118,7 @@ extension PopupRequestSessionsTests {
                 let review = try XCTUnwrap(state["review"] as? [String: Any])
                 let renderedAccount = isSelection ? (review["accounts"] as? [[String: Any]])?.first : review["account"] as? [String: Any]
                 if let name { XCTAssertEqual(renderedAccount?["name"] as? String, name) }
+                XCTAssertEqual(renderedAccount?["address"] as? String, account.address)
                 return try XCTUnwrap(review["reviewToken"] as? String)
             }
             var firstReadFinished = false
