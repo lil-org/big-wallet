@@ -7,7 +7,18 @@ connect like metamask in safari
 
 download on the [app store](https://lil.org/get)
 
-If your saved account names appear as shortened addresses in Safari after updating Big Wallet on macOS, open Big Wallet once to migrate the names. You can open it from **Manage Wallets** in Safari’s account picker.
+## Updating to the new Safari extension
+
+Your wallets and custom networks stay in place. Safari now stores website
+connections separately for each profile. Reconnect each website you want to
+use in a regular Safari tab. Wallet requests are unavailable in Private Browsing.
+
+- If Safari asks you to reload an open website, save your work on that page first.
+- On iOS and visionOS, Safari approvals require a device passcode. Open Big Wallet
+  once after updating, then return to Safari to review requests in the extension.
+- On macOS, if saved account names appear as shortened addresses, open and unlock
+  Big Wallet once to migrate the names. You can use **Manage Wallets** in
+  Safari’s account picker.
 
 ## development
 
