@@ -126,8 +126,8 @@ final class SafariApprovalVaultTests: XCTestCase {
             let startReader = Mutex(false)
             let blockRead = Mutex(false)
             let readerEntered = DispatchSemaphore(value: 0)
-            let releaseReader = DispatchSemaphore(value: 0)
-            defer { releaseReader.signal() }
+            let releaseReader = BlockingTestGate()
+            defer { releaseReader.open() }
             let readerFinished = expectation(description: "Contending vault catalog reader finished")
             let didFinishReader = LockedTestValue(false)
             var fileIO = SafariApprovalVault.FileIO.live
@@ -139,7 +139,7 @@ final class SafariApprovalVaultTests: XCTestCase {
                 }
                 if shouldBlock {
                     readerEntered.signal()
-                    XCTAssertEqual(releaseReader.wait(timeout: .now() + 10), .success)
+                    releaseReader.wait()
                 }
                 return read(url, maximumBytes)
             }
@@ -216,7 +216,7 @@ final class SafariApprovalVaultTests: XCTestCase {
             XCTAssertNotNil(writer, "Completion must release its coordination lease while the reader remains blocked")
             writer?.release()
             keys.onAvailability = nil
-            releaseReader.signal()
+            releaseReader.open()
             await pending.value
             await fulfillment(of: [readerFinished], timeout: 5)
         }

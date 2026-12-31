@@ -2175,11 +2175,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let reads = LockedTestValue(0)
         let entered = expectation(description: "Background custom network reload entered")
         let loaded = expectation(description: "Background custom network reload completed")
-        let release = DispatchSemaphore(value: 0)
+        let release = BlockingTestGate()
         let cache = CustomNetworkCache(loader: {
             if reads.increment() == 1 {
                 entered.fulfill()
-                _ = release.wait(timeout: .now() + 10)
+                release.wait()
             }
             return .loaded(snapshot)
         })
@@ -2201,7 +2201,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             currentReviewCatalog: { reviewCatalogForTesting(action: action) },
             attemptNativeDecision: { _ in decisions += 1; return .responseReady }
         ), requestAction: action)
-        defer { release.signal(); waits.resumeAll() }
+        defer { release.open(); waits.resumeAll() }
         DispatchQueue.global(qos: .userInitiated).async {
             _ = cache.snapshot()
             loaded.fulfill()
@@ -2217,7 +2217,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertEqual(reads.value, 1)
         XCTAssertEqual(waits.delays, [NativeApprovalTiming.recoveryRetryNanoseconds])
 
-        release.signal()
+        release.open()
         await fulfillment(of: [loaded], timeout: 2)
         clock.advanceUptime(by: NativeApprovalTiming.recoveryRetryNanoseconds)
         waits.resume(0)

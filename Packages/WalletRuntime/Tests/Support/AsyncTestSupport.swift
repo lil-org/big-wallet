@@ -2,6 +2,40 @@ import Foundation
 import Synchronization
 import XCTest
 
+public final class BlockingTestGate: Sendable {
+    private struct State {
+        var isOpen = false
+        var waiters = [XCTestExpectation]()
+    }
+
+    private let state = Mutex(State())
+
+    public init() {}
+
+    public var isOpen: Bool { state.withLock { $0.isOpen } }
+
+    public func open() {
+        let waiters = state.withLock { state in
+            state.isOpen = true
+            defer { state.waiters.removeAll() }
+            return state.waiters
+        }
+        waiters.forEach { $0.fulfill() }
+    }
+
+    @available(*, noasync, message: "Use TestGate for asynchronous work")
+    public func wait(file: StaticString = #filePath, line: UInt = #line) {
+        let waiter = state.withLock { state -> XCTestExpectation? in
+            guard !state.isOpen else { return nil }
+            let waiter = XCTestExpectation(description: "Test releases synchronous operation")
+            state.waiters.append(waiter)
+            return waiter
+        }
+        guard let waiter else { return }
+        XCTAssertEqual(XCTWaiter.wait(for: [waiter], timeout: 10), .completed, file: file, line: line)
+    }
+}
+
 public final class TestGate<Value: Sendable>: Sendable {
     private enum State {
         case waiting([CheckedContinuation<Value, Never>])

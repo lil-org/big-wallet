@@ -17926,13 +17926,11 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
 
     private final class ImmediateCompletionGate: Sendable {
         private let entered: XCTestExpectation
-        private let released = DispatchGroup()
-        private let isOpen = LockedTestValue(false)
+        private let released = BlockingTestGate()
         private let callCount = LockedTestValue(0)
 
         init(entered: XCTestExpectation) {
             self.entered = entered
-            released.enter()
         }
 
         var calls: Int { callCount.value }
@@ -17945,27 +17943,18 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return resolution.response(for: request, networkResolver: AuthorityTestNetworks.resolver.resolution)
         }
 
-        func open() {
-            let shouldRelease = isOpen.withValue { value in
-                guard !value else { return false }
-                value = true
-                return true
-            }
-            if shouldRelease { released.leave() }
-        }
+        func open() { released.open() }
     }
 
     private final class SameChainLookupGate: Sendable {
         private let entered: XCTestExpectation
         private let expectedCalls: Int
-        private let released = DispatchGroup()
-        private let isOpen = LockedTestValue(false)
+        private let released = BlockingTestGate()
         private let callCount = LockedTestValue(0)
 
         init(entered: XCTestExpectation, expectedCalls: Int = 1) {
             self.entered = entered
             self.expectedCalls = expectedCalls
-            released.enter()
         }
 
         var calls: Int { callCount.value }
@@ -17976,14 +17965,7 @@ final class ExtensionBridgeStoredRequestTests: XCTestCase {
             return AuthorityTestNetworks.resolver.approvalResolution(chainId: chainId)
         }
 
-        func open() {
-            let shouldRelease = isOpen.withValue { value in
-                guard !value else { return false }
-                value = true
-                return true
-            }
-            if shouldRelease { released.leave() }
-        }
+        func open() { released.open() }
     }
 
     #if os(macOS)

@@ -132,18 +132,8 @@ final class RuntimeCompositionTests: XCTestCase {
         storage.set(try JSONEncoder().encode([savedNetwork]), forKey: SharedDefaults.customEthereumNetworksKey)
         let reads = Mutex(0)
         let entered = expectation(description: "Fresh preference synchronization entered")
-        let release = DispatchGroup()
-        release.enter()
-        let released = Mutex(false)
-        let open: @Sendable () -> Void = {
-            let shouldRelease = released.withLock { value in
-                guard !value else { return false }
-                value = true
-                return true
-            }
-            if shouldRelease { release.leave() }
-        }
-        defer { open() }
+        let release = BlockingTestGate()
+        defer { release.open() }
         let cache = CustomNetworkCache(loader: {
             SharedDefaults.loadCustomNetworkSnapshotResult(from: storage, synchronizeDefaults: { _ in
                 let read = reads.withLock { $0 += 1; return $0 }
@@ -203,7 +193,7 @@ final class RuntimeCompositionTests: XCTestCase {
         }
         await fulfillment(of: [progressed], timeout: 2)
         let completedBeforeRelease = completed.withLock { $0 }
-        open()
+        release.open()
         await progress.value
         XCTAssertTrue(completedBeforeRelease)
         guard case .accepted(let handle, false, _, _, _) = await pending.value else {
@@ -239,18 +229,8 @@ final class RuntimeCompositionTests: XCTestCase {
             let routingLookupsEntered = expectation(description: "Completion and RPC routing lookups begin")
             routingLookupsEntered.expectedFulfillmentCount = 2
             let routingFinished = expectation(description: "RPC routing lookup completed")
-            let release = DispatchGroup()
-            release.enter()
-            let released = Mutex(false)
-            let open: @Sendable () -> Void = {
-                let shouldRelease = released.withLock { value in
-                    guard !value else { return false }
-                    value = true
-                    return true
-                }
-                if shouldRelease { release.leave() }
-            }
-            defer { open() }
+            let release = BlockingTestGate()
+            defer { release.open() }
             let cache = CustomNetworkCache(loader: {
                 let read = reads.withLock { $0 += 1; return $0 }
                 return SharedDefaults.loadCustomNetworkSnapshotResult(from: storage, synchronizeDefaults: { preferences in
@@ -325,13 +305,13 @@ final class RuntimeCompositionTests: XCTestCase {
                     invalidated.fulfill()
                 }
                 await fulfillment(of: [invalidated], timeout: 2)
-                if !invalidationFinished.withLock({ $0 }) { open() }
+                if !invalidationFinished.withLock({ $0 }) { release.open() }
             }
             let completionFinished = expectation(description: "Custom-chain completion returned")
             let completedBeforeRelease = Mutex(false)
             let completion = Task {
                 let result = await runtime.requests.completeImmediate(handle: handle, resolution: completionResolution)
-                completedBeforeRelease.withLock { $0 = !released.withLock { $0 } }
+                completedBeforeRelease.withLock { $0 = !release.isOpen }
                 completionFinished.fulfill()
                 return result
             }
@@ -340,7 +320,7 @@ final class RuntimeCompositionTests: XCTestCase {
             let routedBeforeRelease = Mutex(false)
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = resolver.resolve(chainId: 10)
-                routedBeforeRelease.withLock { $0 = !released.withLock { $0 } }
+                routedBeforeRelease.withLock { $0 = !release.isOpen }
                 routingResult.withLock { $0 = result }
                 routingFinished.fulfill()
             }
@@ -359,7 +339,7 @@ final class RuntimeCompositionTests: XCTestCase {
                 progressed.fulfill()
             }
             await fulfillment(of: [progressed], timeout: 2)
-            open()
+            release.open()
             await progress.value
             let completionResult = await completion.value
             XCTAssertEqual(completionResult, removeTarget ? .ownershipLost : .persisted)

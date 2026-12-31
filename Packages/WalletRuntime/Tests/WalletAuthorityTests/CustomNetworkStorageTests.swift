@@ -864,18 +864,8 @@ final class CustomNetworkStorageTests: XCTestCase {
             let displayed = expectation(description: "Cached display read completed")
             let routingEntered = expectation(description: "Routing read started")
             let routed = expectation(description: "Routing read completed")
-            let release = DispatchGroup()
-            release.enter()
-            let released = Mutex(false)
-            let open: @Sendable () -> Void = {
-                let shouldRelease = released.withLock { value in
-                    guard !value else { return false }
-                    value = true
-                    return true
-                }
-                if shouldRelease { release.leave() }
-            }
-            defer { open() }
+            let release = BlockingTestGate()
+            defer { release.open() }
             let cache = CustomNetworkCache(loader: {
                 let read = reads.withLock { $0 += 1; return $0 }
                 if read == 1 { return .loaded(initial) }
@@ -898,7 +888,7 @@ final class CustomNetworkStorageTests: XCTestCase {
             DispatchQueue.global(qos: .userInitiated).async {
                 routingEntered.fulfill()
                 let result = cache.routingSnapshot()
-                routedBeforeRelease.withLock { $0 = !released.withLock { $0 } }
+                routedBeforeRelease.withLock { $0 = !release.isOpen }
                 routingResult.withLock { $0 = result }
                 routed.fulfill()
             }
@@ -911,7 +901,7 @@ final class CustomNetworkStorageTests: XCTestCase {
             wait(for: [routingEntered, displayed], timeout: 2)
             XCTAssertEqual(displayResult.withLock { $0?.orderedEntries.map(\.chainId) }, [64_240])
             XCTAssertEqual(reads.withLock { $0 }, 2)
-            open()
+            release.open()
             wait(for: [refreshed, routed], timeout: 2)
             XCTAssertFalse(routedBeforeRelease.withLock { $0 })
             switch (nextResult, refreshResult.withLock { $0 }) {
@@ -943,12 +933,12 @@ final class CustomNetworkStorageTests: XCTestCase {
             let entered = expectation(description: "Cold load entered")
             let loaded = expectation(description: "Cold load completed")
             let contended = expectation(description: "Contended refresh returned before the load completed")
-            let release = DispatchSemaphore(value: 0)
-            defer { release.signal() }
+            let release = BlockingTestGate()
+            defer { release.open() }
             let cache = CustomNetworkCache(loader: {
                 if reads.withLock({ $0 += 1; return $0 }) == 1 {
                     entered.fulfill()
-                    _ = release.wait(timeout: .now() + 10)
+                    release.wait()
                     return .loaded(initial)
                 }
                 return .loaded(updated)
@@ -971,7 +961,7 @@ final class CustomNetworkStorageTests: XCTestCase {
                 return XCTFail("A contended refresh must return a retryable result")
             }
             XCTAssertEqual(reads.withLock { $0 }, 1)
-            release.signal()
+            release.open()
             wait(for: [loaded], timeout: 2)
             guard case .loaded(let available)? = first.withLock({ $0 }) else {
                 return XCTFail("Contention must not discard the active load")
@@ -998,14 +988,14 @@ final class CustomNetworkStorageTests: XCTestCase {
         started.expectedFulfillmentCount = readerCount
         let finished = expectation(description: "Concurrent display readers completed")
         finished.expectedFulfillmentCount = readerCount
-        let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
+        let release = BlockingTestGate()
+        defer { release.open() }
         let cache = CustomNetworkCache(loader: {
             let read = reads.withLock { $0 += 1; return $0 }
             if read == 1 { return .loaded(initial) }
             if read == 2 {
                 entered.fulfill()
-                _ = release.wait(timeout: .now() + 10)
+                release.wait()
             }
             return .loaded(updated)
         })
@@ -1022,7 +1012,7 @@ final class CustomNetworkStorageTests: XCTestCase {
         }
         wait(for: [started, entered], timeout: 2)
         XCTAssertEqual(reads.withLock { $0 }, 2)
-        release.signal()
+        release.open()
         wait(for: [finished], timeout: 2)
         XCTAssertEqual(observed.withLock { $0 }, Array(repeating: [64_241], count: readerCount))
         XCTAssertEqual(reads.withLock { $0 }, 2)
@@ -1037,15 +1027,15 @@ final class CustomNetworkStorageTests: XCTestCase {
             let entered = expectation(description: "Load entered")
             let invalidated = expectation(description: "Cache invalidated during load")
             let finished = expectation(description: "Invalidated load finished")
-            let release = DispatchSemaphore(value: 0)
-            defer { release.signal() }
+            let release = BlockingTestGate()
+            defer { release.open() }
             let cache = CustomNetworkCache(loader: {
                 switch reads.withLock({ $0 += 1; return $0 }) {
                 case 1:
                     return .loaded(initial)
                 case 2:
                     entered.fulfill()
-                    _ = release.wait(timeout: .now() + 10)
+                    release.wait()
                     return .loaded(stale)
                 default:
                     return .loaded(current)
@@ -1065,7 +1055,7 @@ final class CustomNetworkStorageTests: XCTestCase {
                 invalidated.fulfill()
             }
             wait(for: [invalidated], timeout: 2)
-            release.signal()
+            release.open()
             wait(for: [finished], timeout: 2)
             if refresh {
                 guard case .unavailable? = outcome.withLock({ $0 }) else {
@@ -1089,19 +1079,18 @@ final class CustomNetworkStorageTests: XCTestCase {
         let superseded = cacheSnapshot(chainId: 64_241)
         let current = cacheSnapshot(chainId: 64_242)
         let reads = Mutex(0)
-        let entered = [
-            expectation(description: "Reload entered"),
-            expectation(description: "Retry entered"),
-        ]
+        let loads = ["Reload entered", "Retry entered"].map {
+            (entered: expectation(description: $0), release: BlockingTestGate())
+        }
         let finished = expectation(description: "Snapshot stopped retrying")
-        let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
+        defer { loads.forEach { $0.release.open() } }
         let cache = CustomNetworkCache(loader: {
             let read = reads.withLock { $0 += 1; return $0 }
             if read == 1 { return .loaded(initial) }
             if read <= 3 {
-                entered[read - 2].fulfill()
-                _ = release.wait(timeout: .now() + 10)
+                let load = loads[read - 2]
+                load.entered.fulfill()
+                load.release.wait()
                 return .loaded(superseded)
             }
             return .loaded(current)
@@ -1114,10 +1103,10 @@ final class CustomNetworkStorageTests: XCTestCase {
             outcome.withLock { $0 = result }
             finished.fulfill()
         }
-        for loadEntered in entered {
-            wait(for: [loadEntered], timeout: 2)
+        for load in loads {
+            wait(for: [load.entered], timeout: 2)
             cache.invalidate()
-            release.signal()
+            load.release.open()
         }
         wait(for: [finished], timeout: 2)
 
