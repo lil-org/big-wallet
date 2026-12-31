@@ -405,17 +405,20 @@ class PopupQueueController {
         this.presentation.operation = operation;
         document.getElementById("idle-check-status").disabled = true;
         const revision = this.revision;
-        const current = await currentActiveTab();
+        const initial = await currentActiveTab();
         if (!this.ownsIdle(token, tab, operation)) { return; }
-        const sameCurrentTab = sameUpdateRecoveryTab(current.activeTab, recoveryTab);
-        const currentRecoveryTab = sameCurrentTab ? await updateRecoveryTabFor(current.activeTab) : null;
+        const candidate = sameUpdateRecoveryTab(initial.activeTab, recoveryTab)
+            ? await updateRecoveryTabFor(initial.activeTab) : null;
+        if (!this.ownsIdle(token, tab, operation)) { return; }
+        const current = candidate ? await currentActiveTab() : initial;
         if (!this.ownsIdle(token, tab, operation)) { return; }
         if (revision !== this.revision || !this.isEmpty || this.refresh.kind !== "idle") {
             this.showLoading();
             await this.refreshQueue();
             return;
         }
-        if (!sameCurrentTab || !sameUpdateRecoveryTab(currentRecoveryTab, recoveryTab)) {
+        const sameCurrentTab = sameUpdateRecoveryTab(current.activeTab, recoveryTab);
+        if (!sameCurrentTab || !candidate) {
             Object.assign(this.tab, current, {recoveryTab: null, recoveryChecked: sameCurrentTab});
             this.showLoading();
             await this.refreshQueue();

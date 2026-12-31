@@ -711,13 +711,13 @@ test("update recovery explains and labels the website reload before the explicit
     assert.deepEqual(success.reloaded, [success.tab.id]);
     assert.equal(success.tabMessages.length, 1);
     assert.equal(success.tabMessages[0].id, success.tab.id);
-    assert.equal(success.lookups(), 1);
+    assert.equal(success.lookups(), 2);
     assert.equal(success.model.closed, 1);
 
     const failure = await idleRecoveryRefreshHarness(async () => { throw new Error("reload failed"); });
     await failure.get("idle-check-status").click();
     assert.deepEqual(failure.reloaded, [failure.tab.id]);
-    assert.equal(failure.lookups(), 1);
+    assert.equal(failure.lookups(), 2);
     assert.equal(failure.model.closed, 0);
     assert.equal(failure.get("idle-check-status").disabled, false);
     assert.equal(failure.get("idle-check-status").classList.contains("hidden"), false);
@@ -750,6 +750,49 @@ test("update recovery requires the exact stored tab identity at click", async ()
         assert.equal(changed.queue.tab.activeTab.url, overrides.incognito === true ? undefined : changed.tab.url);
         assert.equal(changed.queue.tab.recoveryTab, overrides.incognito === true ? null : changed.queue.tab.activeTab);
     }
+});
+
+test("update recovery never reloads a different page after a pending content probe", async () => {
+    for (const overrides of [
+        {url: "https://wallet.example/unsaved"},
+        {url: "https://other.example/draft"},
+        {id: 88}, {incognito: true},
+    ]) {
+        const harness = await idleRecoveryRefreshHarness();
+        const probe = deferred();
+        const respond = harness.handlers.tab;
+        harness.handlers.tab = () => probe.promise;
+        const click = harness.get("idle-check-status").click();
+        await flushPopup();
+        assert.equal(harness.tabMessages.length, 1);
+        Object.assign(harness.tab, overrides);
+        harness.handlers.tab = respond;
+        probe.resolve(respond(harness.tabMessages[0].message));
+        await click;
+        await flushPopup();
+        assert.deepEqual(harness.reloaded, [], JSON.stringify(overrides));
+        assert.equal(harness.model.closed, 0);
+        assert.equal(harness.queue.tab.activeTab.id, harness.tab.id);
+        assert.equal(harness.queue.tab.activeTab.url, overrides.incognito ? undefined : harness.tab.url);
+        assert.equal(harness.get("idle-check-status").disabled, false);
+    }
+});
+
+test("a failed final tab lookup leaves the page alone and requires a fresh reload action", async () => {
+    const harness = await idleRecoveryRefreshHarness();
+    let lookups = 0;
+    harness.browser.tabs.query = async () => {
+        if (++lookups === 2) { throw new Error("No active tab"); }
+        return [harness.tab];
+    };
+    await harness.get("idle-check-status").click();
+    await flushPopup();
+    assert.deepEqual(harness.reloaded, []);
+    assert.equal(harness.model.closed, 0);
+    assert.equal(harness.get("idle-check-status").textContent, "Reload website");
+    assert.equal(harness.get("idle-check-status").disabled, false);
+    await harness.get("idle-check-status").click();
+    assert.deepEqual(harness.reloaded, [harness.tab.id]);
 });
 
 test("update recovery clears a candidate that now answers with this build", async () => {
